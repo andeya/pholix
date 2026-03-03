@@ -1,0 +1,109 @@
+{
+  "id": "manhuawu-comic",
+  "source": {
+    "name": "漫画屋",
+    "base_url": "https://www.manhuawu.example",
+    "content_type": "Comic",
+    "description": "漫画在线阅读",
+    "group": "漫画",
+    "enabled": true,
+    "origin_format": "native"
+  },
+  "fetch": {
+    "method": "http",
+    "encoding": "utf-8",
+    "timeout": 15
+  },
+  "extraction": {
+    "browse": {
+      "list_selector": "css:.comic-list .comic-item",
+      "fields": {
+        "title": {
+          "selector": "css:.comic-title a",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:.comic-cover img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:.comic-title a",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "author": {
+          "selector": "css:.comic-author",
+          "default": ""
+        },
+        "description": {
+          "selector": "css:.comic-desc",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    },
+    "detail": {
+      "fields": {
+        "title": {
+          "selector": "css:h1.comic-title",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:.comic-cover img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "author": {
+          "selector": "css:.comic-info .author",
+          "default": ""
+        },
+        "description": {
+          "selector": "css:.comic-intro",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    },
+    "chapters": {
+      "list_selector": "css:.chapter-list li",
+      "fields": {
+        "title": {
+          "selector": "css:a.chapter-link",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:a.chapter-link",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        }
+      }
+    },
+    "content": {
+      "fields": {
+        "content": {
+          "selector": "css:.comic-page img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        }
+      }
+    }
+  },
+  "search": {
+    "url_template": "{{base_url}}/search?keyword={{keyword}}&p={{page}}",
+    "method": "GET",
+    "charset": "utf-8"
+  },
+  "pagination": {
+    "next_selector": "css:.pagination .next",
+    "page_param": "p",
+    "max_pages": 15
+  }
+}

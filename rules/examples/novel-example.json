@@ -1,0 +1,108 @@
+{
+  "id": "huanshu-novel",
+  "source": {
+    "name": "幻书阁",
+    "base_url": "https://www.huanshu.com",
+    "content_type": "Novel",
+    "description": "优质玄幻小说在线阅读站点",
+    "group": "玄幻",
+    "enabled": true,
+    "origin_format": "native"
+  },
+  "fetch": {
+    "method": "http",
+    "encoding": "utf-8",
+    "timeout": 15
+  },
+  "extraction": {
+    "browse": {
+      "list_selector": "css:.book-list .book-item",
+      "fields": {
+        "title": {
+          "selector": "css:h3 a",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:h3 a",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "author": {
+          "selector": "css:.author",
+          "default": "未知"
+        },
+        "description": {
+          "selector": "css:.desc",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    },
+    "detail": {
+      "fields": {
+        "title": {
+          "selector": "css:h1.book-title",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:.book-cover img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "author": {
+          "selector": "css:.book-info .author",
+          "default": ""
+        },
+        "description": {
+          "selector": "css:.book-intro p",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    },
+    "chapters": {
+      "list_selector": "css:.chapter-list li",
+      "fields": {
+        "title": {
+          "selector": "css:a",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:a",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        }
+      }
+    },
+    "content": {
+      "fields": {
+        "content": {
+          "selector": "css:#chapter-content",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    }
+  },
+  "search": {
+    "url_template": "{{base_url}}/search?q={{keyword}}&page={{page}}",
+    "method": "GET",
+    "charset": "utf-8"
+  },
+  "pagination": {
+    "next_selector": "css:.pagination .next",
+    "page_param": "page",
+    "max_pages": 20
+  }
+}
