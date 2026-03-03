@@ -72,7 +72,7 @@
                 <q-img
                   v-if="item.cover"
                   :src="item.cover"
-                  ratio="3/4"
+                  :ratio="3/4"
                   class="cover-img"
                   loading="lazy"
                 >
@@ -102,6 +102,15 @@
                 </div>
               </div>
               <div class="text-subtitle2 text-weight-medium line-clamp-2 q-pt-sm">{{ item.title }}</div>
+              <div v-if="item.author" class="text-caption text-grey-7 q-mt-xs">
+                {{ item.author }}
+              </div>
+              <div
+                v-else-if="item.description"
+                class="text-caption text-grey-6 line-clamp-2 q-mt-xs"
+              >
+                {{ item.description }}
+              </div>
             </q-card-section>
           </q-card>
 

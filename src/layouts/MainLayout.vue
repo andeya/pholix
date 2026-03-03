@@ -37,7 +37,7 @@
       :width="220"
     >
       <q-list>
-        <q-item v-for="nav in navItems" :key="nav.route" clickable v-ripple :to="{ name: nav.route }" exact active-class="text-primary">
+        <q-item v-for="nav in navItems" :key="nav.route" clickable v-ripple :to="{ name: nav.route }" :active="activeTab === nav.route" active-class="text-primary">
           <q-item-section avatar>
             <q-icon :name="nav.icon" />
           </q-item-section>
@@ -63,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { hasPageRefresh, pageRefreshing, triggerPageRefresh } from '@/composables/usePageRefresh';
 import { nowPlaying, hasNowPlaying } from '@/composables/useNowPlaying';
@@ -72,7 +72,14 @@ import { dynamicSubPageTitle } from '@/composables/useSubPageTitle';
 const route = useRoute();
 const router = useRouter();
 const drawerOpen = ref(true);
-const activeTab = computed(() => route.name as string);
+
+const mainRouteNames = new Set(['browse', 'bookshelf', 'history', 'search', 'rules', 'settings']);
+const activeTab = ref('browse');
+watch(() => route.name, (name) => {
+  if (name && mainRouteNames.has(name as string)) {
+    activeTab.value = name as string;
+  }
+}, { immediate: true });
 
 const subPageMap: Record<string, string> = {
   detail: '详情',

@@ -20,6 +20,8 @@ pub struct FetchOptions {
     pub cookies: Option<String>,
     pub referer: Option<String>,
     pub retry_count: Option<u32>,
+    pub http_method: Option<String>,
+    pub body: Option<String>,
 }
 
 impl Default for FetchOptions {
@@ -32,6 +34,8 @@ impl Default for FetchOptions {
             cookies: None,
             referer: None,
             retry_count: None,
+            http_method: None,
+            body: None,
         }
     }
 }
@@ -94,7 +98,20 @@ impl HttpClient {
     async fn do_fetch(&self, url: &str, opts: &FetchOptions) -> Result<FetchResult, AppError> {
         let timeout = Duration::from_secs(opts.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS));
 
-        let mut builder = self.client.get(url).timeout(timeout);
+        let is_post = opts.http_method.as_deref().map(|m| m.eq_ignore_ascii_case("POST")).unwrap_or(false);
+        let mut builder = if is_post {
+            let mut b = self.client.post(url).timeout(timeout);
+            if let Some(body) = &opts.body {
+                if body.starts_with('{') || body.starts_with('[') {
+                    b = b.header("content-type", "application/json").body(body.clone());
+                } else {
+                    b = b.header("content-type", "application/x-www-form-urlencoded").body(body.clone());
+                }
+            }
+            b
+        } else {
+            self.client.get(url).timeout(timeout)
+        };
 
         let mut headers = HeaderMap::new();
         if let Some(ua) = &opts.user_agent {

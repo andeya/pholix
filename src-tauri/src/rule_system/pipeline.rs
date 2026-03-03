@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use tracing::debug;
 
 use crate::engine::http_client::FetchOptions;
@@ -76,7 +78,22 @@ pub async fn execute_search(
     tmpl.set("page", &page.to_string());
 
     let url = tmpl.render(&search_config.url_template);
-    let opts = build_fetch_options(rule);
+    let mut opts = build_fetch_options(rule);
+
+    // Apply search-specific HTTP method, body, and headers from SearchConfig
+    if let Some(method) = &search_config.method {
+        opts.http_method = Some(method.clone());
+    }
+    if let Some(body) = &search_config.body {
+        opts.body = Some(tmpl.render(body));
+    }
+    if let Some(search_headers) = &search_config.headers {
+        let merged = opts.headers.get_or_insert_with(HashMap::new);
+        for (k, v) in search_headers {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+
     let result = engine
         .fetch(&url, &rule.fetch.method, &opts, None)
         .await?;
@@ -365,6 +382,8 @@ fn build_fetch_options(rule: &Rule) -> FetchOptions {
         cookies: None,
         referer: Some(rule.source.base_url.clone()),
         retry_count: None,
+        http_method: None,
+        body: None,
     }
 }
 
