@@ -1,0 +1,51 @@
+[package]
+name = "pholix"
+version = "0.1.0"
+edition = "2021"
+description = "Universal crawler reader built with Tauri"
+
+[lib]
+name = "pholix_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-store = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+# tauri-plugin-updater = "2"  # 启用自动更新时取消注释并配置 pubkey
+
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["cookies", "json", "stream", "rustls-tls", "gzip"], default-features = false }
+futures-util = "0.3"
+scraper = "0.21"
+sxd-xpath = "0.4"
+sxd-document = "0.3"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+rquickjs = { version = "0.11", features = ["classes", "properties", "futures", "macro", "loader"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "chrono"] }
+anyhow = "1"
+encoding_rs = "0.8"
+zip = "2"
+serde_json_path = "0.7"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+urlencoding = "2"
+url = "2"
+lru = "0.12"
+base64 = "0.22"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

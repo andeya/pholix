@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicegoodthings/tauri-2-config-schema/main/schema.json",
+  "productName": "Pholix",
+  "version": "0.1.0",
+  "identifier": "com.pholix.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Pholix",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http://localhost:* http://127.0.0.1:* data: blob:; media-src 'self' https: http://localhost:* http://127.0.0.1:* blob:; connect-src 'self' https: http: ws: wss: http://localhost:* http://127.0.0.1:*; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "copyright": "Copyright (c) 2024-2026 Pholix Contributors",
+    "category": "Utility",
+    "shortDescription": "Universal crawler reader",
+    "longDescription": "Pholix - cross-platform universal content aggregation reader"
+  },
+  "plugins": {
+    "shell": {
+      "open": true
+    }
+  }
+}

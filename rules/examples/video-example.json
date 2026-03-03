@@ -1,0 +1,107 @@
+{
+  "id": "yingshi-video",
+  "source": {
+    "name": "影视天堂",
+    "base_url": "https://www.yingshi.example",
+    "content_type": "Video",
+    "description": "影视剧集在线观看",
+    "group": "视频",
+    "enabled": true,
+    "origin_format": "native"
+  },
+  "fetch": {
+    "method": "hybrid",
+    "encoding": "utf-8",
+    "timeout": 15
+  },
+  "extraction": {
+    "browse": {
+      "list_selector": "css:.video-list .video-card",
+      "fields": {
+        "title": {
+          "selector": "css:.video-title",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:.video-poster img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:a.video-link",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "category": {
+          "selector": "css:.video-category",
+          "default": ""
+        },
+        "description": {
+          "selector": "css:.video-desc",
+          "filter": "trim",
+          "default": ""
+        }
+      }
+    },
+    "detail": {
+      "fields": {
+        "title": {
+          "selector": "css:h1.video-title",
+          "filter": "trim",
+          "default": ""
+        },
+        "cover": {
+          "selector": "css:.detail-poster img",
+          "attr": "src",
+          "filter": "prepend_base_url",
+          "default": ""
+        },
+        "author": {
+          "selector": "css:.director-name",
+          "default": ""
+        },
+        "description": {
+          "selector": "css:.video-intro",
+          "filter": "trim",
+          "default": ""
+        },
+        "year": {
+          "selector": "css:.meta-year",
+          "default": ""
+        },
+        "area": {
+          "selector": "css:.meta-area",
+          "default": ""
+        }
+      }
+    },
+    "chapters": {
+      "list_selector": "css:.episode-list a",
+      "fields": {
+        "title": {
+          "selector": "css:a",
+          "default": ""
+        },
+        "url": {
+          "selector": "css:a",
+          "attr": "href",
+          "filter": "prepend_base_url",
+          "default": ""
+        }
+      }
+    }
+  },
+  "search": {
+    "url_template": "{{base_url}}/search/{{keyword}}/page/{{page}}",
+    "method": "GET",
+    "charset": "utf-8"
+  },
+  "pagination": {
+    "next_selector": "css:a.next-page",
+    "page_param": "page",
+    "max_pages": 10
+  }
+}

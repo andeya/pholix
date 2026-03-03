@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A0818"/>
+      <stop offset="50%" stop-color="#0E0C20"/>
+      <stop offset="100%" stop-color="#14102A"/>
+    </linearGradient>
+
+    <radialGradient id="aura" cx="256" cy="260" r="305" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C4DFF" stop-opacity="0.11"/>
+      <stop offset="38%" stop-color="#5E35B1" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#311B92" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="silk" cx="256" cy="260" r="235" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8E1"/>
+      <stop offset="5%" stop-color="#FFE082"/>
+      <stop offset="11%" stop-color="#FFB74D"/>
+      <stop offset="17%" stop-color="#FFFDE7"/>
+      <stop offset="26%" stop-color="#B3E5FC"/>
+      <stop offset="40%" stop-color="#4FC3F7"/>
+      <stop offset="56%" stop-color="#7E57C2"/>
+      <stop offset="74%" stop-color="#5E35B1"/>
+      <stop offset="100%" stop-color="#311B92"/>
+    </radialGradient>
+
+    <radialGradient id="glow" cx="256" cy="260" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8E1" stop-opacity="0.48"/>
+      <stop offset="28%" stop-color="#FFE082" stop-opacity="0.22"/>
+      <stop offset="65%" stop-color="#4FC3F7" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#4FC3F7" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="body" cx="256" cy="260" r="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8E1"/>
+      <stop offset="18%" stop-color="#FFE082"/>
+      <stop offset="42%" stop-color="#FFB74D"/>
+      <stop offset="68%" stop-color="#FF8F00"/>
+      <stop offset="100%" stop-color="#E65100"/>
+    </radialGradient>
+
+    <radialGradient id="coreHL" cx="256" cy="234" r="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="108" fill="url(#aura)"/>
+
+  <!-- Subtle web threads -->
+  <circle cx="256" cy="260" r="168" fill="none" stroke="#7C4DFF" stroke-width="0.6" opacity="0.055"/>
+  <circle cx="256" cy="260" r="118" fill="none" stroke="#7C4DFF" stroke-width="0.5" opacity="0.04"/>
+
+  <!-- Body glow -->
+  <circle cx="256" cy="260" r="128" fill="url(#glow)"/>
+
+  <!-- === 8 Legs === -->
+
+  <!-- Pair 1 (front) -->
+  <path d="M218,194 Q88,42 54,50 Q105,76 260,232Z" fill="url(#silk)"/>
+  <path d="M294,194 Q424,42 458,50 Q407,76 252,232Z" fill="url(#silk)"/>
+
+  <!-- Pair 2 (forward-side) -->
+  <path d="M212,224 Q48,112 28,96 Q64,136 244,252Z" fill="url(#silk)"/>
+  <path d="M300,224 Q464,112 484,96 Q448,136 268,252Z" fill="url(#silk)"/>
+
+  <!-- Pair 3 (backward-side) -->
+  <path d="M212,288 Q48,400 28,418 Q64,378 244,266Z" fill="url(#silk)"/>
+  <path d="M300,288 Q464,400 484,418 Q448,378 268,266Z" fill="url(#silk)"/>
+
+  <!-- Pair 4 (back) -->
+  <path d="M218,316 Q88,464 54,458 Q105,440 260,282Z" fill="url(#silk)"/>
+  <path d="M294,316 Q424,464 458,458 Q407,440 252,282Z" fill="url(#silk)"/>
+
+  <!-- Body — abdomen -->
+  <ellipse cx="256" cy="296" rx="34" ry="46" fill="url(#body)"/>
+
+  <!-- Waist shadow -->
+  <ellipse cx="256" cy="264" rx="20" ry="8" fill="#0A0818" opacity="0.16"/>
+
+  <!-- Body — cephalothorax -->
+  <ellipse cx="256" cy="232" rx="40" ry="42" fill="url(#body)"/>
+
+  <!-- Core highlight -->
+  <circle cx="256" cy="236" r="48" fill="url(#coreHL)"/>
+
+  <!-- Eyes -->
+  <circle cx="244" cy="224" r="5.5" fill="#FFF8E1" opacity="0.82"/>
+  <circle cx="268" cy="224" r="5.5" fill="#FFF8E1" opacity="0.82"/>
+</svg>
