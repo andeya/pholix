@@ -129,6 +129,8 @@ pub struct SearchConfig {
     pub body: Option<String>,
     #[serde(default)]
     pub charset: Option<String>,
+    #[serde(default)]
+    pub headers: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

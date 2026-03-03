@@ -415,12 +415,79 @@ async fn post_ajaxm(
     Ok(format!("{}/file/{}", dom, url_path))
 }
 
-// ── download: follow the CDN redirect to the real file ─────────────
+// ── download: resolve the CDN URL to the real file ─────────────────
 
-/// The download URL (`dom/file/token`) is a 302 redirect to the real CDN file.
-/// We must NOT auto-follow redirects: read the `Location` header instead,
-/// because auto-following often lands on an anti-bot challenge page.
-async fn resolve_download(_client: &Client, file_page_url: &str) -> Result<String, AppError> {
+const MOBILE_UA: &str = "Mozilla/5.0 (Linux; U; Android 4.0.4; es-mx; \
+                          HTC_One_X Build/IMM76D) AppleWebKit/534.30 \
+                          (KHTML, like Gecko) Version/4.0";
+
+fn fake_ip() -> String {
+    let prefixes = [218, 66, 60, 202, 204, 59, 61, 222, 221, 122, 211];
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    format!(
+        "{}.{}.{}.{}",
+        prefixes[(ts % prefixes.len() as u128) as usize],
+        60 + (ts / 7 % 190) as u8,
+        60 + (ts / 13 % 190) as u8,
+        60 + (ts / 17 % 190) as u8,
+    )
+}
+
+/// Resolve `dom/file/token` → actual file content.
+///
+/// Lanzou CDN anti-bot: desktop UA + plain GET → JS challenge page.
+/// Workaround (from PHP reference implementations):
+///   1. HEAD with mobile UA + X-Forwarded-For → follow redirects → final URL
+///   2. GET the final URL to download the file
+async fn resolve_download(_client: &Client, dl_url: &str) -> Result<String, AppError> {
+    let xff = fake_ip();
+
+    // Client that follows redirects (up to 10 hops)
+    let follow = Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .danger_accept_invalid_certs(true)
+        .gzip(true)
+        .build()
+        .map_err(|e| AppError::Network(e.to_string()))?;
+
+    // ── Attempt 1: HEAD + mobile UA + follow redirects ──
+    let head_resp = follow
+        .head(dl_url)
+        .header("User-Agent", MOBILE_UA)
+        .header("Accept", "*/*")
+        .header("Accept-Encoding", "gzip,deflate,sdch")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("X-Forwarded-For", &xff)
+        .send()
+        .await
+        .map_err(|e| AppError::Network(format!("HEAD 请求失败: {}", e)))?;
+
+    let final_url = head_resp.url().to_string();
+    debug!(final_url = %final_url, status = %head_resp.status(), "HEAD resolved");
+
+    if final_url != dl_url && !final_url.contains("text/html") {
+        debug!("HEAD redirected to a different URL, downloading");
+        let text = follow
+            .get(&final_url)
+            .header("User-Agent", MOBILE_UA)
+            .header("X-Forwarded-For", &xff)
+            .send()
+            .await
+            .map_err(|e| AppError::Network(format!("下载文件失败: {}", e)))?
+            .text()
+            .await
+            .map_err(|e| AppError::Network(format!("读取文件内容失败: {}", e)))?;
+        if !text.trim_start().starts_with('<') {
+            return Ok(text);
+        }
+        debug!("HEAD redirect target also returned HTML, trying GET approach");
+    }
+
+    // ── Attempt 2: GET with full browser headers + X-Forwarded-For ──
     let no_redir = Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
@@ -430,14 +497,24 @@ async fn resolve_download(_client: &Client, file_page_url: &str) -> Result<Strin
         .map_err(|e| AppError::Network(e.to_string()))?;
 
     let resp = no_redir
-        .get(file_page_url)
-        .header("User-Agent", UA)
+        .get(dl_url)
+        .header("User-Agent", MOBILE_UA)
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        )
+        .header("Accept-Encoding", "gzip, deflate")
         .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache")
+        .header("Upgrade-Insecure-Requests", "1")
+        .header("X-Forwarded-For", &xff)
         .send()
         .await
-        .map_err(|e| AppError::Network(format!("请求下载地址失败: {}", e)))?;
+        .map_err(|e| AppError::Network(format!("GET 请求失败: {}", e)))?;
 
     let status = resp.status();
+    debug!(status = %status, url = %dl_url, "GET no-redirect response");
 
     if status.is_redirection() {
         let loc = resp
@@ -446,25 +523,21 @@ async fn resolve_download(_client: &Client, file_page_url: &str) -> Result<Strin
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        debug!(location = %loc, "302 redirect → real file URL");
-
-        if loc.is_empty() {
-            return Err(AppError::Network("下载重定向无 Location 头".into()));
+        debug!(location = %loc, "Got 302 redirect");
+        if !loc.is_empty() {
+            return follow
+                .get(&loc)
+                .header("User-Agent", MOBILE_UA)
+                .header("X-Forwarded-For", &xff)
+                .send()
+                .await
+                .map_err(|e| AppError::Network(format!("下载文件失败: {}", e)))?
+                .text()
+                .await
+                .map_err(|e| AppError::Network(format!("读取文件内容失败: {}", e)));
         }
-
-        return no_redir
-            .get(&loc)
-            .header("User-Agent", UA)
-            .header("Accept-Language", "zh-CN,zh;q=0.9")
-            .send()
-            .await
-            .map_err(|e| AppError::Network(format!("下载文件失败: {}", e)))?
-            .text()
-            .await
-            .map_err(|e| AppError::Network(format!("读取文件内容失败: {}", e)));
     }
 
-    // Non-redirect: server returned the file directly (200)
     let ct = resp
         .headers()
         .get("content-type")
@@ -478,16 +551,15 @@ async fn resolve_download(_client: &Client, file_page_url: &str) -> Result<Strin
             .map_err(|e| AppError::Network(format!("读取文件内容失败: {}", e)));
     }
 
-    // 200 + text/html → unexpected; log for debugging
     let body = resp
         .text()
         .await
         .map_err(|e| AppError::Network(format!("读取下载页失败: {}", e)))?;
 
-    let snippet: String = body.chars().take(200).collect();
-    warn!(snippet = %snippet, "Download URL returned HTML instead of file");
+    let snippet: String = body.chars().take(300).collect();
+    warn!(snippet = %snippet, "CDN returned HTML challenge page");
     Err(AppError::Parse(
-        "下载地址返回了 HTML 页面而非文件内容（可能触发了反爬保护）".into(),
+        "下载地址返回了 HTML 反爬页面（CDN 保护）".into(),
     ))
 }
 

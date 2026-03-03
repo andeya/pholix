@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use regex::Regex;
 use serde_json::Value;
 use tracing::debug;
 
@@ -63,14 +64,16 @@ impl LegadoAdapter {
             _ => "Novel",
         };
 
-        // Convert search URL
+        // Convert search URL — parse Legado `url,{json}` format
         let search = src.get("searchUrl").and_then(|v| v.as_str()).map(|url| {
-            let converted = convert_legado_url_template(url, &base_url);
+            let parsed = parse_legado_url(url);
+            let converted = convert_legado_url_template(&parsed.url, &base_url);
             SearchConfig {
                 url_template: converted,
-                method: if url.contains(",{") { Some("POST".into()) } else { None },
-                body: None,
-                charset: None,
+                method: parsed.method,
+                body: parsed.body,
+                charset: parsed.charset,
+                headers: parsed.headers,
             }
         });
 
@@ -295,7 +298,98 @@ fn convert_jsoup_to_css(jsoup: &str) -> String {
     }
 }
 
-/// Convert Legado URL template to Pholix template syntax.
+/// Parsed Legado URL with optional request configuration.
+struct LegadoUrlParsed {
+    url: String,
+    method: Option<String>,
+    body: Option<String>,
+    headers: Option<HashMap<String, String>>,
+    charset: Option<String>,
+}
+
+/// Parse a Legado URL that may contain `url,{json_config}` format.
+/// The JSON config can specify method, body, headers, charset, etc.
+fn parse_legado_url(raw: &str) -> LegadoUrlParsed {
+    let trimmed = raw.trim();
+
+    // Find the `,{` boundary that separates URL from JSON config.
+    // Must be careful: the URL itself can contain `{` in template expressions like `{{keyword}}`.
+    // Legado format: the JSON config always starts with `,{` followed by a newline or `"`.
+    if let Some(split_pos) = find_json_config_boundary(trimmed) {
+        let url_part = trimmed[..split_pos].trim().to_string();
+        let json_part = trimmed[split_pos + 1..].trim();
+
+        // Legado JSON configs sometimes use single quotes — normalize to double quotes
+        let normalized = json_part
+            .replace("'", "\"");
+
+        if let Ok(config) = serde_json::from_str::<serde_json::Value>(&normalized) {
+            let method = config.get("method").and_then(|v| v.as_str()).map(|s| s.to_uppercase());
+            let body = config.get("body").and_then(|v| v.as_str()).map(String::from);
+            let charset = config.get("charset").and_then(|v| v.as_str()).map(String::from);
+            let headers = config.get("headers").and_then(|v| {
+                v.as_object().map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect::<HashMap<String, String>>()
+                })
+            });
+
+            return LegadoUrlParsed {
+                url: url_part,
+                method,
+                body,
+                headers,
+                charset,
+            };
+        }
+    }
+
+    LegadoUrlParsed {
+        url: trimmed.to_string(),
+        method: None,
+        body: None,
+        headers: None,
+        charset: None,
+    }
+}
+
+/// Find the position of the comma that separates the URL from the JSON config block.
+/// Skips over `{{...}}` template expressions that may contain commas.
+fn find_json_config_boundary(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            // Skip `{{...}}` template expression
+            i += 2;
+            let mut depth = 1;
+            while i + 1 < bytes.len() && depth > 0 {
+                if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if bytes[i] == b',' && i + 1 < bytes.len() {
+            // Look ahead: the JSON config block starts with `{` (possibly after whitespace)
+            let rest = s[i + 1..].trim_start();
+            if rest.starts_with('{') {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Convert Legado URL template to Pholix template syntax (URL part only).
 fn convert_legado_url_template(url: &str, base_url: &str) -> String {
     let mut result = url.to_string();
 
@@ -305,12 +399,27 @@ fn convert_legado_url_template(url: &str, base_url: &str) -> String {
     result = result.replace("searchKey", "{{keyword}}");
     result = result.replace("searchPage", "{{page}}");
 
+    // Strip unsupported complex template expressions (e.g. {{cookie.removeCookie(source.key)}})
+    // by replacing them with empty string
+    result = strip_unsupported_templates(&result);
+
     // If relative URL, prepend base_url
     if !result.starts_with("http") {
-        result = format!("{}{}", base_url.trim_end_matches('/'), if result.starts_with('/') { "" } else { "/" }).to_string() + &result;
+        result = format!(
+            "{}{}",
+            base_url.trim_end_matches('/'),
+            if result.starts_with('/') { "" } else { "/" }
+        ) + &result;
     }
 
     result
+}
+
+/// Strip Legado template expressions that contain function calls or object property access
+/// (e.g., `{{cookie.removeCookie(source.key)}}`), since we can't evaluate them.
+fn strip_unsupported_templates(s: &str) -> String {
+    let re = Regex::new(r"\{\{[^}]*[.(][^}]*\}\}").unwrap();
+    re.replace_all(s, "").to_string()
 }
 
 fn extract_headers(src: &Value) -> Option<HashMap<String, String>> {

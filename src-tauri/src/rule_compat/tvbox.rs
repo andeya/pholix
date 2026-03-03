@@ -187,6 +187,7 @@ impl TvBoxAdapter {
                 method: None,
                 body: None,
                 charset: None,
+                headers: None,
             }),
             pagination: Some(PaginationConfig {
                 next_selector: None,
