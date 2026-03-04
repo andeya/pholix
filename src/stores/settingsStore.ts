@@ -12,6 +12,10 @@ export const useSettingsStore = defineStore('settings', () => {
   const theme = ref<'light' | 'dark' | 'system'>('system')
   const novelFontSize = ref<number>(18)
   const novelLineHeight = ref<number>(1.8)
+  const readerTheme = ref<'light' | 'dark' | 'eye-care' | 'paper'>('light')
+  const readerFontFamily = ref<string>('system')
+  const readerParagraphSpacing = ref<number>(1)
+  const readerMargin = ref<number>(24)
   const httpTimeout = ref<number>(10)
   const httpConcurrency = ref<number>(10)
   const webviewConcurrency = ref<number>(3)
@@ -68,6 +72,10 @@ export const useSettingsStore = defineStore('settings', () => {
         if (saved.theme) theme.value = saved.theme
         if (saved.novelFontSize != null) novelFontSize.value = saved.novelFontSize
         if (saved.novelLineHeight != null) novelLineHeight.value = saved.novelLineHeight
+        if (saved.readerTheme) readerTheme.value = saved.readerTheme
+        if (saved.readerFontFamily) readerFontFamily.value = saved.readerFontFamily
+        if (saved.readerParagraphSpacing != null) readerParagraphSpacing.value = saved.readerParagraphSpacing
+        if (saved.readerMargin != null) readerMargin.value = saved.readerMargin
         if (saved.httpTimeout != null) httpTimeout.value = saved.httpTimeout
         if (saved.httpConcurrency != null) httpConcurrency.value = saved.httpConcurrency
         if (saved.webviewConcurrency != null) webviewConcurrency.value = saved.webviewConcurrency
@@ -85,7 +93,7 @@ export const useSettingsStore = defineStore('settings', () => {
     applyTheme()
 
     watch(
-      [theme, novelFontSize, novelLineHeight, httpTimeout, httpConcurrency, webviewConcurrency, defaultChannel, pageSize, webdavUrl, webdavUser, webdavPass, webdavDir],
+      [theme, novelFontSize, novelLineHeight, readerTheme, readerFontFamily, readerParagraphSpacing, readerMargin, httpTimeout, httpConcurrency, webviewConcurrency, defaultChannel, pageSize, webdavUrl, webdavUser, webdavPass, webdavDir],
       () => { persistSettings() },
       { deep: true }
     )
@@ -99,6 +107,10 @@ export const useSettingsStore = defineStore('settings', () => {
         theme: theme.value,
         novelFontSize: novelFontSize.value,
         novelLineHeight: novelLineHeight.value,
+        readerTheme: readerTheme.value,
+        readerFontFamily: readerFontFamily.value,
+        readerParagraphSpacing: readerParagraphSpacing.value,
+        readerMargin: readerMargin.value,
         httpTimeout: httpTimeout.value,
         httpConcurrency: httpConcurrency.value,
         webviewConcurrency: webviewConcurrency.value,
@@ -121,6 +133,10 @@ export const useSettingsStore = defineStore('settings', () => {
     theme,
     novelFontSize,
     novelLineHeight,
+    readerTheme,
+    readerFontFamily,
+    readerParagraphSpacing,
+    readerMargin,
     httpTimeout,
     httpConcurrency,
     webviewConcurrency,

@@ -6,5 +6,6 @@ pub mod detail;
 pub mod proxy;
 pub mod reader;
 pub mod rule;
+pub mod rule_ide;
 pub mod search;
 pub mod settings;

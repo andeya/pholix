@@ -1,5 +1,13 @@
 <template>
   <q-page class="browse-page">
+    <!-- Fake search bar -->
+    <div class="fake-search q-px-md q-pt-md q-pb-sm">
+      <div class="fake-search-bar" @click="showSearch = true">
+        <q-icon name="search" size="20px" color="grey-5" class="q-mr-sm" />
+        <span class="text-grey-5">搜索内容...</span>
+      </div>
+    </div>
+
     <!-- Format filter tabs -->
     <q-tabs
       v-if="formatFilterOptions.length > 1"
@@ -14,7 +22,7 @@
       <q-tab v-for="opt in formatFilterOptions" :key="opt.value" :name="opt.value" :label="`${opt.label} (${opt.count})`" />
     </q-tabs>
 
-    <!-- Source selector (sub-level under format tab) -->
+    <!-- Source selector -->
     <div class="q-pa-md q-pb-none">
       <q-select
         v-model="selectedSource"
@@ -76,7 +84,7 @@
       />
       <q-space v-else />
       <q-btn-toggle
-        v-model="viewMode"
+        :model-value="effectiveMode"
         toggle-color="primary"
         :options="[
           { label: '网格', value: 'grid', icon: 'grid_view' },
@@ -84,6 +92,7 @@
         ]"
         unelevated
         size="sm"
+        @update:model-value="setManualMode"
       />
     </div>
 
@@ -97,7 +106,6 @@
           ref="scrollTarget"
           class="scroll-container"
         >
-          <!-- Loading state -->
           <LoadingState
             v-if="loading && items.length === 0"
             :skeleton="true"
@@ -105,7 +113,6 @@
             skeleton-height="180px"
           />
 
-          <!-- Error state -->
           <ErrorState
             v-else-if="error && items.length === 0"
             :title="error"
@@ -125,7 +132,6 @@
             </template>
           </ErrorState>
 
-          <!-- Empty state -->
           <EmptyState
             v-else-if="items.length === 0"
             icon="inbox"
@@ -133,65 +139,17 @@
             subtitle="该分类下暂无内容，试试切换其他分类"
           />
 
-          <!-- Content grid/list -->
           <div
             v-else
-            :class="['content-' + viewMode, 'q-pa-md']"
+            class="content-layout q-pa-md"
+            :style="gridStyle"
           >
-            <q-card
+            <ContentCard
               v-for="item in items"
               :key="item.id"
-              class="content-card cursor-pointer"
-              flat
-              bordered
-              @click="goToDetail(item)"
-            >
-              <q-card-section class="q-pa-sm">
-                <div class="row" :class="viewMode === 'list' ? 'items-center no-wrap' : ''">
-                  <div
-                    class="cover-wrap"
-                    :class="viewMode === 'list' ? 'list-cover' : 'col-12'"
-                  >
-                    <q-img
-                      v-if="item.cover"
-                      :src="item.cover"
-                      :ratio="viewMode === 'grid' ? 3/4 : 3/4"
-                      class="cover-img"
-                      loading="lazy"
-                    >
-                      <template #error>
-                        <div class="absolute-full flex flex-center bg-grey-3">
-                          <q-icon name="image_not_supported" size="32px" color="grey-6" />
-                        </div>
-                      </template>
-                    </q-img>
-                    <div
-                      v-else
-                      class="cover-placeholder flex flex-center bg-grey-3"
-                      :style="viewMode === 'grid' ? 'aspect-ratio: 3/4' : 'width: 80px; aspect-ratio: 3/4'"
-                    >
-                      <q-icon name="article" size="32px" color="grey-6" />
-                    </div>
-                  </div>
-                  <div
-                    class="col q-pl-sm"
-                    :class="viewMode === 'list' ? 'q-pt-none' : 'q-pt-sm'"
-                    style="min-width: 0"
-                  >
-                    <div class="text-subtitle2 text-weight-medium line-clamp-2">{{ item.title }}</div>
-                    <div v-if="item.author" class="text-caption text-grey-7 q-mt-xs">
-                      {{ item.author }}
-                    </div>
-                    <div
-                      v-else-if="item.description"
-                      class="text-caption text-grey-6 line-clamp-2 q-mt-xs"
-                    >
-                      {{ item.description }}
-                    </div>
-                  </div>
-                </div>
-              </q-card-section>
-            </q-card>
+              :item="item"
+              :layout="effectiveMode"
+            />
 
             <div ref="sentinelRef" class="load-more-sentinel" />
             <div v-if="hasMore && loadingMore" class="load-more-indicator">
@@ -218,6 +176,9 @@
       title="选择来源"
       subtitle="从上方选择要浏览的内容来源"
     />
+
+    <!-- Search Overlay -->
+    <SearchOverlay v-model="showSearch" />
   </q-page>
 </template>
 
@@ -225,24 +186,27 @@
 defineOptions({ name: 'BrowseView' });
 
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
-import { useRouter } from 'vue-router';
 import { Notify, Dialog } from 'quasar';
 import { listContent, getCategories, getTabs, listRules, deleteRules } from '@/services/api';
-import type { ContentItem, Tab } from '@/types/content';
+import type { ContentItem, Tab, ContentType } from '@/types/content';
 import type { RuleSummary } from '@/types/rule';
 import EmptyState from '@/components/EmptyState.vue';
 import ErrorState from '@/components/ErrorState.vue';
 import LoadingState from '@/components/LoadingState.vue';
+import ContentCard from '@/components/cards/ContentCard.vue';
+import SearchOverlay from '@/components/SearchOverlay.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { registerPageRefresh } from '@/composables/usePageRefresh';
 import { useFormatFilter } from '@/composables/useFormatFilter';
+import { useContentLayout } from '@/composables/useContentLayout';
+import { useGlobalSearch } from '@/composables/useGlobalSearch';
 
-const router = useRouter();
 const settingsStore = useSettingsStore();
 
 registerPageRefresh(() => loadContent(true));
 
-// Source
+const { showSearchOverlay: showSearch } = useGlobalSearch();
+
 const rules = ref<RuleSummary[]>([]);
 const loadingRules = ref(true);
 const selectedSource = ref<string | null>(null);
@@ -253,19 +217,23 @@ const sourceOptions = computed(() =>
   rules.value.filter((r) => r.enabled && ruleMatchesFormat(r)).map((r) => ({ id: r.id, name: r.name }))
 );
 
-// Categories
+const currentContentType = computed<ContentType | null>(() => {
+  if (!selectedSource.value) return null;
+  const rule = rules.value.find(r => r.id === selectedSource.value);
+  return (rule?.content_type as ContentType) ?? null;
+});
+
+const { effectiveMode, gridStyle, setManualMode, resetToAuto } = useContentLayout(currentContentType);
+
 const categories = ref<{ id: string; name: string }[]>([]);
 const selectedCategory = ref<string>('');
 
-// Tabs & view
 const tabs = ref<Tab[]>([]);
 const selectedTab = ref<string>('');
 const tabOptions = computed(() =>
   tabs.value.map((t) => ({ label: t.name, value: t.id }))
 );
-const viewMode = ref<'grid' | 'list'>('grid');
 
-// Content
 const items = ref<ContentItem[]>([]);
 const page = ref(1);
 const loading = ref(false);
@@ -283,7 +251,7 @@ function onFormatChange() {
   }
 }
 
-async function loadRules() {
+async function loadRulesData() {
   loadingRules.value = true;
   error.value = null;
   try {
@@ -367,16 +335,6 @@ async function onRefresh(done: () => void) {
   done();
 }
 
-function goToDetail(item: ContentItem) {
-  router.push({
-    name: 'detail',
-    params: {
-      sourceId: item.source_id,
-      url: encodeURIComponent(item.url),
-    },
-  });
-}
-
 function confirmDeleteSource() {
   if (!selectedSource.value) return;
   const sourceName = sourceOptions.value.find(s => s.id === selectedSource.value)?.name ?? '该来源';
@@ -390,7 +348,7 @@ function confirmDeleteSource() {
     try {
       await deleteRules([selectedSource.value!]);
       selectedSource.value = null;
-      await loadRules();
+      await loadRulesData();
       Notify.create({ type: 'positive', message: '来源已删除' });
     } catch (e) {
       Notify.create({ type: 'negative', message: e instanceof Error ? e.message : '删除失败' });
@@ -402,6 +360,7 @@ const skipFilterWatch = ref(false);
 watch(selectedSource, async () => {
   if (!selectedSource.value) return;
   skipFilterWatch.value = true;
+  resetToAuto();
   await Promise.all([loadCategories(), loadTabs()]);
   loadContent(true);
   await nextTick();
@@ -419,7 +378,7 @@ watch(selectedTab, () => {
 });
 
 onMounted(() => {
-  loadRules();
+  loadRulesData();
 });
 
 function setupSentinelObserver() {
@@ -456,10 +415,38 @@ onBeforeUnmount(() => {
   min-height: 100%;
 }
 
+.fake-search {
+  flex-shrink: 0;
+}
+
+.fake-search-bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--q-dark-page, #f5f5f5);
+  cursor: pointer;
+  transition: background 0.2s ease;
+  max-width: 480px;
+}
+
+.fake-search-bar:hover {
+  background: var(--q-dark-page, #eeeeee);
+}
+
+.body--dark .fake-search-bar {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.body--dark .fake-search-bar:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .format-tabs {
   overflow-x: auto;
   flex-shrink: 0;
 }
+
 .format-tabs :deep(.q-tab) {
   min-width: auto;
   padding-left: 12px;
@@ -515,62 +502,22 @@ onBeforeUnmount(() => {
   min-height: 200px;
 }
 
-.content-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 12px;
+.content-layout {
+  min-height: 0;
 }
 
 .load-more-sentinel {
   grid-column: 1 / -1;
+  width: 100%;
   height: 1px;
 }
 
 .load-more-indicator,
 .no-more-indicator {
   grid-column: 1 / -1;
+  width: 100%;
   display: flex;
   justify-content: center;
   padding: 16px 0;
-}
-
-.content-list .content-card {
-  margin-bottom: 8px;
-}
-
-.content-list .content-card:last-of-type {
-  margin-bottom: 24px;
-}
-
-.content-grid .content-card {
-  max-width: 160px;
-}
-
-.content-card {
-  transition: box-shadow 0.2s ease;
-}
-
-.content-card:hover {
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
-}
-
-.list-cover {
-  flex-shrink: 0;
-  width: 80px;
-}
-
-.cover-img {
-  border-radius: 4px;
-}
-
-.cover-placeholder {
-  border-radius: 4px;
-}
-
-.line-clamp-2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 </style>

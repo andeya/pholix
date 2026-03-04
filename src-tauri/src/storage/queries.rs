@@ -86,6 +86,11 @@ pub async fn remove_from_bookshelf(pool: &SqlitePool, ids: &[String]) -> Result<
     Ok(())
 }
 
+pub async fn clear_bookshelf(pool: &SqlitePool) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM bookshelf").execute(pool).await.map_err(|e| AppError::Storage(e.to_string()))?;
+    Ok(())
+}
+
 pub async fn list_bookshelf(pool: &SqlitePool, content_type: Option<&str>, origin_format: Option<&str>, limit: u32, offset: u32) -> Result<Vec<(String, String, String)>, AppError> {
     let mut sql = String::from("SELECT b.id, b.content_json, b.content_type FROM bookshelf b");
     let mut conditions = Vec::new();

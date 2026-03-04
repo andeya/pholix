@@ -14,23 +14,35 @@
       <q-tab v-for="opt in formatFilterOptions" :key="opt.value" :name="opt.value" :label="`${opt.label} (${opt.count})`" />
     </q-tabs>
 
-    <!-- Type filter tabs -->
-    <q-tabs
-      v-model="typeFilter"
-      dense
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="type-tabs q-px-md q-pt-md"
-      @update:model-value="() => loadBookshelf()"
-    >
-      <q-tab name="" label="全部" />
-      <q-tab name="Novel" label="小说" />
-      <q-tab name="Video" label="视频" />
-      <q-tab name="Comic" label="漫画" />
-      <q-tab name="Article" label="文章" />
-      <q-tab name="Music" label="音乐" />
-    </q-tabs>
+    <!-- Type filter tabs + clear button -->
+    <div class="row items-center no-wrap q-px-md q-pt-md">
+      <q-tabs
+        v-model="typeFilter"
+        dense
+        align="left"
+        active-color="primary"
+        indicator-color="primary"
+        class="type-tabs col"
+        @update:model-value="() => loadBookshelf()"
+      >
+        <q-tab name="" label="全部" />
+        <q-tab name="Novel" label="小说" />
+        <q-tab name="Video" label="视频" />
+        <q-tab name="Comic" label="漫画" />
+        <q-tab name="Article" label="文章" />
+        <q-tab name="Music" label="音乐" />
+      </q-tabs>
+      <q-btn
+        v-if="items.length > 0"
+        flat
+        dense
+        icon="delete_sweep"
+        color="negative"
+        label="全部删除"
+        class="q-ml-sm"
+        @click="showClearDialog = true"
+      />
+    </div>
 
     <!-- Context menu anchor (positioned at click) -->
     <div
@@ -148,6 +160,22 @@
       </q-list>
     </q-menu>
 
+    <!-- Clear all confirm dialog -->
+    <q-dialog v-model="showClearDialog" persistent>
+      <q-card style="min-width: 320px">
+        <q-card-section>
+          <div class="text-h6">清空收藏</div>
+          <div class="q-mt-sm text-body2">
+            确定要删除全部收藏吗？此操作不可恢复。
+          </div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat label="取消" color="grey" v-close-popup />
+          <q-btn flat label="全部删除" color="negative" :loading="clearLoading" @click="confirmClearAll" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
     <!-- Remove confirm dialog -->
     <q-dialog v-model="showRemoveDialog" persistent>
       <q-card style="min-width: 320px">
@@ -171,7 +199,7 @@ defineOptions({ name: 'BookshelfView' });
 
 import { ref, onActivated, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { listBookshelf, removeFromBookshelf, getProgress } from '@/services/api';
+import { listBookshelf, removeFromBookshelf, clearBookshelf, getProgress } from '@/services/api';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { registerPageRefresh } from '@/composables/usePageRefresh';
 import { useFormatFilter } from '@/composables/useFormatFilter';
@@ -203,6 +231,8 @@ const contextItem = ref<ContentItem | null>(null);
 const showRemoveDialog = ref(false);
 const removeTarget = ref<ContentItem | null>(null);
 const removeLoading = ref(false);
+const showClearDialog = ref(false);
+const clearLoading = ref(false);
 
 function normalizeProgress(progress: unknown): number {
   if (typeof progress === 'number' && progress >= 0 && progress <= 1) return progress;
@@ -297,6 +327,25 @@ function removeItem(item: ContentItem | null) {
   if (!item) return;
   removeTarget.value = item;
   showRemoveDialog.value = true;
+}
+
+async function confirmClearAll() {
+  clearLoading.value = true;
+  try {
+    await clearBookshelf();
+    items.value = [];
+    progressMap.value = {};
+    hasMore.value = false;
+    showClearDialog.value = false;
+    Notify.create({ type: 'positive', message: '已清空全部收藏' });
+  } catch (e) {
+    Notify.create({
+      type: 'negative',
+      message: e instanceof Error ? e.message : '清空收藏失败',
+    });
+  } finally {
+    clearLoading.value = false;
+  }
 }
 
 async function confirmRemove() {
