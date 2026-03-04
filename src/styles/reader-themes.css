@@ -1,0 +1,45 @@
+.reader-theme-light {
+  --reader-bg: #ffffff;
+  --reader-text: #333333;
+  --reader-text-secondary: #666666;
+  --reader-border: #eeeeee;
+}
+
+.reader-theme-dark {
+  --reader-bg: #1a1a1a;
+  --reader-text: #e0e0e0;
+  --reader-text-secondary: #999999;
+  --reader-border: #333333;
+}
+
+.reader-theme-eye-care {
+  --reader-bg: #c7edcc;
+  --reader-text: #333333;
+  --reader-text-secondary: #555555;
+  --reader-border: #a8d5ae;
+}
+
+.reader-theme-paper {
+  --reader-bg: #f5e6c8;
+  --reader-text: #5b4636;
+  --reader-text-secondary: #7a6852;
+  --reader-border: #e0d0b8;
+}
+
+.reader-content {
+  background-color: var(--reader-bg);
+  color: var(--reader-text);
+  font-size: var(--reader-font-size, 18px);
+  font-family: var(--reader-font-family, inherit);
+  line-height: var(--reader-line-height, 1.8);
+  padding: 16px var(--reader-margin, 24px);
+  transition: background-color 0.3s, color 0.3s;
+}
+
+.reader-content p {
+  margin-bottom: var(--reader-paragraph-spacing, 1em);
+}
+
+.reader-content .text-secondary {
+  color: var(--reader-text-secondary);
+}

@@ -92,6 +92,11 @@ pub async fn list_history(
 }
 
 #[tauri::command]
+pub async fn clear_bookshelf(db: State<'_, Database>) -> Result<(), AppError> {
+    queries::clear_bookshelf(db.pool()).await
+}
+
+#[tauri::command]
 pub async fn clear_history(db: State<'_, Database>) -> Result<(), AppError> {
     queries::clear_history(db.pool()).await
 }

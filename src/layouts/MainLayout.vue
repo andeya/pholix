@@ -14,6 +14,11 @@
         />
         <q-toolbar-title>{{ isSubPage ? subPageTitle : 'Pholix' }}</q-toolbar-title>
         <q-btn
+          v-if="!isSubPage && route.name === 'browse'"
+          flat dense round icon="search"
+          @click="openSearch"
+        />
+        <q-btn
           v-if="$q.platform.is.desktop && !isSubPage && hasPageRefresh"
           flat dense round icon="refresh"
           :loading="pageRefreshing"
@@ -68,12 +73,15 @@ import { useRoute, useRouter } from 'vue-router';
 import { hasPageRefresh, pageRefreshing, triggerPageRefresh } from '@/composables/usePageRefresh';
 import { nowPlaying, hasNowPlaying } from '@/composables/useNowPlaying';
 import { dynamicSubPageTitle } from '@/composables/useSubPageTitle';
+import { useGlobalSearch } from '@/composables/useGlobalSearch';
+
+const { openSearch } = useGlobalSearch();
 
 const route = useRoute();
 const router = useRouter();
 const drawerOpen = ref(true);
 
-const mainRouteNames = new Set(['browse', 'bookshelf', 'history', 'search', 'rules', 'settings']);
+const mainRouteNames = new Set(['browse', 'bookshelf', 'history', 'rules', 'settings']);
 const activeTab = ref('browse');
 watch(() => route.name, (name) => {
   if (name && mainRouteNames.has(name as string)) {
@@ -93,7 +101,6 @@ const navItems = [
   { route: 'browse', icon: 'explore', label: '发现' },
   { route: 'bookshelf', icon: 'collections_bookmark', label: '收藏' },
   { route: 'history', icon: 'history', label: '历史' },
-  { route: 'search', icon: 'search', label: '搜索' },
   { route: 'rules', icon: 'extension', label: '规则' },
   { route: 'settings', icon: 'settings', label: '设置' },
 ];

@@ -109,6 +109,10 @@ export function removeFromBookshelf(ids: string[]) {
   return tauriInvoke<void>('remove_from_bookshelf', { ids });
 }
 
+export function clearBookshelf() {
+  return tauriInvoke<void>('clear_bookshelf');
+}
+
 export function listHistory(page?: number, limit?: number, keyword?: string, originFormat?: string) {
   return tauriInvoke<ContentItem[]>('list_history', { page, limit, keyword, originFormat });
 }
@@ -128,6 +132,30 @@ export function saveProgress(contentId: string, sourceId: string, contentType: s
 
 export function getProgress(contentId: string) {
   return tauriInvoke<unknown>('get_progress', { contentId });
+}
+
+// === Rule IDE ===
+
+export interface FetchPageResult {
+  body: string;
+  status: number;
+  content_type: string | null;
+  final_url: string;
+}
+
+export interface TestExtractionResult {
+  success: boolean;
+  group: string;
+  data: unknown;
+  error: string | null;
+}
+
+export function fetchPage(url: string, method?: string, headers?: Record<string, string>, userAgent?: string, timeout?: number) {
+  return tauriInvoke<FetchPageResult>('fetch_page', { url, method, headers, userAgent, timeout });
+}
+
+export function testExtraction(url: string, ruleJson: string, group: string) {
+  return tauriInvoke<TestExtractionResult>('test_extraction', { url, ruleJson, group });
 }
 
 // === Rule Management ===

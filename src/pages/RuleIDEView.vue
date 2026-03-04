@@ -1,54 +1,82 @@
 <template>
-  <q-page class="rule-ide-page column no-wrap">
+  <q-page class="rule-ide-page column no-wrap" :style-fn="pageStyle">
     <!-- Toolbar -->
-    <q-toolbar class="bg-grey-2 q-pa-sm">
+    <q-toolbar class="ide-toolbar q-pa-sm">
       <q-input
         v-model="targetUrl"
         outlined
         dense
-        placeholder="目标 URL"
+        placeholder="目标 URL（用于抓取源码和测试提取）"
         class="col-grow q-mr-sm"
-        style="max-width: 400px"
-      />
-      <q-btn flat dense label="加载" icon="refresh" @click="loadPreview" />
+        @keyup.enter="doFetchPage"
+      >
+        <template #append>
+          <q-btn
+            v-if="form.source.base_url && targetUrl !== form.source.base_url"
+            flat dense round size="xs" icon="link"
+            @click="targetUrl = form.source.base_url"
+          >
+            <q-tooltip>从 Base URL 填充</q-tooltip>
+          </q-btn>
+        </template>
+      </q-input>
+      <q-btn flat dense label="抓取" icon="download" :loading="fetching" @click="doFetchPage" />
+      <q-separator vertical inset class="q-mx-xs" />
+      <q-btn-dropdown flat dense label="测试" icon="play_arrow" :loading="testing" :disable="!ruleId" split @click="doTestExtraction(selectedTestGroup)">
+        <q-list dense>
+          <q-item v-for="g in testGroups" :key="g.value" clickable v-close-popup @click="doTestExtraction(g.value)">
+            <q-item-section>{{ g.label }}</q-item-section>
+          </q-item>
+        </q-list>
+      </q-btn-dropdown>
+      <q-separator vertical inset class="q-mx-xs" />
       <q-btn flat dense label="保存" icon="save" color="primary" :loading="saving" @click="saveRule" />
-      <q-btn flat dense label="测试" icon="play_arrow" @click="testExtraction" />
     </q-toolbar>
 
     <q-splitter v-model="splitterRatio" unit="px" :limits="[200, 800]" class="rule-ide-splitter">
-      <!-- Left: Preview -->
+      <!-- Left: Source viewer + Console -->
       <template #before>
         <div class="column full-height">
-          <div class="preview-area col">
-            <iframe
-              v-if="previewUrl"
-              :src="previewUrl"
-              class="full-width full-height"
-              sandbox="allow-same-origin allow-scripts"
-              title="Preview"
-            />
-            <div v-else class="preview-placeholder full-width full-height flex flex-center">
+          <!-- Source code viewer -->
+          <div class="source-area col">
+            <div v-if="fetchedSource" class="source-viewer">
+              <div class="source-header row items-center q-px-sm q-py-xs">
+                <q-icon name="code" size="16px" class="q-mr-xs" />
+                <span class="text-caption ellipsis">{{ fetchedUrl }} ({{ fetchedStatus }})</span>
+                <q-space />
+                <q-btn flat dense round size="xs" icon="content_copy" @click="copySource">
+                  <q-tooltip>复制源码</q-tooltip>
+                </q-btn>
+              </div>
+              <pre class="source-code">{{ fetchedSource }}</pre>
+            </div>
+            <div v-else class="source-placeholder full-width full-height flex flex-center">
               <div class="text-center text-grey-6">
-                <q-icon name="web" size="48px" class="q-mb-sm block" />
-                <div class="text-body2">预览区域</div>
+                <q-icon name="code" size="48px" class="q-mb-sm block" />
+                <div class="text-body2">源码查看器</div>
                 <div class="text-caption q-mt-xs">
-                  生产环境将使用 Tauri WebView 渲染
+                  输入 URL 后点击「抓取」查看页面源码
                 </div>
-                <div class="text-caption">输入 URL 后点击「加载」</div>
+                <div class="text-caption">源码可帮助你编写 CSS / XPath / JSONPath 选择器</div>
               </div>
             </div>
           </div>
           <q-separator />
+          <!-- Console output -->
           <q-expansion-item
             v-model="consoleExpanded"
             icon="terminal"
-            label="控制台输出"
-            header-class="bg-grey-1"
+            :label="`控制台输出${consoleLines > 0 ? ' (' + consoleLines + ')' : ''}`"
+            header-class="ide-console-header"
             class="console-expansion"
           >
             <q-card flat bordered>
-              <q-card-section class="console-output">
-                <pre class="text-caption">{{ consoleOutput }}</pre>
+              <q-card-section class="console-output q-pa-sm">
+                <div class="row q-mb-xs">
+                  <q-space />
+                  <q-btn flat dense size="xs" icon="delete_sweep" label="清空" @click="consoleOutput = ''" />
+                </div>
+                <pre class="text-caption console-text">{{ consoleOutput || '暂无输出' }}</pre>
               </q-card-section>
             </q-card>
           </q-expansion-item>
@@ -58,7 +86,7 @@
       <!-- Right: Editor -->
       <template #after>
         <div class="editor-panel column full-height">
-          <div class="q-pa-sm bg-grey-1">
+          <div class="q-pa-sm ide-editor-header">
             <q-btn-toggle
               v-model="editorMode"
               :options="[
@@ -75,7 +103,6 @@
           <q-scroll-area class="col editor-scroll">
             <!-- Form mode -->
             <div v-if="editorMode === 'form'" class="q-pa-md">
-              <!-- 基本信息 -->
               <q-expansion-item v-model="expanded.basic" icon="info" label="基本信息" default-opened>
                 <q-card flat bordered class="q-pa-md">
                   <q-input v-model="form.source.name" outlined dense label="名称" class="q-mb-sm" />
@@ -95,7 +122,6 @@
                 </q-card>
               </q-expansion-item>
 
-              <!-- 采集配置 -->
               <q-expansion-item v-model="expanded.fetch" icon="cloud_download" label="采集配置">
                 <q-card flat bordered class="q-pa-md">
                   <q-select
@@ -121,33 +147,16 @@
                 </q-card>
               </q-expansion-item>
 
-              <!-- 提取规则 -->
               <q-expansion-item v-model="expanded.extraction" icon="filter_alt" label="提取规则">
                 <q-card flat bordered class="q-pa-md">
-                  <ExtractionGroupEditor
-                    v-model="form.extraction.browse"
-                    label="Browse"
-                  />
-                  <ExtractionGroupEditor
-                    v-model="form.extraction.detail"
-                    label="Detail"
-                  />
-                  <ExtractionGroupEditor
-                    v-model="form.extraction.search"
-                    label="Search"
-                  />
-                  <ExtractionGroupEditor
-                    v-model="form.extraction.chapters"
-                    label="Chapters"
-                  />
-                  <ExtractionGroupEditor
-                    v-model="form.extraction.content"
-                    label="Content"
-                  />
+                  <ExtractionGroupEditor v-model="form.extraction.browse" label="Browse" />
+                  <ExtractionGroupEditor v-model="form.extraction.detail" label="Detail" />
+                  <ExtractionGroupEditor v-model="form.extraction.search" label="Search" />
+                  <ExtractionGroupEditor v-model="form.extraction.chapters" label="Chapters" />
+                  <ExtractionGroupEditor v-model="form.extraction.content" label="Content" />
                 </q-card>
               </q-expansion-item>
 
-              <!-- 搜索配置 -->
               <q-expansion-item v-model="expanded.search" icon="search" label="搜索配置">
                 <q-card flat bordered class="q-pa-md">
                   <q-input v-model="form.search!.url_template" outlined dense label="URL 模板" class="q-mb-sm" />
@@ -156,7 +165,6 @@
                 </q-card>
               </q-expansion-item>
 
-              <!-- 分页配置 -->
               <q-expansion-item v-model="expanded.pagination" icon="pages" label="分页配置">
                 <q-card flat bordered class="q-pa-md">
                   <q-input v-model="form.pagination!.page_param" outlined dense label="Page Param" class="q-mb-sm" />
@@ -164,7 +172,6 @@
                 </q-card>
               </q-expansion-item>
 
-              <!-- 脚本扩展 -->
               <q-expansion-item v-model="expanded.script" icon="code" label="脚本扩展">
                 <q-card flat bordered class="q-pa-md">
                   <q-input
@@ -177,13 +184,12 @@
                     placeholder="// JavaScript"
                     class="font-mono"
                   />
-                  <div class="text-caption q-mt-xs text-grey-6">生产环境将使用 CodeMirror 编辑</div>
                 </q-card>
               </q-expansion-item>
             </div>
 
             <!-- Code mode -->
-            <div v-else class="q-pa-md">
+            <div v-else class="q-pa-md code-mode-container">
               <q-input
                 v-model="codeJson"
                 outlined
@@ -192,7 +198,6 @@
                 placeholder='{"source": {...}, "fetch": {...}, ...}'
                 @blur="parseCodeToForm"
               />
-              <div class="text-caption q-mt-xs text-grey-6">生产环境将使用 CodeMirror 编辑</div>
             </div>
           </q-scroll-area>
         </div>
@@ -207,7 +212,7 @@ defineOptions({ name: 'RuleIDEView' });
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import ExtractionGroupEditor from '@/components/ExtractionGroupEditor.vue';
 import { useRoute, useRouter } from 'vue-router';
-import { getRule, createRule, updateRule } from '@/services/api';
+import { getRule, createRule, updateRule, fetchPage, testExtraction } from '@/services/api';
 import type {
   Rule,
   RuleSource,
@@ -217,19 +222,38 @@ import type {
   PaginationConfig,
   ScriptConfig,
 } from '@/types/rule';
-import { Notify } from 'quasar';
+import { Notify, copyToClipboard } from 'quasar';
 
 const route = useRoute();
 const router = useRouter();
 const ruleId = computed(() => route.params.id as string | undefined);
 
+function pageStyle(offset: number) {
+  return { height: `calc(100vh - ${offset}px)` };
+}
+
 const splitterRatio = ref(400);
 const targetUrl = ref('');
-const previewUrl = ref('');
 const consoleExpanded = ref(false);
 const consoleOutput = ref('');
+const consoleLines = computed(() => consoleOutput.value ? consoleOutput.value.split('\n').filter(Boolean).length : 0);
 const editorMode = ref<'form' | 'code'>('form');
 const saving = ref(false);
+const fetching = ref(false);
+const testing = ref(false);
+const selectedTestGroup = ref('browse');
+
+const fetchedSource = ref('');
+const fetchedUrl = ref('');
+const fetchedStatus = ref(0);
+
+const testGroups = [
+  { value: 'browse', label: '测试 Browse 提取' },
+  { value: 'detail', label: '测试 Detail 提取' },
+  { value: 'search', label: '测试 Search 提取' },
+  { value: 'content', label: '测试 Content 提取' },
+  { value: 'categories', label: '测试 Categories 提取' },
+];
 
 const expanded = reactive({
   basic: true,
@@ -241,27 +265,6 @@ const expanded = reactive({
 });
 
 const contentTypes = ['Novel', 'Video', 'Comic', 'Article', 'Music'];
-
-function createDefaultRule(): Omit<Rule, 'id'> {
-  return {
-    source: {
-      name: '',
-      base_url: '',
-      content_type: 'Novel',
-      group: '',
-      enabled: true,
-    },
-    fetch: {
-      method: 'http',
-      user_agent: '',
-      timeout: 30000,
-    },
-    extraction: {},
-    search: { url_template: '', method: 'GET' },
-    pagination: { page_param: '', max_pages: 10 },
-    script: { inline: '' },
-  };
-}
 
 const form = reactive<{
   source: RuleSource;
@@ -282,7 +285,6 @@ const form = reactive<{
 const headersJson = ref('{}');
 const codeJson = ref('');
 
-// Sync headers JSON <-> form.fetch.headers
 watch(
   headersJson,
   (val) => {
@@ -291,23 +293,20 @@ watch(
       if (typeof parsed === 'object' && parsed !== null) {
         form.fetch.headers = parsed;
       }
-    } catch {
-      // ignore invalid JSON
-    }
+    } catch { /* ignore */ }
   },
   { immediate: true }
 );
 
 watch(
   () => form.fetch.headers,
-  (val) => {
-    headersJson.value = JSON.stringify(val || {}, null, 2);
-  },
+  (val) => { headersJson.value = JSON.stringify(val || {}, null, 2); },
   { deep: true }
 );
 
-function formToRule(): Omit<Rule, 'id'> & { id?: string } {
-  const r: Record<string, unknown> = {
+function formToRule(): Record<string, unknown> {
+  return {
+    id: ruleId.value || '',
     source: { ...form.source },
     fetch: { ...form.fetch },
     extraction: JSON.parse(JSON.stringify(form.extraction)),
@@ -315,7 +314,6 @@ function formToRule(): Omit<Rule, 'id'> & { id?: string } {
     pagination: form.pagination?.page_param || form.pagination?.max_pages ? { ...form.pagination } : undefined,
     script: form.script?.inline ? { ...form.script } : undefined,
   };
-  return r as Omit<Rule, 'id'> & { id?: string };
 }
 
 function ruleToForm(rule: Rule) {
@@ -329,8 +327,7 @@ function ruleToForm(rule: Rule) {
 }
 
 function formToJson(): string {
-  const rule = formToRule();
-  return JSON.stringify(rule, null, 2);
+  return JSON.stringify(formToRule(), null, 2);
 }
 
 function parseCodeToForm() {
@@ -347,7 +344,7 @@ function parseCodeToForm() {
     };
     ruleToForm(rule);
   } catch (e) {
-    consoleOutput.value += `[解析错误] ${e instanceof Error ? e.message : String(e)}\n`;
+    log(`[解析错误] ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -359,18 +356,85 @@ function onModeChange(mode: 'form' | 'code') {
   }
 }
 
-function loadPreview() {
+function log(msg: string) {
+  const ts = new Date().toLocaleTimeString();
+  consoleOutput.value += `[${ts}] ${msg}\n`;
+}
+
+async function doFetchPage() {
   const url = targetUrl.value.trim();
   if (!url) {
     Notify.create({ type: 'warning', message: '请输入目标 URL' });
     return;
   }
-  try {
-    new URL(url);
-    previewUrl.value = url;
-    consoleOutput.value += `[加载] ${url}\n`;
-  } catch {
+  try { new URL(url); } catch {
     Notify.create({ type: 'negative', message: '无效的 URL' });
+    return;
+  }
+
+  fetching.value = true;
+  log(`[抓取] ${url} ...`);
+  try {
+    const result = await fetchPage(
+      url,
+      form.fetch.method || undefined,
+      form.fetch.headers || undefined,
+      form.fetch.user_agent || undefined,
+      form.fetch.timeout || undefined,
+    );
+    fetchedSource.value = result.body;
+    fetchedUrl.value = result.final_url;
+    fetchedStatus.value = result.status;
+    log(`[抓取完成] ${result.final_url} (${result.status}) - ${result.body.length} 字符`);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    log(`[抓取失败] ${msg}`);
+    Notify.create({ type: 'negative', message: msg });
+  } finally {
+    fetching.value = false;
+  }
+}
+
+async function doTestExtraction(group: string) {
+  selectedTestGroup.value = group;
+
+  if (!ruleId.value) {
+    Notify.create({ type: 'warning', message: '请先保存规则再测试' });
+    return;
+  }
+
+  const url = targetUrl.value.trim() || form.source.base_url;
+  if (!url) {
+    Notify.create({ type: 'warning', message: '请输入目标 URL 或设置 Base URL' });
+    return;
+  }
+
+  testing.value = true;
+  consoleExpanded.value = true;
+  log(`[测试] ${group} 提取 (${url}) ...`);
+  try {
+    const ruleJson = editorMode.value === 'code' ? codeJson.value : formToJson();
+    const result = await testExtraction(url, ruleJson, group);
+    if (result.success) {
+      const formatted = JSON.stringify(result.data, null, 2);
+      log(`[测试成功] ${group} 提取结果:\n${formatted}`);
+    } else {
+      log(`[测试失败] ${result.error}`);
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    log(`[测试失败] ${msg}`);
+  } finally {
+    testing.value = false;
+  }
+}
+
+async function copySource() {
+  try {
+    await copyToClipboard(fetchedSource.value);
+    Notify.create({ type: 'positive', message: '已复制源码' });
+  } catch {
+    Notify.create({ type: 'negative', message: '复制失败' });
   }
 }
 
@@ -391,25 +455,28 @@ async function saveRule() {
       Notify.create({ type: 'positive', message: '创建成功' });
       await router.replace({ name: 'rule-ide', params: { id: created.id } });
     }
+    log('[保存成功]');
   } catch (e) {
-    Notify.create({
-      type: 'negative',
-      message: e instanceof Error ? e.message : '保存失败',
-    });
+    const msg = e instanceof Error ? e.message : '保存失败';
+    Notify.create({ type: 'negative', message: msg });
+    log(`[保存失败] ${msg}`);
   } finally {
     saving.value = false;
   }
 }
 
-function testExtraction() {
-  consoleOutput.value += '[测试] 提取测试功能待实现\n';
-}
-
 async function loadRule() {
   const id = ruleId.value;
   if (!id) {
-    const def = createDefaultRule();
-    ruleToForm({ id: '', ...def });
+    ruleToForm({
+      id: '',
+      source: { name: '', base_url: '', content_type: 'Novel', group: '', enabled: true },
+      fetch: { method: 'http', user_agent: '', timeout: 30000 },
+      extraction: {},
+      search: { url_template: '', method: 'GET' },
+      pagination: { page_param: '', max_pages: 10 },
+      script: { inline: '' },
+    });
     targetUrl.value = '';
     return;
   }
@@ -431,40 +498,124 @@ watch(ruleId, loadRule);
 
 <style scoped>
 .rule-ide-page {
-  height: calc(100vh - 50px);
+  overflow: hidden;
+}
+
+.ide-toolbar {
+  background: #eeeeee;
+  flex-shrink: 0;
+}
+.body--dark .ide-toolbar {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ide-editor-header {
+  background: #f5f5f5;
+}
+.body--dark .ide-editor-header {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.rule-ide-splitter {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .rule-ide-splitter :deep(.q-splitter__panel) {
   overflow: hidden;
 }
-.preview-area {
+
+.source-area {
   min-height: 200px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
-.preview-placeholder {
+
+.source-placeholder {
   background: #f5f5f5;
 }
-.console-expansion {
-  max-height: 200px;
+.body--dark .source-placeholder {
+  background: rgba(255, 255, 255, 0.06);
 }
-.console-output {
-  max-height: 150px;
+
+.source-viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.source-header {
+  flex-shrink: 0;
+  background: #e8e8e8;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+.body--dark .source-header {
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.source-code {
+  flex: 1;
   overflow: auto;
-  font-family: monospace;
+  margin: 0;
+  padding: 8px;
+  font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  tab-size: 2;
 }
-.console-output pre {
+
+.console-expansion {
+  flex-shrink: 0;
+  max-height: 260px;
+}
+</style>
+
+<style>
+.ide-console-header {
+  background: #f5f5f5;
+}
+.body--dark .ide-console-header {
+  background: rgba(255, 255, 255, 0.06);
+}
+</style>
+
+<style scoped>
+.console-output {
+  max-height: 200px;
+  overflow: auto;
+}
+.console-text {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-all;
+  font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
+  font-size: 12px;
+  line-height: 1.5;
 }
+
 .editor-panel {
   min-width: 320px;
 }
 .editor-scroll {
   height: 100%;
 }
+.code-mode-container {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.code-editor {
+  flex: 1;
+}
 .code-editor :deep(textarea) {
   font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
   font-size: 13px;
-  min-height: 400px;
+  min-height: calc(100vh - 200px);
 }
 .font-mono {
   font-family: 'Monaco', 'Menlo', 'Consolas', monospace;

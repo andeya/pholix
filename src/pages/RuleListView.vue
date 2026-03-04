@@ -293,7 +293,19 @@ const columns: QTableColumn[] = [
 
 const selectedIdsList = computed(() => selectedRows.value.map(r => r.id));
 const selectedIds = computed(() => new Set(selectedIdsList.value));
-const isAllSelected = computed(() => filteredRules.value.length > 0 && selectedRows.value.length === filteredRules.value.length);
+
+const currentPageRows = computed(() => {
+  const { page: p, rowsPerPage } = pagination.value;
+  if (rowsPerPage <= 0) return filteredRules.value;
+  const start = (p - 1) * rowsPerPage;
+  return filteredRules.value.slice(start, start + rowsPerPage);
+});
+
+const isAllSelected = computed(() => {
+  const rows = currentPageRows.value;
+  if (rows.length === 0) return false;
+  return rows.every(r => selectedIds.value.has(r.id));
+});
 
 const filteredRules = computed(() => {
   if (!formatFilter.value) return rules.value;
@@ -354,10 +366,14 @@ function onRowClick(_evt: Event, row: RuleSummary) {
 }
 
 function toggleSelectAll() {
+  const pageRows = currentPageRows.value;
   if (isAllSelected.value) {
-    selectedRows.value = [];
+    const pageIds = new Set(pageRows.map(r => r.id));
+    selectedRows.value = selectedRows.value.filter(r => !pageIds.has(r.id));
   } else {
-    selectedRows.value = [...rules.value];
+    const alreadySelected = new Set(selectedRows.value.map(r => r.id));
+    const toAdd = pageRows.filter(r => !alreadySelected.has(r.id));
+    selectedRows.value = [...selectedRows.value, ...toAdd];
   }
 }
 

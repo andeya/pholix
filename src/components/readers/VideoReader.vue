@@ -29,8 +29,8 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { Notify } from 'quasar';
 import Artplayer from 'artplayer';
+import artplayerPluginDanmuku from 'artplayer-plugin-danmuku';
 import Hls from 'hls.js';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVideoUrl } from '@/services/api';
@@ -137,6 +137,34 @@ function initArt() {
     opts.customType = { m3u8: playM3u8 };
     opts.type = 'm3u8';
   }
+
+  opts.plugins = [
+    artplayerPluginDanmuku({
+      danmuku: [],
+      speed: 5,
+      opacity: 1,
+      fontSize: 25,
+      color: '#FFFFFF',
+      mode: 0,
+      margin: [10, '25%'],
+      antiOverlap: true,
+      synchronousPlayback: false,
+      mount: undefined,
+      heatmap: false,
+      visible: false,
+    }),
+  ];
+
+  opts.subtitle = {
+    url: '',
+    type: 'srt',
+    style: {
+      color: '#fff',
+      fontSize: '20px',
+      textShadow: '0 1px 2px rgba(0,0,0,0.8)',
+    },
+    encoding: 'utf-8',
+  };
 
   art = new Artplayer(opts);
 

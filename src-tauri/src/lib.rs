@@ -63,6 +63,7 @@ pub fn run() {
             commands::bookshelf::list_bookshelf,
             commands::bookshelf::add_to_bookshelf,
             commands::bookshelf::remove_from_bookshelf,
+            commands::bookshelf::clear_bookshelf,
             commands::bookshelf::list_history,
             commands::bookshelf::clear_history,
             commands::bookshelf::save_progress,
@@ -78,6 +79,9 @@ pub fn run() {
             commands::rule::import_rules_from_url,
             commands::rule::export_rules,
             commands::rule::export_rules_to_file,
+            // Rule IDE
+            commands::rule_ide::fetch_page,
+            commands::rule_ide::test_extraction,
             // Proxy
             commands::proxy::get_proxy_port,
             // Settings

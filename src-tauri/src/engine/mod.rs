@@ -1,4 +1,5 @@
 pub mod cookie_manager;
+pub mod dns;
 pub mod http_client;
 pub mod image_proxy;
 pub mod task_scheduler;

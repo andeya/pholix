@@ -8,7 +8,6 @@ const router = createRouter({
       component: () => import('@/layouts/MainLayout.vue'),
       children: [
         { path: '', name: 'browse', component: () => import('@/pages/BrowseView.vue') },
-        { path: 'search', name: 'search', component: () => import('@/pages/SearchView.vue') },
         { path: 'bookshelf', name: 'bookshelf', component: () => import('@/pages/BookshelfView.vue') },
         { path: 'history', name: 'history', component: () => import('@/pages/HistoryView.vue') },
         { path: 'settings', name: 'settings', component: () => import('@/pages/SettingsView.vue') },
