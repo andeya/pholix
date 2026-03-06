@@ -1,60 +1,45 @@
 <template>
   <q-page class="browse-page">
     <!-- Fake search bar -->
-    <div class="fake-search q-px-md q-pt-md q-pb-sm">
+    <div class="search-bar-area">
       <div class="fake-search-bar" @click="showSearch = true">
-        <q-icon name="search" size="20px" color="grey-5" class="q-mr-sm" />
-        <span class="text-grey-5">搜索内容...</span>
+        <q-icon name="search" size="20px" class="pholix-text-secondary" />
+        <span class="fake-search-text pholix-text-secondary">搜索内容...</span>
       </div>
     </div>
 
-    <!-- Format filter tabs -->
-    <q-tabs
-      v-if="formatFilterOptions.length > 1"
-      v-model="formatFilter"
-      dense
-      align="left"
-      active-color="primary"
-      indicator-color="primary"
-      class="format-tabs q-px-md"
-      @update:model-value="onFormatChange"
-    >
-      <q-tab v-for="opt in formatFilterOptions" :key="opt.value" :name="opt.value" :label="`${opt.label} (${opt.count})`" />
-    </q-tabs>
-
-    <!-- Source selector -->
-    <div class="q-pa-md q-pb-none">
-      <q-select
-        v-model="selectedSource"
-        :options="sourceOptions"
-        option-value="id"
-        option-label="name"
-        emit-value
-        map-options
+    <!-- Content type filter tabs -->
+    <div v-if="contentTypeOptions.length > 1" class="content-type-filter-row">
+      <q-chip
+        v-for="opt in contentTypeOptions"
+        :key="opt.value"
+        :outline="contentTypeFilter !== opt.value"
+        :color="contentTypeFilter === opt.value ? 'primary' : undefined"
+        :text-color="contentTypeFilter === opt.value ? 'white' : undefined"
+        clickable
         dense
-        outlined
-        label="选择来源"
-        class="source-select"
-        :loading="loadingRules"
+        @click="onContentTypeClick(opt.value)"
       >
-        <template #prepend>
-          <q-icon name="source" />
-        </template>
-        <template #no-option>
-          <q-item>
-            <q-item-section class="text-grey">暂无可用来源</q-item-section>
-          </q-item>
-        </template>
-      </q-select>
+        {{ opt.label }} ({{ opt.count }})
+      </q-chip>
     </div>
 
-    <!-- Category chips (horizontal scroll) -->
-    <div v-if="categories.length > 0" class="category-scroll q-px-md q-py-xs">
+    <!-- Source selector -->
+    <div v-if="sourceOptions.length > 0" class="source-selector-area">
+      <div class="source-name" @click="showSourcePanel = true">
+        <q-icon name="layers" size="18px" class="q-mr-xs" />
+        <span>{{ currentSourceName }}</span>
+        <q-icon name="expand_more" size="18px" class="q-ml-xs" />
+      </div>
+    </div>
+
+    <!-- Category chips -->
+    <div v-if="categories.length > 0" class="category-row">
       <div class="category-track">
         <q-chip
           :outline="selectedCategory !== ''"
-          :color="selectedCategory === '' ? 'primary' : 'grey-5'"
-          :text-color="selectedCategory === '' ? 'white' : 'dark'"
+          :color="selectedCategory === '' ? 'primary' : undefined"
+          :text-color="selectedCategory === '' ? 'white' : undefined"
           clickable dense
           @click="selectedCategory = ''"
         >全部</q-chip>
@@ -62,35 +47,36 @@
           v-for="cat in categories"
           :key="cat.id"
           :outline="selectedCategory !== cat.id"
-          :color="selectedCategory === cat.id ? 'primary' : 'grey-5'"
-          :text-color="selectedCategory === cat.id ? 'white' : 'dark'"
+          :color="selectedCategory === cat.id ? 'primary' : undefined"
+          :text-color="selectedCategory === cat.id ? 'white' : undefined"
           clickable dense
           @click="selectedCategory = cat.id"
         >{{ cat.name }}</q-chip>
       </div>
     </div>
 
-    <!-- Tab & view bar -->
-    <div v-if="selectedSource" class="sort-bar q-px-md q-py-sm row items-center justify-between">
+    <!-- Tab selector + layout toggle -->
+    <div v-if="selectedSource" class="tab-bar">
       <q-select
         v-if="tabOptions.length > 0"
         v-model="selectedTab"
         :options="tabOptions"
         dense
-        outlined
+        borderless
         emit-value
         map-options
-        class="sort-select"
+        class="tab-select"
       />
-      <q-space v-else />
+      <q-space />
       <q-btn-toggle
         :model-value="effectiveMode"
         toggle-color="primary"
         :options="[
-          { label: '网格', value: 'grid', icon: 'grid_view' },
-          { label: '列表', value: 'list', icon: 'view_list' },
+          { value: 'grid', icon: 'grid_view' },
+          { value: 'list', icon: 'view_list' },
         ]"
-        unelevated
+        flat
+        dense
         size="sm"
         @update:model-value="setManualMode"
       />
@@ -98,21 +84,24 @@
 
     <!-- Content area -->
     <div v-if="selectedSource" class="content-area">
-      <q-pull-to-refresh
-        :disable="loading || !!error"
-        @refresh="onRefresh"
-      >
-        <div
-          ref="scrollTarget"
-          class="scroll-container"
-        >
+      <!-- Source switching overlay -->
+      <transition name="fade-overlay">
+        <div v-if="switchingSource && items.length > 0" class="switching-overlay">
+          <LoadingState message="切换中..." />
+        </div>
+      </transition>
+
+      <q-pull-to-refresh :disable="loading || !!error" @refresh="onRefresh">
+        <div ref="scrollTarget" class="scroll-container">
+          <!-- Loading skeleton (first load only) -->
           <LoadingState
-            v-if="loading && items.length === 0"
+            v-if="loading && items.length === 0 && !switchingSource"
             :skeleton="true"
             :skeleton-count="6"
             skeleton-height="180px"
           />
 
+          <!-- Error state -->
           <ErrorState
             v-else-if="error && items.length === 0"
             :title="error"
@@ -132,6 +121,7 @@
             </template>
           </ErrorState>
 
+          <!-- Empty content -->
           <EmptyState
             v-else-if="items.length === 0"
             icon="inbox"
@@ -139,9 +129,10 @@
             subtitle="该分类下暂无内容，试试切换其他分类"
           />
 
+          <!-- Content grid -->
           <div
             v-else
-            class="content-layout q-pa-md"
+            class="content-grid"
             :style="gridStyle"
           >
             <ContentCard
@@ -155,27 +146,85 @@
             <div v-if="hasMore && loadingMore" class="load-more-indicator">
               <q-spinner-dots color="primary" size="32px" />
             </div>
-            <div v-else-if="!hasMore && items.length > 0" class="no-more-indicator text-caption text-grey-5">
-              没有更多了
+            <div v-else-if="!hasMore && items.length > 0" class="no-more-text pholix-text-secondary">
+              — 我是有底线的 —
             </div>
           </div>
         </div>
       </q-pull-to-refresh>
     </div>
 
-    <!-- No source selected -->
+    <!-- No source states -->
     <EmptyState
       v-else-if="!loadingRules && sourceOptions.length === 0"
       icon="extension_off"
-      title="暂无可用来源"
-      subtitle="请先在规则管理中添加并启用规则"
-    />
+      title="还没有内容源"
+      subtitle="导入规则源开始探索内容"
+    >
+      <q-btn
+        color="primary"
+        label="导入规则"
+        icon="add"
+        class="q-mt-md"
+        @click="$router.push({ name: 'rules' })"
+      />
+    </EmptyState>
     <EmptyState
       v-else-if="!loadingRules && !selectedSource"
       icon="touch_app"
       title="选择来源"
       subtitle="从上方选择要浏览的内容来源"
     />
+
+    <!-- Source selection bottom sheet -->
+    <q-dialog v-model="showSourcePanel" position="bottom" @hide="sourceSearch = ''">
+      <q-card class="source-panel">
+        <q-card-section class="source-panel-header">
+          <div class="source-panel-title">选择内容源</div>
+          <q-btn flat round dense icon="close" @click="showSourcePanel = false" />
+        </q-card-section>
+        <q-card-section v-if="sourceOptions.length > 5" class="source-search-section">
+          <q-input
+            v-model="sourceSearch"
+            dense
+            outlined
+            placeholder="搜索内容源..."
+            clearable
+            autofocus
+          >
+            <template #prepend>
+              <q-icon name="search" size="20px" />
+            </template>
+          </q-input>
+        </q-card-section>
+        <q-card-section class="source-panel-body">
+          <q-list separator>
+            <q-item
+              v-for="src in filteredSourceOptions"
+              :key="src.id"
+              clickable
+              v-ripple
+              :active="selectedSource === src.id"
+              active-class="text-primary"
+              @click="selectSource(src.id)"
+            >
+              <q-item-section avatar>
+                <q-icon name="language" />
+              </q-item-section>
+              <q-item-section>
+                <q-item-label>{{ src.name }}</q-item-label>
+              </q-item-section>
+              <q-item-section side v-if="selectedSource === src.id">
+                <q-icon name="check" color="primary" />
+              </q-item-section>
+            </q-item>
+          </q-list>
+          <div v-if="sourceSearch && filteredSourceOptions.length === 0" class="no-match-text pholix-text-secondary">
+            没有匹配的内容源
+          </div>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
 
     <!-- Search Overlay -->
     <SearchOverlay v-model="showSearch" />
@@ -185,7 +234,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'BrowseView' });
 
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onActivated, onBeforeUnmount, nextTick } from 'vue';
 import { Notify, Dialog } from 'quasar';
 import { listContent, getCategories, getTabs, listRules, deleteRules } from '@/services/api';
 import type { ContentItem, Tab, ContentType } from '@/types/content';
@@ -197,7 +246,7 @@ import ContentCard from '@/components/cards/ContentCard.vue';
 import SearchOverlay from '@/components/SearchOverlay.vue';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { registerPageRefresh } from '@/composables/usePageRefresh';
-import { useFormatFilter } from '@/composables/useFormatFilter';
+import { useContentTypeFilter } from '@/composables/useContentTypeFilter';
 import { useContentLayout } from '@/composables/useContentLayout';
 import { useGlobalSearch } from '@/composables/useGlobalSearch';
 
@@ -210,12 +259,25 @@ const { showSearchOverlay: showSearch } = useGlobalSearch();
 const rules = ref<RuleSummary[]>([]);
 const loadingRules = ref(true);
 const selectedSource = ref<string | null>(null);
+const showSourcePanel = ref(false);
+const sourceSearch = ref('');
 
-const { formatFilter, formatFilterOptions, ruleMatchesFormat } = useFormatFilter(rules);
+const { contentTypeFilter, contentTypeOptions, ruleMatchesContentType } = useContentTypeFilter(rules);
 
 const sourceOptions = computed(() =>
-  rules.value.filter((r) => r.enabled && ruleMatchesFormat(r)).map((r) => ({ id: r.id, name: r.name }))
+  rules.value.filter((r) => r.enabled && ruleMatchesContentType(r)).map((r) => ({ id: r.id, name: r.name }))
 );
+
+const filteredSourceOptions = computed(() => {
+  const q = sourceSearch.value.trim().toLowerCase();
+  if (!q) return sourceOptions.value;
+  return sourceOptions.value.filter(s => s.name.toLowerCase().includes(q));
+});
+
+const currentSourceName = computed(() => {
+  if (!selectedSource.value) return '选择来源';
+  return sourceOptions.value.find(s => s.id === selectedSource.value)?.name ?? '未知来源';
+});
 
 const currentContentType = computed<ContentType | null>(() => {
   if (!selectedSource.value) return null;
@@ -238,13 +300,21 @@ const items = ref<ContentItem[]>([]);
 const page = ref(1);
 const loading = ref(false);
 const loadingMore = ref(false);
+const switchingSource = ref(false);
 const error = ref<string | null>(null);
 const hasMore = ref(true);
 const scrollTarget = ref<HTMLElement | null>(null);
 const sentinelRef = ref<HTMLElement | null>(null);
 let sentinelObserver: IntersectionObserver | null = null;
+let lastLoadMoreTime = 0;
 
-function onFormatChange() {
+function selectSource(id: string) {
+  selectedSource.value = id;
+  showSourcePanel.value = false;
+}
+
+function onContentTypeClick(value: string) {
+  contentTypeFilter.value = value;
   const opts = sourceOptions.value;
   if (!opts.find(o => o.id === selectedSource.value)) {
     selectedSource.value = opts.length > 0 ? opts[0].id : null;
@@ -291,12 +361,14 @@ async function loadTabs() {
 
 async function loadContent(reset = true) {
   if (!selectedSource.value) return;
+  const isSwitching = switchingSource.value;
   if (reset) {
     page.value = 1;
-    items.value = [];
     hasMore.value = true;
     loading.value = true;
+    if (!isSwitching) items.value = [];
   } else {
+    if (loadingMore.value) return;
     loadingMore.value = true;
   }
   error.value = null;
@@ -307,7 +379,13 @@ async function loadContent(reset = true) {
     if (reset) {
       items.value = newItems;
     } else {
-      items.value = [...items.value, ...newItems];
+      const existingIds = new Set(items.value.map(it => it.id));
+      const uniqueNew = newItems.filter(it => !existingIds.has(it.id));
+      if (uniqueNew.length === 0) {
+        hasMore.value = false;
+        return;
+      }
+      items.value = [...items.value, ...uniqueNew];
     }
     hasMore.value = newItems.length > 0;
     if (newItems.length > 0) page.value += 1;
@@ -317,6 +395,7 @@ async function loadContent(reset = true) {
   } finally {
     loading.value = false;
     loadingMore.value = false;
+    switchingSource.value = false;
   }
 }
 
@@ -326,6 +405,9 @@ function loadInitial() {
 
 function onSentinelVisible() {
   if (!hasMore.value || loadingMore.value || loading.value) return;
+  const now = Date.now();
+  if (now - lastLoadMoreTime < 500) return;
+  lastLoadMoreTime = now;
   loadContent(false);
 }
 
@@ -360,6 +442,7 @@ const skipFilterWatch = ref(false);
 watch(selectedSource, async () => {
   if (!selectedSource.value) return;
   skipFilterWatch.value = true;
+  if (items.value.length > 0) switchingSource.value = true;
   resetToAuto();
   await Promise.all([loadCategories(), loadTabs()]);
   loadContent(true);
@@ -381,25 +464,22 @@ onMounted(() => {
   loadRulesData();
 });
 
+onActivated(() => {
+  loadRulesData();
+});
+
 function setupSentinelObserver() {
   if (sentinelObserver) { sentinelObserver.disconnect(); sentinelObserver = null; }
   const sentinel = sentinelRef.value;
-  const root = scrollTarget.value;
   if (!sentinel) return;
-  const count = items.value.length;
-  const pageSize = settingsStore.pageSize;
-  let rootMarginBottom = 600;
-  if (count > 0 && root) {
-    rootMarginBottom = Math.round((root.scrollHeight / count) * pageSize);
-  }
   sentinelObserver = new IntersectionObserver(
     (entries) => { if (entries[0]?.isIntersecting) onSentinelVisible(); },
-    { root: root ?? undefined, rootMargin: `0px 0px ${rootMarginBottom}px 0px` },
+    { root: null, rootMargin: '0px 0px 200px 0px' },
   );
   sentinelObserver.observe(sentinel);
 }
 
-watch([sentinelRef, scrollTarget, items], () => {
+watch([sentinelRef, items], () => {
   nextTick(setupSentinelObserver);
 }, { immediate: true });
 
@@ -415,49 +495,71 @@ onBeforeUnmount(() => {
   min-height: 100%;
 }
 
-.fake-search {
+/* Search bar */
+.search-bar-area {
+  padding: var(--pholix-space-base) var(--pholix-space-base) var(--pholix-space-sm);
   flex-shrink: 0;
 }
 
 .fake-search-bar {
   display: flex;
   align-items: center;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--q-dark-page, #f5f5f5);
+  gap: var(--pholix-space-sm);
+  padding: var(--pholix-space-sm) var(--pholix-space-md);
+  border-radius: var(--pholix-radius-md);
+  background: var(--pholix-bg-secondary);
   cursor: pointer;
   transition: background 0.2s ease;
   max-width: 480px;
 }
 
 .fake-search-bar:hover {
-  background: var(--q-dark-page, #eeeeee);
+  background: var(--pholix-border);
 }
 
-.body--dark .fake-search-bar {
-  background: rgba(255, 255, 255, 0.08);
+.fake-search-text {
+  font-size: var(--pholix-text-base);
 }
 
-.body--dark .fake-search-bar:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.format-tabs {
+/* Content type filter */
+.content-type-filter-row {
+  display: flex;
+  gap: var(--pholix-space-xs);
+  padding: 0 var(--pholix-space-base);
+  flex-shrink: 0;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.content-type-filter-row::-webkit-scrollbar {
+  display: none;
+}
+
+/* Source selector */
+.source-selector-area {
+  padding: var(--pholix-space-sm) var(--pholix-space-base);
   flex-shrink: 0;
 }
 
-.format-tabs :deep(.q-tab) {
-  min-width: auto;
-  padding-left: 12px;
-  padding-right: 12px;
+.source-name {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--pholix-space-xs) var(--pholix-space-sm);
+  border-radius: var(--pholix-radius-sm);
+  cursor: pointer;
+  font-size: var(--pholix-text-base);
+  font-weight: 500;
+  color: var(--pholix-text-primary);
+  transition: background 0.15s ease;
 }
 
-.source-select {
-  max-width: 320px;
+.source-name:hover {
+  background: var(--pholix-bg-secondary);
 }
 
-.category-scroll {
+/* Category chips */
+.category-row {
+  padding: var(--pholix-space-xs) var(--pholix-space-base);
   flex-shrink: 0;
   overflow: hidden;
 }
@@ -481,19 +583,48 @@ onBeforeUnmount(() => {
   scroll-snap-align: start;
 }
 
-.sort-bar {
-  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+/* Tab bar */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  padding: var(--pholix-space-xs) var(--pholix-space-base);
+  border-bottom: 1px solid var(--pholix-divider);
+  flex-shrink: 0;
 }
 
-.sort-select {
+.tab-select {
   width: 120px;
 }
 
+/* Content area */
 .content-area {
   flex: 1;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  position: relative;
+}
+
+/* Source switching overlay */
+.switching-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--pholix-bg-primary) 75%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.fade-overlay-enter-active,
+.fade-overlay-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.fade-overlay-enter-from,
+.fade-overlay-leave-to {
+  opacity: 0;
 }
 
 .scroll-container {
@@ -502,7 +633,8 @@ onBeforeUnmount(() => {
   min-height: 200px;
 }
 
-.content-layout {
+.content-grid {
+  padding: var(--pholix-space-base);
   min-height: 0;
 }
 
@@ -513,11 +645,46 @@ onBeforeUnmount(() => {
 }
 
 .load-more-indicator,
-.no-more-indicator {
+.no-more-text {
   grid-column: 1 / -1;
   width: 100%;
   display: flex;
   justify-content: center;
-  padding: 16px 0;
+  padding: var(--pholix-space-base) 0;
+  font-size: var(--pholix-text-sm);
+}
+
+/* Source panel */
+.source-panel {
+  width: 100%;
+  max-height: 60vh;
+  border-radius: var(--pholix-radius-lg) var(--pholix-radius-lg) 0 0;
+}
+
+.source-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.source-panel-title {
+  font-size: var(--pholix-text-lg);
+  font-weight: 600;
+}
+
+.source-search-section {
+  padding-bottom: 0;
+}
+
+.source-panel-body {
+  max-height: 40vh;
+  overflow-y: auto;
+  padding-top: 0;
+}
+
+.no-match-text {
+  text-align: center;
+  padding: var(--pholix-space-lg) 0;
+  font-size: var(--pholix-text-sm);
 }
 </style>

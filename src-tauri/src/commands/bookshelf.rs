@@ -4,17 +4,20 @@ use crate::error::AppError;
 use crate::storage::db::Database;
 use crate::storage::queries;
 
+use super::helpers::json_value_to_string;
+
 #[tauri::command]
 pub async fn list_bookshelf(
     db: State<'_, Database>,
     type_filter: Option<String>,
     origin_format: Option<String>,
+    sort_by: Option<String>,
     page: Option<u32>,
     limit: Option<u32>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
     let limit = limit.unwrap_or(20);
     let offset = page.unwrap_or(0) * limit;
-    let rows = queries::list_bookshelf(db.pool(), type_filter.as_deref(), origin_format.as_deref(), limit, offset).await?;
+    let rows = queries::list_bookshelf(db.pool(), type_filter.as_deref(), origin_format.as_deref(), sort_by.as_deref(), limit, offset).await?;
 
     let mut seen = std::collections::HashSet::new();
     let items: Vec<serde_json::Value> = rows
@@ -49,14 +52,6 @@ pub async fn add_to_bookshelf(
     queries::add_to_bookshelf(db.pool(), &id, &json, &source_id, &content_type, &url).await
 }
 
-fn json_value_to_string(val: Option<&serde_json::Value>) -> Option<String> {
-    val.map(|v| match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    })
-    .filter(|s| !s.is_empty())
-}
 
 #[tauri::command]
 pub async fn remove_from_bookshelf(
@@ -73,22 +68,32 @@ pub async fn list_history(
     limit: Option<u32>,
     keyword: Option<String>,
     origin_format: Option<String>,
+    content_type: Option<String>,
 ) -> Result<Vec<serde_json::Value>, AppError> {
     let limit = limit.unwrap_or(50);
     let offset = page.unwrap_or(0) * limit;
-    let rows = queries::list_history(db.pool(), limit, offset, keyword.as_deref(), origin_format.as_deref()).await?;
+    let rows = queries::list_history(db.pool(), limit, offset, keyword.as_deref(), origin_format.as_deref(), content_type.as_deref()).await?;
     let items: Vec<serde_json::Value> = rows
         .into_iter()
-        .filter_map(|(_id, json, _ct, ts, src_id)| {
+        .filter_map(|(id, json, _ct, ts, src_id)| {
             let mut val: serde_json::Value = serde_json::from_str(&json).ok()?;
             if let Some(obj) = val.as_object_mut() {
-                obj.entry("updated_at").or_insert(serde_json::Value::String(ts.replace(' ', "T")));
+                obj.insert("history_id".to_string(), serde_json::Value::Number(serde_json::Number::from(id)));
+                obj.insert("viewed_at".to_string(), serde_json::Value::String(ts.replace(' ', "T")));
                 obj.entry("source_id").or_insert(serde_json::Value::String(src_id));
             }
             Some(val)
         })
         .collect();
     Ok(items)
+}
+
+#[tauri::command]
+pub async fn delete_history_items(
+    db: State<'_, Database>,
+    ids: Vec<i64>,
+) -> Result<u64, AppError> {
+    queries::delete_history_items(db.pool(), &ids).await
 }
 
 #[tauri::command]
@@ -110,7 +115,9 @@ pub async fn save_progress(
     progress: serde_json::Value,
 ) -> Result<(), AppError> {
     let json = serde_json::to_string(&progress)?;
-    queries::save_progress(db.pool(), &content_id, &source_id, &content_type, &json).await
+    queries::save_progress(db.pool(), &content_id, &source_id, &content_type, &json).await?;
+    let _ = queries::update_bookshelf_last_read(db.pool(), &content_id).await;
+    Ok(())
 }
 
 #[tauri::command]

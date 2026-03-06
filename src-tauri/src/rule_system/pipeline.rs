@@ -5,11 +5,48 @@ use tracing::debug;
 use crate::engine::http_client::FetchOptions;
 use crate::engine::CrawlEngine;
 use crate::error::AppError;
-use crate::models::content::{Category, Chapter, ContentDetail, ContentItem, ContentMeta, Episode, EpisodeGroup};
+use crate::models::content::{
+    Category, Chapter, ContentDetail, ContentItem, ContentMeta, Episode, EpisodeGroup, PlayInfo,
+};
 use crate::models::rule::{ExtractionGroup, Rule, Tab};
 
+use super::jar_spider::JarSpiderRuntime;
 use super::selector::Selector;
+use super::spider::SpiderRuntime;
 use super::template::{apply_filter, TemplateEngine};
+
+pub fn has_spider_script(rule: &Rule) -> bool {
+    rule.script.as_ref().map_or(false, |s| {
+        s.file.is_some() || s.inline.as_ref().map_or(false, |i| !i.trim().is_empty())
+    })
+}
+
+pub fn is_jar_spider(rule: &Rule) -> bool {
+    rule.script.as_ref().map_or(false, |s| {
+        if let Some(f) = &s.file {
+            let lower = f.to_lowercase();
+            if lower.ends_with(".jar")
+                || lower.contains(".jar;")
+                || lower.contains(".jar?")
+                || lower.contains(".jar!")
+            {
+                return true;
+            }
+        }
+        // spider_class with no inline JS is a strong indicator of a JAR spider
+        // (common in TVBox: JAR files hosted with non-.jar extensions like .jpg/.png)
+        s.spider_class.is_some() && s.inline.as_ref().map_or(true, |i| i.trim().is_empty())
+    })
+}
+
+/// Split a Spider episode URL into `(flag, id)` by the first `$`.
+/// If there is no `$`, flag is empty and id is the entire string.
+pub fn parse_episode_url(url: &str) -> (String, String) {
+    match url.find('$') {
+        Some(pos) => (url[..pos].to_string(), url[pos + 1..].to_string()),
+        None => (String::new(), url.to_string()),
+    }
+}
 
 fn wrap_extraction_error(err: AppError, source_name: &str, url: &str, operation: &str) -> AppError {
     match err {
@@ -27,7 +64,42 @@ pub async fn execute_browse(
     category: Option<&str>,
     tab: Option<&str>,
     page: u32,
+    spider_runtime: Option<&SpiderRuntime>,
+    jar_spider_runtime: Option<&JarSpiderRuntime>,
 ) -> Result<Vec<ContentItem>, AppError> {
+    debug!(
+        source = %rule.source.name,
+        category = category.unwrap_or("(home)"),
+        tab = tab.unwrap_or("(none)"),
+        page,
+        "execute_browse called"
+    );
+    if has_spider_script(rule) {
+        if is_jar_spider(rule) {
+            return match jar_spider_runtime {
+                Some(jar) => {
+                    if let Some(cat) = category {
+                        jar.execute_category(rule, cat, page).await
+                    } else {
+                        let (_cats, items) = jar.execute_home(rule).await?;
+                        Ok(items)
+                    }
+                }
+                None => Err(AppError::Script(
+                    "JAR Spider 运行时不可用，请确认已安装 Java 8+".into(),
+                )),
+            };
+        }
+        if let Some(spider) = spider_runtime {
+            return if let Some(cat) = category {
+                spider.execute_category(rule, cat, page).await
+            } else {
+                let (_cats, items) = spider.execute_home(rule).await?;
+                Ok(items)
+            };
+        }
+    }
+
     let browse = rule
         .extraction
         .browse
@@ -47,12 +119,17 @@ pub async fn execute_browse(
         .unwrap_or(&rule.source.base_url);
     let url = tmpl.render(url_template);
     let opts = build_fetch_options(rule);
-    let result = engine
-        .fetch(&url, &rule.fetch.method, &opts, None)
-        .await?;
+    let result = engine.fetch(&url, &rule.fetch.method, &opts, None).await?;
 
-    extract_content_list(&result.body, browse, &rule.source.base_url, &rule.source.content_type, &rule.id)
-        .map_err(|e| wrap_extraction_error(e, &rule.source.name, &url, "Browse extraction"))
+    extract_content_list(
+        &result.body,
+        browse,
+        &rule.source.base_url,
+        &rule.source.content_type,
+        &rule.id,
+        page,
+    )
+    .map_err(|e| wrap_extraction_error(e, &rule.source.name, &url, "Browse extraction"))
 }
 
 /// Execute search extraction.
@@ -61,7 +138,21 @@ pub async fn execute_search(
     rule: &Rule,
     keyword: &str,
     page: u32,
+    spider_runtime: Option<&SpiderRuntime>,
+    jar_spider_runtime: Option<&JarSpiderRuntime>,
 ) -> Result<Vec<ContentItem>, AppError> {
+    if has_spider_script(rule) {
+        if is_jar_spider(rule) {
+            return match jar_spider_runtime {
+                Some(jar) => jar.execute_search(rule, keyword, page).await,
+                None => Err(AppError::Script("JAR Spider 运行时不可用".into())),
+            };
+        }
+        if let Some(spider) = spider_runtime {
+            return spider.execute_search(rule, keyword, page).await;
+        }
+    }
+
     let search_config = rule
         .search
         .as_ref()
@@ -94,12 +185,17 @@ pub async fn execute_search(
         }
     }
 
-    let result = engine
-        .fetch(&url, &rule.fetch.method, &opts, None)
-        .await?;
+    let result = engine.fetch(&url, &rule.fetch.method, &opts, None).await?;
 
-    extract_content_list(&result.body, search_rules, &rule.source.base_url, &rule.source.content_type, &rule.id)
-        .map_err(|e| wrap_extraction_error(e, &rule.source.name, &url, "Search extraction"))
+    extract_content_list(
+        &result.body,
+        search_rules,
+        &rule.source.base_url,
+        &rule.source.content_type,
+        &rule.id,
+        page,
+    )
+    .map_err(|e| wrap_extraction_error(e, &rule.source.name, &url, "Search extraction"))
 }
 
 /// Execute detail extraction.
@@ -107,7 +203,21 @@ pub async fn execute_detail(
     engine: &CrawlEngine,
     rule: &Rule,
     url: &str,
+    spider_runtime: Option<&SpiderRuntime>,
+    jar_spider_runtime: Option<&JarSpiderRuntime>,
 ) -> Result<ContentDetail, AppError> {
+    if has_spider_script(rule) {
+        if is_jar_spider(rule) {
+            return match jar_spider_runtime {
+                Some(jar) => jar.execute_detail(rule, url).await,
+                None => Err(AppError::Script("JAR Spider 运行时不可用".into())),
+            };
+        }
+        if let Some(spider) = spider_runtime {
+            return spider.execute_detail(rule, url).await;
+        }
+    }
+
     let detail_rules = rule
         .extraction
         .detail
@@ -131,7 +241,9 @@ pub async fn execute_detail(
     let body = &result.body;
     let base_url = &rule.source.base_url;
     let source_name = &rule.source.name;
-    let wrap = |r: Result<_, AppError>| r.map_err(|e| wrap_extraction_error(e, source_name, &actual_url, "Detail extraction"));
+    let wrap = |r: Result<_, AppError>| {
+        r.map_err(|e| wrap_extraction_error(e, source_name, &actual_url, "Detail extraction"))
+    };
 
     let title = wrap(extract_field(body, detail_rules, "title", None))?
         .unwrap_or_else(|| "Untitled".into());
@@ -178,11 +290,7 @@ pub async fn execute_detail(
 
             let mut episode_groups = Vec::new();
             for (idx, urls_str) in url_groups.iter().enumerate() {
-                let source_name = sources
-                    .get(idx)
-                    .unwrap_or(&"线路")
-                    .trim()
-                    .to_string();
+                let source_name = sources.get(idx).unwrap_or(&"线路").trim().to_string();
                 let episodes: Vec<Episode> = urls_str
                     .split('#')
                     .enumerate()
@@ -246,6 +354,36 @@ pub async fn execute_detail(
     Ok(detail)
 }
 
+/// Execute a Spider's playerContent to resolve the real playback URL.
+pub async fn execute_player(
+    _engine: &CrawlEngine,
+    rule: &Rule,
+    flag: &str,
+    id: &str,
+    spider_runtime: Option<&SpiderRuntime>,
+    jar_spider_runtime: Option<&JarSpiderRuntime>,
+) -> Result<PlayInfo, AppError> {
+    if has_spider_script(rule) {
+        if is_jar_spider(rule) {
+            return match jar_spider_runtime {
+                Some(jar) => jar.execute_player(rule, flag, id).await,
+                None => Err(AppError::Script(
+                    "JAR Spider 运行时不可用，请确认已安装 Java 8+".into(),
+                )),
+            };
+        }
+        if let Some(spider) = spider_runtime {
+            return spider.execute_player(rule, flag, id).await;
+        }
+    }
+
+    Ok(PlayInfo {
+        url: id.to_string(),
+        headers: None,
+        parse_required: false,
+    })
+}
+
 /// Execute content extraction (chapter text, article body, etc.)
 pub async fn execute_content(
     engine: &CrawlEngine,
@@ -259,16 +397,16 @@ pub async fn execute_content(
         .ok_or_else(|| AppError::Rule("No content extraction rules defined".into()))?;
 
     let opts = build_fetch_options(rule);
-    let result = engine
-        .fetch(url, &rule.fetch.method, &opts, None)
-        .await?;
+    let result = engine.fetch(url, &rule.fetch.method, &opts, None).await?;
 
     let content = extract_field(&result.body, content_rules, "content", None)
         .map_err(|e| wrap_extraction_error(e, &rule.source.name, url, "Content extraction"))?
-        .ok_or_else(|| AppError::Parse(format!(
-            "[{}] Content extraction returned empty result (URL: {})",
-            rule.source.name, url
-        )))?;
+        .ok_or_else(|| {
+            AppError::Parse(format!(
+                "[{}] Content extraction returned empty result (URL: {})",
+                rule.source.name, url
+            ))
+        })?;
 
     Ok(content)
 }
@@ -277,7 +415,25 @@ pub async fn execute_content(
 pub async fn execute_categories(
     _engine: &CrawlEngine,
     rule: &Rule,
+    spider_runtime: Option<&SpiderRuntime>,
+    jar_spider_runtime: Option<&JarSpiderRuntime>,
 ) -> Result<Vec<Category>, AppError> {
+    if has_spider_script(rule) {
+        if is_jar_spider(rule) {
+            return match jar_spider_runtime {
+                Some(jar) => {
+                    let (cats, _items) = jar.execute_home(rule).await?;
+                    Ok(cats)
+                }
+                None => Err(AppError::Script("JAR Spider 运行时不可用".into())),
+            };
+        }
+        if let Some(spider) = spider_runtime {
+            let (cats, _items) = spider.execute_home(rule).await?;
+            return Ok(cats);
+        }
+    }
+
     if let Some(cats) = &rule.source.categories {
         if !cats.is_empty() {
             return Ok(cats
@@ -304,7 +460,11 @@ pub async fn execute_categories(
                 .await?;
 
             let cat_url = &rule.source.base_url;
-            let cat_wrap = |r: Result<_, AppError>| r.map_err(|e| wrap_extraction_error(e, &rule.source.name, cat_url, "Category extraction"));
+            let cat_wrap = |r: Result<_, AppError>| {
+                r.map_err(|e| {
+                    wrap_extraction_error(e, &rule.source.name, cat_url, "Category extraction")
+                })
+            };
 
             let sel = Selector::parse(&cat_rule.selector)?;
             let names = cat_wrap(sel.extract(&result.body, cat_rule.attr.as_deref()))?;
@@ -379,7 +539,7 @@ fn build_fetch_options(rule: &Rule) -> FetchOptions {
         user_agent: rule.fetch.user_agent.clone(),
         timeout: rule.fetch.timeout,
         encoding: rule.fetch.encoding.clone(),
-        cookies: None,
+        cookies: rule.fetch.cookies.clone(),
         referer: Some(rule.source.base_url.clone()),
         retry_count: None,
         http_method: None,
@@ -388,7 +548,10 @@ fn build_fetch_options(rule: &Rule) -> FetchOptions {
 }
 
 fn is_jsonpath_group(group: &ExtractionGroup) -> bool {
-    group.fields.values().any(|r| r.selector.starts_with("jsonpath:"))
+    group
+        .fields
+        .values()
+        .any(|r| r.selector.starts_with("jsonpath:"))
 }
 
 fn extract_content_list(
@@ -397,9 +560,10 @@ fn extract_content_list(
     base_url: &str,
     content_type: &str,
     source_id: &str,
+    page: u32,
 ) -> Result<Vec<ContentItem>, AppError> {
     if is_jsonpath_group(group) {
-        return extract_content_list_json(body, group, base_url, content_type, source_id);
+        return extract_content_list_json(body, group, base_url, content_type, source_id, page);
     }
 
     let list_html = if let Some(list_sel) = &group.list_selector {
@@ -428,7 +592,7 @@ fn extract_content_list(
             let category = extract_field(item_html, group, "category", None)?;
 
             items.push(ContentItem {
-                id: format!("{}_{}", source_id, i),
+                id: format!("{}_p{}_{}", source_id, page, i),
                 title,
                 cover,
                 url,
@@ -454,6 +618,7 @@ fn extract_content_list_json(
     base_url: &str,
     content_type: &str,
     source_id: &str,
+    page: u32,
 ) -> Result<Vec<ContentItem>, AppError> {
     let extract_all = |field_name: &str| -> Result<Vec<String>, AppError> {
         match group.fields.get(field_name) {
@@ -461,7 +626,10 @@ fn extract_content_list_json(
                 let sel = Selector::parse(&rule.selector)?;
                 let mut values = sel.extract(body, rule.attr.as_deref())?;
                 if let Some(filter) = &rule.filter {
-                    values = values.into_iter().map(|v| apply_filter(&v, filter)).collect();
+                    values = values
+                        .into_iter()
+                        .map(|v| apply_filter(&v, filter))
+                        .collect();
                 }
                 Ok(values)
             }
@@ -494,7 +662,7 @@ fn extract_content_list_json(
             });
 
             items.push(ContentItem {
-                id: format!("{}_{}", source_id, i),
+                id: format!("{}_p{}_{}", source_id, page, i),
                 title,
                 cover,
                 url,
@@ -558,7 +726,10 @@ fn extract_chapters(
         let css_sel = scraper::Selector::parse(raw_sel)
             .map_err(|e| AppError::Parse(format!("Invalid chapter list selector: {}", e)))?;
         let document = scraper::Html::parse_document(html);
-        document.select(&css_sel).map(|el| el.html()).collect::<Vec<_>>()
+        document
+            .select(&css_sel)
+            .map(|el| el.html())
+            .collect::<Vec<_>>()
     } else {
         vec![html.to_string()]
     };
@@ -589,6 +760,7 @@ fn build_default_meta(content_type: &str) -> ContentMeta {
             last_chapter: None,
         },
         "Video" => ContentMeta::Video {
+            duration: None,
             year: None,
             area: None,
             director: None,
@@ -599,6 +771,9 @@ fn build_default_meta(content_type: &str) -> ContentMeta {
         "Comic" => ContentMeta::Comic {
             status: None,
             chapter_count: None,
+            is_color: None,
+            reading_direction: None,
+            last_chapter: None,
         },
         "Article" => ContentMeta::Article {
             site_name: None,
@@ -616,5 +791,31 @@ fn build_default_meta(content_type: &str) -> ContentMeta {
             status: None,
             last_chapter: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_episode_url_flag_and_id() {
+        let (flag, id) = parse_episode_url("yun$abc123");
+        assert_eq!(flag, "yun");
+        assert_eq!(id, "abc123");
+    }
+
+    #[test]
+    fn parse_episode_url_id_contains_dollar() {
+        let (flag, id) = parse_episode_url("flag$url$with$dollar");
+        assert_eq!(flag, "flag");
+        assert_eq!(id, "url$with$dollar");
+    }
+
+    #[test]
+    fn parse_episode_url_no_dollar() {
+        let (flag, id) = parse_episode_url("plain_url");
+        assert_eq!(flag, "");
+        assert_eq!(id, "plain_url");
     }
 }

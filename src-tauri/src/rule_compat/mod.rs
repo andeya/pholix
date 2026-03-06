@@ -1,4 +1,5 @@
 pub mod detector;
+pub mod ext_decoder;
 pub mod jsoup_parser;
 pub mod lanzou;
 pub mod legado;

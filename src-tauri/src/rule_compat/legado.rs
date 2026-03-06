@@ -49,7 +49,11 @@ impl LegadoAdapter {
 
         let id = format!(
             "legado_{}",
-            uuid::Uuid::new_v4().to_string().split('-').next().unwrap_or("unknown")
+            uuid::Uuid::new_v4()
+                .to_string()
+                .split('-')
+                .next()
+                .unwrap_or("unknown")
         );
 
         let source_type = src
@@ -58,9 +62,9 @@ impl LegadoAdapter {
             .unwrap_or(0);
         let content_type = match source_type {
             0 => "Novel",
-            1 => "Audio",     // Legado audio
-            2 => "Video",     // Legado video (rare)
-            3 => "Comic",     // Legado image/comic
+            1 => "Audio", // Legado audio
+            2 => "Video", // Legado video (rare)
+            3 => "Comic", // Legado image/comic
             _ => "Novel",
         };
 
@@ -91,40 +95,50 @@ impl LegadoAdapter {
                 base_url: base_url.clone(),
                 content_type: content_type.into(),
                 icon: None,
-                description: src.get("bookSourceComment").and_then(|v| v.as_str()).map(String::from),
-                group: src.get("bookSourceGroup").and_then(|v| v.as_str()).map(String::from),
+                description: src
+                    .get("bookSourceComment")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                group: src
+                    .get("bookSourceGroup")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
                 enabled: Some(src.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)),
                 origin_format: Some("legado".into()),
                 categories: None,
                 tabs: None,
             },
             fetch: FetchConfig {
-                method: if src.get("ruleSearch").and_then(|v| v.get("checkKeyWord")).is_some() {
+                method: if src
+                    .get("ruleSearch")
+                    .and_then(|v| v.get("checkKeyWord"))
+                    .is_some()
+                {
                     "webview".into()
                 } else {
                     "hybrid".into()
                 },
                 headers: extract_headers(src),
-                user_agent: src
-                    .get("header")
-                    .and_then(|v| v.as_str())
-                    .and_then(|h| {
-                        serde_json::from_str::<Value>(h)
-                            .ok()?
-                            .get("User-Agent")?
-                            .as_str()
-                            .map(String::from)
-                    }),
+                user_agent: src.get("header").and_then(|v| v.as_str()).and_then(|h| {
+                    serde_json::from_str::<Value>(h)
+                        .ok()?
+                        .get("User-Agent")?
+                        .as_str()
+                        .map(String::from)
+                }),
                 encoding: None,
                 timeout: None,
+                cookies: None,
             },
             auth: None,
             extraction: ExtractionRuleSet {
-                browse_url: src.get("ruleExplore")
+                browse_url: src
+                    .get("ruleExplore")
                     .and_then(|v| v.get("bookList"))
                     .and_then(|_| {
-                        src.get("bookSourceUrl").and_then(|v| v.as_str())
-                            .map(|u| format!("{}/explore?page={{{{page}}}}", u.trim_end_matches('/')))
+                        src.get("bookSourceUrl").and_then(|v| v.as_str()).map(|u| {
+                            format!("{}/explore?page={{{{page}}}}", u.trim_end_matches('/'))
+                        })
                     }),
                 detail_url: None,
                 browse: browse_rules,
@@ -136,6 +150,7 @@ impl LegadoAdapter {
             search,
             pagination: None,
             script: None,
+            impl_hash: String::new(),
         };
 
         super::tvbox::ImportEntry {
@@ -320,13 +335,21 @@ fn parse_legado_url(raw: &str) -> LegadoUrlParsed {
         let json_part = trimmed[split_pos + 1..].trim();
 
         // Legado JSON configs sometimes use single quotes — normalize to double quotes
-        let normalized = json_part
-            .replace("'", "\"");
+        let normalized = json_part.replace("'", "\"");
 
         if let Ok(config) = serde_json::from_str::<serde_json::Value>(&normalized) {
-            let method = config.get("method").and_then(|v| v.as_str()).map(|s| s.to_uppercase());
-            let body = config.get("body").and_then(|v| v.as_str()).map(String::from);
-            let charset = config.get("charset").and_then(|v| v.as_str()).map(String::from);
+            let method = config
+                .get("method")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_uppercase());
+            let body = config
+                .get("body")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            let charset = config
+                .get("charset")
+                .and_then(|v| v.as_str())
+                .map(String::from);
             let headers = config.get("headers").and_then(|v| {
                 v.as_object().map(|obj| {
                     obj.iter()

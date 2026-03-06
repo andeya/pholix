@@ -38,7 +38,22 @@ impl Database {
             .map_err(|e| AppError::Storage(format!("Migration failed: {}", e)))?;
 
         // Add content_url column for existing databases (ignore error if already exists)
-        let _ = sqlx::query("ALTER TABLE bookshelf ADD COLUMN content_url TEXT NOT NULL DEFAULT ''")
+        let _ =
+            sqlx::query("ALTER TABLE bookshelf ADD COLUMN content_url TEXT NOT NULL DEFAULT ''")
+                .execute(&self.pool)
+                .await;
+
+        // Migrate rules table for dedup/health-check feature
+        for col_sql in [
+            "ALTER TABLE rules ADD COLUMN impl_hash TEXT DEFAULT ''",
+            "ALTER TABLE rules ADD COLUMN health_status TEXT DEFAULT 'unknown'",
+            "ALTER TABLE rules ADD COLUMN health_checked_at TEXT DEFAULT ''",
+        ] {
+            let _ = sqlx::query(col_sql).execute(&self.pool).await;
+        }
+
+        // Create index after columns are guaranteed to exist
+        let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_rules_impl_hash ON rules(impl_hash)")
             .execute(&self.pool)
             .await;
 
@@ -56,6 +71,9 @@ CREATE TABLE IF NOT EXISTS rules (
     origin_format TEXT DEFAULT 'native',
     enabled INTEGER DEFAULT 1,
     rule_json TEXT NOT NULL,
+    impl_hash TEXT DEFAULT '',
+    health_status TEXT DEFAULT 'unknown',
+    health_checked_at TEXT DEFAULT '',
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
 );

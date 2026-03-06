@@ -36,6 +36,8 @@ impl MediaProxy {
             .user_agent(PROXY_UA)
             .redirect(reqwest::redirect::Policy::limited(10))
             .danger_accept_invalid_certs(true)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| crate::error::AppError::Internal(e.to_string()))?;
 
@@ -70,6 +72,13 @@ impl MediaProxy {
         make_proxy_url(self.port, target_url, source_id)
     }
 
+    pub async fn set_source_config(&self, source_id: &str, config: SourceProxyConfig) {
+        self.source_configs
+            .write()
+            .await
+            .insert(source_id.to_string(), config);
+    }
+
     async fn serve(
         listener: TcpListener,
         client: reqwest::Client,
@@ -82,8 +91,7 @@ impl MediaProxy {
                     let client = client.clone();
                     let configs = configs.clone();
                     tokio::spawn(async move {
-                        if let Err(e) =
-                            Self::handle_connection(stream, client, configs, port).await
+                        if let Err(e) = Self::handle_connection(stream, client, configs, port).await
                         {
                             debug!(error = %e, "Proxy connection error");
                         }
@@ -113,6 +121,20 @@ impl MediaProxy {
             stream
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                 .await?;
+            return Ok(());
+        }
+
+        let method = first_line.split_whitespace().next().unwrap_or("GET");
+
+        if method.eq_ignore_ascii_case("OPTIONS") {
+            let cors_resp = "HTTP/1.1 204 No Content\r\n\
+                Access-Control-Allow-Origin: *\r\n\
+                Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
+                Access-Control-Allow-Headers: Range, Content-Type\r\n\
+                Access-Control-Max-Age: 86400\r\n\
+                Content-Length: 0\r\n\
+                Connection: close\r\n\r\n";
+            stream.write_all(cors_resp.as_bytes()).await?;
             return Ok(());
         }
 
@@ -174,9 +196,8 @@ impl MediaProxy {
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string());
 
-        let is_m3u8 = ct.contains("mpegurl")
-            || ct.contains("x-mpegURL")
-            || target_url.contains(".m3u8");
+        let is_m3u8 =
+            ct.contains("mpegurl") || ct.contains("x-mpegURL") || target_url.contains(".m3u8");
 
         if is_m3u8 {
             // For HLS playlists, read full body and rewrite segment URLs to proxy
@@ -215,7 +236,7 @@ impl MediaProxy {
             } else {
                 resp_headers.push_str("Accept-Ranges: bytes\r\n");
             }
-            resp_headers.push_str("Connection: keep-alive\r\n\r\n");
+            resp_headers.push_str("Connection: close\r\n\r\n");
 
             stream.write_all(resp_headers.as_bytes()).await?;
 
@@ -320,12 +341,7 @@ fn rewrite_uri_attr(line: &str, base: &str, source_id: &str, proxy_port: u16) ->
             let uri = &after[..end];
             let absolute = resolve_url(base, uri);
             let proxied = make_proxy_url(proxy_port, &absolute, source_id);
-            return format!(
-                "{}URI=\"{}\"{}",
-                &line[..start],
-                proxied,
-                &after[end + 1..]
-            );
+            return format!("{}URI=\"{}\"{}", &line[..start], proxied, &after[end + 1..]);
         }
     }
     line.to_string()
@@ -337,7 +353,12 @@ fn resolve_url(base: &str, relative: &str) -> String {
     }
     if relative.starts_with('/') {
         if let Ok(parsed) = url::Url::parse(base) {
-            return format!("{}://{}{}", parsed.scheme(), parsed.host_str().unwrap_or(""), relative);
+            return format!(
+                "{}://{}{}",
+                parsed.scheme(),
+                parsed.host_str().unwrap_or(""),
+                relative
+            );
         }
     }
     format!("{}{}", base, relative)

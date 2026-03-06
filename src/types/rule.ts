@@ -28,6 +28,7 @@ export interface FetchConfig {
   user_agent?: string;
   encoding?: string;
   timeout?: number;
+  cookies?: string;
 }
 
 export interface AuthConfig {
@@ -70,6 +71,7 @@ export interface SearchConfig {
   method?: string;
   body?: string;
   charset?: string;
+  headers?: Record<string, string>;
 }
 
 export interface PaginationConfig {
@@ -81,6 +83,8 @@ export interface PaginationConfig {
 export interface ScriptConfig {
   file?: string;
   inline?: string;
+  spider_ext?: string;
+  spider_class?: string;
 }
 
 export interface RuleSummary {
@@ -91,4 +95,17 @@ export interface RuleSummary {
   origin_format?: string;
   enabled: boolean;
   group?: string;
+  has_search: boolean;
+  health_status: string;
+  health_checked_at?: string;
+}
+
+export interface DuplicateGroup {
+  impl_hash: string;
+  rules: RuleSummary[];
+}
+
+export interface SkippedDedupRule {
+  name: string;
+  existing_name: string;
 }

@@ -64,11 +64,6 @@ impl HttpClient {
         Ok(Self { client })
     }
 
-    #[allow(dead_code)]
-    pub fn client(&self) -> &Client {
-        &self.client
-    }
-
     pub async fn fetch(&self, url: &str, opts: &FetchOptions) -> Result<FetchResult, AppError> {
         let max_retries = opts.retry_count.unwrap_or(DEFAULT_RETRY_COUNT);
         let mut last_err: Option<AppError> = None;
@@ -98,14 +93,22 @@ impl HttpClient {
     async fn do_fetch(&self, url: &str, opts: &FetchOptions) -> Result<FetchResult, AppError> {
         let timeout = Duration::from_secs(opts.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS));
 
-        let is_post = opts.http_method.as_deref().map(|m| m.eq_ignore_ascii_case("POST")).unwrap_or(false);
+        let is_post = opts
+            .http_method
+            .as_deref()
+            .map(|m| m.eq_ignore_ascii_case("POST"))
+            .unwrap_or(false);
         let mut builder = if is_post {
             let mut b = self.client.post(url).timeout(timeout);
             if let Some(body) = &opts.body {
                 if body.starts_with('{') || body.starts_with('[') {
-                    b = b.header("content-type", "application/json").body(body.clone());
+                    b = b
+                        .header("content-type", "application/json")
+                        .body(body.clone());
                 } else {
-                    b = b.header("content-type", "application/x-www-form-urlencoded").body(body.clone());
+                    b = b
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(body.clone());
                 }
             }
             b
@@ -115,7 +118,10 @@ impl HttpClient {
 
         let mut headers = HeaderMap::new();
         if let Some(ua) = &opts.user_agent {
-            headers.insert(USER_AGENT, HeaderValue::from_str(ua).unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_UA)));
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_str(ua).unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_UA)),
+            );
         }
         if let Some(referer) = &opts.referer {
             if let Ok(val) = HeaderValue::from_str(referer) {
@@ -129,7 +135,10 @@ impl HttpClient {
         }
         if let Some(custom) = &opts.headers {
             for (k, v) in custom {
-                if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+                if let (Ok(name), Ok(val)) = (
+                    HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
                     headers.insert(name, val);
                 }
             }
@@ -174,13 +183,19 @@ impl HttpClient {
     fn check_anti_crawl(status: StatusCode, content_type: &Option<String>) -> Result<(), AppError> {
         match status {
             StatusCode::FORBIDDEN => {
-                return Err(AppError::AntiCrawl("403 Forbidden — possible anti-crawl".into()));
+                return Err(AppError::AntiCrawl(
+                    "403 Forbidden — possible anti-crawl".into(),
+                ));
             }
             StatusCode::SERVICE_UNAVAILABLE => {
-                return Err(AppError::AntiCrawl("503 Service Unavailable — possible Cloudflare challenge".into()));
+                return Err(AppError::AntiCrawl(
+                    "503 Service Unavailable — possible Cloudflare challenge".into(),
+                ));
             }
             StatusCode::TOO_MANY_REQUESTS => {
-                return Err(AppError::AntiCrawl("429 Too Many Requests — rate limited".into()));
+                return Err(AppError::AntiCrawl(
+                    "429 Too Many Requests — rate limited".into(),
+                ));
             }
             s if s.is_client_error() || s.is_server_error() => {
                 return Err(AppError::Network(format!("HTTP {}", s.as_u16())));
@@ -200,8 +215,7 @@ impl HttpClient {
 
 fn decode_bytes(bytes: &[u8], encoding: &str) -> String {
     let normalized = encoding.to_lowercase().replace('-', "_");
-    let enc = encoding_rs::Encoding::for_label(normalized.as_bytes())
-        .unwrap_or(encoding_rs::UTF_8);
+    let enc = encoding_rs::Encoding::for_label(normalized.as_bytes()).unwrap_or(encoding_rs::UTF_8);
     let (result, _, _) = enc.decode(bytes);
     result.into_owned()
 }

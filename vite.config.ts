@@ -9,7 +9,7 @@ export default defineConfig(async () => ({
   plugins: [
     vue({ template: { transformAssetUrls } }),
     quasar({
-      sassVariables: 'src/assets/quasar-variables.scss',
+      sassVariables: resolve(__dirname, 'src/assets/quasar-variables.scss'),
     }),
   ],
   resolve: {

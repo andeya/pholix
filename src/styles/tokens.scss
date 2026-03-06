@@ -1,0 +1,120 @@
+// Pholix Design System Tokens
+// Brand colors, semantic tokens, typography, spacing, shadows, radii
+
+// ============================================================
+// Brand Color Palette (50-900 scales)
+// ============================================================
+
+// Primary — Indigo #5C6BC0
+$pholix-primary-50: #E8EAF6;
+$pholix-primary-100: #C5CAE9;
+$pholix-primary-200: #9FA8DA;
+$pholix-primary-300: #7986CB;
+$pholix-primary-400: #5C6BC0;
+$pholix-primary-500: #5C6BC0;
+$pholix-primary-600: #3F51B5;
+$pholix-primary-700: #3949AB;
+$pholix-primary-800: #303F9F;
+$pholix-primary-900: #1A237E;
+
+// Secondary — Teal #26A69A
+$pholix-secondary-50: #E0F2F1;
+$pholix-secondary-100: #B2DFDB;
+$pholix-secondary-200: #80CBC4;
+$pholix-secondary-300: #4DB6AC;
+$pholix-secondary-400: #26A69A;
+$pholix-secondary-500: #26A69A;
+$pholix-secondary-600: #00897B;
+$pholix-secondary-700: #00796B;
+$pholix-secondary-800: #00695C;
+$pholix-secondary-900: #004D40;
+
+// Accent — Coral #FF7043
+$pholix-accent-50: #FBE9E7;
+$pholix-accent-100: #FFCCBC;
+$pholix-accent-200: #FFAB91;
+$pholix-accent-300: #FF8A65;
+$pholix-accent-400: #FF7043;
+$pholix-accent-500: #FF7043;
+$pholix-accent-600: #F4511E;
+$pholix-accent-700: #E64A19;
+$pholix-accent-800: #D84315;
+$pholix-accent-900: #BF360C;
+
+// ============================================================
+// Semantic Color Tokens (CSS Custom Properties)
+// ============================================================
+
+:root {
+  // Light theme (default)
+  --pholix-bg-primary: #FFFFFF;
+  --pholix-bg-secondary: #F5F5F5;
+  --pholix-bg-surface: #FFFFFF;
+  --pholix-bg-elevated: #FFFFFF;
+
+  --pholix-text-primary: #212121;
+  --pholix-text-secondary: #757575;
+  --pholix-text-disabled: #BDBDBD;
+
+  --pholix-border: #E0E0E0;
+  --pholix-divider: #EEEEEE;
+
+  // Typography
+  --pholix-font-ui: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  --pholix-font-reading: "Noto Serif SC", "Source Han Serif SC", "STSong", serif;
+  --pholix-font-code: "JetBrains Mono", "Fira Code", "Consolas", monospace;
+
+  --pholix-text-xs: 10px;
+  --pholix-text-sm: 12px;
+  --pholix-text-base: 14px;
+  --pholix-text-md: 16px;
+  --pholix-text-lg: 18px;
+  --pholix-text-xl: 20px;
+  --pholix-text-2xl: 24px;
+  --pholix-text-3xl: 30px;
+
+  --pholix-leading-ui: 1.5;
+  --pholix-leading-reading: 1.8;
+
+  // Spacing (4px grid)
+  --pholix-space-xs: 4px;
+  --pholix-space-sm: 8px;
+  --pholix-space-md: 12px;
+  --pholix-space-base: 16px;
+  --pholix-space-lg: 24px;
+  --pholix-space-xl: 32px;
+  --pholix-space-2xl: 48px;
+  --pholix-space-3xl: 64px;
+
+  // Shadows
+  --pholix-shadow-0: none;
+  --pholix-shadow-1: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --pholix-shadow-2: 0 4px 12px rgba(0, 0, 0, 0.12);
+  --pholix-shadow-3: 0 8px 24px rgba(0, 0, 0, 0.16);
+
+  // Border Radius
+  --pholix-radius-sm: 4px;
+  --pholix-radius-md: 8px;
+  --pholix-radius-lg: 12px;
+  --pholix-radius-xl: 16px;
+  --pholix-radius-full: 9999px;
+}
+
+// Dark theme overrides
+.body--dark {
+  --pholix-bg-primary: #121212;
+  --pholix-bg-secondary: #1E1E1E;
+  --pholix-bg-surface: #242424;
+  --pholix-bg-elevated: #2C2C2C;
+
+  --pholix-text-primary: #E0E0E0;
+  --pholix-text-secondary: #9E9E9E;
+  --pholix-text-disabled: #616161;
+
+  --pholix-border: #333333;
+  --pholix-divider: #2A2A2A;
+
+  --pholix-shadow-1: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --pholix-shadow-2: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --pholix-shadow-3: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
