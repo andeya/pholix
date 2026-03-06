@@ -1,0 +1,138 @@
+// Pholix Global Component Style Overrides
+// Consistent styling for Quasar components across the app
+
+// ============================================================
+// Global body & app root
+// ============================================================
+
+body {
+  font-family: var(--pholix-font-ui);
+  font-size: var(--pholix-text-base);
+  line-height: var(--pholix-leading-ui);
+  color: var(--pholix-text-primary);
+  background-color: var(--pholix-bg-primary);
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+// ============================================================
+// Buttons
+// ============================================================
+
+.q-btn {
+  border-radius: var(--pholix-radius-sm);
+  min-height: 36px;
+  text-transform: none;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+// ============================================================
+// Cards
+// ============================================================
+
+.pholix-card {
+  background-color: var(--pholix-bg-surface);
+  border-radius: var(--pholix-radius-md);
+  box-shadow: var(--pholix-shadow-1);
+  padding: var(--pholix-space-md);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+
+  &:hover {
+    box-shadow: var(--pholix-shadow-2);
+    transform: translateY(-2px);
+  }
+}
+
+.pholix-card--static {
+  @extend .pholix-card;
+
+  &:hover {
+    box-shadow: var(--pholix-shadow-1);
+    transform: none;
+  }
+}
+
+// ============================================================
+// Inputs
+// ============================================================
+
+.q-field--outlined .q-field__control {
+  border-radius: var(--pholix-radius-sm);
+}
+
+.q-field--outlined.q-field--focused .q-field__control {
+  border-color: var(--q-primary);
+}
+
+// ============================================================
+// Section dividers
+// ============================================================
+
+.pholix-divider {
+  border: none;
+  height: 1px;
+  background-color: var(--pholix-divider);
+  margin: var(--pholix-space-sm) 0;
+}
+
+// ============================================================
+// Text utility classes
+// ============================================================
+
+.pholix-text-secondary {
+  color: var(--pholix-text-secondary);
+}
+
+.pholix-text-disabled {
+  color: var(--pholix-text-disabled);
+}
+
+// ============================================================
+// Line clamp utilities
+// ============================================================
+
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.line-clamp-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+// ============================================================
+// Settings section card style
+// ============================================================
+
+.pholix-settings-section {
+  background-color: var(--pholix-bg-surface);
+  border-radius: var(--pholix-radius-md);
+  box-shadow: var(--pholix-shadow-1);
+  padding: var(--pholix-space-base);
+  margin-bottom: var(--pholix-space-base);
+
+  .section-title {
+    font-size: var(--pholix-text-lg);
+    font-weight: 600;
+    color: var(--pholix-text-primary);
+    margin-bottom: var(--pholix-space-md);
+  }
+
+  .section-item + .section-item {
+    border-top: 1px solid var(--pholix-divider);
+    padding-top: var(--pholix-space-sm);
+    margin-top: var(--pholix-space-sm);
+  }
+}

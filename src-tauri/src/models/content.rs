@@ -26,6 +26,8 @@ pub enum ContentMeta {
         last_chapter: Option<String>,
     },
     Video {
+        #[serde(default)]
+        duration: Option<u32>,
         year: Option<String>,
         area: Option<String>,
         director: Option<String>,
@@ -36,6 +38,12 @@ pub enum ContentMeta {
     Comic {
         status: Option<String>,
         chapter_count: Option<u32>,
+        #[serde(default)]
+        is_color: Option<bool>,
+        #[serde(default)]
+        reading_direction: Option<String>,
+        #[serde(default)]
+        last_chapter: Option<String>,
     },
     Article {
         site_name: Option<String>,

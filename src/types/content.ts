@@ -27,6 +27,7 @@ export interface NovelMeta {
 
 export interface VideoMeta {
   type: 'Video';
+  duration?: number;
   year?: string;
   area?: string;
   director?: string;
@@ -39,6 +40,9 @@ export interface ComicMeta {
   type: 'Comic';
   status?: string;
   chapter_count?: number;
+  is_color?: boolean;
+  reading_direction?: string;
+  last_chapter?: string;
 }
 
 export interface ArticleMeta {
@@ -122,6 +126,11 @@ export interface ArticleContent {
   site_name?: string;
   publish_date?: string;
   word_count: number;
+}
+
+export interface HistoryItem extends ContentItem {
+  history_id: number;
+  viewed_at: string;
 }
 
 export type ContentType = 'Novel' | 'Video' | 'Comic' | 'Article' | 'Music';

@@ -8,7 +8,9 @@ use crate::engine::http_client::FetchOptions;
 use crate::engine::CrawlEngine;
 use crate::error::AppError;
 use crate::models::rule::Rule;
+use crate::rule_system::jar_spider::JarSpiderRuntime;
 use crate::rule_system::pipeline;
+use crate::rule_system::spider::SpiderRuntime;
 
 #[derive(Debug, Serialize)]
 pub struct FetchPageResult {
@@ -55,25 +57,45 @@ pub struct TestExtractionResult {
 #[tauri::command]
 pub async fn test_extraction(
     engine: State<'_, Arc<CrawlEngine>>,
+    spider: State<'_, Arc<SpiderRuntime>>,
+    jar_spider: State<'_, Arc<JarSpiderRuntime>>,
     url: String,
     rule_json: String,
     group: String,
 ) -> Result<TestExtractionResult, AppError> {
-    let rule: Rule = serde_json::from_str(&rule_json).map_err(|e| {
-        AppError::Parse(format!("规则 JSON 解析失败: {}", e))
-    })?;
+    let rule: Rule = serde_json::from_str(&rule_json)
+        .map_err(|e| AppError::Parse(format!("规则 JSON 解析失败: {}", e)))?;
 
     let result = match group.as_str() {
         "browse" => {
-            let items = pipeline::execute_browse(&engine, &rule, None, None, 1).await?;
+            let items = pipeline::execute_browse(
+                &engine,
+                &rule,
+                None,
+                None,
+                1,
+                Some(&spider),
+                Some(&jar_spider),
+            )
+            .await?;
             serde_json::to_value(&items).unwrap_or_default()
         }
         "detail" => {
-            let detail = pipeline::execute_detail(&engine, &rule, &url).await?;
+            let detail =
+                pipeline::execute_detail(&engine, &rule, &url, Some(&spider), Some(&jar_spider))
+                    .await?;
             serde_json::to_value(&detail).unwrap_or_default()
         }
         "search" => {
-            let items = pipeline::execute_search(&engine, &rule, "test", 1).await?;
+            let items = pipeline::execute_search(
+                &engine,
+                &rule,
+                "test",
+                1,
+                Some(&spider),
+                Some(&jar_spider),
+            )
+            .await?;
             serde_json::to_value(&items).unwrap_or_default()
         }
         "content" => {
@@ -81,7 +103,9 @@ pub async fn test_extraction(
             serde_json::to_value(&content).unwrap_or_default()
         }
         "categories" => {
-            let cats = pipeline::execute_categories(&engine, &rule).await?;
+            let cats =
+                pipeline::execute_categories(&engine, &rule, Some(&spider), Some(&jar_spider))
+                    .await?;
             serde_json::to_value(&cats).unwrap_or_default()
         }
         _ => {

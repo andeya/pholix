@@ -4,6 +4,8 @@ import { Quasar, Dark, Notify, Dialog, Loading, BottomSheet } from 'quasar';
 import iconSet from 'quasar/icon-set/material-icons';
 import '@quasar/extras/material-icons/material-icons.css';
 import 'quasar/dist/quasar.css';
+import './styles/tokens.scss';
+import './styles/components.scss';
 
 import App from './App.vue';
 import router from './router';

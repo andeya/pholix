@@ -16,6 +16,8 @@ pub struct Rule {
     pub pagination: Option<PaginationConfig>,
     #[serde(default)]
     pub script: Option<ScriptConfig>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub impl_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub struct FetchConfig {
     pub encoding: Option<String>,
     #[serde(default)]
     pub timeout: Option<u64>,
+    #[serde(default)]
+    pub cookies: Option<String>,
 }
 
 fn default_fetch_method() -> String {
@@ -149,6 +153,10 @@ pub struct ScriptConfig {
     pub file: Option<String>,
     #[serde(default)]
     pub inline: Option<String>,
+    #[serde(default)]
+    pub spider_ext: Option<String>,
+    #[serde(default)]
+    pub spider_class: Option<String>,
 }
 
 /// Summary for rule list display.
@@ -161,4 +169,13 @@ pub struct RuleSummary {
     pub origin_format: Option<String>,
     pub enabled: bool,
     pub group: Option<String>,
+    pub has_search: bool,
+    #[serde(default = "default_health_status")]
+    pub health_status: String,
+    #[serde(default)]
+    pub health_checked_at: Option<String>,
+}
+
+fn default_health_status() -> String {
+    "unknown".to_string()
 }

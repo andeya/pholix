@@ -1,5 +1,7 @@
 pub mod backup;
 pub mod bookshelf;
+pub mod helpers;
+pub mod subscription;
 pub mod webdav;
 pub mod browse;
 pub mod detail;

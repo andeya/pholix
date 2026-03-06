@@ -27,6 +27,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const webdavPass = ref('')
   const webdavDir = ref('/Pholix/backups/')
 
+  const onboardingCompleted = ref(false)
+  const hintsShown = ref<Record<string, boolean>>({})
+
   let storeInstance: any = null
   let initialized = false
 
@@ -85,6 +88,8 @@ export const useSettingsStore = defineStore('settings', () => {
         if (saved.webdavUser != null) webdavUser.value = saved.webdavUser
         if (saved.webdavPass != null) webdavPass.value = saved.webdavPass
         if (saved.webdavDir != null) webdavDir.value = saved.webdavDir
+        if (saved.onboardingCompleted != null) onboardingCompleted.value = saved.onboardingCompleted
+        if (saved.hintsShown != null) hintsShown.value = saved.hintsShown
       }
     } catch {
       // use defaults
@@ -93,7 +98,7 @@ export const useSettingsStore = defineStore('settings', () => {
     applyTheme()
 
     watch(
-      [theme, novelFontSize, novelLineHeight, readerTheme, readerFontFamily, readerParagraphSpacing, readerMargin, httpTimeout, httpConcurrency, webviewConcurrency, defaultChannel, pageSize, webdavUrl, webdavUser, webdavPass, webdavDir],
+      [theme, novelFontSize, novelLineHeight, readerTheme, readerFontFamily, readerParagraphSpacing, readerMargin, httpTimeout, httpConcurrency, webviewConcurrency, defaultChannel, pageSize, webdavUrl, webdavUser, webdavPass, webdavDir, onboardingCompleted, hintsShown],
       () => { persistSettings() },
       { deep: true }
     )
@@ -120,6 +125,8 @@ export const useSettingsStore = defineStore('settings', () => {
         webdavUser: webdavUser.value,
         webdavPass: webdavPass.value,
         webdavDir: webdavDir.value,
+        onboardingCompleted: onboardingCompleted.value,
+        hintsShown: hintsShown.value,
       })
       await store.save()
     } catch {
@@ -146,6 +153,8 @@ export const useSettingsStore = defineStore('settings', () => {
     webdavUser,
     webdavPass,
     webdavDir,
+    onboardingCompleted,
+    hintsShown,
     init,
     applyTheme,
     setTheme,

@@ -21,12 +21,16 @@ pub async fn clear_content_cache(db: State<'_, Database>) -> Result<(), AppError
 }
 
 #[tauri::command]
+pub async fn list_search_history(
+    db: State<'_, Database>,
+    limit: Option<u32>,
+) -> Result<Vec<String>, AppError> {
+    queries::list_search_history(db.pool(), limit.unwrap_or(20)).await
+}
+
+#[tauri::command]
 pub async fn clear_search_history(db: State<'_, Database>) -> Result<(), AppError> {
-    sqlx::query("DELETE FROM search_history")
-        .execute(db.pool())
-        .await
-        .map_err(|e| AppError::Storage(e.to_string()))?;
-    Ok(())
+    queries::clear_search_history(db.pool()).await
 }
 
 #[tauri::command]

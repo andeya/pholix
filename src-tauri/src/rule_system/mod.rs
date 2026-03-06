@@ -1,4 +1,11 @@
+pub mod fingerprint;
+pub mod health_check;
+pub mod jar_spider;
+pub mod jre_detect;
 pub mod js_engine;
 pub mod pipeline;
 pub mod selector;
+pub mod spider;
+pub mod spider_cache;
+pub mod spider_mapper;
 pub mod template;

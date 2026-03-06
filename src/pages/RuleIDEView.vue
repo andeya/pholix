@@ -279,7 +279,7 @@ const form = reactive<{
   extraction: {},
   search: { url_template: '', method: 'GET' },
   pagination: { page_param: '', max_pages: 10 },
-  script: { inline: '' },
+  script: { inline: '', file: '', spider_ext: '', spider_class: '' },
 });
 
 const headersJson = ref('{}');
@@ -310,9 +310,11 @@ function formToRule(): Record<string, unknown> {
     source: { ...form.source },
     fetch: { ...form.fetch },
     extraction: JSON.parse(JSON.stringify(form.extraction)),
-    search: form.search?.url_template ? { ...form.search } : undefined,
+    search: (form.search?.url_template || form.script?.file || form.script?.inline)
+      ? { ...form.search } : undefined,
     pagination: form.pagination?.page_param || form.pagination?.max_pages ? { ...form.pagination } : undefined,
-    script: form.script?.inline ? { ...form.script } : undefined,
+    script: (form.script?.inline || form.script?.file || form.script?.spider_ext || form.script?.spider_class)
+      ? { ...form.script } : undefined,
   };
 }
 
@@ -322,7 +324,7 @@ function ruleToForm(rule: Rule) {
   form.extraction = JSON.parse(JSON.stringify(rule.extraction || {}));
   form.search = rule.search ? { ...rule.search } : { url_template: '', method: 'GET' };
   form.pagination = rule.pagination ? { ...rule.pagination } : { page_param: '', max_pages: 10 };
-  form.script = rule.script ? { ...rule.script } : { inline: '' };
+  form.script = rule.script ? { ...rule.script } : { inline: '', file: '', spider_ext: '', spider_class: '' };
   headersJson.value = JSON.stringify(rule.fetch?.headers || {}, null, 2);
 }
 
@@ -475,7 +477,7 @@ async function loadRule() {
       extraction: {},
       search: { url_template: '', method: 'GET' },
       pagination: { page_param: '', max_pages: 10 },
-      script: { inline: '' },
+      script: { inline: '', file: '', spider_ext: '', spider_class: '' },
     });
     targetUrl.value = '';
     return;

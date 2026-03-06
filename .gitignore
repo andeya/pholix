@@ -26,6 +26,10 @@ target
 # Tauri build artifacts
 /src-tauri/gen/schemas/
 
+# Java build artifacts
+src-tauri/java/**/build/
+src-tauri/java/**/target/
+
 # Log files
 npm-debug.log*
 yarn-debug.log*

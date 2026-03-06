@@ -2,7 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/nicegoodthings/tauri-2-config-schema/main/capabilities-schema.json",
   "identifier": "default",
   "description": "Default capabilities for Pholix",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:window:default",
@@ -23,6 +25,9 @@
     "dialog:allow-confirm",
     "shell:default",
     "shell:allow-open",
+    "clipboard-manager:default",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
     "fs:default",
     "fs:allow-write-file",
     "fs:allow-read-file",
@@ -31,11 +36,21 @@
     {
       "identifier": "fs:scope",
       "allow": [
-        { "path": "$DOWNLOAD/**" },
-        { "path": "$DESKTOP/**" },
-        { "path": "$DOCUMENT/**" },
-        { "path": "$PICTURE/**" },
-        { "path": "$HOME/**" }
+        {
+          "path": "$DOWNLOAD/**"
+        },
+        {
+          "path": "$DESKTOP/**"
+        },
+        {
+          "path": "$DOCUMENT/**"
+        },
+        {
+          "path": "$PICTURE/**"
+        },
+        {
+          "path": "$HOME/**"
+        }
       ]
     }
   ]

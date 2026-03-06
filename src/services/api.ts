@@ -7,6 +7,7 @@ import type {
   ChapterContent,
   PlayInfo,
   ArticleContent,
+  HistoryItem,
 } from '@/types/content';
 import type { Rule, RuleSummary } from '@/types/rule';
 
@@ -97,8 +98,8 @@ export function search(keyword: string, sourceIds?: string[]) {
 
 // === Bookshelf & History ===
 
-export function listBookshelf(typeFilter?: string, originFormat?: string, page?: number, limit?: number) {
-  return tauriInvoke<ContentItem[]>('list_bookshelf', { typeFilter, originFormat, page, limit });
+export function listBookshelf(typeFilter?: string, originFormat?: string, sortBy?: string, page?: number, limit?: number) {
+  return tauriInvoke<ContentItem[]>('list_bookshelf', { typeFilter, originFormat, sortBy, page, limit });
 }
 
 export function addToBookshelf(contentItem: ContentItem) {
@@ -113,12 +114,16 @@ export function clearBookshelf() {
   return tauriInvoke<void>('clear_bookshelf');
 }
 
-export function listHistory(page?: number, limit?: number, keyword?: string, originFormat?: string) {
-  return tauriInvoke<ContentItem[]>('list_history', { page, limit, keyword, originFormat });
+export function listHistory(page?: number, limit?: number, keyword?: string, originFormat?: string, contentType?: string) {
+  return tauriInvoke<HistoryItem[]>('list_history', { page, limit, keyword, originFormat, contentType });
 }
 
 export function clearHistory() {
   return tauriInvoke<void>('clear_history');
+}
+
+export function deleteHistoryItems(ids: number[]) {
+  return tauriInvoke<void>('delete_history_items', { ids });
 }
 
 export function saveProgress(contentId: string, sourceId: string, contentType: string, progress: unknown) {
@@ -184,6 +189,7 @@ export interface ImportResultPayload {
   success_count: number;
   skipped_count: number;
   warnings: string[];
+  skipped_dedup: { name: string; existing_name: string }[];
 }
 
 export function importRules(jsonStr: string) {
@@ -206,6 +212,50 @@ export function exportRulesToFile(ids: string[], path: string) {
   return tauriInvoke<void>('export_rules_to_file', { ids, path });
 }
 
+export function toggleRuleEnabled(id: string, enabled: boolean) {
+  return tauriInvoke<void>('toggle_rule_enabled', { id, enabled });
+}
+
+// === Rule Dedup & Health ===
+
+import type { DuplicateGroup } from '@/types/rule';
+
+export function findDuplicateRules() {
+  return tauriInvoke<DuplicateGroup[]>('find_duplicate_rules');
+}
+
+export function resolveDuplicates(keepId: string, deleteIds: string[]) {
+  return tauriInvoke<number>('resolve_duplicates', { keepId, deleteIds });
+}
+
+export function checkRulesHealth(ruleIds: string[] = []) {
+  return tauriInvoke<number>('check_rules_health', { ruleIds });
+}
+
+// === Subscriptions ===
+
+import type { Subscription } from '@/types/subscription';
+
+export function listSubscriptions() {
+  return tauriInvoke<Subscription[]>('list_subscriptions');
+}
+
+export function addSubscription(url: string, name?: string, format?: string) {
+  return tauriInvoke<Subscription>('add_subscription', { url, name, format });
+}
+
+export function removeSubscription(id: string) {
+  return tauriInvoke<void>('remove_subscription', { id });
+}
+
+export function refreshSubscription(id: string, url: string, format?: string) {
+  return tauriInvoke<number>('refresh_subscription', { id, url, format });
+}
+
+export function refreshAllSubscriptions() {
+  return tauriInvoke<{ refreshed: number; failed: number }>('refresh_all_subscriptions');
+}
+
 // === Settings & Data ===
 
 export interface CacheStats {
@@ -215,6 +265,10 @@ export interface CacheStats {
 
 export function getCacheStats() {
   return tauriInvoke<CacheStats>('get_cache_stats');
+}
+
+export function listSearchHistory(limit?: number) {
+  return tauriInvoke<string[]>('list_search_history', { limit });
 }
 
 export function clearContentCache() {
@@ -237,6 +291,9 @@ export function createLocalBackup(outputPath: string) {
 
 export interface RestoreResult {
   restored_rules: number;
+  restored_bookshelf: number;
+  restored_progress: number;
+  restored_history: number;
 }
 
 export function restoreLocalBackup(backupPath: string) {

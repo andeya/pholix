@@ -124,7 +124,10 @@ impl WebDavClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::WebDav(format!("PUT failed ({}): {}", status, body)));
+            return Err(AppError::WebDav(format!(
+                "PUT failed ({}): {}",
+                status, body
+            )));
         }
         Ok(())
     }
@@ -144,7 +147,10 @@ impl WebDavClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::WebDav(format!("GET failed ({}): {}", status, body)));
+            return Err(AppError::WebDav(format!(
+                "GET failed ({}): {}",
+                status, body
+            )));
         }
 
         let bytes = resp
@@ -194,27 +200,6 @@ impl WebDavClient {
             .map_err(|e| AppError::Network(e.to_string()))?;
 
         parse_propfind_response(&body)
-    }
-
-    #[allow(dead_code)]
-    pub async fn delete(&self, remote_path: &str) -> Result<(), AppError> {
-        let path = remote_path.trim_start_matches('/');
-        let url = self.url(path);
-
-        let resp = self
-            .client
-            .delete(&url)
-            .header("Authorization", self.auth_header())
-            .send()
-            .await
-            .map_err(|e| AppError::Network(e.to_string()))?;
-
-        let status = resp.status();
-        if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::WebDav(format!("DELETE failed ({}): {}", status, body)));
-        }
-        Ok(())
     }
 }
 
