@@ -1,0 +1,21 @@
+# Windows static CRT: a clean Windows 11 has no VCRUNTIME140.dll. Without
+# +crt-static the installer must carry the runtime, or double-clicking
+# fails with 0xC0000135.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+# Optional shortcuts; `cargo rune-pkg <command>` works after installation.
+pkg = "rune-pkg"
+pkg-mac = "pkg mac --dmg"
+pkg-win = "pkg windows"
+pkg-linux = "pkg linux"
+pkg-android = "pkg android"
+pkg-ios = "pkg ios"
+pkg-wasm = "pkg wasm"
+pkg-all = "pkg all"
+pkg-version = "pkg version"
+pkg-doctor = "pkg doctor"
+pkg-icons = "pkg icons"
+pkg-verify = "pkg verify"
+pkg-size = "pkg size"

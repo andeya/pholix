@@ -1,0 +1,15 @@
+[package]
+name = "pholix-platform"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rune = { workspace = true }
+pholix-core = { path = "../pholix-core" }
+pholix-webview = { path = "../pholix-webview" }
+thiserror = { workspace = true }

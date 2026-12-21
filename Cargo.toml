@@ -1,0 +1,72 @@
+[package]
+name = "pholix-app"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pholix — 跨平台影视聚合播放器"
+publish = false
+
+[lib]
+name = "pholix"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "pholix"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[workspace]
+members = ["features/*", "crates/pholix-*"]
+# 移植单元（crates/units/*）在 M1 第一个 unit 落地时加入：Cargo 不允许 members
+# 里的 glob 匹配不到任何包。
+exclude = ["oracle"]
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }
+pholix-core = { path = "crates/pholix-core" }
+pholix-ui = { path = "crates/pholix-ui" }
+pholix-platform = { path = "crates/pholix-platform" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune = { workspace = true, features = ["web-browser", "web-video"] }
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "json", "media", "headless", "devtools", "desktop-shell", "cpu-boot", "retained-paint", "partial-damage", "layer-effects"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["shell-layout"] }
+thiserror = "2"
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+codegen-units = 32
+
+[profile.dev.package.rune-text]
+opt-level = 3
+
+[profile.dev.package.rune-paint]
+opt-level = 3
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
