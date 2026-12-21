@@ -1,12 +1,12 @@
 //! 无插件站点的 HTTP 协议（TV `SiteApi` 的 `type != 3` 分支）。
 //!
-//! 这里只构造请求并回读原始 JSON；图片相对地址、XML 站点与嗅探留给调用方。
+//! 这里只构造请求并回读原始载荷；XML（type 0）站点就地解析成 `Result`，
+//! 图片相对地址与嗅探留给调用方。
 
 use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-#[cfg(not(target_arch = "wasm32"))]
 use pholix_core::model::Result as VodResult;
 use pholix_core::model::Site;
 #[cfg(not(target_arch = "wasm32"))]
@@ -242,7 +242,129 @@ pub fn fetch_result(
     site: &Site,
 ) -> std::result::Result<VodResult, SpiderError> {
     let body = fetch(client, query, site)?;
+    if site_type(site) == 0 {
+        return xml_result(&body);
+    }
     serde_json::from_str::<VodResult>(&body).map_err(|error| SpiderError::new(error.to_string()))
+}
+
+/// 解析 TV `type = 0` 的 XML 结果（`Persister` 的 `rss` 结构）。
+///
+/// `<class><ty id>名称</ty></class>` 变成分类；`<list><video>` 的字段名与
+/// TV `Vod` 的 `@Element` 一致；`<dl><dd flag>` 合并成 `$$$` 分隔的
+/// `vod_play_from`/`vod_play_url`，交给 `pholix-core` 的剧集解析。
+///
+/// # Errors
+/// XML 语法错误。
+pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(body);
+    reader.config_mut().trim_text(true);
+    let mut result = VodResult::default();
+    let mut in_class = false;
+    let mut vod: Option<pholix_core::model::Vod> = None;
+    let mut category: Option<pholix_core::model::Category> = None;
+    let mut field: Option<String> = None;
+    let mut flags: Vec<(String, String)> = Vec::new();
+    let mut flag: Option<(String, String)> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) => {
+                let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                match name.as_str() {
+                    "class" => in_class = true,
+                    "ty" if in_class => {
+                        category = Some(pholix_core::model::Category {
+                            type_id: attribute(&tag, "id"),
+                            ..pholix_core::model::Category::default()
+                        });
+                    }
+                    "video" => {
+                        vod = Some(pholix_core::model::Vod::default());
+                        flags.clear();
+                    }
+                    "dd" if vod.is_some() => {
+                        flag = Some((attribute(&tag, "flag"), String::new()));
+                    }
+                    _ if vod.is_some() => field = Some(name),
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(tag)) => {
+                if vod.is_some() && tag.name().as_ref() == b"dd" {
+                    flags.push((attribute(&tag, "flag"), String::new()));
+                }
+            }
+            Ok(Event::Text(text)) => {
+                let value = text
+                    .unescape()
+                    .map_or_else(|_| String::new(), |text| text.into_owned());
+                if let Some(category) = category.as_mut() {
+                    category.type_name.push_str(&value);
+                } else if let Some((_, urls)) = flag.as_mut() {
+                    urls.push_str(&value);
+                } else if let (Some(vod), Some(field)) = (vod.as_mut(), field.as_deref()) {
+                    apply_field(vod, field, value);
+                }
+            }
+            Ok(Event::End(tag)) => {
+                let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
+                match name.as_str() {
+                    "class" => in_class = false,
+                    "ty" => result.categories.extend(category.take()),
+                    "dd" => flags.extend(flag.take()),
+                    "video" => {
+                        if let Some(mut vod) = vod.take() {
+                            vod.vod_play_from = flags
+                                .iter()
+                                .map(|(flag, _)| flag.as_str())
+                                .collect::<Vec<_>>()
+                                .join("$$$");
+                            vod.vod_play_url = flags
+                                .iter()
+                                .map(|(_, urls)| urls.as_str())
+                                .collect::<Vec<_>>()
+                                .join("$$$");
+                            result.list.push(vod);
+                        }
+                    }
+                    _ => field = None,
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(SpiderError::new(error.to_string())),
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+fn attribute(tag: &quick_xml::events::BytesStart<'_>, key: &str) -> String {
+    tag.attributes()
+        .flatten()
+        .find(|attribute| attribute.key.as_ref() == key.as_bytes())
+        .map(|attribute| String::from_utf8_lossy(&attribute.value).trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn apply_field(vod: &mut pholix_core::model::Vod, field: &str, value: String) {
+    let mut value = value;
+    value = value.trim().to_owned();
+    match field {
+        "id" => vod.vod_id = value,
+        "name" => vod.vod_name = value,
+        "type" => vod.type_name = value,
+        "pic" => vod.vod_pic = value,
+        "note" => vod.vod_remarks = value,
+        "year" => vod.vod_year = value,
+        "area" => vod.vod_area = value,
+        "director" => vod.vod_director = value,
+        "actor" => vod.vod_actor = value,
+        "des" => vod.vod_content = value,
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -316,5 +438,25 @@ mod tests {
     fn spider_sites_are_rejected_without_a_runtime() {
         assert!(home_query(&site(3)).is_err());
         assert!(detail_query(&site(3), "1").is_err());
+    }
+
+    #[test]
+    fn xml_result_maps_class_videos_and_play_flags() {
+        let xml = r#"<?xml version="1.0"?>
+        <rss><class><ty id="1">电影</ty><ty id="2">剧集</ty></class>
+        <list><video><id>42</id><name>测试</name><type>动作</type><pic>https://pic/1.jpg</pic><note>HD</note><des>简介</des>
+        <dl><dd flag="线路A">第1集$https://v/1.m3u8#第2集$https://v/2.m3u8</dd><dd flag="线路B">第1集$https://b/1.m3u8</dd></dl>
+        </video></list></rss>"#;
+        let result = xml_result(xml).unwrap();
+        assert_eq!(result.categories.len(), 2);
+        assert_eq!(result.categories[0].type_id, "1");
+        assert_eq!(result.categories[0].type_name, "电影");
+        assert_eq!(result.list.len(), 1);
+        let vod = &result.list[0];
+        assert_eq!(vod.vod_id, "42");
+        assert_eq!(vod.vod_name, "测试");
+        assert_eq!(vod.vod_remarks, "HD");
+        assert_eq!(vod.vod_play_from, "线路A$$$线路B");
+        assert!(vod.vod_play_url.starts_with("第1集$https://v/1.m3u8#"));
     }
 }
