@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use pholix_core::config::{ConfigDocument, parse_json};
-use pholix_core::model::{Category, Site};
+use pholix_core::model::{Category, Parse, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::DetailState;
 use pholix_feature_home::HomeState;
@@ -208,6 +208,7 @@ impl fmt::Debug for Wake {
 pub struct AppState {
     screen: Screen,
     home: HomeState,
+    parses: Vec<Parse>,
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
@@ -232,7 +233,11 @@ pub struct AppState {
 impl Default for AppState {
     /// 启动时同步读取配置；读不到就显示空态，不阻塞首帧。
     fn default() -> Self {
-        Self::with_home(HomeState::new(load_sites()))
+        let config = load_config();
+        Self {
+            parses: config.parses,
+            ..Self::with_home(HomeState::new(config.sites))
+        }
     }
 }
 
@@ -241,6 +246,7 @@ impl AppState {
         Self {
             screen: Screen::Home,
             home,
+            parses: Vec::new(),
             browse: BrowseState::default(),
             list: None,
             detail: None,
@@ -377,10 +383,35 @@ impl AppState {
                     return true;
                 }
                 if play.parse == Some(1) {
-                    self.error = Some("该线路需要网页解析（JX 尚未接入）".to_owned());
+                    let parse = self
+                        .parses
+                        .iter()
+                        .find(|parse| {
+                            parse.kind == Some(1)
+                                && (play.jx_from.is_empty() || parse.name == play.jx_from)
+                        })
+                        .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
+                        .cloned();
+                    let Some(parse) = parse else {
+                        self.error = Some("配置里没有可用的 JSON 解析服务".to_owned());
+                        return true;
+                    };
+                    self.pending = catalog::parse_json(
+                        parse,
+                        source,
+                        play.header.clone(),
+                        self.wake.0.clone(),
+                    );
                     return true;
                 }
                 self.start_player(&source, &play.header);
+                true
+            }
+            Loaded::Parsed { url, header } => {
+                if self.screen != Screen::Player {
+                    return false;
+                }
+                self.start_player(&url, &header);
                 true
             }
             Loaded::Failed(message) => {
@@ -452,16 +483,16 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn load_sites() -> Vec<Site> {
+fn load_config() -> pholix_core::config::VodConfig {
     let Some(text) = config_candidates()
         .into_iter()
         .find_map(|path| std::fs::read_to_string(path).ok())
     else {
-        return Vec::new();
+        return pholix_core::config::VodConfig::default();
     };
     match parse_json(&text) {
-        Ok(ConfigDocument::Vod(config)) => config.sites,
-        Ok(ConfigDocument::Depot(_)) | Err(_) => Vec::new(),
+        Ok(ConfigDocument::Vod(config)) => *config,
+        Ok(ConfigDocument::Depot(_)) | Err(_) => pholix_core::config::VodConfig::default(),
     }
 }
 
@@ -1122,6 +1153,44 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
         assert!(state.media.is_some(), "playerContent 的地址应起播");
         assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn parse_flag_dispatches_to_the_json_service() {
+        use pholix_core::model::{FilterValue, Result as VodResult, Url as PlayUrl};
+        let mut state = AppState {
+            screen: Screen::Player,
+            parses: vec![Parse {
+                name: "解析A".to_owned(),
+                kind: Some(1),
+                url: "https://p.example/j?url=".to_owned(),
+                ..Parse::default()
+            }],
+            ..AppState::default()
+        };
+        let play = VodResult {
+            url: Some(PlayUrl {
+                values: vec![FilterValue {
+                    n: "线路".to_owned(),
+                    v: "https://example.com/watch/1".to_owned(),
+                }],
+                position: 0,
+            }),
+            parse: Some(1),
+            jx_from: "解析A".to_owned(),
+            ..VodResult::default()
+        };
+        assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
+        assert!(state.pending.is_some(), "parse=1 应把请求交给解析服务");
+        assert!(state.media.is_none());
+        assert!(state.error.is_none());
+
+        let header = std::collections::BTreeMap::from([("X-Test".to_owned(), "1".to_owned())]);
+        assert!(state.apply_loaded(Loaded::Parsed {
+            url: "https://example.com/parsed.m3u8".to_owned(),
+            header,
+        }));
+        assert!(state.media.is_some(), "解析结果应起播");
     }
 
     #[test]
