@@ -35,8 +35,10 @@ pub enum Loaded {
 pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         let query = pholix_spider::plain::home_query(&site)?;
-        let result =
-            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
+        let result = with_client(|client| {
+            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+            pholix_spider::plain::fetch_pic(client, &site, result)
+        })?;
         Ok(Loaded::Page(Box::new(result)))
     })
 }
@@ -98,7 +100,8 @@ pub fn search_all(
                         let query =
                             pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()?;
                         let result = with_client(|client| {
-                            pholix_spider::plain::fetch_result(client, &query, &site)
+                            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+                            pholix_spider::plain::fetch_pic(client, &site, result)
                         })
                         .ok()?;
                         Some((site, result))
