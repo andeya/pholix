@@ -22,18 +22,18 @@
 | 0.7 | Android arm64 release APK | 完成 | `dist/android/pholix-app-arm64-v8a.apk` |
 | 0.8 | Android x86_64 APK + 模拟器出画 | 完成 | `dist/android/pholix-app-x86_64.apk`；`Pixel` 模拟器安装启动，OCR 识别到 “Pholix / 基础骨架已就绪”，截图 `docs/evidence/android-home.png` |
 | 0.9 | wasm 构建 + 浏览器首帧 | 完成 | `dist/web/`（`pholix_bg.wasm` 19 MB）；Chrome 150 加载后 OCR 识别 “Pholix / 基础骨架已就绪”，无 console/error；截图 `docs/evidence/web-home.png` |
-| 0.10 | iOS 构建 + 模拟器出画 | 进行中 | 已装 iOS device/sim targets；先验证纯 Rust `--bin` + 手动 `.app` 包，避免 Swift 模板；构建服务 `proc://ios-sim-build` |
-| 0.11 | 桌面 GPU 媒体出画 | 待验证 | CPU 无 NativeSurface；需给 rune 加 `metal-backend`/`wgpu-metal-fallback` 后 `RUNE_CPU_FIRST=off --scene media` |
+| 0.10 | iOS 构建 + 模拟器出画 | 完成 | 纯 Rust `--bin` + Rune `scripts/ios-app` 打包（无 Swift）；iOS 16.2 x86_64 模拟器 OCR 识别 “Pholix / 基础骨架已就绪”；截图 `docs/evidence/ios-home.png` |
+| 0.11 | 桌面 GPU 媒体出画 | 阻塞 | Apple 目标已加 `metal-backend`；iOS 16 模拟器出画。本机 macOS 12 < Rune Metal 要求的 13，`RUNE_CPU_FIRST=off` 报 `needs macOS 13`，CPU 模式无 `NativeSurface` 像素；待 macOS 13+ 机器复测，golden 仍只收 `home` |
 
 ## M0 退出标准对照
 
 - [x] 七平台空壳可打包：配置与入口齐备（Android arm64 实测；其余按目标构建逐项补证据）。
-- [ ] RuneEngine 在 Android/iOS/桌面/Web 各出画一次：Android 模拟器、桌面 golden、Web 浏览器已出画；iOS 待办。
+- [x] RuneEngine 在 Android/iOS/桌面/Web 各出画一次：Android 模拟器、桌面 golden、Web 浏览器、iOS 模拟器均出画。
 
 ## 下一项
 
 1. ~~Android 模拟器安装、启动、截图~~（已完成，见 0.8）。
 2. ~~wasm 构建与浏览器首帧~~（已完成，见 0.9；19 MB 超过 12 MB 预算，记入风险）。
-3. iOS：优先纯 Rust `App::run` + 手动 `.app` 包；不行再回退 `cargo-rune-pkg ios` + Template。
-4. 桌面 GPU 媒体出画：评估 `metal-backend` feature 的代价，再决定是否加入 workspace 依赖。
+3. ~~iOS 纯 Rust 出画~~（已完成，见 0.10；`packaging/ios/AnderView.swift` 已删除，`Info.plist` 补 `UIApplicationSceneManifest`/`RuneIosSceneDelegate`）。
+4. ~~桌面 GPU 媒体出画~~：`metal-backend` 已加；本机 macOS 12 不支持 Rune Metal，0.11 记阻塞，换 macOS 13+ 机器再验证 `--scene media`。
 5. M0 收口后进入 M1：`pholix-core::model`（bean 7,440 行，A 档）+ `pholix-net` + `pholix-store` + 第一个 `crates/units/<unit>/`。
