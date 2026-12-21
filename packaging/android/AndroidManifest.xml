@@ -17,7 +17,8 @@
         android:label="Pholix"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
-        android:hasCode="true">
+        android:hasCode="true"
+        android:usesCleartextTraffic="true">
         <uses-library
             android:name="androidx.window.extensions"
             android:required="false" />
