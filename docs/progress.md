@@ -1,7 +1,7 @@
 # 实施进度
 
 > 状态变更即更新本文件；证据写命令与产物路径，不写“应该可以”。
-> 当前阶段：M0（基建 / 媒体 / 宿主 spike）。
+> 当前阶段：M1（领域核心）。M0 已完成，0.11 桌面 GPU 受本机 macOS 12 阻塞。
 
 ## 执行规则（2026-12-21 用户确认）
 
@@ -37,3 +37,13 @@
 3. ~~iOS 纯 Rust 出画~~（已完成，见 0.10；`packaging/ios/AnderView.swift` 已删除，`Info.plist` 补 `UIApplicationSceneManifest`/`RuneIosSceneDelegate`）。
 4. ~~桌面 GPU 媒体出画~~：`metal-backend` 已加；本机 macOS 12 不支持 Rune Metal，0.11 记阻塞，换 macOS 13+ 机器再验证 `--scene media`。
 5. M0 收口后进入 M1：`pholix-core::model`（bean 7,440 行，A 档）+ `pholix-net` + `pholix-store` + 第一个 `crates/units/<unit>/`。
+
+## M1 任务表
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| 1.1 | `pholix-core::model`（bean JSON 契约） | 完成 | 19 个类型；`cargo test -p pholix-core` 5 passed；映射与差异见 `crates/pholix-core/PORTING.md` |
+| 1.2 | `pholix-core::config`（Config 合并/站点去重/解析顺序） | 未开始 | 需 `api/config` oracle seam 或语料 |
+| 1.3 | `pholix-net`（UA/超时/Cookie/缓存/下载） | 未开始 | reqwest + rustls |
+| 1.4 | `pholix-store`（SQLite v1，对齐 Room v36 八表） | 未开始 | 先落 schema 与迁移测试 |
+| 1.5 | 第一个 `crates/units/<unit>` | 未开始 | 从 bean 或 utils 选 A 档 unit，走 rust-anything gate |

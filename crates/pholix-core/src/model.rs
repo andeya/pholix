@@ -1,0 +1,525 @@
+//! TV（FongMi/TV）JSON 模型的无损对应物。
+//!
+//! 字段名、可空性与 Gson 输出保持兼容；Android 全局状态、Room 注解和
+//! `Parcelable` 不在模型层复刻。所有类型都可用 `serde_json` 往返解析。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// 内容源。JSON 键与 TV `bean/Site` 一致。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Site {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ext: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub click: String,
+    #[serde(rename = "playUrl", skip_serializing_if = "String::is_empty")]
+    pub play_url: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indexs: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub searchable: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changeable: Option<i32>,
+    #[serde(rename = "quickSearch", skip_serializing_if = "Option::is_none")]
+    pub quick_search: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danmaku: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<Style>,
+}
+
+/// 站点/分类的展示样式。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    pub ratio: f32,
+}
+
+/// 播放线路的解析器。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Parse {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<i32>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ext: Option<ParseExt>,
+}
+
+/// 解析器扩展：限定线路与请求头。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParseExt {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub flag: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+}
+
+/// 播放线路与剧集。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flag {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub flag: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub show: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub urls: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub episodes: Vec<Episode>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub position: i32,
+}
+
+/// 单集。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Episode {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub desc: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub index: i32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub number: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+}
+
+/// 分类树节点；兼容 `type_id`/`id` 与 `type_name`/`name` 两种写法。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Category {
+    #[serde(
+        rename = "type_id",
+        alias = "id",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub type_id: String,
+    #[serde(
+        rename = "type_name",
+        alias = "name",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub type_name: String,
+    #[serde(rename = "type_flag", skip_serializing_if = "String::is_empty")]
+    pub type_flag: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub land: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circle: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
+}
+
+/// 筛选组。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub init: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub value: Vec<FilterValue>,
+}
+
+/// 筛选值：`n` 展示名，`v` 传输值。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterValue {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub n: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub v: String,
+}
+
+/// 影片条目；字段与 TV `bean/Vod` 的 `@SerializedName` 一一对应。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vod {
+    #[serde(rename = "vod_id", skip_serializing_if = "String::is_empty")]
+    pub vod_id: String,
+    #[serde(rename = "vod_name", skip_serializing_if = "String::is_empty")]
+    pub vod_name: String,
+    #[serde(rename = "type_name", skip_serializing_if = "String::is_empty")]
+    pub type_name: String,
+    #[serde(rename = "vod_pic", skip_serializing_if = "String::is_empty")]
+    pub vod_pic: String,
+    #[serde(rename = "vod_remarks", skip_serializing_if = "String::is_empty")]
+    pub vod_remarks: String,
+    #[serde(rename = "vod_year", skip_serializing_if = "String::is_empty")]
+    pub vod_year: String,
+    #[serde(rename = "vod_area", skip_serializing_if = "String::is_empty")]
+    pub vod_area: String,
+    #[serde(rename = "vod_director", skip_serializing_if = "String::is_empty")]
+    pub vod_director: String,
+    #[serde(rename = "vod_actor", skip_serializing_if = "String::is_empty")]
+    pub vod_actor: String,
+    #[serde(rename = "vod_content", skip_serializing_if = "String::is_empty")]
+    pub vod_content: String,
+    #[serde(rename = "vod_play_from", skip_serializing_if = "String::is_empty")]
+    pub vod_play_from: String,
+    #[serde(rename = "vod_play_url", skip_serializing_if = "String::is_empty")]
+    pub vod_play_url: String,
+    #[serde(rename = "vod_play_id", skip_serializing_if = "String::is_empty")]
+    pub vod_play_id: String,
+    #[serde(rename = "vod_tag", skip_serializing_if = "String::is_empty")]
+    pub vod_tag: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cate: Option<Cate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<Style>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub land: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circle: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
+}
+
+/// 影片分类样式。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub land: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circle: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
+}
+
+/// 配置条目；`json` 保留原始配置文本。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub id: i32,
+    #[serde(rename = "type", skip_serializing_if = "is_zero")]
+    pub kind: i32,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub time: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub json: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub home: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parse: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notice: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub danmaku: String,
+}
+
+/// 首页、分类、详情、搜索与播放共用的载荷。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Result {
+    #[serde(rename = "class", skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<Category>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub list: Vec<Vod>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, Vec<Filter>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<Url>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+    #[serde(rename = "playbackReport", skip_serializing_if = "Option::is_none")]
+    pub playback_report: Option<Value>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub msg: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<Web>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub danmaku: Vec<Danmaku>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<Sub>,
+    #[serde(rename = "skips", skip_serializing_if = "Vec::is_empty")]
+    pub skip_segments: Vec<SkipSegment>,
+    #[serde(rename = "playUrl", skip_serializing_if = "String::is_empty")]
+    pub play_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artwork: String,
+    #[serde(rename = "jxFrom", skip_serializing_if = "String::is_empty")]
+    pub jx_from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub flag: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub desc: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub click: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pagecount: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parse: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jx: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drm: Option<Drm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeshift: Option<Timeshift>,
+}
+
+/// 播放地址候选列表与选中项。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Url {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<FilterValue>,
+    pub position: i32,
+}
+
+/// WebView 登录配置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Web {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cookie: Vec<WebCookie>,
+}
+
+/// WebView 需要抓取的 Cookie 分组。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebCookie {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+/// 弹幕源。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Danmaku {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+/// 字幕轨。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sub {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub flag: i32,
+}
+
+/// 片头/片尾跳过区间，单位毫秒。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkipSegment {
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<i64>,
+}
+
+/// DRM 参数。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drm {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(rename = "forceKey", skip_serializing_if = "std::ops::Not::not")]
+    pub force_key: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+}
+
+/// 直播时移参数。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timeshift {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub start: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub window: i64,
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn site_keeps_tv_keys() {
+        let site: Site = serde_json::from_value(json!({
+            "key": "csp_wex",
+            "name": "Wex",
+            "type": 3,
+            "playUrl": "x?url=",
+            "quickSearch": 1,
+            "header": {"User-Agent": "okhttp"},
+            "style": {"type": "rect", "ratio": 0.75}
+        }))
+        .unwrap();
+        assert_eq!(site.kind, Some(3));
+        assert_eq!(site.play_url, "x?url=");
+        assert_eq!(site.quick_search, Some(1));
+        assert_eq!(site.header["User-Agent"], "okhttp");
+        assert_eq!(site.style.as_ref().map(|s| s.kind.as_str()), Some("rect"));
+
+        let encoded = serde_json::to_value(&site).unwrap();
+        assert_eq!(encoded["key"], "csp_wex");
+        assert_eq!(encoded["playUrl"], "x?url=");
+        assert_eq!(encoded["type"], 3);
+        assert!(encoded.get("searchable").is_none());
+    }
+
+    #[test]
+    fn category_accepts_alias_names() {
+        let category: Category = serde_json::from_value(json!({
+            "id": "1",
+            "name": "电影",
+            "filters": [{"key": "area", "name": "地区", "value": [{"n": "全部", "v": ""}]}]
+        }))
+        .unwrap();
+        assert_eq!(category.type_id, "1");
+        assert_eq!(category.type_name, "电影");
+        assert_eq!(category.filters[0].value[0].n, "全部");
+
+        let encoded = serde_json::to_value(&category).unwrap();
+        assert_eq!(encoded["type_id"], "1");
+        assert_eq!(encoded["type_name"], "电影");
+    }
+
+    #[test]
+    fn result_round_trips_home_payload() {
+        let payload = json!({
+            "class": [
+                {"type_id": "1", "type_name": "电影"},
+                {"type_id": "2", "type_name": "剧集"}
+            ],
+            "filters": {"1": [{"key": "year", "name": "年份", "init": "2026", "value": [{"n": "2025", "v": "2025"}]}]},
+            "list": [{
+                "vod_id": "42",
+                "vod_name": "测试影片",
+                "vod_pic": "https://img.example/42.jpg",
+                "vod_remarks": "更新至 08",
+                "vod_play_from": "wex",
+                "vod_play_url": "第1集$https://v.example/1.m3u8"
+            }]
+        });
+        let result: Result = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(result.categories.len(), 2);
+        assert_eq!(result.list[0].vod_id, "42");
+        assert_eq!(result.filters["1"][0].value[0].v, "2025");
+        assert_eq!(serde_json::to_value(&result).unwrap(), payload);
+    }
+
+    #[test]
+    fn playback_payload_uses_tv_aliases() {
+        let result: Result = serde_json::from_value(json!({
+            "playUrl": "https://v.example/a.mp4",
+            "flag": "wex",
+            "skips": [{"type": "op", "start": 1000, "end": 90000}],
+            "subs": [{"url": "https://s.example/a.srt", "name": "中文", "lang": "zh", "format": "srt", "flag": 1}],
+            "jxFrom": "json",
+            "pagecount": 12
+        }))
+        .unwrap();
+        assert_eq!(result.play_url, "https://v.example/a.mp4");
+        assert_eq!(result.skip_segments[0].kind, "op");
+        assert_eq!(result.subs[0].lang, "zh");
+        assert_eq!(result.jx_from, "json");
+        assert_eq!(result.pagecount, Some(12));
+
+        let encoded = serde_json::to_value(&result).unwrap();
+        assert_eq!(encoded["playUrl"], "https://v.example/a.mp4");
+        assert_eq!(encoded["skips"][0]["type"], "op");
+        assert!(encoded.get("skip_segments").is_none());
+    }
+
+    #[test]
+    fn empty_object_defaults_every_field() {
+        let result: Result = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(result, Result::default());
+        assert_eq!(serde_json::to_value(&result).unwrap(), json!({}));
+    }
+}
