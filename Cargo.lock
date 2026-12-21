@@ -903,7 +903,14 @@ dependencies = [
  "console_error_panic_hook",
  "pholix-core",
  "pholix-feature-browse",
+ "pholix-feature-detail",
  "pholix-feature-home",
+ "pholix-feature-list",
+ "pholix-feature-live",
+ "pholix-live",
+ "pholix-net",
+ "pholix-spider",
+ "pholix-ui",
  "rune",
  "wasm-bindgen",
 ]
@@ -928,6 +935,7 @@ version = "0.1.0"
 name = "pholix-feature-browse"
 version = "0.1.0"
 dependencies = [
+ "pholix-core",
  "pholix-ui",
  "rune",
 ]
@@ -957,6 +965,15 @@ dependencies = [
 [[package]]
 name = "pholix-feature-library"
 version = "0.1.0"
+
+[[package]]
+name = "pholix-feature-list"
+version = "0.1.0"
+dependencies = [
+ "pholix-core",
+ "pholix-ui",
+ "rune",
+]
 
 [[package]]
 name = "pholix-feature-live"

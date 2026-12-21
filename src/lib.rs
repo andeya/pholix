@@ -5,6 +5,7 @@
 //! Android 由 [`rune::android_main`] 生成。
 
 pub mod app;
+mod catalog;
 
 /// 桌面、Android、iOS 共用的启动函数。
 pub fn start() {
