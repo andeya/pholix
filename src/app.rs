@@ -16,7 +16,7 @@ use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, Waker, el, text,
+    App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, Waker, col, el, text,
 };
 
 use crate::catalog::{self, Loaded};
@@ -32,6 +32,7 @@ enum Screen {
     List,
     Detail,
     Live,
+    Player,
 }
 
 /// `Waker` 不是 `Debug`；包一层只用于调试输出。
@@ -57,6 +58,7 @@ pub struct AppState {
     current_category: Option<Category>,
     pending: Option<Receiver<Loaded>>,
     error: Option<String>,
+    tick: f64,
     wake: Wake,
     media: Option<Player>,
 }
@@ -81,6 +83,7 @@ impl AppState {
             current_category: None,
             pending: None,
             error: None,
+            tick: 0.0,
             wake: Wake::default(),
             media: None,
         }
@@ -138,6 +141,12 @@ impl AppState {
             Screen::List => self.screen = Screen::Browse,
             Screen::Detail => self.screen = Screen::List,
             Screen::Live => self.screen = Screen::Home,
+            Screen::Player => {
+                if let Some(clip) = self.media.take() {
+                    clip.pause();
+                }
+                self.screen = Screen::Detail;
+            }
         }
         true
     }
@@ -186,18 +195,24 @@ impl AppState {
     }
 }
 
-fn poll(state: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
-    let Some(rx) = &state.pending else {
-        return false;
-    };
-    match rx.try_recv() {
-        Ok(loaded) => state.apply_loaded(loaded),
-        Err(std::sync::mpsc::TryRecvError::Empty) => false,
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            state.pending = None;
-            true
+fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
+    let mut dirty = false;
+    if let Some(rx) = &state.pending {
+        match rx.try_recv() {
+            Ok(loaded) => dirty = state.apply_loaded(loaded),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.pending = None;
+                dirty = true;
+            }
         }
     }
+    // 播放页的时间/状态标签需要稳定重绘；画面本身由媒体后端推送。
+    if state.screen == Screen::Player && now - state.tick >= 0.5 {
+        state.tick = now;
+        dirty = true;
+    }
+    dirty
 }
 
 /// 配置候选：`PHOLIX_CONFIG` 优先，其次工作目录、共享存储与临时目录。
@@ -266,6 +281,31 @@ impl AppState {
         self.media = Some(clip);
     }
 
+    /// 从详情页当前剧集起播；解析/JX 留给后续引擎选择。
+    fn play_selected(&mut self) -> bool {
+        let Some(episode) = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode)
+            .cloned()
+        else {
+            return false;
+        };
+        if episode.url.is_empty() {
+            return false;
+        }
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        let clip = Player::url(episode.url);
+        clip.set_muted(false);
+        clip.play();
+        self.media = Some(clip);
+        self.error = None;
+        self.screen = Screen::Player;
+        true
+    }
+
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.live = load_live().map(LiveState::new);
@@ -313,6 +353,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .live
             .as_ref()
             .map_or_else(|| LiveState::default().view(dark), |live| live.view(dark)),
+        Screen::Player => return player_view(state, dark),
     };
     if let Some(clip) = &state.media {
         root = root
@@ -333,6 +374,55 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
+fn player_view(state: &AppState, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let title = state
+        .detail
+        .as_ref()
+        .and_then(DetailState::selected_episode)
+        .map_or_else(|| "播放".to_owned(), |episode| episode.name.clone());
+    let Some(clip) = state.media.as_ref() else {
+        return status_page(dark, "播放", "没有可播放的地址", "player-error");
+    };
+    let status = format!(
+        "{:?}  {:.0}s / {}  音量 {:.0}%",
+        clip.state(),
+        clip.time(),
+        clip.duration()
+            .map_or_else(|| "直播".to_owned(), |value| format!("{value:.0}s")),
+        clip.volume() * 100.0
+    );
+    let body = col()
+        .key("player")
+        .gap(8.0)
+        .child(
+            el().key("player-video")
+                .w_full()
+                .h(420.0)
+                .radius(8.0)
+                .video(clip, SurfaceFit::Fit),
+        )
+        .child(
+            text(title)
+                .key("player-title")
+                .font(type_::TITLE)
+                .color(t.text),
+        )
+        .child(
+            text(status)
+                .key("player-status")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
+        .child(
+            text("Enter 播放/暂停 · ←→ 快退/快进 60s · ↑↓ 音量 · Esc 返回")
+                .key("player-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    pholix_ui::page("播放", dark, body)
+}
+
 fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
     match event.key {
         Key::Down => match state.screen {
@@ -347,6 +437,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(true)),
+            Screen::Player => state.media.as_ref().is_some_and(|clip| {
+                clip.set_volume((clip.volume() - 0.1).max(0.0));
+                true
+            }),
         },
         Key::Up => match state.screen {
             Screen::Home => state.home.move_up(),
@@ -360,6 +454,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(false)),
+            Screen::Player => state.media.as_ref().is_some_and(|clip| {
+                clip.set_volume((clip.volume() + 0.1).min(1.0));
+                true
+            }),
         },
         Key::Right => match state.screen {
             Screen::Detail => state
@@ -370,6 +468,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_group(true)),
+            Screen::Player => state.media.as_ref().is_some_and(|clip| {
+                clip.seek((clip.time() + 60.0).max(0.0));
+                true
+            }),
             _ => false,
         },
         Key::Left => match state.screen {
@@ -381,6 +483,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_group(false)),
+            Screen::Player => state.media.as_ref().is_some_and(|clip| {
+                clip.seek((clip.time() - 60.0).max(0.0));
+                true
+            }),
             _ => false,
         },
         Key::Enter => match state.screen {
@@ -390,7 +496,19 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 state.open_selected_category()
             }
             Screen::List => state.open_selected_vod(),
-            Screen::Detail | Screen::Live => false,
+            Screen::Player => {
+                let Some(clip) = state.media.as_ref() else {
+                    return false;
+                };
+                if clip.state() == rune::PlayerState::Playing {
+                    clip.pause();
+                } else {
+                    clip.play();
+                }
+                true
+            }
+            Screen::Detail => state.play_selected(),
+            Screen::Live => false,
         },
         Key::Escape => state.back(),
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
@@ -476,6 +594,24 @@ mod tests {
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("home-empty").is_some());
+    }
+
+    #[test]
+    fn detail_enter_opens_the_player_screen() {
+        use pholix_core::model::Vod;
+        let mut state = AppState {
+            screen: Screen::Detail,
+            detail: Some(DetailState::new(Vod {
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
+        assert_eq!(state.screen, Screen::Player);
+        assert!(state.media.is_some(), "起播后必须挂载播放器");
     }
 
     #[test]

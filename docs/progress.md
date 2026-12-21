@@ -1,7 +1,7 @@
 # 实施进度
 
 > 状态变更即更新本文件；证据写命令与产物路径，不写“应该可以”。
-> 当前阶段：M1（领域核心）。M0 已完成，0.11 桌面 GPU 受本机 macOS 12 阻塞。
+> 当前阶段：M3（播放内核）。M0–M2 已完成，0.11 桌面 GPU 受本机 macOS 12 阻塞。
 
 ## 执行规则（2026-12-21 用户确认）
 
@@ -58,3 +58,10 @@
 | 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
 | 2.4c | 遥控器/触屏 E2E 与 golden | Android E2E 完成；桌面 golden 受 macOS 12 阻塞 | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png` |
+
+## M3 任务表
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| 3.1 | 详情页起播直链（RuneEngine） | 完成 | 详情 Enter → `Player::url`；播放页显示状态/时间/音量，Enter 暂停，←→ ±60s，↑↓ 音量；Android 模拟器 `Playing 0s / 1s`，截图 `docs/evidence/android-player.png`；6 个根测试 |
+| 3.2 | `playerContent` / JX 解析与引擎选择 | 未开始 | 目前只处理直链站点；type 3/4 与 `parse=1` 仍待接 |
