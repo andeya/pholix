@@ -32,7 +32,61 @@ enum Screen {
     List,
     Detail,
     Live,
+    History,
     Player,
+}
+
+/// 播放历史列表。
+#[derive(Debug, Default)]
+struct HistoryState {
+    records: Vec<pholix_store::model::HistoryRecord>,
+    cursor: pholix_ui::ListCursor,
+}
+
+impl HistoryState {
+    fn new(records: Vec<pholix_store::model::HistoryRecord>) -> Self {
+        let cursor = pholix_ui::ListCursor::new(records.len());
+        Self { records, cursor }
+    }
+
+    fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    fn selected(&self) -> Option<&pholix_store::model::HistoryRecord> {
+        self.cursor
+            .selected()
+            .and_then(|index| self.records.get(index))
+    }
+
+    fn view(&self, dark: bool) -> El {
+        if self.records.is_empty() {
+            return status_page(dark, "播放历史", "还没有播放记录", "history-empty");
+        }
+        let mut body = col().key("history").gap(6.0);
+        for (index, record) in self.records.iter().enumerate() {
+            let selected = self.cursor.selected() == Some(index);
+            let name = record.vod_name.as_deref().unwrap_or("未知影片");
+            let progress = format_seconds(record.position);
+            let label = format!("{name}  {progress}");
+            body = body.child(pholix_ui::menu_row(
+                &label,
+                selected,
+                format!("history-{index}"),
+                dark,
+            ));
+        }
+        pholix_ui::page("播放历史", dark, body)
+    }
+}
+
+fn format_seconds(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// `Waker` 不是 `Debug`；包一层只用于调试输出。
@@ -76,6 +130,16 @@ impl HistoryDb {
 
     #[cfg(target_arch = "wasm32")]
     fn load(&self, _key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
+        self.0.as_ref()?.histories(0, 0).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
         None
     }
 
@@ -154,10 +218,12 @@ pub struct AppState {
     error: Option<String>,
     player_title: String,
     player_from_live: bool,
+    player_back: Screen,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
-    history: HistoryDb,
+    history_db: HistoryDb,
+    history_state: Option<HistoryState>,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -185,10 +251,12 @@ impl AppState {
             error: None,
             player_title: String::new(),
             player_from_live: false,
+            player_back: Screen::Detail,
             tick: 0.0,
             wake: Wake::default(),
             media: None,
-            history: HistoryDb::open(),
+            history_db: HistoryDb::open(),
+            history_state: None,
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -246,16 +314,12 @@ impl AppState {
             Screen::Browse => self.screen = Screen::Home,
             Screen::List => self.screen = Screen::Browse,
             Screen::Detail => self.screen = Screen::List,
-            Screen::Live => self.screen = Screen::Home,
+            Screen::Live | Screen::History => self.screen = Screen::Home,
             Screen::Player => {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
-                self.screen = if self.player_from_live {
-                    Screen::Live
-                } else {
-                    Screen::Detail
-                };
+                self.screen = self.player_back;
             }
         }
         true
@@ -453,6 +517,7 @@ impl AppState {
         self.error = None;
         self.player_title = episode.name.clone();
         self.player_from_live = false;
+        self.player_back = Screen::Detail;
         self.screen = Screen::Player;
         self.episode_url.clone_from(&episode.url);
         self.history_key = self
@@ -496,7 +561,7 @@ impl AppState {
         clip.set_muted(false);
         clip.play();
         if !self.player_from_live
-            && let Some(record) = self.history.load(&self.history_key)
+            && let Some(record) = self.history_db.load(&self.history_key)
             && let Some(seconds) = resume_seconds(&record, &self.episode_url)
         {
             clip.seek(seconds);
@@ -529,7 +594,7 @@ impl AppState {
             duration,
             ..pholix_store::model::HistoryRecord::default()
         };
-        self.history.save(&record);
+        self.history_db.save(&record);
     }
 
     /// 片尾自动下一集；没有下一集时留在播放页。
@@ -566,7 +631,65 @@ impl AppState {
         self.error = None;
         self.player_title = channel.name;
         self.player_from_live = true;
+        self.player_back = Screen::Live;
         self.screen = Screen::Player;
+        self.start_player(&url, &header);
+        true
+    }
+
+    /// 读取最近 60 条历史并切到历史页。
+    fn open_history(&mut self) -> bool {
+        let records = self.history_db.recent().unwrap_or_default();
+        self.history_state = Some(HistoryState::new(records));
+        self.screen = Screen::History;
+        true
+    }
+
+    /// 从历史直接起播；type 4 站点重新取一次 playerContent。
+    fn play_history(&mut self) -> bool {
+        let Some(record) = self
+            .history_state
+            .as_ref()
+            .and_then(HistoryState::selected)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some((site_key, _vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
+        else {
+            return false;
+        };
+        let site = self
+            .home
+            .sites()
+            .iter()
+            .find(|site| site.key == site_key)
+            .cloned();
+        let Some(url) = record.episode_url.clone() else {
+            return false;
+        };
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        self.current_site = site.clone();
+        self.history_key = record.key.clone();
+        self.episode_url = url.clone();
+        self.player_title = record.vod_name.unwrap_or_else(|| "播放".to_owned());
+        self.player_from_live = false;
+        self.player_back = Screen::History;
+        self.error = None;
+        self.screen = Screen::Player;
+        if let Some(site) = site
+            && site.kind == Some(4)
+        {
+            let flag = record.vod_flag.unwrap_or_default();
+            self.pending = catalog::player(site, flag, url, None);
+            return true;
+        }
+        let header = self
+            .current_site
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
         self.start_player(&url, &header);
         true
     }
@@ -618,6 +741,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .live
             .as_ref()
             .map_or_else(|| LiveState::default().view(dark), |live| live.view(dark)),
+        Screen::History => state.history_state.as_ref().map_or_else(
+            || HistoryState::default().view(dark),
+            |history| history.view(dark),
+        ),
         Screen::Player => return player_view(state, dark),
     };
     if let Some(clip) = &state.media {
@@ -706,6 +833,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(true)),
+            Screen::History => state
+                .history_state
+                .as_mut()
+                .is_some_and(HistoryState::move_down),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
                 true
@@ -723,6 +854,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(false)),
+            Screen::History => state
+                .history_state
+                .as_mut()
+                .is_some_and(HistoryState::move_up),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
                 true
@@ -778,10 +913,14 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             }
             Screen::Detail => state.play_selected(),
             Screen::Live => state.play_channel(),
+            Screen::History => state.play_history(),
         },
         Key::Escape => state.back(),
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
             state.open_live()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("h") && state.screen == Screen::Home => {
+            state.open_history()
         }
         _ => false,
     }
@@ -884,11 +1023,44 @@ mod tests {
     }
 
     #[test]
+    fn history_screen_plays_the_selected_record() {
+        use pholix_store::model::HistoryRecord;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_history(&HistoryRecord {
+                key: "site@@@100@@@0".to_owned(),
+                vod_name: Some("测试电影".to_owned()),
+                episode_url: Some("https://example.com/1.m3u8".to_owned()),
+                position: 30,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        let mut state = AppState {
+            history_db: HistoryDb(Some(database)),
+            ..AppState::default()
+        };
+        assert!(state.open_history());
+        assert_eq!(state.screen, Screen::History);
+        assert_eq!(
+            state
+                .history_state
+                .as_ref()
+                .and_then(HistoryState::selected)
+                .and_then(|record| record.vod_name.as_deref()),
+            Some("测试电影")
+        );
+        assert!(state.play_history(), "历史项 Enter 应直接起播");
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.history_key, "site@@@100@@@0");
+        assert!(state.media.is_some());
+    }
+
+    #[test]
     fn history_records_position_and_resets_at_the_end() {
         use pholix_core::model::Vod;
         let database = pholix_store::Database::open_in_memory().unwrap();
         let mut state = AppState {
-            history: HistoryDb(Some(database)),
+            history_db: HistoryDb(Some(database)),
             history_key: "site@@@100@@@0".to_owned(),
             episode_url: "https://example.com/1.m3u8".to_owned(),
             detail: Some(DetailState::new(Vod {
@@ -901,13 +1073,13 @@ mod tests {
             ..AppState::default()
         };
         state.save_history(42.5, Some(600.0), false, 10.0);
-        let record = state.history.load("site@@@100@@@0").unwrap();
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 42);
         assert_eq!(record.duration, 600);
         assert_eq!(record.vod_name.as_deref(), Some("测试电影"));
 
         state.save_history(600.0, Some(600.0), true, 20.0);
-        let record = state.history.load("site@@@100@@@0").unwrap();
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
     }
 
