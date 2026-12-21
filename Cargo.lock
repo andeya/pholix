@@ -910,6 +910,7 @@ dependencies = [
  "pholix-feature-search",
  "pholix-live",
  "pholix-net",
+ "pholix-playback",
  "pholix-spider",
  "pholix-store",
  "pholix-subtitle",
@@ -1056,6 +1057,9 @@ version = "0.1.0"
 [[package]]
 name = "pholix-playback"
 version = "0.1.0"
+dependencies = [
+ "pholix-core",
+]
 
 [[package]]
 name = "pholix-py"
