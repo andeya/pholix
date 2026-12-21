@@ -340,6 +340,9 @@ pub struct AppState {
     epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
     player_back: Screen,
     play_rate: f32,
+    subtitles: Vec<pholix_subtitle::Cue>,
+    subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
+    subtitle_on: bool,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -386,6 +389,9 @@ impl AppState {
             epg_pending: None,
             player_back: Screen::Detail,
             play_rate: 1.0,
+            subtitles: Vec::new(),
+            subtitle_pending: None,
+            subtitle_on: true,
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -589,6 +595,7 @@ impl AppState {
                     self.error = Some("播放地址为空".to_owned());
                     return true;
                 }
+                self.load_subtitles(&play.subs);
                 if play.parse == Some(1) {
                     let parse = self
                         .parses
@@ -667,6 +674,16 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
                 dirty = true;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.epg_pending = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
+    if let Some(rx) = state.subtitle_pending.take() {
+        match rx.try_recv() {
+            Ok(cues) => {
+                state.subtitles = cues;
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
@@ -864,6 +881,51 @@ impl AppState {
         self.start_player(&episode.url, &header);
         true
     }
+
+    /// 当前时间应显示的字幕；关闭字幕时为空。
+    fn subtitle_at(&self, time: f64) -> &str {
+        if !self.subtitle_on {
+            return "";
+        }
+        pholix_subtitle::active(&self.subtitles, time).unwrap_or_default()
+    }
+
+    /// 后台拉取第一条受支持的字幕并解析；失败静默（播放不受影响）。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_subtitles(&mut self, subs: &[pholix_core::model::Sub]) {
+        self.subtitles.clear();
+        self.subtitle_pending = None;
+        let Some(sub) = subs
+            .iter()
+            .find(|sub| sub.url.starts_with("http://") || sub.url.starts_with("https://"))
+            .cloned()
+        else {
+            return;
+        };
+        let format = pholix_subtitle::Format::detect(if sub.format.is_empty() {
+            &sub.url
+        } else {
+            &sub.format
+        });
+        let Some(format) = format else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let cues = catalog::fetch_text(&sub.url)
+                .and_then(|text| pholix_subtitle::parse(&text, format).ok())
+                .unwrap_or_default();
+            let _ = tx.send(cues);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_pending = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn load_subtitles(&mut self, _subs: &[pholix_core::model::Sub]) {}
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
@@ -1365,6 +1427,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         clip.rate(),
         if clip.muted() { " 静音" } else { "" }
     );
+    let subtitle = state.subtitle_at(clip.time()).to_owned();
     let body = col()
         .key("player")
         .gap(8.0)
@@ -1374,6 +1437,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .h(420.0)
                 .radius(8.0)
                 .video(clip, SurfaceFit::Fit),
+        )
+        .child(
+            text(subtitle)
+                .key("player-subtitle")
+                .font(type_::BODY)
+                .color(t.text),
         )
         .child(
             text(title)
@@ -1388,7 +1457,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1528,6 +1597,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
             state.change_rate(0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
+            state.subtitle_on = !state.subtitle_on;
+            true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
             let Some(clip) = state.media.as_ref() else {
@@ -2032,6 +2105,22 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn subtitle_line_follows_time_and_toggle() {
+        let mut state = AppState {
+            subtitles: vec![pholix_subtitle::Cue {
+                start: 1.0,
+                end: 2.0,
+                text: "你好".to_owned(),
+            }],
+            ..AppState::default()
+        };
+        assert_eq!(state.subtitle_at(1.5), "你好");
+        assert_eq!(state.subtitle_at(2.0), "");
+        state.subtitle_on = false;
+        assert_eq!(state.subtitle_at(1.5), "");
     }
 
     #[test]
