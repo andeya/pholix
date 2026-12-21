@@ -282,6 +282,36 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// 按主键查收藏；不存在返回 `None`。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn keep(&self, key: &str) -> Result<Option<KeepRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT `key`,siteName,vodName,vodPic,createTime,type,cid FROM Keep WHERE `key` = ?1",
+        )?;
+        let mut rows = statement.query_map([key], |row| {
+            Ok(KeepRecord {
+                key: row.get(0)?,
+                site_name: row.get(1)?,
+                vod_name: row.get(2)?,
+                vod_pic: row.get(3)?,
+                create_time: row.get(4)?,
+                kind: row.get(5)?,
+                cid: row.get(6)?,
+            })
+        })?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
+    /// # Errors
+    /// 删除失败。
+    pub fn delete_keep(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM Keep WHERE `key` = ?1", params![key])?;
+        Ok(())
+    }
+
     /// # Errors
     /// 写入失败。
     pub fn save_keep(&self, record: &KeepRecord) -> Result<()> {
@@ -514,6 +544,24 @@ mod tests {
 
         database.delete_config("https://a.example", 0).unwrap();
         assert!(database.configs(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn keep_round_trips_and_deletes_by_key() {
+        let database = database();
+        let record = KeepRecord {
+            key: "site@@@100@@@0".into(),
+            site_name: Some("站点".into()),
+            vod_name: Some("影片".into()),
+            create_time: 5,
+            ..KeepRecord::default()
+        };
+        database.save_keep(&record).unwrap();
+        assert_eq!(database.keep(&record.key).unwrap(), Some(record.clone()));
+        assert_eq!(database.keeps().unwrap().len(), 1);
+        database.delete_keep(&record.key).unwrap();
+        assert!(database.keep(&record.key).unwrap().is_none());
+        assert!(database.keeps().unwrap().is_empty());
     }
 
     #[test]

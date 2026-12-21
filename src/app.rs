@@ -34,6 +34,7 @@ enum Screen {
     Detail,
     Live,
     History,
+    Favorites,
     Search,
     Player,
 }
@@ -86,6 +87,57 @@ impl HistoryState {
     }
 }
 
+/// 收藏列表。
+#[derive(Debug, Default)]
+struct FavoritesState {
+    records: Vec<pholix_store::model::KeepRecord>,
+    cursor: pholix_ui::ListCursor,
+}
+
+impl FavoritesState {
+    fn new(records: Vec<pholix_store::model::KeepRecord>) -> Self {
+        let cursor = pholix_ui::ListCursor::new(records.len());
+        Self { records, cursor }
+    }
+
+    fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    fn selected(&self) -> Option<&pholix_store::model::KeepRecord> {
+        self.cursor
+            .selected()
+            .and_then(|index| self.records.get(index))
+    }
+
+    fn view(&self, dark: bool) -> El {
+        if self.records.is_empty() {
+            return status_page(dark, "收藏", "还没有收藏", "favorites-empty");
+        }
+        let mut body = col().key("favorites").gap(6.0);
+        for (index, record) in self.records.iter().enumerate() {
+            let name = record.vod_name.as_deref().unwrap_or("未知影片");
+            let site = record.site_name.as_deref().unwrap_or("");
+            let label = if site.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{site} · {name}")
+            };
+            body = body.child(pholix_ui::menu_row(
+                &label,
+                self.cursor.selected() == Some(index),
+                format!("favorite-{index}"),
+                dark,
+            ));
+        }
+        pholix_ui::page("收藏", dark, body)
+    }
+}
+
 fn format_seconds(seconds: i64) -> String {
     let seconds = seconds.max(0);
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -96,22 +148,22 @@ fn format_seconds(seconds: i64) -> String {
 struct Wake(Option<Waker>);
 
 #[cfg(not(target_arch = "wasm32"))]
-struct HistoryDb(Option<pholix_store::Database>);
+struct LocalDb(Option<pholix_store::Database>);
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug, Default)]
-struct HistoryDb;
+struct LocalDb;
 
 #[cfg(not(target_arch = "wasm32"))]
-impl fmt::Debug for HistoryDb {
+impl fmt::Debug for LocalDb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HistoryDb")
+        f.debug_struct("LocalDb")
             .field("open", &self.0.is_some())
             .finish()
     }
 }
 
-impl HistoryDb {
+impl LocalDb {
     #[cfg(not(target_arch = "wasm32"))]
     fn open() -> Self {
         let Some(path) = history_path() else {
@@ -144,6 +196,56 @@ impl HistoryDb {
     fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
         None
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keeps(&self) -> Option<Vec<pholix_store::model::KeepRecord>> {
+        Some(
+            self.0
+                .as_ref()?
+                .keeps()
+                .ok()?
+                .into_iter()
+                .filter(|record| record.kind == 0)
+                .collect(),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn keeps(&self) -> Option<Vec<pholix_store::model::KeepRecord>> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_favorite(&self, key: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|database| database.keep(key).ok().flatten().is_some())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn is_favorite(&self, _key: &str) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_favorite(&self, record: &pholix_store::model::KeepRecord) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.save_keep(record);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn set_favorite(&self, _record: &pholix_store::model::KeepRecord) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clear_favorite(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_keep(key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear_favorite(&self, _key: &str) {}
 
     #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, record: &pholix_store::model::HistoryRecord) {
@@ -225,8 +327,9 @@ pub struct AppState {
     tick: f64,
     wake: Wake,
     media: Option<Player>,
-    history_db: HistoryDb,
+    history_db: LocalDb,
     history_state: Option<HistoryState>,
+    favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
     history_key: String,
     episode_url: String,
@@ -264,8 +367,9 @@ impl AppState {
             tick: 0.0,
             wake: Wake::default(),
             media: None,
-            history_db: HistoryDb::open(),
+            history_db: LocalDb::open(),
             history_state: None,
+            favorites_state: None,
             search: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -324,7 +428,9 @@ impl AppState {
             Screen::Browse => self.screen = Screen::Home,
             Screen::List => self.screen = Screen::Browse,
             Screen::Detail => self.screen = Screen::List,
-            Screen::Live | Screen::History | Screen::Search => self.screen = Screen::Home,
+            Screen::Live | Screen::History | Screen::Favorites | Screen::Search => {
+                self.screen = Screen::Home;
+            }
             Screen::Player => {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
@@ -360,12 +466,16 @@ impl AppState {
                 _ => false,
             },
             Loaded::Detail(vod) => {
-                if self.screen == Screen::Detail {
-                    self.detail = Some(DetailState::new(*vod));
-                    true
-                } else {
-                    false
+                if self.screen != Screen::Detail {
+                    return false;
                 }
+                let mut detail = DetailState::new(*vod);
+                if let Some(site) = self.current_site.as_ref() {
+                    let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
+                    detail.set_favorite(self.history_db.is_favorite(&key));
+                }
+                self.detail = Some(detail);
+                true
             }
             Loaded::Play(play) => {
                 if self.screen != Screen::Player {
@@ -798,6 +908,76 @@ impl AppState {
         }
     }
 
+    fn open_favorites(&mut self) -> bool {
+        let records = self.history_db.keeps().unwrap_or_default();
+        self.favorites_state = Some(FavoritesState::new(records));
+        self.screen = Screen::Favorites;
+        true
+    }
+
+    /// 收藏/取消收藏当前详情；返回状态是否变化。
+    fn toggle_favorite(&mut self) -> bool {
+        let (Some(detail), Some(site)) = (self.detail.as_ref(), self.current_site.as_ref()) else {
+            return false;
+        };
+        let vod = detail.vod();
+        if vod.vod_id.is_empty() {
+            return false;
+        }
+        let key = pholix_core::browse::history_key(&site.key, &vod.vod_id, 0);
+        let favorite = !self.history_db.is_favorite(&key);
+        if favorite {
+            self.history_db
+                .set_favorite(&pholix_store::model::KeepRecord {
+                    key,
+                    site_name: Some(site.name.clone()),
+                    vod_name: Some(vod.vod_name.clone()),
+                    vod_pic: Some(vod.vod_pic.clone()),
+                    create_time: now_millis(),
+                    kind: 0,
+                    cid: 0,
+                });
+        } else {
+            self.history_db.clear_favorite(&key);
+        }
+        self.favorites_state = None;
+        if let Some(detail) = self.detail.as_mut() {
+            detail.set_favorite(favorite);
+        }
+        true
+    }
+
+    /// 打开收藏项：按 key 拆站点与影片 id，重新拉详情。
+    fn open_favorite(&mut self) -> bool {
+        let Some(record) = self
+            .favorites_state
+            .as_ref()
+            .and_then(FavoritesState::selected)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some((site_key, vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
+        else {
+            return false;
+        };
+        let Some(site) = self
+            .home
+            .sites()
+            .iter()
+            .find(|site| site.key == site_key)
+            .cloned()
+        else {
+            return false;
+        };
+        self.current_site = Some(site.clone());
+        self.detail = None;
+        self.error = None;
+        self.screen = Screen::Detail;
+        self.pending = catalog::detail(site, vod_id.to_owned(), self.wake.0.clone());
+        self.pending.is_some()
+    }
+
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.live = load_live().map(LiveState::new);
@@ -848,6 +1028,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::History => state.history_state.as_ref().map_or_else(
             || HistoryState::default().view(dark),
             |history| history.view(dark),
+        ),
+        Screen::Favorites => state.favorites_state.as_ref().map_or_else(
+            || FavoritesState::default().view(dark),
+            |favorites| favorites.view(dark),
         ),
         Screen::Search => state.search.as_ref().map_or_else(
             || SearchState::default().view(dark),
@@ -945,6 +1129,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .history_state
                 .as_mut()
                 .is_some_and(HistoryState::move_down),
+            Screen::Favorites => state
+                .favorites_state
+                .as_mut()
+                .is_some_and(FavoritesState::move_down),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
@@ -967,6 +1155,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .history_state
                 .as_mut()
                 .is_some_and(HistoryState::move_up),
+            Screen::Favorites => state
+                .favorites_state
+                .as_mut()
+                .is_some_and(FavoritesState::move_up),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
@@ -1024,6 +1216,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Detail => state.play_selected(),
             Screen::Live => state.play_channel(),
             Screen::History => state.play_history(),
+            Screen::Favorites => state.open_favorite(),
             Screen::Search => false,
         },
         Key::Escape => state.back(),
@@ -1035,6 +1228,12 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("s") && state.screen == Screen::Home => {
             state.open_search()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Home => {
+            state.open_favorites()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Detail => {
+            state.toggle_favorite()
         }
         _ => false,
     }
@@ -1150,7 +1349,7 @@ mod tests {
             })
             .unwrap();
         let mut state = AppState {
-            history_db: HistoryDb(Some(database)),
+            history_db: LocalDb(Some(database)),
             ..AppState::default()
         };
         assert!(state.open_history());
@@ -1174,7 +1373,7 @@ mod tests {
         use pholix_core::model::Vod;
         let database = pholix_store::Database::open_in_memory().unwrap();
         let mut state = AppState {
-            history_db: HistoryDb(Some(database)),
+            history_db: LocalDb(Some(database)),
             history_key: "site@@@100@@@0".to_owned(),
             episode_url: "https://example.com/1.m3u8".to_owned(),
             detail: Some(DetailState::new(Vod {
@@ -1304,6 +1503,39 @@ mod tests {
             state.current_site.as_ref().map(|site| site.key.as_str()),
             Some("a")
         );
+    }
+
+    #[test]
+    fn favorite_toggles_and_lists_in_the_favorites_screen() {
+        use pholix_core::model::Vod;
+        let site = site("a", "甲站");
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            current_site: Some(site.clone()),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                ..Vod::default()
+            })),
+            history_db: LocalDb(Some(database)),
+            ..AppState::with_home(HomeState::new(vec![site]))
+        };
+        assert!(state.toggle_favorite());
+        assert!(state.history_db.is_favorite("a@@@100@@@0"));
+        assert!(state.open_favorites());
+        assert_eq!(state.screen, Screen::Favorites);
+        assert_eq!(
+            state
+                .favorites_state
+                .as_ref()
+                .and_then(FavoritesState::selected)
+                .and_then(|record| record.vod_name.as_deref()),
+            Some("测试电影")
+        );
+
+        assert!(state.toggle_favorite());
+        assert!(!state.history_db.is_favorite("a@@@100@@@0"));
+        assert!(state.history_db.keeps().unwrap().is_empty());
     }
 
     #[test]

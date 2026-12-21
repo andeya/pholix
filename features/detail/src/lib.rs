@@ -12,9 +12,15 @@ pub struct DetailState {
     flags: Vec<Flag>,
     flag_cursor: ListCursor,
     episode_cursor: ListCursor,
+    favorite: bool,
 }
 
 impl DetailState {
+    /// 标记是否已收藏；详情页只显示状态，开关由 app 处理。
+    pub fn set_favorite(&mut self, favorite: bool) {
+        self.favorite = favorite;
+    }
+
     #[must_use]
     pub fn new(vod: Vod) -> Self {
         let flags = pholix_core::detail::flags(&vod);
@@ -25,6 +31,7 @@ impl DetailState {
             flags,
             flag_cursor,
             episode_cursor,
+            favorite: false,
         }
     }
 
@@ -101,6 +108,16 @@ impl DetailState {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut body = col().w_full().gap(8.0);
+        body = body.child(
+            text(if self.favorite {
+                "已收藏 · F 取消"
+            } else {
+                "未收藏 · F 收藏"
+            })
+            .key("detail-favorite")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        );
         if !meta.is_empty() {
             body = body.child(
                 text(meta)
