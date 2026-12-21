@@ -460,13 +460,12 @@ impl AppState {
             page.to_string(),
             self.wake.0.clone(),
         );
-        self.pending
-            .is_some()
-            .then(|| {
-                self.list_page = page;
-                self.list_append = true;
-            })
-            .is_some()
+        if self.pending.is_none() {
+            return false;
+        }
+        self.list_page = page;
+        self.list_append = true;
+        true
     }
 
     fn open_selected_vod(&mut self) -> bool {
