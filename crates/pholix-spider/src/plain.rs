@@ -221,13 +221,25 @@ pub fn fetch(
     query: &Query,
     site: &Site,
 ) -> std::result::Result<String, SpiderError> {
+    fetch_response(client, query, site).map(|response| response.text())
+}
+
+/// 执行请求并保留响应（含重定向后的最终 URL）。
+#[cfg(not(target_arch = "wasm32"))]
+///
+/// # Errors
+/// 无 api 或网络失败。
+pub fn fetch_response(
+    client: &HttpClient,
+    query: &Query,
+    site: &Site,
+) -> std::result::Result<pholix_net::http::HttpResponse, SpiderError> {
     let request = Request {
         url: query.encoded(),
         options: options(site),
     };
     client
         .execute(&request)
-        .map(|response| response.text())
         .map_err(|error| SpiderError::new(error.to_string()))
 }
 
@@ -241,11 +253,60 @@ pub fn fetch_result(
     query: &Query,
     site: &Site,
 ) -> std::result::Result<VodResult, SpiderError> {
-    let body = fetch(client, query, site)?;
-    if site_type(site) == 0 {
-        return xml_result(&body);
+    let response = fetch_response(client, query, site)?;
+    let body = response.text();
+    let mut result = if site_type(site) == 0 {
+        xml_result(&body)?
+    } else {
+        serde_json::from_str::<VodResult>(&body)
+            .map_err(|error| SpiderError::new(error.to_string()))?
+    };
+    if matches!(site_type(site), 0 | 1) {
+        resolve_pics(&mut result, &response.url);
     }
-    serde_json::from_str::<VodResult>(&body).map_err(|error| SpiderError::new(error.to_string()))
+    Ok(result)
+}
+
+/// TV `SiteApi.resolvePic`：把相对封面按响应最终 URL 补全，保留 `@Headers=` 等后缀。
+pub fn resolve_pics(result: &mut VodResult, base: &str) {
+    for vod in &mut result.list {
+        vod.vod_pic = resolve_pic(&vod.vod_pic, base);
+    }
+}
+
+/// 单条封面解析；已带协议或无法解析基准时原样返回。
+#[must_use]
+pub fn resolve_pic(pic: &str, base: &str) -> String {
+    if pic.is_empty() || has_scheme(pic) {
+        return pic.to_owned();
+    }
+    let end = ["@Headers=", "@Cookie=", "@Referer=", "@User-Agent="]
+        .iter()
+        .filter_map(|marker| pic.find(marker))
+        .min()
+        .unwrap_or(pic.len());
+    if end == 0 {
+        return pic.to_owned();
+    }
+    let Ok(base) = url::Url::parse(base) else {
+        return pic.to_owned();
+    };
+    let Ok(resolved) = base.join(&pic[..end]) else {
+        return pic.to_owned();
+    };
+    format!("{resolved}{}", &pic[end..])
+}
+
+/// TV `URI_SCHEME`：`scheme:` 前缀。
+fn has_scheme(value: &str) -> bool {
+    let Some((scheme, _)) = value.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// TV `SiteApi.fetchPic`：列表没有封面时按 id 批量拉详情补齐。
@@ -483,6 +544,29 @@ mod tests {
     fn spider_sites_are_rejected_without_a_runtime() {
         assert!(home_query(&site(3)).is_err());
         assert!(detail_query(&site(3), "1").is_err());
+    }
+
+    #[test]
+    fn relative_covers_resolve_against_the_response_url() {
+        let base = "https://v.example.com/api/list?ac=detail";
+        assert_eq!(
+            resolve_pic("img/a.jpg", base),
+            "https://v.example.com/api/img/a.jpg"
+        );
+        assert_eq!(
+            resolve_pic("/img/a.jpg@Referer=https://r.example/", base),
+            "https://v.example.com/img/a.jpg@Referer=https://r.example/"
+        );
+        assert_eq!(
+            resolve_pic("//cdn.example.com/a.jpg", base),
+            "https://cdn.example.com/a.jpg"
+        );
+        assert_eq!(
+            resolve_pic("https://cdn.example.com/a.jpg", base),
+            "https://cdn.example.com/a.jpg"
+        );
+        assert_eq!(resolve_pic("@Headers=x", base), "@Headers=x");
+        assert_eq!(resolve_pic("img/a.jpg", "not a url"), "img/a.jpg");
     }
 
     #[test]
