@@ -46,6 +46,6 @@ cargo clippy -p pholix-spider --all-targets -- -D warnings
 有意差异：
 
 1. `type = 0` 的 XML 结果由 `plain::xml_result` 解析（分类、影片字段、`<dl><dd>` 线路）。
-2. `SiteApi.fetchPic`（列表无封面时补抓）与 `<base>` 相对封面解析未移植，需调用方解析响应 URL。
+2. `plain::fetch_pic` 复刻 `SiteApi.fetchPic`（type ≤ 2、列表无封面时按 id 批量补抓）；`<base>` 相对封面解析仍未移植，需调用方解析响应 URL。
 3. `Trans.convert` 搜索词翻译未接入。
 4. `playerContent` 只实现了 type 4 的 JSON 请求（`player_query`）；嗅探、JX 网页解析与 type 3 插件仍属播放层，M3 后续处理。

@@ -248,6 +248,51 @@ pub fn fetch_result(
     serde_json::from_str::<VodResult>(&body).map_err(|error| SpiderError::new(error.to_string()))
 }
 
+/// TV `SiteApi.fetchPic`：列表没有封面时按 id 批量拉详情补齐。
+///
+/// 只处理 `type <= 2`；列表首项已有封面、或按站点 `categories` 过滤后
+/// 没有 id 时原样返回（无 id 时清空列表，与 TV `result.clear()` 一致）。
+///
+/// # Errors
+/// 详情请求失败或响应无法解析。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_pic(
+    client: &HttpClient,
+    site: &Site,
+    mut result: VodResult,
+) -> std::result::Result<VodResult, SpiderError> {
+    let Some(ids) = pic_ids(site, &result) else {
+        return Ok(result);
+    };
+    if ids.is_empty() {
+        result.list.clear();
+        return Ok(result);
+    }
+    let query = detail_query(site, &ids)?;
+    result.list = fetch_result(client, &query, site)?.list;
+    Ok(result)
+}
+
+/// `fetch_pic` 需要补封面的 id；`None` 表示无需请求。
+#[cfg(not(target_arch = "wasm32"))]
+fn pic_ids(site: &Site, result: &VodResult) -> Option<String> {
+    if site_type(site) > 2
+        || result.list.is_empty()
+        || !result.list[0].vod_pic.is_empty()
+        || !result.list.iter().any(|vod| vod.vod_pic.is_empty())
+    {
+        return None;
+    }
+    let ids: Vec<&str> = result
+        .list
+        .iter()
+        .filter(|vod| site.categories.is_empty() || site.categories.contains(&vod.type_name))
+        .map(|vod| vod.vod_id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+    Some(ids.join(","))
+}
+
 /// 解析 TV `type = 0` 的 XML 结果（`Persister` 的 `rss` 结构）。
 ///
 /// `<class><ty id>名称</ty></class>` 变成分类；`<list><video>` 的字段名与
@@ -438,6 +483,28 @@ mod tests {
     fn spider_sites_are_rejected_without_a_runtime() {
         assert!(home_query(&site(3)).is_err());
         assert!(detail_query(&site(3), "1").is_err());
+    }
+
+    #[test]
+    fn fetch_pic_only_targets_lists_without_covers() {
+        let mut plain_site = site(1);
+        let mut result = VodResult {
+            list: vec![pholix_core::model::Vod {
+                vod_id: "1".to_owned(),
+                vod_pic: String::new(),
+                type_name: "电影".to_owned(),
+                ..pholix_core::model::Vod::default()
+            }],
+            ..VodResult::default()
+        };
+        assert_eq!(pic_ids(&plain_site, &result).as_deref(), Some("1"));
+        result.list[0].vod_pic = "https://p".to_owned();
+        assert!(pic_ids(&plain_site, &result).is_none());
+
+        result.list[0].vod_pic.clear();
+        plain_site.categories = vec!["剧集".to_owned()];
+        assert_eq!(pic_ids(&plain_site, &result).as_deref(), Some(""));
+        assert!(pic_ids(&site(3), &result).is_none());
     }
 
     #[test]
