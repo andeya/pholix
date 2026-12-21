@@ -65,4 +65,5 @@
 | --- | --- | --- | --- |
 | 3.1 | 详情页起播直链（RuneEngine） | 完成 | 详情 Enter → `Player::url`；播放页显示状态/时间/音量，Enter 暂停，←→ ±60s，↑↓ 音量；Android 模拟器 `Playing 0s / 1s`，截图 `docs/evidence/android-player.png`；6 个根测试 |
 | 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；7 个根测试 |
-| 3.3 | `playerContent` / JX 解析与引擎选择 | 未开始 | 目前只处理直链站点；type 3/4 与 `parse=1` 仍待接 |
+| 3.3 | `playerContent`（type 4 JSON 站点） | 完成 | 详情 Enter 后台请求 `api?play=&flag=`，解析字符串/数组/对象三种 `url` 形态并带 `header` 起播；Android 模拟器请求命中 mock，`Playing 0s / 1s`，截图 `docs/evidence/android-play-content.png` |
+| 3.4 | JX/网页解析与引擎选择 | 未开始 | `parse=1` 与 type 3 插件站点在播放页显示未接入提示 |

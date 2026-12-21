@@ -22,7 +22,7 @@ Android 专属成员不移植：`Parcelable`、Room 注解与 DAO、`App.gson()`
 | `Vod` / `Cate` | `model::Vod` / `model::Cate` | 全部 `vod_*` 键保持 |
 | `Config` | `model::Config` | `json` 保存原文；`service` 是 transient，不移植 |
 | `Result` | `model::Result` | `class`→`categories`、`skips`→`skip_segments`、`playUrl`→`play_url`、`jxFrom`→`jx_from` |
-| `Url` / `Web` / `Web.Cookie` | `model::Url` / `model::Web` / `model::WebCookie` | Cookie 的 transient 快照不移植 |
+| `Url` / `Web` / `Web.Cookie` | `model::Url` / `model::Web` / `model::WebCookie` | Cookie 的 transient 快照不移植；`Result.url` 用自定义反序列化对齐 `UrlAdapter`：字符串、`[名字, 地址, ...]` 与对象都接受 |
 | `Danmaku` / `Sub` / `SkipSegment` / `Drm` / `Timeshift` | 同名 5 个结构体 | 字段与 `@SerializedName` 一致 |
 
 ## 行为清单与验证
@@ -33,6 +33,7 @@ Android 专属成员不移植：`Parcelable`、Room 注解与 DAO、`App.gson()`
 | `Class` 接受 `id`/`name` 别名，输出 `type_id`/`type_name` | `category_accepts_alias_names` |
 | 首页载荷含 `class`、`filters`、`list` 时逐字节往返 | `result_round_trips_home_payload` |
 | 播放载荷含 `playUrl`、`skips`、`subs`、`jxFrom`、`pagecount` | `playback_payload_uses_tv_aliases` |
+| `playerContent` 的字符串/数组 `url` | `player_url_accepts_string_and_pair_array` |
 | 空对象解析为 `Default`，再序列化为 `{}` | `empty_object_defaults_every_field` |
 
 ## 有意差异

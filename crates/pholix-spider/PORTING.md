@@ -48,4 +48,4 @@ cargo clippy -p pholix-spider --all-targets -- -D warnings
 1. `type = 0` 的 XML 结果（TV `Persister`）暂不支持；`fetch_result` 报 JSON 错误。
 2. `SiteApi.fetchPic`（列表无封面时补抓）与 `<base>` 相对封面解析未移植，需调用方解析响应 URL。
 3. `Trans.convert` 搜索词翻译未接入。
-4. `playerContent` 的嗅探/直链分支属于播放层，M3 处理。
+4. `playerContent` 只实现了 type 4 的 JSON 请求（`player_query`）；嗅探、JX 网页解析与 type 3 插件仍属播放层，M3 后续处理。

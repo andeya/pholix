@@ -179,6 +179,30 @@ pub fn search_query(
     })
 }
 
+/// `playerContent` 请求；只有 type 4 走 JSON API，其余站点直接播剧集地址。
+///
+/// # Errors
+/// 插件站点只由运行时处理。
+pub fn player_query(
+    site: &Site,
+    flag: &str,
+    id: &str,
+) -> std::result::Result<Option<Query>, SpiderError> {
+    if is_spider(site) {
+        return Err(SpiderError::new("spider sites are handled by a runtime"));
+    }
+    if site_type(site) != 4 {
+        return Ok(None);
+    }
+    Ok(Some(Query {
+        url: base(site)?.to_owned(),
+        params: vec![
+            ("play".to_owned(), id.to_owned()),
+            ("flag".to_owned(), flag.to_owned()),
+        ],
+    }))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn options(site: &Site) -> RequestOptions {
     RequestOptions {
@@ -234,6 +258,20 @@ mod tests {
             ext: String::new(),
             ..Site::default()
         }
+    }
+
+    #[test]
+    fn player_query_only_targets_type4() {
+        let query = player_query(&site(4), "线路A", "https://a/1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            query.params[0],
+            ("play".to_owned(), "https://a/1".to_owned())
+        );
+        assert_eq!(query.params[1].0, "flag");
+        assert!(player_query(&site(0), "f", "id").unwrap().is_none());
+        assert!(player_query(&site(3), "f", "id").is_err());
     }
 
     #[test]

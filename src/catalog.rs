@@ -18,6 +18,8 @@ pub enum Loaded {
     Page(Box<VodResult>),
     /// 详情载荷里的第一部影片。
     Detail(Box<Vod>),
+    /// `playerContent` 载荷（播放地址、请求头与解析标记）。
+    Play(Box<VodResult>),
     Failed(String),
 }
 
@@ -57,6 +59,23 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
             .next()
             .ok_or_else(|| pholix_spider::SpiderError::new("详情为空"))?;
         Ok(Loaded::Detail(Box::new(vod)))
+    })
+}
+
+/// type 4 站点的 `playerContent`；其它类型由调用方直接播放剧集地址。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn player(
+    site: Site,
+    flag: String,
+    id: String,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        let query = pholix_spider::plain::player_query(&site, &flag, &id)?
+            .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
+        let result =
+            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
+        Ok(Loaded::Play(Box::new(result)))
     })
 }
 
@@ -111,6 +130,17 @@ pub fn category(_site: Site, _tid: String, _wake: Option<Waker>) -> Option<Recei
 #[cfg(target_arch = "wasm32")]
 /// 浏览器目标尚未接入 `fetch`。
 pub fn detail(_site: Site, _id: String, _wake: Option<Waker>) -> Option<Receiver<Loaded>> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+/// 浏览器目标尚未接入 `fetch`。
+pub fn player(
+    _site: Site,
+    _flag: String,
+    _id: String,
+    _wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
     None
 }
 

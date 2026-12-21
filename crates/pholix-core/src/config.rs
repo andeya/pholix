@@ -344,6 +344,19 @@ mod tests {
     }
 
     #[test]
+    fn type4_site_without_ext_parses() {
+        let doc = parse_json(
+            r#"{"sites":[{"key":"mock","name":"本地测试站","type":4,"api":"http://10.0.2.2:8899/api.php","categories":["电影"]}]}"#,
+        )
+        .unwrap();
+        let ConfigDocument::Vod(config) = doc else {
+            panic!("expected vod config");
+        };
+        assert_eq!(config.sites.len(), 1);
+        assert_eq!(config.sites[0].kind, Some(4));
+    }
+
+    #[test]
     fn msg_and_empty_depot_are_errors() {
         assert_eq!(
             parse(&json!({"msg": "maintenance"})),

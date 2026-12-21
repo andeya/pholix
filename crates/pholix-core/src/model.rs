@@ -285,7 +285,10 @@ pub struct Result {
     pub list: Vec<Vod>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, Vec<Filter>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_url"
+    )]
     pub url: Option<Url>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub header: BTreeMap<String, String>,
@@ -331,6 +334,45 @@ pub struct Result {
     pub drm: Option<Drm>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeshift: Option<Timeshift>,
+}
+
+/// TV `UrlAdapter`：字符串、`[名字, 地址, ...]` 与对象三种形态都接受。
+fn deserialize_url<'de, D>(deserializer: D) -> std::result::Result<Option<Url>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    use serde_json::Value;
+
+    let value = Value::deserialize(deserializer)?;
+    match value {
+        Value::Null => Ok(None),
+        Value::String(url) => Ok(Some(Url {
+            values: vec![FilterValue {
+                v: url,
+                ..FilterValue::default()
+            }],
+            position: 0,
+        })),
+        Value::Array(items) => {
+            let mut values = Vec::new();
+            let mut iter = items.into_iter();
+            while let (Some(name), Some(url)) = (iter.next(), iter.next()) {
+                values.push(FilterValue {
+                    n: name.as_str().unwrap_or_default().to_owned(),
+                    v: url.as_str().unwrap_or_default().to_owned(),
+                });
+            }
+            Ok(Some(Url {
+                values,
+                position: 0,
+            }))
+        }
+        Value::Object(_) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(D::Error::custom),
+        _ => Err(D::Error::custom("url must be a string, array, or object")),
+    }
 }
 
 /// 播放地址候选列表与选中项。
@@ -483,6 +525,21 @@ mod tests {
         let encoded = serde_json::to_value(&category).unwrap();
         assert_eq!(encoded["type_id"], "1");
         assert_eq!(encoded["type_name"], "电影");
+    }
+
+    #[test]
+    fn player_url_accepts_string_and_pair_array() {
+        let single: Result =
+            serde_json::from_str(r#"{"url":"https://a/1.m3u8","parse":0}"#).unwrap();
+        assert_eq!(single.url.unwrap().values[0].v, "https://a/1.m3u8");
+        let pairs: Result = serde_json::from_str(
+            r#"{"url":["超清","https://a/4k.m3u8","标清","https://a/720.m3u8"]}"#,
+        )
+        .unwrap();
+        let url = pairs.url.unwrap();
+        assert_eq!(url.values.len(), 2);
+        assert_eq!(url.values[1].n, "标清");
+        assert_eq!(url.values[1].v, "https://a/720.m3u8");
     }
 
     #[test]
