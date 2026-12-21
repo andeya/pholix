@@ -912,6 +912,7 @@ dependencies = [
  "pholix-net",
  "pholix-spider",
  "pholix-store",
+ "pholix-subtitle",
  "pholix-ui",
  "rune",
  "serde_json",
