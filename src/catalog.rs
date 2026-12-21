@@ -20,6 +20,11 @@ pub enum Loaded {
     Detail(Box<Vod>),
     /// `playerContent` 载荷（播放地址、请求头与解析标记）。
     Play(Box<VodResult>),
+    /// JSON 解析服务返回的真实播放地址。
+    Parsed {
+        url: String,
+        header: std::collections::BTreeMap<String, String>,
+    },
     Failed(String),
 }
 
@@ -60,6 +65,81 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
             .ok_or_else(|| pholix_spider::SpiderError::new("详情为空"))?;
         Ok(Loaded::Detail(Box::new(vod)))
     })
+}
+
+/// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
+///
+/// 请求头优先级与 TV 一致：响应里的 `header` → 解析器 `ext.header` → 站点请求头。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_json(
+    parse: pholix_core::model::Parse,
+    web_url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        let request_url = format!("{}{}", parse.url, web_url);
+        let mut options = pholix_net::options::RequestOptions::default();
+        for (name, value) in &headers {
+            options.headers.insert(name.clone(), value.clone());
+        }
+        for (name, value) in parse.ext.iter().flat_map(|ext| &ext.header) {
+            options.headers.insert(name.clone(), value.clone());
+        }
+        let mut request = pholix_net::http::Request::new(request_url);
+        request.options = options;
+        let response = with_client(|client| {
+            client
+                .execute(&request)
+                .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+        })?;
+        let body = response.text();
+        let value: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
+        let url = value
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .filter(|url| !url.is_empty())
+            .or_else(|| {
+                value
+                    .get("data")
+                    .and_then(|data| data.get("url"))
+                    .and_then(serde_json::Value::as_str)
+            })
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| pholix_spider::SpiderError::new("解析服务没有返回地址"))?;
+        let mut header = std::collections::BTreeMap::new();
+        if let Some(object) = value.get("header").and_then(serde_json::Value::as_object) {
+            for (name, value) in object {
+                if let Some(value) = value.as_str() {
+                    header.insert(name.clone(), value.to_owned());
+                }
+            }
+        }
+        if header.is_empty() {
+            for (name, value) in parse.ext.iter().flat_map(|ext| &ext.header) {
+                header.insert(name.clone(), value.clone());
+            }
+        }
+        if header.is_empty() {
+            header = headers;
+        }
+        Ok(Loaded::Parsed {
+            url: url.to_owned(),
+            header,
+        })
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+/// 浏览器目标尚未接入 `fetch`。
+pub fn parse_json(
+    _parse: pholix_core::model::Parse,
+    _web_url: String,
+    _headers: std::collections::BTreeMap<String, String>,
+    _wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    None
 }
 
 /// type 4 站点的 `playerContent`；其它类型由调用方直接播放剧集地址。

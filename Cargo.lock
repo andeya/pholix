@@ -913,6 +913,7 @@ dependencies = [
  "pholix-store",
  "pholix-ui",
  "rune",
+ "serde_json",
  "wasm-bindgen",
 ]
 
