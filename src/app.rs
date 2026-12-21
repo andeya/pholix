@@ -14,6 +14,7 @@ use pholix_feature_detail::DetailState;
 use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
+use pholix_feature_search::{SearchAction, SearchState};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, Waker, col, el, text,
@@ -33,6 +34,7 @@ enum Screen {
     Detail,
     Live,
     History,
+    Search,
     Player,
 }
 
@@ -225,6 +227,7 @@ pub struct AppState {
     media: Option<Player>,
     history_db: HistoryDb,
     history_state: Option<HistoryState>,
+    search: Option<SearchState>,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -263,6 +266,7 @@ impl AppState {
             media: None,
             history_db: HistoryDb::open(),
             history_state: None,
+            search: None,
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -320,7 +324,7 @@ impl AppState {
             Screen::Browse => self.screen = Screen::Home,
             Screen::List => self.screen = Screen::Browse,
             Screen::Detail => self.screen = Screen::List,
-            Screen::Live | Screen::History => self.screen = Screen::Home,
+            Screen::Live | Screen::History | Screen::Search => self.screen = Screen::Home,
             Screen::Player => {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
@@ -414,7 +418,24 @@ impl AppState {
                 self.start_player(&url, &header);
                 true
             }
+            Loaded::Search(hits) => {
+                let Some(search) = self.search.as_mut() else {
+                    return false;
+                };
+                search.set_hits(
+                    hits.into_iter()
+                        .map(|hit| pholix_feature_search::SearchHit {
+                            site: hit.site,
+                            vod: hit.vod,
+                        })
+                        .collect(),
+                );
+                self.screen == Screen::Search
+            }
             Loaded::Failed(message) => {
+                if let Some(search) = self.search.as_mut() {
+                    search.set_loading(false);
+                }
                 self.error = Some(message);
                 true
             }
@@ -428,6 +449,9 @@ impl AppState {
 
 fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     let mut dirty = false;
+    if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
+        dirty |= state.handle_search_action(action);
+    }
     if let Some(rx) = &state.pending {
         match rx.try_recv() {
             Ok(loaded) => dirty = state.apply_loaded(loaded),
@@ -725,6 +749,55 @@ impl AppState {
         true
     }
 
+    /// 搜索页保留上次关键词与结果。
+    fn open_search(&mut self) -> bool {
+        self.search.get_or_insert_with(SearchState::default);
+        self.screen = Screen::Search;
+        true
+    }
+
+    /// 执行搜索页交回的动作；返回状态是否变化。
+    fn handle_search_action(&mut self, action: SearchAction) -> bool {
+        match action {
+            SearchAction::Start(keyword) => {
+                if keyword.is_empty() {
+                    return false;
+                }
+                let sites = self.home.sites().to_vec();
+                let Some(search) = self.search.as_mut() else {
+                    return false;
+                };
+                search.set_loading(true);
+                let pending = catalog::search_all(sites, keyword, self.wake.0.clone());
+                if pending.is_none() {
+                    search.set_loading(false);
+                    self.error = Some("搜索不可用".to_owned());
+                    return true;
+                }
+                self.pending = pending;
+                true
+            }
+            SearchAction::Open(index) => {
+                let Some(hit) = self
+                    .search
+                    .as_ref()
+                    .and_then(|search| search.hits().get(index))
+                    .cloned()
+                else {
+                    return false;
+                };
+                if hit.vod.vod_id.is_empty() {
+                    return false;
+                }
+                self.current_site = Some(hit.site.clone());
+                self.detail = None;
+                self.screen = Screen::Detail;
+                self.pending = catalog::detail(hit.site, hit.vod.vod_id, self.wake.0.clone());
+                self.pending.is_some()
+            }
+        }
+    }
+
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.live = load_live().map(LiveState::new);
@@ -775,6 +848,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::History => state.history_state.as_ref().map_or_else(
             || HistoryState::default().view(dark),
             |history| history.view(dark),
+        ),
+        Screen::Search => state.search.as_ref().map_or_else(
+            || SearchState::default().view(dark),
+            |search| search.view(dark),
         ),
         Screen::Player => return player_view(state, dark),
     };
@@ -868,6 +945,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .history_state
                 .as_mut()
                 .is_some_and(HistoryState::move_down),
+            Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
                 true
@@ -889,6 +967,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .history_state
                 .as_mut()
                 .is_some_and(HistoryState::move_up),
+            Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
                 true
@@ -945,6 +1024,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Detail => state.play_selected(),
             Screen::Live => state.play_channel(),
             Screen::History => state.play_history(),
+            Screen::Search => false,
         },
         Key::Escape => state.back(),
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
@@ -952,6 +1032,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("h") && state.screen == Screen::Home => {
             state.open_history()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("s") && state.screen == Screen::Home => {
+            state.open_search()
         }
         _ => false,
     }
@@ -1191,6 +1274,36 @@ mod tests {
             header,
         }));
         assert!(state.media.is_some(), "解析结果应起播");
+    }
+
+    #[test]
+    fn search_runs_and_opens_the_selected_hit() {
+        use pholix_core::model::Vod;
+        let site = site("a", "甲站");
+        let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+        assert!(state.open_search());
+        assert_eq!(state.screen, Screen::Search);
+        assert!(state.handle_search_action(SearchAction::Start("测试".to_owned())));
+        assert!(state.pending.is_some(), "搜索应在后台线程执行");
+
+        assert!(state.apply_loaded(Loaded::Search(vec![catalog::SearchHit {
+            site: site.clone(),
+            vod: Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                ..Vod::default()
+            },
+        }])));
+        let search = state.search.as_ref().unwrap();
+        assert_eq!(search.hits().len(), 1);
+        assert!(search.selected().is_some());
+
+        assert!(state.handle_search_action(SearchAction::Open(0)));
+        assert_eq!(state.screen, Screen::Detail);
+        assert_eq!(
+            state.current_site.as_ref().map(|site| site.key.as_str()),
+            Some("a")
+        );
     }
 
     #[test]

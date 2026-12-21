@@ -69,5 +69,6 @@
 | 3.4 | JX/网页解析与引擎选择 | 未开始 | `parse=1` 与 type 3 插件站点在播放页显示未接入提示 |
 | 3.5 | 播放历史与续播 | 完成 | 播放中每 2 秒写 `pholix-store` History（`position/duration/vodFlag/episodeUrl`），同集续播、片尾归零并自动下一集；10 个根测试；Android 构建含 rusqlite 通过 |
 | 3.6 | 历史页 | 完成 | 首页 `H` 打开最近 60 条，Enter 起播（type 4 重新取 `playerContent`），Esc 回首页；11 个根测试 |
+| 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
