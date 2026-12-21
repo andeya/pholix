@@ -324,6 +324,7 @@ pub struct AppState {
     player_title: String,
     player_from_live: bool,
     player_back: Screen,
+    play_rate: f32,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -364,6 +365,7 @@ impl AppState {
             player_title: String::new(),
             player_from_live: false,
             player_back: Screen::Detail,
+            play_rate: 1.0,
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -724,6 +726,7 @@ impl AppState {
         }
         let clip = request.video();
         clip.set_muted(false);
+        clip.set_rate(self.play_rate);
         clip.play();
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
@@ -760,6 +763,31 @@ impl AppState {
             ..pholix_store::model::HistoryRecord::default()
         };
         self.history_db.save(&record);
+    }
+
+    /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
+    fn step_episode(&mut self, next: bool) -> bool {
+        if self.player_from_live {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if !detail.move_episode(next) {
+            return false;
+        }
+        self.play_selected()
+    }
+
+    /// 倍速步进，限制在 0.25x–4x。
+    fn change_rate(&mut self, delta: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let rate = (clip.rate() + delta).clamp(0.25, 4.0);
+        clip.set_rate(rate);
+        self.play_rate = rate;
+        true
     }
 
     /// 片尾自动下一集；没有下一集时留在播放页。
@@ -1073,12 +1101,14 @@ fn player_view(state: &AppState, dark: bool) -> El {
         return status_page(dark, "播放", message, "player-error");
     };
     let status = format!(
-        "{:?}  {:.0}s / {}  音量 {:.0}%",
+        "{:?}  {:.0}s / {}  音量 {:.0}%  {:.2}x{}",
         clip.state(),
         clip.time(),
         clip.duration()
             .map_or_else(|| "直播".to_owned(), |value| format!("{value:.0}s")),
-        clip.volume() * 100.0
+        clip.volume() * 100.0,
+        clip.rate(),
+        if clip.muted() { " 静音" } else { "" }
     );
     let body = col()
         .key("player")
@@ -1103,7 +1133,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ 快退/快进 60s · ↑↓ 音量 · Esc 返回")
+            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1220,6 +1250,35 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Search => false,
         },
         Key::Escape => state.back(),
+        Key::PageDown => match state.screen {
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(true)),
+            Screen::Player => state.step_episode(true),
+            _ => false,
+        },
+        Key::PageUp => match state.screen {
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(false)),
+            Screen::Player => state.step_episode(false),
+            _ => false,
+        },
+        Key::Text(ref key) if state.screen == Screen::Player && key == "[" => {
+            state.change_rate(-0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
+            state.change_rate(0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
+            let Some(clip) = state.media.as_ref() else {
+                return false;
+            };
+            clip.set_muted(!clip.muted());
+            true
+        }
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
             state.open_live()
         }
@@ -1333,6 +1392,29 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn player_rate_and_episode_steps_keep_playing() {
+        use pholix_core::model::Vod;
+        let mut state = AppState {
+            screen: Screen::Detail,
+            detail: Some(DetailState::new(Vod {
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8"
+                    .to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        assert!(state.play_selected());
+        assert_eq!(state.episode_url, "https://example.com/1.m3u8");
+        assert!(state.change_rate(0.25));
+        assert!((state.play_rate - 1.25).abs() < f32::EPSILON);
+        assert!(state.step_episode(true), "PageDown 应切到下一集");
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.episode_url, "https://example.com/2.m3u8");
     }
 
     #[test]
