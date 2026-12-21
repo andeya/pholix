@@ -32,6 +32,7 @@ pholix-feature-detail = { path = "features/detail" }
 pholix-feature-live = { path = "features/live" }
 pholix-feature-search = { path = "features/search" }
 pholix-live = { path = "crates/pholix-live" }
+pholix-playback = { path = "crates/pholix-playback" }
 pholix-spider = { path = "crates/pholix-spider" }
 pholix-store = { path = "crates/pholix-store" }
 pholix-subtitle = { path = "crates/pholix-subtitle" }

@@ -357,6 +357,7 @@ pub struct AppState {
     sub_index: usize,
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_on: bool,
+    skip_segments: Vec<pholix_playback::skip::Segment>,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -408,6 +409,7 @@ impl AppState {
             sub_index: 0,
             subtitle_pending: None,
             subtitle_on: true,
+            skip_segments: Vec::new(),
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -635,6 +637,11 @@ impl AppState {
                     return true;
                 }
                 self.start_player(&source, &play.header);
+                self.skip_segments = play
+                    .skip_segments
+                    .iter()
+                    .filter_map(pholix_playback::skip::Segment::from_model)
+                    .collect();
                 true
             }
             Loaded::Parsed { url, header } => {
@@ -727,6 +734,20 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
             )
         })
     {
+        let mut time = time;
+        if let Some(segment) =
+            pholix_playback::skip::active(&state.skip_segments, (time * 1000.0) as i64)
+        {
+            let target = segment.end_or((duration.unwrap_or_default() * 1000.0) as i64);
+            let target = target.max(0) as f64 / 1000.0;
+            if target > time
+                && let Some(clip) = state.media.as_ref()
+            {
+                clip.seek(target);
+                time = target;
+                dirty = true;
+            }
+        }
         state.save_history(time, duration, ended, now);
         if ended && state.play_next_episode() {
             dirty = true;
@@ -972,6 +993,7 @@ impl AppState {
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
+        self.skip_segments.clear();
         if let Some(old) = self.media.take() {
             old.pause();
         }
