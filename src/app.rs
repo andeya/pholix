@@ -25,6 +25,18 @@ use crate::catalog::{self, Loaded};
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
+/// 可解析的字幕轨格式：URL 必须是 http(s)，格式取 `format` 或扩展名。
+fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format> {
+    if !(sub.url.starts_with("http://") || sub.url.starts_with("https://")) {
+        return None;
+    }
+    pholix_subtitle::Format::detect(if sub.format.is_empty() {
+        &sub.url
+    } else {
+        &sub.format
+    })
+}
+
 /// 当前页面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -341,6 +353,8 @@ pub struct AppState {
     player_back: Screen,
     play_rate: f32,
     subtitles: Vec<pholix_subtitle::Cue>,
+    sub_tracks: Vec<pholix_core::model::Sub>,
+    sub_index: usize,
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_on: bool,
     tick: f64,
@@ -390,6 +404,8 @@ impl AppState {
             player_back: Screen::Detail,
             play_rate: 1.0,
             subtitles: Vec::new(),
+            sub_tracks: Vec::new(),
+            sub_index: 0,
             subtitle_pending: None,
             subtitle_on: true,
             tick: 0.0,
@@ -890,30 +906,57 @@ impl AppState {
         pholix_subtitle::active(&self.subtitles, time).unwrap_or_default()
     }
 
-    /// 后台拉取第一条受支持的字幕并解析；失败静默（播放不受影响）。
-    #[cfg(not(target_arch = "wasm32"))]
+    /// 记录播放载荷里的字幕轨，并拉取第一条受支持的；失败静默。
     fn load_subtitles(&mut self, subs: &[pholix_core::model::Sub]) {
+        self.sub_tracks = subs.to_vec();
+        self.sub_index = self
+            .sub_tracks
+            .iter()
+            .position(|sub| track_format(sub).is_some())
+            .unwrap_or(0);
+        self.fetch_subtitle();
+    }
+
+    /// 切到下一条受支持的字幕轨；不足两条时返回 `false`。
+    fn cycle_subtitle(&mut self) -> bool {
+        let supported: Vec<usize> = self
+            .sub_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, sub)| track_format(sub).is_some())
+            .map(|(index, _)| index)
+            .collect();
+        if supported.len() < 2 {
+            return false;
+        }
+        let next = supported
+            .iter()
+            .position(|index| *index == self.sub_index)
+            .map_or(0, |position| (position + 1) % supported.len());
+        self.sub_index = supported[next];
+        self.fetch_subtitle();
+        true
+    }
+
+    /// 拉取当前字幕轨；结果由 `poll` 收下。
+    fn fetch_subtitle(&mut self) {
         self.subtitles.clear();
         self.subtitle_pending = None;
-        let Some(sub) = subs
-            .iter()
-            .find(|sub| sub.url.starts_with("http://") || sub.url.starts_with("https://"))
-            .cloned()
-        else {
+        let Some(sub) = self.sub_tracks.get(self.sub_index) else {
             return;
         };
-        let format = pholix_subtitle::Format::detect(if sub.format.is_empty() {
-            &sub.url
-        } else {
-            &sub.format
-        });
-        let Some(format) = format else {
+        let Some(format) = track_format(sub) else {
             return;
         };
+        self.fetch_subtitle_text(sub.url.clone(), format);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_subtitle_text(&mut self, url: String, format: pholix_subtitle::Format) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         std::thread::spawn(move || {
-            let cues = catalog::fetch_text(&sub.url)
+            let cues = catalog::fetch_text(&url)
                 .and_then(|text| pholix_subtitle::parse(&text, format).ok())
                 .unwrap_or_default();
             let _ = tx.send(cues);
@@ -925,7 +968,7 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn load_subtitles(&mut self, _subs: &[pholix_core::model::Sub]) {}
+    fn fetch_subtitle_text(&mut self, _url: String, _format: pholix_subtitle::Format) {}
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
@@ -1427,6 +1470,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
         clip.rate(),
         if clip.muted() { " 静音" } else { "" }
     );
+    let subtitle_track = state
+        .sub_tracks
+        .get(state.sub_index)
+        .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
+        .map(|sub| format!(" · 字幕 {}", sub.name));
+    let status = format!("{status}{}", subtitle_track.unwrap_or_default());
     let subtitle = state.subtitle_at(clip.time()).to_owned();
     let body = col()
         .key("player")
@@ -1457,7 +1506,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · C 换轨 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1597,6 +1646,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
             state.change_rate(0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("c") => {
+            state.cycle_subtitle()
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
             state.subtitle_on = !state.subtitle_on;
@@ -2105,6 +2157,23 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn track_format_requires_http_and_a_known_extension() {
+        use pholix_core::model::Sub;
+        let mut sub = Sub {
+            url: "https://s/a.srt".to_owned(),
+            ..Sub::default()
+        };
+        assert_eq!(track_format(&sub), Some(pholix_subtitle::Format::Srt));
+        sub.format = "ass".to_owned();
+        assert_eq!(track_format(&sub), Some(pholix_subtitle::Format::Ass));
+        sub.url = "file:///a.srt".to_owned();
+        sub.format.clear();
+        assert_eq!(track_format(&sub), None);
+        sub.url = "https://s/a.bin".to_owned();
+        assert_eq!(track_format(&sub), None);
     }
 
     #[test]
