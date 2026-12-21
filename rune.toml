@@ -1,0 +1,34 @@
+# Packaging config for the official Rune CLI. cargo rune-pkg only forwards to it and does not duplicate it.
+# Read by: rune bundle ([bundle]) and rune android build ([android]).
+
+[bundle]
+bin = "pholix"
+name = "Pholix"
+id = "dev.pholix.app"
+icon = "packaging/macos/AppIcon.icns"
+category = "public.app-category.utilities"
+copyright = "© Pholix"
+formats = ["app", "dmg"]
+out_dir = "dist"
+# A default of 13.0 would lock out 12.x via LaunchServices; Rune falls back to the CPU renderer on 12.x automatically.
+min_macos = "12.0"
+
+[android]
+manifest = "packaging/android/AndroidManifest.xml"
+res = "packaging/android/res"
+abis = ["arm64-v8a"]
+out_dir = "dist"
+
+# rune-pkg's own project glue (the official Rune CLI does not read this section); omitted entries use tool defaults.
+[rune-pkg]
+all = ["mac", "windows", "android", "ios"]
+
+[rune-pkg.icons]
+source = "assets/icon-1024.png"
+
+[rune-pkg.windows]
+icon = "packaging/windows/pholix.ico"
+manifest = "packaging/windows/pholix.manifest"
+
+[rune-pkg.verify]
+scenes = []

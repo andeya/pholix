@@ -1,0 +1,9 @@
+# Rune's workspace inherits each member's `default-features` from the workspace
+# root, and Cargo only reads that shape correctly (including from a git
+# dependency) from 1.99 on. With an older cargo, `cargo build` in a fresh app
+# fails with `no matching package named rune`.
+#
+# Keep this channel in step with Rune's own rust-toolchain.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
