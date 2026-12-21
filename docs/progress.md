@@ -54,4 +54,5 @@
 | --- | --- | --- | --- |
 | 2.1 | `pholix-spider` ABI trait、运行时判定与无插件站点 HTTP 协议 | 完成（XML 站点除外） | `plain` 构造 home/category/detail/search 请求并解析 `Result`；7 个测试；wasm check 通过；XML/封面解析差异见 PORTING |
 | 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 完成 | `browse.rs`：历史/剧集/搜索/直播 id 与 `wrap_index`/`page_bounds`；6 个测试；Media3 构造留在 feature |
+| 2.3 | `features/home` + `features/browse` 首屏 | 进行中 | `pholix-ui` 已提供 `ListCursor`/`page`/`menu_row`；页面尚未接入根装配 |
 | 2.4 | `features/detail` + `features/live` | 未开始 | 遥控器/触屏 E2E 与 golden |
