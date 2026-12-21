@@ -68,3 +68,17 @@ cargo test -p pholix-core
 
 未移植：`UrlUtil.convert`（`assets:`/`proxy:`/`file:` 改写）、`Decoder` 远程加载、
 `Config.save`/DAO、NodeRuntime 与语言转换。`selected` 是 UI 状态，序列化时跳过。
+
+## browse（M2）
+
+| TV | Rust | 说明 |
+| --- | --- | --- |
+| `VodBrowse.VOD_DETAIL/EP/PLAY/SEARCH` | `browse::DETAIL/EPISODE/PLAY/SEARCH` | 前缀原样 |
+| `LiveBrowse.LIVE_GROUP/CH` | `browse::LIVE_GROUP/LIVE_CHANNEL` | 前缀原样 |
+| `historyKey()` / `History.getSiteKey/getVodId` | `history_key` / `parse_history_key` | `@@@` 三段；cid 解析失败返回 `None` |
+| `epNavKey()` / `findEntry` 的 `lastIndexOf` | `episode_key` / `parse_episode_id` | 从右取 index、flag；flag 含 `|` 会被截断（TV 同样如此） |
+| `searchId()` / `SearchEntry.parse` | `search_id` / `parse_search_id` | 只在第一个 `|` 分割 |
+| `BrowseTree.wrapIndex` | `wrap_index` | 负数与超界 delta 相同取模；count=0 返回 `None` |
+| `BrowseTree.page` | `page_bounds` | 返回区间，不分配列表 |
+
+媒体条目构造（`MediaItem`/`MediaMetadata`）留给 `features/browse`。
