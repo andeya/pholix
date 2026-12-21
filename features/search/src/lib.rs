@@ -102,9 +102,14 @@ impl SearchState {
         });
     }
 
+    /// 点击选中；越界返回 `false`。
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
     /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let field = text_input(&self.input, type_::BODY.lh(26.0))
             .key("search-input")
@@ -148,11 +153,13 @@ impl SearchState {
                 hit.vod.vod_name.as_str()
             };
             let label = format!("{} · {name}", hit.site.name);
-            rows = rows.child(pholix_ui::menu_row(
+            rows = rows.child(pholix_ui::tap_row(
                 &label,
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Search(index),
             ));
         }
         pholix_ui::page(

@@ -67,7 +67,12 @@ impl ListState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    /// 点击选中；越界返回 `false`。
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let mut title = if self.title.is_empty() {
             "列表".to_owned()
@@ -99,11 +104,13 @@ impl ListState {
             } else {
                 format!("{label}  {}", vod.vod_remarks)
             };
-            rows = rows.child(pholix_ui::menu_row(
+            rows = rows.child(pholix_ui::tap_row(
                 &label,
                 Some(index) == self.cursor.selected(),
                 format!("vod-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::List(index),
             ));
         }
         pholix_ui::page(&title, dark, rows)
@@ -151,7 +158,9 @@ mod tests {
         let state = ListState::new("空", Vec::new());
         let mut rt = rune::Runtime::new(
             state,
-            |state: &ListState, _cx: &mut rune::Cx<ListState>| state.view(true),
+            |state: &ListState, _cx: &mut rune::Cx<ListState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
         );

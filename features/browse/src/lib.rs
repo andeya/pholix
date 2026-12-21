@@ -156,7 +156,25 @@ impl BrowseState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    /// 点击分类：选中并离开筛选行。
+    pub fn select(&mut self, index: usize) -> bool {
+        if !self.cursor.select(index) {
+            return false;
+        }
+        self.on_filters = false;
+        true
+    }
+
+    /// 点击筛选行：选中该行并切到下一个取值。
+    pub fn cycle_filter(&mut self, index: usize) -> bool {
+        if !self.filter_cursor.select(index) {
+            return false;
+        }
+        self.on_filters = true;
+        self.move_value(true)
+    }
+
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = if self.site_name.is_empty() {
             "分类".to_owned()
@@ -180,11 +198,13 @@ impl BrowseState {
             } else {
                 &category.type_name
             };
-            rows = rows.child(pholix_ui::menu_row(
+            rows = rows.child(pholix_ui::tap_row(
                 label,
                 Some(index) == self.cursor.selected(),
                 format!("category-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Category(index),
             ));
         }
         for (index, selected) in self.filters.iter().enumerate() {
@@ -194,11 +214,13 @@ impl BrowseState {
                 .get(selected.index)
                 .map_or("", |value| value.n.as_str());
             let label = format!("{}  ·  {}", selected.filter.name, value);
-            rows = rows.child(pholix_ui::menu_row(
+            rows = rows.child(pholix_ui::tap_row(
                 &label,
                 self.on_filters && Some(index) == self.filter_cursor.selected(),
                 format!("filter-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Filter(self.cursor.selected().unwrap_or(0), index),
             ));
         }
         pholix_ui::page(&title, dark, rows)

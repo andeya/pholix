@@ -77,6 +77,11 @@ impl LiveState {
         moved
     }
 
+    /// 点击频道选中；越界返回 `false`。
+    pub fn select_channel(&mut self, index: usize) -> bool {
+        self.channel_cursor.select(index)
+    }
+
     pub fn move_channel(&mut self, forward: bool) -> bool {
         if forward {
             self.channel_cursor.move_next()
@@ -106,7 +111,7 @@ impl LiveState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = "直播".to_owned();
         let Some(group) = self.selected_group() else {
@@ -137,11 +142,13 @@ impl LiveState {
                 label.push_str("  ·  ");
                 label.push_str(program);
             }
-            body = body.child(pholix_ui::menu_row(
+            body = body.child(pholix_ui::tap_row(
                 &label,
                 Some(index) == self.channel_cursor.selected(),
                 format!("channel-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Live(index),
             ));
         }
         pholix_ui::page(&title, dark, body)
@@ -197,7 +204,9 @@ mod tests {
         assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
         let mut rt = rune::Runtime::new(
             state,
-            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| state.view(true),
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
         );
@@ -228,7 +237,9 @@ mod tests {
         let state = LiveState::new(Live::default());
         let mut rt = rune::Runtime::new(
             state,
-            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| state.view(true),
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
         );

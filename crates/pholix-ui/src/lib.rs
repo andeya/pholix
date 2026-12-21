@@ -1,7 +1,9 @@
 //! 设计系统、主题、焦点与通用组件；唯一允许依赖 rune-kit 的领域 UI 层。
 
+use std::sync::{Arc, Mutex};
+
 use rune::tok::{self, type_};
-use rune::{El, col, text};
+use rune::{El, TxHandler, col, text};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -52,6 +54,15 @@ impl ListCursor {
             return false;
         }
         self.index -= 1;
+        true
+    }
+
+    /// 直接选中某个下标；越界返回 `false`。
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.len {
+            return false;
+        }
+        self.index = index;
         true
     }
 
@@ -116,4 +127,56 @@ mod tests {
         assert!(!cursor.move_next());
         assert!(!cursor.move_prev());
     }
+}
+
+/// 列表项点击产生的动作；`AppState` 在 `poll` 里统一消费。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tap {
+    Home(usize),
+    Category(usize),
+    /// 分类筛选：第几个分类、第几个取值。
+    Filter(usize, usize),
+    List(usize),
+    Flag(usize),
+    Episode(usize),
+    Live(usize),
+    Search(usize),
+    History(usize),
+    Favorite(usize),
+}
+
+/// 跨视图传递点击结果的队列；视图只入队，状态机负责执行。
+#[derive(Debug, Clone, Default)]
+pub struct Taps(Arc<Mutex<Vec<Tap>>>);
+
+impl Taps {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&self, tap: Tap) {
+        if let Ok(mut taps) = self.0.lock() {
+            taps.push(tap);
+        }
+    }
+
+    /// 取走当前积压的点击。
+    #[must_use]
+    pub fn drain(&self) -> Vec<Tap> {
+        self.0
+            .lock()
+            .map(|mut taps| std::mem::take(&mut *taps))
+            .unwrap_or_default()
+    }
+}
+
+/// 可点击的菜单行：点击只入队，不直接改状态。
+#[must_use]
+pub fn tap_row(label: &str, selected: bool, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
+    let taps = taps.clone();
+    menu_row(label, selected, key, dark).on_press(TxHandler::any(move |tx| {
+        taps.push(tap);
+        tx.request_poll();
+    }))
 }

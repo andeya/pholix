@@ -89,7 +89,11 @@ impl HistoryState {
         Some(record.key)
     }
 
-    fn view(&self, dark: bool) -> El {
+    fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         if self.records.is_empty() {
             return status_page(dark, "播放历史", "还没有播放记录", "history-empty");
         }
@@ -99,11 +103,13 @@ impl HistoryState {
             let name = record.vod_name.as_deref().unwrap_or("未知影片");
             let progress = format_seconds(record.position);
             let label = format!("{name}  {progress}");
-            body = body.child(pholix_ui::menu_row(
+            body = body.child(pholix_ui::tap_row(
                 &label,
                 selected,
                 format!("history-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::History(index),
             ));
         }
         let body = body.child(
@@ -154,7 +160,11 @@ impl FavoritesState {
         Some(record.key)
     }
 
-    fn view(&self, dark: bool) -> El {
+    fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         if self.records.is_empty() {
             return status_page(dark, "收藏", "还没有收藏", "favorites-empty");
         }
@@ -177,11 +187,13 @@ impl FavoritesState {
             } else {
                 format!("{site} · {name}")
             };
-            body = body.child(pholix_ui::menu_row(
+            body = body.child(pholix_ui::tap_row(
                 &label,
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Favorite(index),
             ));
         }
         let body = body.child(
@@ -399,6 +411,7 @@ pub struct AppState {
     list_page: u32,
     list_pages: i64,
     list_append: bool,
+    taps: pholix_ui::Taps,
     error: Option<String>,
     player_title: String,
     player_from_live: bool,
@@ -453,6 +466,7 @@ impl AppState {
             list_page: 1,
             list_pages: 0,
             list_append: false,
+            taps: pholix_ui::Taps::new(),
             error: None,
             player_title: String::new(),
             player_from_live: false,
@@ -744,6 +758,10 @@ impl AppState {
 
 fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     let mut dirty = false;
+    let taps = state.taps.drain();
+    for tap in taps {
+        dirty |= state.apply_tap(tap);
+    }
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -952,6 +970,90 @@ impl AppState {
     }
 
     /// 从详情页当前剧集起播；解析/JX 留给后续引擎选择。
+    /// 当前页选中项的默认动作（Enter 或点击）。
+    fn activate(&mut self) -> bool {
+        match self.screen {
+            Screen::Home => self.open_selected_site(),
+            Screen::Browse => {
+                self.selected_category();
+                self.open_selected_category()
+            }
+            Screen::List => self.open_selected_vod(),
+            Screen::Player => {
+                let Some(clip) = self.media.as_ref() else {
+                    return false;
+                };
+                if clip.state() == rune::PlayerState::Playing {
+                    clip.pause();
+                } else {
+                    clip.play();
+                }
+                true
+            }
+            Screen::Detail => self.play_selected(),
+            Screen::Live => self.play_channel(),
+            Screen::History => self.play_history(),
+            Screen::Favorites => self.open_favorite(),
+            Screen::Search => false,
+        }
+    }
+
+    /// 消费一次点击：先移动光标，再执行与 Enter 相同的动作。
+    fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Home(index) => self.home.select(index) && self.activate(),
+            pholix_ui::Tap::Category(index) => {
+                let _ = self.browse.select(index);
+                self.activate()
+            }
+            pholix_ui::Tap::Filter(category, filter) => {
+                let _ = self.browse.select(category);
+                self.browse.cycle_filter(filter)
+            }
+            pholix_ui::Tap::List(index) => {
+                self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
+            }
+            pholix_ui::Tap::Flag(index) => self
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.select_flag(index)),
+            pholix_ui::Tap::Episode(index) => {
+                self.detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.select_episode(index))
+                    && self.activate()
+            }
+            pholix_ui::Tap::Live(index) => {
+                self.live
+                    .as_mut()
+                    .is_some_and(|live| live.select_channel(index))
+                    && self.activate()
+            }
+            pholix_ui::Tap::Search(index) => {
+                if self
+                    .search
+                    .as_mut()
+                    .is_some_and(|search| search.select(index))
+                {
+                    return self.handle_search_action(SearchAction::Open(index));
+                }
+                false
+            }
+            pholix_ui::Tap::History(index) => {
+                self.history_state
+                    .as_mut()
+                    .is_some_and(|history| history.select(index))
+                    && self.activate()
+            }
+            pholix_ui::Tap::Favorite(index) => {
+                self.favorites_state
+                    .as_mut()
+                    .is_some_and(|favorites| favorites.select(index))
+                    && self.activate()
+            }
+        }
+    }
+
     fn play_selected(&mut self) -> bool {
         let Some(episode) = self
             .detail
@@ -1533,32 +1635,32 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         return status_page(dark, "加载失败", error, "load-error");
     }
     let mut root = match state.screen {
-        Screen::Home => state.home.view(dark),
+        Screen::Home => state.home.view(dark, &state.taps),
         Screen::Browse if state.pending.is_some() => loading(dark, "分类"),
-        Screen::Browse => state.browse.view(dark),
-        Screen::List => state
-            .list
-            .as_ref()
-            .map_or_else(|| loading(dark, "列表"), |list| list.view(dark)),
-        Screen::Detail => state
-            .detail
-            .as_ref()
-            .map_or_else(|| loading(dark, "详情"), |detail| detail.view(dark)),
-        Screen::Live => state
-            .live
-            .as_ref()
-            .map_or_else(|| LiveState::default().view(dark), |live| live.view(dark)),
+        Screen::Browse => state.browse.view(dark, &state.taps),
+        Screen::List => state.list.as_ref().map_or_else(
+            || loading(dark, "列表"),
+            |list| list.view(dark, &state.taps),
+        ),
+        Screen::Detail => state.detail.as_ref().map_or_else(
+            || loading(dark, "详情"),
+            |detail| detail.view(dark, &state.taps),
+        ),
+        Screen::Live => state.live.as_ref().map_or_else(
+            || LiveState::default().view(dark, &state.taps),
+            |live| live.view(dark, &state.taps),
+        ),
         Screen::History => state.history_state.as_ref().map_or_else(
-            || HistoryState::default().view(dark),
-            |history| history.view(dark),
+            || HistoryState::default().view(dark, &state.taps),
+            |history| history.view(dark, &state.taps),
         ),
         Screen::Favorites => state.favorites_state.as_ref().map_or_else(
-            || FavoritesState::default().view(dark),
-            |favorites| favorites.view(dark),
+            || FavoritesState::default().view(dark, &state.taps),
+            |favorites| favorites.view(dark, &state.taps),
         ),
         Screen::Search => state.search.as_ref().map_or_else(
-            || SearchState::default().view(dark),
-            |search| search.view(dark),
+            || SearchState::default().view(dark, &state.taps),
+            |search| search.view(dark, &state.taps),
         ),
         Screen::Player => return player_view(state, dark),
     };
@@ -1734,30 +1836,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             }),
             _ => false,
         },
-        Key::Enter => match state.screen {
-            Screen::Home => state.open_selected_site(),
-            Screen::Browse => {
-                state.selected_category();
-                state.open_selected_category()
-            }
-            Screen::List => state.open_selected_vod(),
-            Screen::Player => {
-                let Some(clip) = state.media.as_ref() else {
-                    return false;
-                };
-                if clip.state() == rune::PlayerState::Playing {
-                    clip.pause();
-                } else {
-                    clip.play();
-                }
-                true
-            }
-            Screen::Detail => state.play_selected(),
-            Screen::Live => state.play_channel(),
-            Screen::History => state.play_history(),
-            Screen::Favorites => state.open_favorite(),
-            Screen::Search => false,
-        },
+        Key::Enter => state.activate(),
         Key::Delete => state.delete_selected(),
         Key::Escape => state.back(),
         Key::PageDown => match state.screen {
@@ -2293,6 +2372,26 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn tapping_a_flag_moves_the_detail_cursor() {
+        let vod = pholix_core::model::Vod {
+            vod_name: "测试剧".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1$$$第1集$https://b/1".to_owned(),
+            ..pholix_core::model::Vod::default()
+        };
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.detail = Some(DetailState::new(vod));
+        state.screen = Screen::Detail;
+        assert!(state.apply_tap(pholix_ui::Tap::Flag(1)));
+        assert_eq!(
+            state.detail.as_ref().unwrap().selected_flag().unwrap().flag,
+            "线路B"
+        );
+        state.taps.push(pholix_ui::Tap::Flag(0));
+        assert_eq!(state.taps.drain(), vec![pholix_ui::Tap::Flag(0)]);
     }
 
     #[test]
