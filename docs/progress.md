@@ -73,6 +73,7 @@
 | 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；15 个根测试 + 6 个 store 测试 |
 | 2.5 | XMLTV / HTTP 直播源 | 完成 | `pholix-live::epg` 解析 channel/display-name/icon/programme，按 `tvgId` 或显示名找当前节目；直播页后台拉 EPG 并在频道行显示节目名；`PHOLIX_LIVE` 支持 http(s) URL；13 个 live 测试 |
+| 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |

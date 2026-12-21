@@ -411,10 +411,15 @@ impl AppState {
         else {
             return false;
         };
+        let extend = if site.kind == Some(1) || site.kind == Some(4) {
+            self.browse.extend()
+        } else {
+            std::collections::BTreeMap::new()
+        };
         self.list = None;
         self.error = None;
         self.screen = Screen::List;
-        self.pending = catalog::category(site, category.type_id, self.wake.0.clone());
+        self.pending = catalog::category(site, category.type_id, extend, self.wake.0.clone());
         true
     }
 
@@ -464,8 +469,13 @@ impl AppState {
             Loaded::Page(page) => match self.screen {
                 Screen::Browse => {
                     if let Some(site) = self.current_site.clone() {
-                        self.browse =
-                            BrowseState::with_categories(site.name.clone(), page.categories);
+                        let mut categories = page.categories;
+                        for category in &mut categories {
+                            if let Some(filters) = page.filters.get(&category.type_id) {
+                                category.filters.clone_from(filters);
+                            }
+                        }
+                        self.browse = BrowseState::with_categories(site.name.clone(), categories);
                         true
                     } else {
                         false
@@ -1385,6 +1395,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             _ => false,
         },
         Key::Left => match state.screen {
+            Screen::Browse => state.browse.move_value(false),
             Screen::Detail => state
                 .detail
                 .as_mut()
@@ -1760,7 +1771,7 @@ mod tests {
                 }],
                 position: 0,
             }),
-            ..VodResult::default()
+            ..pholix_core::model::Result::default()
         };
         assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
         assert!(state.media.is_some(), "playerContent 的地址应起播");
@@ -1790,7 +1801,7 @@ mod tests {
             }),
             parse: Some(1),
             jx_from: "解析A".to_owned(),
-            ..VodResult::default()
+            ..pholix_core::model::Result::default()
         };
         assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
         assert!(state.pending.is_some(), "parse=1 应把请求交给解析服务");
@@ -1916,6 +1927,39 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert_eq!(state.browse.categories().len(), 1);
         assert_eq!(state.browse.selected().unwrap().type_id, "1");
+    }
+
+    #[test]
+    fn browse_merges_server_filters_and_sends_them() {
+        use pholix_core::model::{Category, Filter, FilterValue};
+        let mut page = pholix_core::model::Result {
+            categories: vec![Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            }],
+            ..pholix_core::model::Result::default()
+        };
+        page.filters.insert(
+            "1".to_owned(),
+            vec![Filter {
+                key: "area".to_owned(),
+                name: "地区".to_owned(),
+                init: "大陆".to_owned(),
+                value: vec![FilterValue {
+                    n: "大陆".to_owned(),
+                    v: "大陆".to_owned(),
+                }],
+            }],
+        );
+        let mut state = AppState {
+            screen: Screen::Browse,
+            current_site: Some(site("a", "甲站")),
+            ..AppState::default()
+        };
+        assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
+        assert!(state.browse.move_down());
+        assert_eq!(state.browse.extend()["area"], "大陆");
     }
 
     #[test]
