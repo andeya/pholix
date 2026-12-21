@@ -24,8 +24,17 @@ exclude = ["oracle"]
 [dependencies]
 rune = { workspace = true }
 pholix-core = { path = "crates/pholix-core" }
+pholix-ui = { path = "crates/pholix-ui" }
 pholix-feature-browse = { path = "features/browse" }
 pholix-feature-home = { path = "features/home" }
+pholix-feature-list = { path = "features/list" }
+pholix-feature-detail = { path = "features/detail" }
+pholix-feature-live = { path = "features/live" }
+pholix-live = { path = "crates/pholix-live" }
+pholix-spider = { path = "crates/pholix-spider" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pholix-net = { path = "crates/pholix-net" }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # Apple 宿主通过 CAMetalLayer 出画；不启用 metal-backend 时 rune 会拒绝 attach。

@@ -55,4 +55,6 @@
 | 2.1 | `pholix-spider` ABI trait、运行时判定与无插件站点 HTTP 协议 | 完成（XML 站点除外） | `plain` 构造 home/category/detail/search 请求并解析 `Result`；7 个测试；wasm check 通过；XML/封面解析差异见 PORTING |
 | 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 完成 | `browse.rs`：历史/剧集/搜索/直播 id 与 `wrap_index`/`page_bounds`；6 个测试；Media3 构造留在 feature |
 | 2.3 | `features/home` + `features/browse` 首屏 | 完成（无 golden） | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；本机 macOS 12 无法起 GPU 快照 |
-| 2.4 | `features/detail` + `features/live` | 未开始 | 遥控器/触屏 E2E 与 golden |
+| 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
+| 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
+| 2.4c | 遥控器/触屏 E2E 与 golden | 未开始 | 桌面快照仍受 macOS 12 阻塞；Android 模拟器待跑 |

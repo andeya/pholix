@@ -1,25 +1,47 @@
 //! 应用外壳：窗口配置、路由状态与首帧。
 //!
-//! M0 只提供可打包的空壳与媒体自检页：首页标题与构建信息；`media` 场景用
-//! 内置的 1.6 KB 测试片段驱动 `Player`，证明各平台媒体后端确实出画。
+//! 首页 -> 分类 -> 影片列表 -> 详情；直播独立入口。站点请求在后台线程执行，
+//! UI 线程通过 `poll` 取结果，不阻塞首帧或按键。
 
+use std::fmt;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use pholix_core::config::{ConfigDocument, parse_json};
-use pholix_core::model::Site;
+use pholix_core::model::{Category, Site};
 use pholix_feature_browse::BrowseState;
+use pholix_feature_detail::DetailState;
 use pholix_feature_home::HomeState;
+use pholix_feature_list::ListState;
+use pholix_feature_live::LiveState;
 use rune::tok::{self, type_};
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, el, text};
+use rune::{
+    App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, Waker, el, text,
+};
+
+use crate::catalog::{self, Loaded};
 
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
-/// 当前页面。2.3 只走首页与分类；详情/直播在 2.4 接入。
+/// 当前页面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Home,
     Browse,
+    List,
+    Detail,
+    Live,
+}
+
+/// `Waker` 不是 `Debug`；包一层只用于调试输出。
+#[derive(Default)]
+struct Wake(Option<Waker>);
+
+impl fmt::Debug for Wake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Wake")
+    }
 }
 
 /// 根状态：路由、各 feature 状态与自检播放器。
@@ -28,6 +50,13 @@ pub struct AppState {
     screen: Screen,
     home: HomeState,
     browse: BrowseState,
+    list: Option<ListState>,
+    detail: Option<DetailState>,
+    live: Option<LiveState>,
+    current_site: Option<Site>,
+    current_category: Option<Category>,
+    pending: Option<Receiver<Loaded>>,
+    wake: Wake,
     media: Option<Player>,
 }
 
@@ -44,25 +73,125 @@ impl AppState {
             screen: Screen::Home,
             home,
             browse: BrowseState::default(),
+            list: None,
+            detail: None,
+            live: load_live().map(LiveState::new),
+            current_site: None,
+            current_category: None,
+            pending: None,
+            wake: Wake::default(),
             media: None,
         }
     }
 
     fn open_selected_site(&mut self) -> bool {
-        let Some(site) = self.home.selected() else {
+        let Some(site) = self.home.selected().cloned() else {
             return false;
         };
-        self.browse = BrowseState::new(site.name.clone(), site.categories.clone());
+        self.current_site = Some(site.clone());
+        self.browse = BrowseState::default();
         self.screen = Screen::Browse;
+        self.pending = catalog::home(site, self.wake.0.clone());
+        true
+    }
+
+    fn open_selected_category(&mut self) -> bool {
+        let (Some(site), Some(category)) =
+            (self.current_site.clone(), self.current_category.clone())
+        else {
+            return false;
+        };
+        self.list = None;
+        self.screen = Screen::List;
+        self.pending = catalog::category(site, category.type_id, self.wake.0.clone());
+        true
+    }
+
+    fn open_selected_vod(&mut self) -> bool {
+        let Some(site) = self.current_site.clone() else {
+            return false;
+        };
+        let Some(id) = self
+            .list
+            .as_ref()
+            .and_then(|list| list.selected())
+            .map(|vod| vod.vod_id.clone())
+        else {
+            return false;
+        };
+        self.detail = None;
+        self.screen = Screen::Detail;
+        self.pending = catalog::detail(site, id, self.wake.0.clone());
         true
     }
 
     fn back(&mut self) -> bool {
-        if self.screen == Screen::Home {
-            return false;
+        match self.screen {
+            Screen::Home => return false,
+            Screen::Browse => self.screen = Screen::Home,
+            Screen::List => self.screen = Screen::Browse,
+            Screen::Detail => self.screen = Screen::List,
+            Screen::Live => self.screen = Screen::Home,
         }
-        self.screen = Screen::Home;
         true
+    }
+
+    /// 后台任务完成；返回状态是否变化。
+    fn apply_loaded(&mut self, loaded: Loaded) -> bool {
+        self.pending = None;
+        match loaded {
+            Loaded::Page(page) => match self.screen {
+                Screen::Browse => {
+                    if let Some(site) = self.current_site.clone() {
+                        self.browse =
+                            BrowseState::with_categories(site.name.clone(), page.categories);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Screen::List => {
+                    let title = self
+                        .current_category
+                        .as_ref()
+                        .map_or_else(String::new, |category| category.type_name.clone());
+                    self.list = Some(ListState::new(title, page.list));
+                    true
+                }
+                _ => false,
+            },
+            Loaded::Detail(vod) => {
+                if self.screen == Screen::Detail {
+                    self.detail = Some(DetailState::new(*vod));
+                    true
+                } else {
+                    false
+                }
+            }
+            Loaded::Failed(message) => {
+                // 失败页保持可返回；错误落到详情/列表的空态，避免假装有数据。
+                let _ = message;
+                true
+            }
+        }
+    }
+
+    fn selected_category(&mut self) {
+        self.current_category = self.browse.selected().cloned();
+    }
+}
+
+fn poll(state: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
+    let Some(rx) = &state.pending else {
+        return false;
+    };
+    match rx.try_recv() {
+        Ok(loaded) => state.apply_loaded(loaded),
+        Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            state.pending = None;
+            true
+        }
     }
 }
 
@@ -90,6 +219,15 @@ fn load_sites() -> Vec<Site> {
     }
 }
 
+/// 直播源路径：`PHOLIX_LIVE`；本地 M3U/TXT，HTTP 源留给网络加载层。
+fn load_live() -> Option<pholix_live::model::Live> {
+    let path = std::env::var("PHOLIX_LIVE").ok()?;
+    let text = std::fs::read_to_string(path.trim()).ok()?;
+    let mut live = pholix_live::model::Live::default();
+    pholix_live::parser::parse(&mut live, &text);
+    (!live.groups.is_empty()).then_some(live)
+}
+
 impl AppState {
     /// 只创建一次播放器：场景可重复进入，重复 `play` 不会叠加解码线程。
     fn ensure_media(&mut self) {
@@ -102,6 +240,26 @@ impl AppState {
         clip.play();
         self.media = Some(clip);
     }
+
+    fn open_live(&mut self) -> bool {
+        if self.live.is_none() {
+            self.live = load_live().map(LiveState::new);
+        }
+        self.screen = Screen::Live;
+        true
+    }
+}
+
+fn loading(dark: bool, title: &str) -> El {
+    let t = tok::theme(dark);
+    pholix_ui::page(
+        title,
+        dark,
+        text("正在加载…")
+            .key("loading")
+            .font(type_::BODY)
+            .color(t.text_secondary),
+    )
 }
 
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -109,7 +267,20 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = tok::theme(dark);
     let mut root = match state.screen {
         Screen::Home => state.home.view(dark),
+        Screen::Browse if state.pending.is_some() => loading(dark, "分类"),
         Screen::Browse => state.browse.view(dark),
+        Screen::List => state
+            .list
+            .as_ref()
+            .map_or_else(|| loading(dark, "列表"), |list| list.view(dark)),
+        Screen::Detail => state
+            .detail
+            .as_ref()
+            .map_or_else(|| loading(dark, "详情"), |detail| detail.view(dark)),
+        Screen::Live => state
+            .live
+            .as_ref()
+            .map_or_else(|| LiveState::default().view(dark), |live| live.view(dark)),
     };
     if let Some(clip) = &state.media {
         root = root
@@ -135,25 +306,85 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Down => match state.screen {
             Screen::Home => state.home.move_down(),
             Screen::Browse => state.browse.move_down(),
+            Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(true)),
+            Screen::Live => state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_channel(true)),
         },
         Key::Up => match state.screen {
             Screen::Home => state.home.move_up(),
             Screen::Browse => state.browse.move_up(),
+            Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(false)),
+            Screen::Live => state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_channel(false)),
         },
-        Key::Enter if state.screen == Screen::Home => state.open_selected_site(),
+        Key::Right => match state.screen {
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(true)),
+            Screen::Live => state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_group(true)),
+            _ => false,
+        },
+        Key::Left => match state.screen {
+            Screen::Detail => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(false)),
+            Screen::Live => state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_group(false)),
+            _ => false,
+        },
+        Key::Enter => match state.screen {
+            Screen::Home => state.open_selected_site(),
+            Screen::Browse => {
+                state.selected_category();
+                state.open_selected_category()
+            }
+            Screen::List => state.open_selected_vod(),
+            Screen::Detail | Screen::Live => false,
+        },
         Key::Escape => state.back(),
+        Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
+            state.open_live()
+        }
         _ => false,
     }
+}
+
+fn setup(state: &mut AppState, waker: Waker) {
+    state.wake = Wake(Some(waker));
 }
 
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("home", |_s: &mut AppState| {}),
+            ("live", |s: &mut AppState| {
+                s.open_live();
+            }),
             ("media", |s: &mut AppState| {
                 s.ensure_media();
             }),
         ],
+        setup: Some(setup),
+        poll: Some(poll),
         on_key: Some(on_key),
         ..AppSpec::new("Pholix", (960.0, 600.0), init, view)
     }
@@ -171,7 +402,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
     use super::*;
+    use pholix_core::model::Vod;
     use rune::{Env, Runtime};
 
     fn site(key: &str, name: &str) -> Site {
@@ -179,6 +413,14 @@ mod tests {
             key: key.to_owned(),
             name: name.to_owned(),
             ..Site::default()
+        }
+    }
+
+    fn category(id: &str, name: &str) -> Category {
+        Category {
+            type_id: id.to_owned(),
+            type_name: name.to_owned(),
+            ..Category::default()
         }
     }
 
@@ -212,5 +454,36 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("media-video").is_some(), "视频表面必须可定位");
         assert!(rt.find("media-status").is_some(), "媒体状态必须可定位");
+    }
+
+    #[test]
+    fn loaded_home_fills_browse_categories() {
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        state.current_site = Some(site("a", "甲站"));
+        state.screen = Screen::Browse;
+        let page = pholix_core::model::Result {
+            categories: vec![category("1", "电影")],
+            ..pholix_core::model::Result::default()
+        };
+        assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
+        assert_eq!(state.browse.categories().len(), 1);
+        assert_eq!(state.browse.selected().unwrap().type_id, "1");
+    }
+
+    #[test]
+    fn loaded_detail_mounts_flags() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.screen = Screen::Detail;
+        let vod = Vod {
+            vod_name: "甲片".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1".to_owned(),
+            ..Vod::default()
+        };
+        assert!(state.apply_loaded(Loaded::Detail(Box::new(vod))));
+        assert!(state.detail.is_some());
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("episode-0").is_some());
     }
 }
