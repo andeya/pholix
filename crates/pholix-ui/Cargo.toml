@@ -7,8 +7,3 @@ publish = false
 
 [lints]
 workspace = true
-
-[dependencies]
-rune = { workspace = true }
-rune-kit = { workspace = true }
-pholix-core = { path = "../pholix-core" }

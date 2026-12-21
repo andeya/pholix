@@ -76,11 +76,7 @@ name = "pholix-app"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
- "pholix-core",
- "pholix-platform",
- "pholix-ui",
  "rune",
- "rune-kit",
  "wasm-bindgen",
 ]
 
@@ -91,117 +87,62 @@ version = "0.1.0"
 [[package]]
 name = "pholix-danmaku"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-dlna"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-feature-browse"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-detail"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-dlna"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-home"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-library"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-live"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-player"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-plugins"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-remote"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-feature-settings"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-ui",
-]
 
 [[package]]
 name = "pholix-jar"
 version = "0.1.0"
-dependencies = [
- "pholix-spider",
-]
 
 [[package]]
 name = "pholix-js"
 version = "0.1.0"
-dependencies = [
- "pholix-spider",
-]
 
 [[package]]
 name = "pholix-live"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-net"
@@ -210,47 +151,26 @@ version = "0.1.0"
 [[package]]
 name = "pholix-node"
 version = "0.1.0"
-dependencies = [
- "pholix-spider",
-]
 
 [[package]]
 name = "pholix-platform"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "pholix-webview",
- "rune",
- "thiserror",
-]
 
 [[package]]
 name = "pholix-playback"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-py"
 version = "0.1.0"
-dependencies = [
- "pholix-spider",
-]
 
 [[package]]
 name = "pholix-server"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-spider"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-store"
@@ -259,18 +179,10 @@ version = "0.1.0"
 [[package]]
 name = "pholix-subtitle"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
-]
 
 [[package]]
 name = "pholix-ui"
 version = "0.1.0"
-dependencies = [
- "pholix-core",
- "rune",
- "rune-kit",
-]
 
 [[package]]
 name = "pholix-webview"
@@ -495,14 +407,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-headless"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
-dependencies = [
- "rune",
-]
-
-[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
@@ -561,27 +465,6 @@ source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e849
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
-
-[[package]]
-name = "rune-kit"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
-dependencies = [
- "rune-kit-core",
-]
-
-[[package]]
-name = "rune-kit-core"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
-dependencies = [
- "procwatch",
- "rune",
- "rune-core",
- "rune-headless",
- "rune-motion",
- "rune-unicode",
-]
 
 [[package]]
 name = "rune-layout"
@@ -1017,26 +900,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "thiserror"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
-dependencies = [
- "thiserror-impl",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]
