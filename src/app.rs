@@ -358,6 +358,7 @@ pub struct AppState {
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
+    playback_failed: bool,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -410,6 +411,7 @@ impl AppState {
             subtitle_pending: None,
             subtitle_on: true,
             skip_segments: Vec::new(),
+            playback_failed: false,
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -752,6 +754,22 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         if ended && state.play_next_episode() {
             dirty = true;
         }
+        if let Some(rune::PlayerState::Failed(message)) =
+            state.media.as_ref().map(|clip| clip.state())
+            && !state.playback_failed
+        {
+            state.playback_failed = true;
+            state.error = Some(format!("播放失败：{message}"));
+            dirty = true;
+            if state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(true))
+                && state.play_selected()
+            {
+                state.error = None;
+            }
+        }
     }
     dirty
 }
@@ -994,6 +1012,7 @@ impl AppState {
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
         self.skip_segments.clear();
+        self.playback_failed = false;
         if let Some(old) = self.media.take() {
             old.pause();
         }
