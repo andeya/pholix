@@ -191,6 +191,32 @@ impl AppState {
                     false
                 }
             }
+            Loaded::Play(play) => {
+                if self.screen != Screen::Player {
+                    return false;
+                }
+                let Some(url) = play.url.as_ref() else {
+                    self.error = Some("播放地址为空".to_owned());
+                    return true;
+                };
+                let index = usize::try_from(url.position).unwrap_or_default();
+                let source = url
+                    .values
+                    .get(index)
+                    .or_else(|| url.values.first())
+                    .map(|value| value.v.clone())
+                    .unwrap_or_default();
+                if source.is_empty() {
+                    self.error = Some("播放地址为空".to_owned());
+                    return true;
+                }
+                if play.parse == Some(1) {
+                    self.error = Some("该线路需要网页解析（JX 尚未接入）".to_owned());
+                    return true;
+                }
+                self.start_player(&source, &play.header);
+                true
+            }
             Loaded::Failed(message) => {
                 self.error = Some(message);
                 true
@@ -233,6 +259,9 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
     }
     paths.push(std::path::PathBuf::from("config.json"));
     // Android 模拟器/真机冒烟：包内 cwd 不可写，允许从共享存储或临时目录读取。
+    paths.push(std::path::PathBuf::from(
+        "/data/user/0/dev.pholix.app/files/config.json",
+    ));
     paths.push(std::path::PathBuf::from(
         "/sdcard/Android/data/dev.pholix.app/files/config.json",
     ));
@@ -305,15 +334,45 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
-        let clip = Player::request(episode.url).video();
+        self.error = None;
+        self.player_title = episode.name.clone();
+        self.player_from_live = false;
+        self.screen = Screen::Player;
+        if let Some(site) = self.current_site.clone()
+            && site.kind == Some(4)
+        {
+            let flag = self
+                .detail
+                .as_ref()
+                .and_then(DetailState::selected_flag)
+                .map_or_else(String::new, |flag| flag.flag.clone());
+            self.pending = catalog::player(site, flag, episode.url.clone(), None);
+            if self.pending.is_some() {
+                return true;
+            }
+        }
+        let header = self
+            .current_site
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
+        self.start_player(&episode.url, &header);
+        true
+    }
+
+    /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
+    fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        let mut request = Player::request(source);
+        for (name, value) in header {
+            request = request.header(name.clone(), value.clone());
+        }
+        let clip = request.video();
         clip.set_muted(false);
         clip.play();
         self.media = Some(clip);
         self.error = None;
-        self.player_title = episode.name;
-        self.player_from_live = false;
-        self.screen = Screen::Player;
-        true
     }
 
     /// 直播频道起播；切台先停旧播放器，避免叠加解码线程。
@@ -329,24 +388,15 @@ impl AppState {
         let Some(url) = channel.urls.first().cloned() else {
             return false;
         };
-        if let Some(old) = self.media.take() {
-            old.pause();
-        }
-        let mut request = Player::request(url);
-        for (name, value) in &channel.header {
-            request = request.header(name.clone(), value.clone());
-        }
+        let mut header = channel.header.clone();
         if !channel.ua.is_empty() {
-            request = request.header("User-Agent", channel.ua.clone());
+            header.insert("User-Agent".to_owned(), channel.ua.clone());
         }
-        let clip = request.video();
-        clip.set_muted(false);
-        clip.play();
-        self.media = Some(clip);
         self.error = None;
         self.player_title = channel.name;
         self.player_from_live = true;
         self.screen = Screen::Player;
+        self.start_player(&url, &header);
         true
     }
 
@@ -425,8 +475,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
     } else {
         state.player_title.clone()
     };
+    if state.pending.is_some() {
+        return loading(dark, "播放");
+    }
     let Some(clip) = state.media.as_ref() else {
-        return status_page(dark, "播放", "没有可播放的地址", "player-error");
+        let message = state.error.as_deref().unwrap_or("没有可播放的地址");
+        return status_page(dark, "播放", message, "player-error");
     };
     let status = format!(
         "{:?}  {:.0}s / {}  音量 {:.0}%",
@@ -656,6 +710,29 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn player_content_starts_the_selected_url() {
+        use pholix_core::model::{FilterValue, Result as VodResult, Url as PlayUrl};
+        let mut state = AppState {
+            screen: Screen::Player,
+            player_title: "测试电影".to_owned(),
+            ..AppState::default()
+        };
+        let play = VodResult {
+            url: Some(PlayUrl {
+                values: vec![FilterValue {
+                    n: "超清".to_owned(),
+                    v: "https://example.com/4k.m3u8".to_owned(),
+                }],
+                position: 0,
+            }),
+            ..VodResult::default()
+        };
+        assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
+        assert!(state.media.is_some(), "playerContent 的地址应起播");
+        assert!(state.error.is_none());
     }
 
     #[test]
