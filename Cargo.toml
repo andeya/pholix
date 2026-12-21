@@ -32,6 +32,7 @@ pholix-feature-detail = { path = "features/detail" }
 pholix-feature-live = { path = "features/live" }
 pholix-live = { path = "crates/pholix-live" }
 pholix-spider = { path = "crates/pholix-spider" }
+pholix-store = { path = "crates/pholix-store" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pholix-net = { path = "crates/pholix-net" }
