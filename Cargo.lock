@@ -910,6 +910,7 @@ dependencies = [
  "pholix-live",
  "pholix-net",
  "pholix-spider",
+ "pholix-store",
  "pholix-ui",
  "rune",
  "wasm-bindgen",

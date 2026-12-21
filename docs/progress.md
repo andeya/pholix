@@ -67,3 +67,4 @@
 | 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；7 个根测试 |
 | 3.3 | `playerContent`（type 4 JSON 站点） | 完成 | 详情 Enter 后台请求 `api?play=&flag=`，解析字符串/数组/对象三种 `url` 形态并带 `header` 起播；Android 模拟器请求命中 mock，`Playing 0s / 1s`，截图 `docs/evidence/android-play-content.png` |
 | 3.4 | JX/网页解析与引擎选择 | 未开始 | `parse=1` 与 type 3 插件站点在播放页显示未接入提示 |
+| 3.5 | 播放历史与续播 | 完成 | 播放中每 2 秒写 `pholix-store` History（`position/duration/vodFlag/episodeUrl`），同集续播、片尾归零并自动下一集；10 个根测试；Android 构建含 rusqlite 通过 |

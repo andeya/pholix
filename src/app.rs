@@ -39,6 +39,100 @@ enum Screen {
 #[derive(Default)]
 struct Wake(Option<Waker>);
 
+#[cfg(not(target_arch = "wasm32"))]
+struct HistoryDb(Option<pholix_store::Database>);
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Default)]
+struct HistoryDb;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for HistoryDb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryDb")
+            .field("open", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl HistoryDb {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open() -> Self {
+        let Some(path) = history_path() else {
+            return Self(None);
+        };
+        Self(pholix_store::Database::open(&path).ok())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open() -> Self {
+        Self
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load(&self, key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        self.0.as_ref()?.history(key).ok().flatten()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn load(&self, _key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save(&self, record: &pholix_store::model::HistoryRecord) {
+        if let Some(database) = &self.0 {
+            let _ = database.save_history(record);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save(&self, _record: &pholix_store::model::HistoryRecord) {}
+}
+
+/// 只有同一集且进度为正时才续播；换集从 0 开始。
+fn resume_seconds(record: &pholix_store::model::HistoryRecord, episode_url: &str) -> Option<f64> {
+    (record.episode_url.as_deref() == Some(episode_url) && record.position > 0)
+        .then_some(record.position as f64)
+}
+
+/// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| {
+            i64::try_from(value.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+/// 数据库候选：显式环境变量，再用户数据目录，最后当前目录。
+#[cfg(not(target_arch = "wasm32"))]
+fn history_path() -> Option<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(path) = std::env::var("PHOLIX_DB")
+        && !path.trim().is_empty()
+    {
+        paths.push(std::path::PathBuf::from(path));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        paths.push(
+            std::path::PathBuf::from(home)
+                .join(".local/share/pholix")
+                .join("pholix.db"),
+        );
+    }
+    paths.push(std::path::PathBuf::from(
+        "/data/user/0/dev.pholix.app/files/pholix.db",
+    ));
+    paths.push(std::path::PathBuf::from("pholix.db"));
+    paths.into_iter().find(|path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        pholix_store::Database::open(path).is_ok()
+    })
+}
+
 impl fmt::Debug for Wake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Wake")
@@ -63,6 +157,10 @@ pub struct AppState {
     tick: f64,
     wake: Wake,
     media: Option<Player>,
+    history: HistoryDb,
+    history_key: String,
+    episode_url: String,
+    history_at: f64,
 }
 
 impl Default for AppState {
@@ -90,6 +188,10 @@ impl AppState {
             tick: 0.0,
             wake: Wake::default(),
             media: None,
+            history: HistoryDb::open(),
+            history_key: String::new(),
+            episode_url: String::new(),
+            history_at: 0.0,
         }
     }
 
@@ -246,6 +348,20 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         state.tick = now;
         dirty = true;
     }
+    if state.screen == Screen::Player
+        && let Some((time, duration, ended)) = state.media.as_ref().map(|clip| {
+            (
+                clip.time(),
+                clip.duration(),
+                matches!(clip.state(), rune::PlayerState::Ended),
+            )
+        })
+    {
+        state.save_history(time, duration, ended, now);
+        if ended && state.play_next_episode() {
+            dirty = true;
+        }
+    }
     dirty
 }
 
@@ -338,6 +454,14 @@ impl AppState {
         self.player_title = episode.name.clone();
         self.player_from_live = false;
         self.screen = Screen::Player;
+        self.episode_url.clone_from(&episode.url);
+        self.history_key = self
+            .current_site
+            .as_ref()
+            .zip(self.detail.as_ref())
+            .map_or_else(String::new, |(site, detail)| {
+                pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0)
+            });
         if let Some(site) = self.current_site.clone()
             && site.kind == Some(4)
         {
@@ -371,8 +495,55 @@ impl AppState {
         let clip = request.video();
         clip.set_muted(false);
         clip.play();
+        if !self.player_from_live
+            && let Some(record) = self.history.load(&self.history_key)
+            && let Some(seconds) = resume_seconds(&record, &self.episode_url)
+        {
+            clip.seek(seconds);
+        }
         self.media = Some(clip);
         self.error = None;
+    }
+
+    /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
+    fn save_history(&mut self, time: f64, duration: Option<f64>, ended: bool, now: f64) {
+        if self.player_from_live || self.history_key.is_empty() || now - self.history_at < 2.0 {
+            return;
+        }
+        self.history_at = now;
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let vod = detail.vod();
+        let position = if ended { 0 } else { time as i64 };
+        let duration = duration.map_or(0, |value| value as i64);
+        let record = pholix_store::model::HistoryRecord {
+            key: self.history_key.clone(),
+            vod_pic: Some(vod.vod_pic.clone()),
+            vod_name: Some(vod.vod_name.clone()),
+            vod_flag: detail.selected_flag().map(|flag| flag.flag.clone()),
+            vod_remarks: Some(vod.vod_remarks.clone()),
+            episode_url: Some(self.episode_url.clone()),
+            create_time: now_millis(),
+            position,
+            duration,
+            ..pholix_store::model::HistoryRecord::default()
+        };
+        self.history.save(&record);
+    }
+
+    /// 片尾自动下一集；没有下一集时留在播放页。
+    fn play_next_episode(&mut self) -> bool {
+        if self.player_from_live {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if !detail.move_episode(true) {
+            return false;
+        }
+        self.play_selected()
     }
 
     /// 直播频道起播；切台先停旧播放器，避免叠加解码线程。
@@ -710,6 +881,52 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn history_records_position_and_resets_at_the_end() {
+        use pholix_core::model::Vod;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            history: HistoryDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            episode_url: "https://example.com/1.m3u8".to_owned(),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        state.save_history(42.5, Some(600.0), false, 10.0);
+        let record = state.history.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.position, 42);
+        assert_eq!(record.duration, 600);
+        assert_eq!(record.vod_name.as_deref(), Some("测试电影"));
+
+        state.save_history(600.0, Some(600.0), true, 20.0);
+        let record = state.history.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn resume_only_for_the_same_episode() {
+        use pholix_store::model::HistoryRecord;
+        let record = HistoryRecord {
+            episode_url: Some("https://a/1.m3u8".to_owned()),
+            position: 125,
+            ..HistoryRecord::default()
+        };
+        assert_eq!(resume_seconds(&record, "https://a/1.m3u8"), Some(125.0));
+        assert_eq!(resume_seconds(&record, "https://a/2.m3u8"), None);
+        let fresh = HistoryRecord {
+            episode_url: Some("https://a/1.m3u8".to_owned()),
+            position: 0,
+            ..HistoryRecord::default()
+        };
+        assert_eq!(resume_seconds(&fresh, "https://a/1.m3u8"), None);
     }
 
     #[test]
