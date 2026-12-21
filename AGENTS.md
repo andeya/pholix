@@ -33,7 +33,9 @@
 ## 4. 质量门禁
 
 - 每个改动按 `rust-port` → `rust-best-practices` → `ub-mode`（Work/Right/Practice）→ `rust-review` 执行。
-- 门禁命令：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`bash scripts/arch-check.sh`、`cargo rune-pkg verify`。
+- 最小门禁（默认）：`cargo fmt --all --check`、`cargo clippy -p <改动 crate> --all-targets -- -D warnings`、改动相关测试、`bash scripts/arch-check.sh`。
+- 全平台门禁（仅当变更涉及多平台兼容或打包）：再跑 `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo rune-pkg verify` 与目标平台构建（`android`/`ios`/`wasm`/桌面）。
+- 提交粒度可放大：一个内聚行为一个提交；提交信息仍写“为什么 / 改了什么 / 怎么证明”。
 - 移植 unit 额外跑 `crapper`（CRAP < 10）、`dryer`（相似度 < 0.8）、`mutator`（存活体清零），并在 `PORTING.md` 记录 API/测试映射与有意差异。
 - 禁止 `unwrap()`（测试除外）、无 `// SAFETY:` 的 `unsafe`、公开签名中的 `&String`/`&Vec<T>`、只为过借用检查的 `clone()`。
 - 提交信息写“为什么 / 改了什么 / 怎么证明”；一个可验证行为一个提交。
