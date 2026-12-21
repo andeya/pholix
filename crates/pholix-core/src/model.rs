@@ -50,6 +50,8 @@ pub struct Site {
     pub header: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<Style>,
+    #[serde(skip)]
+    pub selected: bool,
 }
 
 /// 站点/分类的展示样式。
@@ -73,6 +75,8 @@ pub struct Parse {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ext: Option<ParseExt>,
+    #[serde(skip)]
+    pub selected: bool,
 }
 
 /// 解析器扩展：限定线路与请求头。

@@ -54,3 +54,17 @@ cargo fmt --all --check
 cargo clippy -p pholix-core --all-targets -- -D warnings
 cargo test -p pholix-core
 ```
+
+## config（VodConfig）
+
+| TV | Rust | 行为 |
+| --- | --- | --- |
+| `VodConfig.checkJson` | `config::parse` | `msg` 报错；含 `urls` 判为 depot；空 depot 报错 |
+| `initList` | `VodConfig::{flags,ads,hosts,headers,proxy,rules,doh}` | 字符串数组与单对象都接受；HTTP 子配置展开留到平台层 |
+| `initSite` | `VodConfig::from_object` + `sync_site_flags` | 空 `jar` 回填 `spider`；按 `key` 去重；`searchable`/`changeable` 只允许从 0 变 1 |
+| `initParse` | `from_object` + `select_parse` | 按 `name` 去重；非空时首位插入 `超级解析`（type 4）；默认选中首个 |
+| `setHome` | `select_site` | key 命中优先，否则首个；选中项唯一 |
+| `ConfigDocument` | `config::ConfigDocument` | `urls` → `Depot`，其余 → `Vod` |
+
+未移植：`UrlUtil.convert`（`assets:`/`proxy:`/`file:` 改写）、`Decoder` 远程加载、
+`Config.save`/DAO、NodeRuntime 与语言转换。`selected` 是 UI 状态，序列化时跳过。
