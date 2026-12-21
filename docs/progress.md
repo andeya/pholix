@@ -64,4 +64,5 @@
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | 3.1 | 详情页起播直链（RuneEngine） | 完成 | 详情 Enter → `Player::url`；播放页显示状态/时间/音量，Enter 暂停，←→ ±60s，↑↓ 音量；Android 模拟器 `Playing 0s / 1s`，截图 `docs/evidence/android-player.png`；6 个根测试 |
-| 3.2 | `playerContent` / JX 解析与引擎选择 | 未开始 | 目前只处理直链站点；type 3/4 与 `parse=1` 仍待接 |
+| 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；7 个根测试 |
+| 3.3 | `playerContent` / JX 解析与引擎选择 | 未开始 | 目前只处理直链站点；type 3/4 与 `parse=1` 仍待接 |
