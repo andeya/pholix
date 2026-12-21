@@ -119,10 +119,20 @@ impl FavoritesState {
             return status_page(dark, "收藏", "还没有收藏", "favorites-empty");
         }
         let mut body = col().key("favorites").gap(6.0);
+        let mut section = None;
         for (index, record) in self.records.iter().enumerate() {
+            if section != Some(record.kind) {
+                section = Some(record.kind);
+                body = body.child(
+                    text(if record.kind == 1 { "直播" } else { "点播" })
+                        .key(format!("favorites-section-{}", record.kind))
+                        .font(type_::LABEL)
+                        .color(tok::theme(dark).text_secondary),
+                );
+            }
             let name = record.vod_name.as_deref().unwrap_or("未知影片");
             let site = record.site_name.as_deref().unwrap_or("");
-            let label = if site.is_empty() {
+            let label = if record.kind == 1 || site.is_empty() {
                 name.to_owned()
             } else {
                 format!("{site} · {name}")
@@ -198,20 +208,20 @@ impl LocalDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn keeps(&self) -> Option<Vec<pholix_store::model::KeepRecord>> {
+    fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
         Some(
             self.0
                 .as_ref()?
                 .keeps()
                 .ok()?
                 .into_iter()
-                .filter(|record| record.kind == 0)
+                .filter(|record| record.kind == kind)
                 .collect(),
         )
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn keeps(&self) -> Option<Vec<pholix_store::model::KeepRecord>> {
+    fn keeps(&self, _kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
         None
     }
 
@@ -814,6 +824,10 @@ impl AppState {
         else {
             return false;
         };
+        self.start_channel(channel)
+    }
+
+    fn start_channel(&mut self, channel: pholix_live::model::Channel) -> bool {
         let Some(url) = channel.urls.first().cloned() else {
             return false;
         };
@@ -828,6 +842,58 @@ impl AppState {
         self.screen = Screen::Player;
         self.start_player(&url, &header);
         true
+    }
+
+    /// 收藏/取消收藏当前直播频道；返回状态是否变化。
+    fn toggle_live_favorite(&mut self) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(name) = live.selected_channel_name() else {
+            return false;
+        };
+        let favorite = !self.history_db.is_favorite(&name);
+        if favorite {
+            self.history_db
+                .set_favorite(&pholix_store::model::KeepRecord {
+                    key: name.clone(),
+                    site_name: Some("直播".to_owned()),
+                    vod_name: Some(name.clone()),
+                    create_time: now_millis(),
+                    kind: 1,
+                    ..pholix_store::model::KeepRecord::default()
+                });
+        } else {
+            self.history_db.clear_favorite(&name);
+        }
+        self.favorites_state = None;
+        if let Some(live) = self.live.as_mut() {
+            let names = self
+                .history_db
+                .keeps(1)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|record| record.vod_name)
+                .collect::<Vec<_>>();
+            live.set_favorites(names);
+        }
+        favorite
+    }
+
+    /// 收藏页里的直播频道直接起播。
+    fn play_live_favorite(&mut self, name: &str) -> bool {
+        if self.live.is_none() {
+            self.live = load_live().map(LiveState::new);
+        }
+        let channel = self.live.as_ref().and_then(|live| {
+            live.live()
+                .groups
+                .iter()
+                .flat_map(|group| group.channel.iter())
+                .find(|channel| channel.name == name)
+                .cloned()
+        });
+        channel.is_some_and(|channel| self.start_channel(channel))
     }
 
     /// 读取最近 60 条历史并切到历史页。
@@ -937,7 +1003,9 @@ impl AppState {
     }
 
     fn open_favorites(&mut self) -> bool {
-        let records = self.history_db.keeps().unwrap_or_default();
+        let mut records = self.history_db.keeps(0).unwrap_or_default();
+        records.extend(self.history_db.keeps(1).unwrap_or_default());
+        records.sort_by_key(|record| (record.kind, std::cmp::Reverse(record.create_time)));
         self.favorites_state = Some(FavoritesState::new(records));
         self.screen = Screen::Favorites;
         true
@@ -985,6 +1053,10 @@ impl AppState {
         else {
             return false;
         };
+        if record.kind == 1 {
+            let name = record.vod_name.unwrap_or(record.key);
+            return self.play_live_favorite(&name);
+        }
         let Some((site_key, vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
         else {
             return false;
@@ -1009,6 +1081,16 @@ impl AppState {
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.live = load_live().map(LiveState::new);
+        }
+        if let Some(live) = self.live.as_mut() {
+            let names = self
+                .history_db
+                .keeps(1)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|record| record.vod_name)
+                .collect::<Vec<_>>();
+            live.set_favorites(names);
         }
         self.screen = Screen::Live;
         true
@@ -1294,6 +1376,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Detail => {
             state.toggle_favorite()
         }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Live => {
+            state.toggle_live_favorite()
+        }
         _ => false,
     }
 }
@@ -1392,6 +1477,42 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn live_channel_favorite_round_trips_and_lists() {
+        use pholix_live::model::{Channel, Group, Live};
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![Channel {
+                        name: "CCTV1".to_owned(),
+                        urls: vec!["https://example.com/live.m3u8".to_owned()],
+                        ..Channel::default()
+                    }],
+                    pass: String::new(),
+                }],
+                ..Live::default()
+            })),
+            history_db: LocalDb(Some(database)),
+            ..AppState::default()
+        };
+        assert!(state.toggle_live_favorite());
+        assert_eq!(state.history_db.keeps(1).unwrap().len(), 1);
+        assert!(state.open_favorites());
+        assert_eq!(
+            state
+                .favorites_state
+                .as_ref()
+                .and_then(FavoritesState::selected)
+                .map(|record| (record.kind, record.vod_name.clone())),
+            Some((1, Some("CCTV1".to_owned())))
+        );
+        let mut state = state;
+        assert!(!state.toggle_live_favorite(), "再次 F 应取消收藏");
+        assert!(state.history_db.keeps(1).unwrap().is_empty());
     }
 
     #[test]
@@ -1617,7 +1738,7 @@ mod tests {
 
         assert!(state.toggle_favorite());
         assert!(!state.history_db.is_favorite("a@@@100@@@0"));
-        assert!(state.history_db.keeps().unwrap().is_empty());
+        assert!(state.history_db.keeps(0).unwrap().is_empty());
     }
 
     #[test]
