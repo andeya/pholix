@@ -42,13 +42,14 @@ Pholix 是跨平台影视聚合播放器：一套 Rust 代码覆盖 TV 大屏、
 | D10 | 播放 | `pholix-playback::Engine` trait；引擎 `RuneEngine`（全平台基础）、`Media3Engine`（Android DRM/DASH/多音轨）、`AvEngine`（iOS/macOS FairPlay/多音轨）、`MfEngine`（Windows PlayReady）、`FfmpegEngine`（Windows/Linux 容器与 HLS/DASH 兜底）、`WebEngine`（HTML5+EME+hls.js）、`MpvEngine`（Android 逃生） |
 | D11 | 字幕/弹幕 | `pholix-subtitle` 解析 SRT/ASS/SSA/VTT/TTML，ASS 支持样式子集；`pholix-danmaku` 抓取 Bili/QQ/Youku/IQIYI/MGTV 并自绘；字幕翻译与音频翻译复用 TV 的 LLM 服务配置 |
 | D12 | WebView | `pholix-webview` 抽象 `open/eval/cookies/close`：Android WebView、iOS/macOS WKWebView、Windows WebView2、Linux WebKitGTK、Web `<iframe>` + `postMessage`（受同源/CSP 限制） |
-| D13 | 服务能力 | `pholix-server`（axum，独立 tokio runtime 跑在 `rune::task::serve`）移植 `/action /remote /upload /cache /log /media /image /ocr /parse /screenshot /spider /fetch /proxy`；`pholix-dlna` 做 SSDP+UPnP AVTransport/RenderingControl/ConnectionManager；Android 后台播放/媒体键/Auto/PiP 用 Kotlin 宿主（`android/src/`） |
+| D13 | 服务能力 | `pholix-server`（axum，独立 tokio runtime 跑在 `rune::task::serve`）移植 `/action /remote /upload /cache /log /media /image /ocr /parse /screenshot /spider /fetch /proxy`；`pholix-dlna` 做 SSDP+UPnP AVTransport/RenderingControl/ConnectionManager；Android 后台播放/媒体键/Auto/PiP 由 Rune 上游 Android 宿主与 `pholix-platform` 的 Rust JNI 适配提供；项目不写 Kotlin |
 | D14 | UI | `rune-kit` 组件 + 单一 `Route` 栈；TV 遥控器用 `directional_focus`/`autofocus`/`on_key`，海报墙用 `virtual_rows`；手机手势；Web 响应式（窄屏切 tab、宽屏分栏）；i18n 三语 zh-Hans/zh-Hant/en |
 | D15 | 迁移方法 | TV 只读；rust-anything 三档：A 纯逻辑（bridge→record→diff→fuzz→gate 回放 JVM）、B IO/全局态（`oracle/` 副本加 `public static` seam，或 golden 语料）、C Android 绑定（按源码忠实重写 + 设备 E2E）；port crate 放 `crates/units/<unit>/` |
 | D16 | 路线图 | M0 基建/媒体/Web 宿主 spike（5 周）→ M1 领域核心（6 周）→ M2 浏览/直播 UI（8 周）→ M3 播放内核（10 周）→ M4 插件生态（12 周）→ M5 平台能力（9 周）→ M6 全平台对齐（7 周）→ M7 发布（4 周） |
 | D17 | 质量门槛 | 每个改动按 `ub-mode` 三阶段推进；移植用 `rust-port`（行为清单→测试先行→PORTING.md）；编码用 `rust-best-practices`；评审用 `rust-review`；CI 跑 `fmt`/`clippy -D warnings`/`cargo test --workspace`/`cargo doc`/每 unit `rust-anything gate`/headless golden/Android+iOS E2E/`cargo-deny`；性能预算：TV 冷启 ≤2s、首帧 ≤1.2s、起播 ≤2s、内存 ≤350MB |
-| D18 | 打包契约 | 服从 `rune-pkg` 的核心契约（根包、根 `rune.toml`、固定 `dist/<platform>/`、图标/模板路径可配置）；只升级三处真实缺口：Android 额外 Kotlin 源参与 `all`、`verify` 的 golden 像素回归、iOS/wasm 的 `-F` 特性透传 |
+| D18 | 打包契约 | 服从 `rune-pkg` 的核心契约（根包、根 `rune.toml`、固定 `dist/<platform>/`、图标/模板路径可配置）；只升级三处真实缺口：Android 额外源参与 `all`（工具能力，本项目当前不启用）、`verify` 的 golden 像素回归、iOS/wasm 的 `-F` 特性透传 |
 | D19 | Web 交付 | `cargo rune-pkg wasm --release` 产出 `dist/web/`；页面模板自带 PWA manifest、Service Worker、`boot.js`；rune web 宿主管理 `canvas[data-rune-canvas]`；离线缓存与 OPFS 存储 |
+| D21 | 代码语言 | 项目自有代码 100% Rust；平台宿主只用 Rune 上游 API 与 rune-pkg 模板，不写 Kotlin/Java/Swift/Objective-C/C++。平台缺口按“Rune API → Rust crate → Rust FFI”顺序补齐，并记录调研结论；硬约束见 `AGENTS.md` |
 | D20 | iOS 分发 | 首发走 TestFlight/企业签名/自签，App Store 仅提交不含动态下载执行的静态功能子集；GPLv3 源码随 IPA 一并提供 |
 
 ### 1.1 根 `Cargo.toml` 固定形状
@@ -156,9 +157,9 @@ console_error_panic_hook = "0.1"
 
 | 平台 | 形态 | 运行时宿主 | 输入 | 发布物 |
 | --- | --- | --- | --- | --- |
-| Android TV | APK，leanback launcher | Kotlin（Rune host + 本项目扩展） | 遥控器/手柄 | `dist/android/*.apk` |
+| Android TV | APK，leanback launcher | Rune 上游 Android 宿主（项目侧仅 Rust） | 遥控器/手柄 | `dist/android/*.apk` |
 | Android 手机 | APK | 同上 | 触摸/手势/PiP | 同上 |
-| iOS | IPA（TestFlight/企业） | SwiftUI/UIKit + `rune::ios::view_app` | 触摸/手势 | `dist/ios/*.xcframework` + Template |
+| iOS | IPA（TestFlight/企业） | `rune::ios::view_app` + 上游 ios Template（项目侧仅 Rust） | 触摸/手势 | `dist/ios/*.xcframework` + Template |
 | macOS | `.app`/`.dmg` | 原生 Rune 窗口 | 键鼠/触控板 | `dist/mac/` |
 | Windows | zip/setup | 原生 Rune 窗口 | 键鼠 | `dist/windows/` |
 | Linux | deb/AppImage | 原生 Rune 窗口（X11/Wayland） | 键鼠 | `dist/linux/` |
@@ -177,8 +178,8 @@ console_error_panic_hook = "0.1"
 | DRM | Widevine(Media3) | Widevine(Media3) | FairPlay(AvEngine) | FairPlay(AvEngine) | PlayReady(MfEngine) | 不支持（无 CDM） | EME(Widevine/FairPlay/PlayReady) |
 | 多音轨 | Media3 | Media3 | AvEngine | AvEngine | MfEngine | 部分（GStreamer 音轨切换） | 部分（`audioTracks`） |
 | 外挂字幕 SRT/ASS | 自绘 | 自绘 | 自绘 | 自绘 | 自绘 | 自绘 | 自绘 |
-| PiP | Kotlin | Kotlin | AVPictureInPicture | Rune | 不支持 | 不支持 | Document PiP（Chromium） |
-| 后台音频/媒体键 | Kotlin Service | Kotlin Service | AVAudioSession+MPRemoteCommand | 系统媒体键 | 系统媒体键 | MPRIS | Media Session（页面存活时） |
+| PiP | Rust/JNI | Rust/JNI | Rust AVKit FFI | Rune | 不支持 | 不支持 | Document PiP（Chromium） |
+| 后台音频/媒体键 | Rust/JNI Service | Rust/JNI Service | Rust AVFoundation+MediaPlayer FFI | 系统媒体键 | 系统媒体键 | MPRIS | Media Session（页面存活时） |
 | Android Auto | 原生 | 原生 | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 | JS 爬虫 | rquickjs | rquickjs | rquickjs | rquickjs | rquickjs | rquickjs | Worker |
 | Python 爬虫 | pyo3 | pyo3 | pyo3（静态 CPython） | pyo3 | pyo3 | pyo3 | Pyodide |
@@ -207,7 +208,7 @@ console_error_panic_hook = "0.1"
 | 能力 | 事实 | 证据 | 对 Pholix 的影响 |
 | --- | --- | --- | --- |
 | App 生命周期 | `AppSpec`/`App` 提供 `view/poll/on_key/on_open_url/on_share/on_rest` | `crates/rune-host/src/app.rs:143-203` | 根包实现一个 `App`，路由与副作用集中在 app 层 |
-| 后台服务钩子 | `on_services` 是 macOS NSServices，不是 Android Service | `crates/rune-host/src/app/service.rs` | Android 后台播放必须由 Kotlin 宿主提供 |
+| 后台服务钩子 | `on_services` 是 macOS NSServices，不是 Android Service | `crates/rune-host/src/app/service.rs` | Android 后台播放必须由 Rune 上游宿主或 Rust JNI 适配提供，项目不写 Kotlin |
 | 播放器控制 | play/pause/seek/step/rate/loop/mute/volume/time/duration/state/set_waker | `crates/rune-media-av/src/video/player.rs` | RuneEngine 覆盖基础播放 |
 | 播放器缺口 | 无多音轨选择、无 DRM/DASH、字幕仅 WebVTT 文本轨；PiP 仅 macOS+web | 同上；`video/text_track/mod.rs` | Media3/Av/Mf/Web 引擎补齐 |
 | HLS | Android `RuneHlsEngine.kt`；Windows 拒绝 HLS；Linux dlopen GStreamer `playbin3` | `video/android`、`video/windows/target.rs`、`video/linux/mod.rs` | Windows/Linux 必须有 FfmpegEngine 兜底 |
@@ -216,8 +217,8 @@ console_error_panic_hook = "0.1"
 | 国际化 | `rune-i18n` | crate | 三语目录直接使用 |
 | 存储 | 无 SQLite | — | `pholix-store` 必须自建；Web 用 IndexedDB |
 | HTTP | `rune-http` 极简，无 TLS/重定向 | crate | 统一用 reqwest |
-| Android 构建 | `rune android build` 支持 `--source/--res/--manifest/--min-sdk/--abi/-F` | `crates/rune-cli/src/android/cli.rs:36-38,155` | Kotlin 扩展通过 `--source` 注入 |
-| iOS 入口 | `rune::ios::view_app(app)` 返回 UIView | `ander/src/lib.rs:53` | SwiftUI/UIKit 宿主直接嵌 |
+| Android 构建 | `rune android build` 支持 `--source/--res/--manifest/--min-sdk/--abi/-F` | `crates/rune-cli/src/android/cli.rs:36-38,155` | 该参数只用于上游或第三方 Kotlin 资产，本项目不新增 Kotlin |
+| iOS 入口 | `rune::ios::view_app(app)` 返回 UIView | `ander/src/lib.rs:53` | 宿主壳由上游 Template 提供，项目不写 Swift |
 | Web 入口 | `#[wasm_bindgen(start)]` + `App::try_run`；`web-browser`/`web-video` 特性 | `ander/src/lib.rs:32-39`；`crates/rune/Cargo.toml:260-276` | Web 是一等目标，不是 demo |
 | Android 入口 | `rune::android_main!(start)` | `ander/src/lib.rs:43` | APK 入口由宏生成 |
 | headless 验证 | `--snap/--scene/--keys/--tree`；`Runtime::new` + frame/key/pointer | `crates/rune-cli`、`rune-host` | 截图 golden 与交互测试可行 |
@@ -247,7 +248,7 @@ console_error_panic_hook = "0.1"
 | 根 `rune.toml` | 全部平台 | 根 `rune.toml`，`all` 列七平台 | 不改 |
 | 固定 `dist/<platform>/` | `layout.rs` | 不自定义产物目录 | 不改 |
 | 图标/模板可配置 | `config.rs` 默认值 | `[rune-pkg.icons]`/`[rune-pkg.ios]`/`[rune-pkg.web]` 显式写出 | 不改 |
-| Android Kotlin 源 | `android.rs` 透传 | `android/src/` 需参与 `cargo rune-pkg all` | **升级**：`[rune-pkg.android] sources` |
+| Android 额外源 | `android.rs` 透传 | 本项目纯 Rust，不启用；保留给上游/第三方资产 | **升级**：`[rune-pkg.android] sources`（可选） |
 | Golden 回归 | `verify.rs` 仅检查 >5KB | 需要逐场景像素回归 | **升级**：`golden` 字节比对 + `--bless` |
 | iOS/wasm 特性 | `ios.rs`/`wasm.rs` 拒绝未知参数 | 目标条件依赖已覆盖；工具仍应正交 | **升级**：透传 `-F/--features` |
 | 测试范围 | `verify.rs` 跑根 `cargo test` | workspace 全量 | **升级**：`cargo test --workspace` |
@@ -256,7 +257,7 @@ console_error_panic_hook = "0.1"
 
 | 优先级 | 改动 | 文件 | 验收 |
 | --- | --- | --- | --- |
-| P0 | `[rune-pkg.android] sources = ["android/src"]`，android 步骤为每个条目追加 `--source <path>` | `src/config.rs`（`SCHEMA` 增 `rune-pkg.android` + `sources`，解析为数组）、`src/android.rs`、`src/tests.rs` | 配置解析测试；`android_args` 含重复 `--source`；未知键仍报错 |
+| P0 | `[rune-pkg.android] sources = ["<dir>"]`（可选），android 步骤为每个条目追加 `--source <path>` | `src/config.rs`（`SCHEMA` 增 `rune-pkg.android` + `sources`，解析为数组）、`src/android.rs`、`src/tests.rs` | 配置解析测试；`android_args` 含重复 `--source`；未知键仍报错 |
 | P0 | `verify` 改跑 `cargo test --workspace` | `src/verify.rs`、`src/tests.rs` | 单测断言命令数组 |
 | P1 | `[rune-pkg.verify] golden = "packaging/golden"`：CPU 渲染截图与 `<golden>/<scene>.png` 逐字节比较；`verify --bless` 写回 | `src/config.rs`、`src/verify.rs`、`src/cli.rs`、`src/tests.rs` | 改一像素必失败；`--bless` 后通过 |
 | P1 | iOS/wasm 接受 `-F/--features`、`--no-default-features` 并传给 `cargo build` | `src/ios.rs`、`src/wasm.rs`、`src/tests.rs` | `--dry-run` 打印含 features 的命令 |
@@ -339,7 +340,6 @@ pholix/
 │  ├─ pholix-server  pholix-dlna  pholix-webview
 │  ├─ pholix-platform  pholix-ui
 │  └─ units/<unit>/            # rust-anything 产物
-├─ android/src/                # Kotlin 扩展（--source 注入）
 ├─ ios/  macos/  windows/  linux/   # 平台宿主胶水
 ├─ packaging/{macos,windows,android,ios,web,linux,golden}/
 ├─ assets/                     # 图标、字体、js lib、i18n、Web 静态资源
@@ -492,8 +492,8 @@ Android 用独立 `WebViewActivity`（JNI 启动，`evaluateJavascript` 回传�
 
 | 平台 | 宿主内容 | 关键文件 |
 | --- | --- | --- |
-| Android | `RuneActivity` 扩展、`PlaybackService`（前台服务/媒体键）、`AutoService`、`PipBridge`、`JarHost`、`WebViewActivity`、`ShareReceiver`、`RuntimeInstaller` | `android/src/**`，经 `--source` 编译 |
-| iOS | SwiftUI 壳、`AVAudioSession`、`MPRemoteCommandCenter`、`AVPictureInPictureController`、DocumentPicker、后台模式声明 | `ios/PholixHost/*.swift`、`packaging/ios/Info.plist` |
+| Android | Rune 上游宿主（Activity/输入/返回手势）+ `pholix-platform::android` 的 Rust JNI 适配（前台服务、媒体键、Auto、PiP、Jar/WebView 桥） | `crates/pholix-platform/src/android.rs`；宿主资产由 rune-pkg 模板提供 |
+| iOS | `rune::ios::view_app` + `pholix-platform::ios` 的 Rust FFI（音频会话、远程控制、PiP、DocumentPicker） | `crates/pholix-platform/src/ios.rs`；Template 由 rune-pkg 提供 |
 | macOS | 窗口/菜单/媒体键、`rune::set_app_id`、更新器 | 根包 `src/platform/macos.rs` |
 | Windows | 媒体键、深链注册、`rune-update` win-install、WebView2 | `src/platform/windows.rs`、`packaging/windows/*.rc` |
 | Linux | `set_app_id`、MPRIS、WebKitGTK、deb/AppImage | `src/platform/linux.rs`、`packaging/linux/*` |
@@ -531,9 +531,6 @@ out_dir = "dist"
 [rune-pkg]
 all = ["mac", "windows", "android", "ios", "linux", "wasm"]
 
-[rune-pkg.android]
-sources = ["android/src"]
-
 [rune-pkg.icons]
 source = "assets/icon-1024.png"
 
@@ -553,7 +550,7 @@ golden = "packaging/golden"
 
 - 命令：`cargo rune-pkg all --release`；单平台 `cargo rune-pkg android --release`、`wasm --release`；`cargo rune-pkg verify`；`cargo rune-pkg doctor --strict`。
 - Web 模板：`packaging/web/index.html` import `./pholix.js` 并调用 `init()`；rune web 宿主创建 `canvas[data-rune-canvas]`；附 `manifest.webmanifest`、`sw.js`、图标。M0 用 `cargo rune-pkg wasm --release` 验证首帧与离线。
-- Android Kotlin 源：`android/src/**` 由 `[rune-pkg.android] sources` 注入；`AndroidManifest.xml` 增加 leanback、前台服务类型、`dev.rune.lib_name=pholix`、WebView/分享/深链 intent-filter。
+- Android 清单：`AndroidManifest.xml` 增加 leanback 启动分类、前台服务类型、`dev.rune.lib_name=pholix`、WebView/分享/深链 intent-filter；不使用 `[rune-pkg.android] sources`，项目不写 Kotlin。
 - iOS：`dist/ios/Pholix.xcframework` + `packaging/ios/Template`；Xcode 工程只做签名与 Info.plist 注入。
 
 ---
@@ -813,7 +810,7 @@ Rune 热点 crate 单独 `-O3`；`dev-fast` 供 UI 迭代；CI 用 `release`。
 | `player/audio/*` | `pholix-platform::audio` | M6 |
 | `player/extractor/*` | `pholix-playback::extract` | M3 |
 | `server/*` | `pholix-server` | M5 |
-| `service/*` | Android `android/src` | M5 |
+| `service/*` | `pholix-platform::android`（Rust JNI） | M5 |
 | `ui/activity/*` | `features/*` | M2–M6 |
 | `ui/dialog/*` | `pholix-ui` + features | M2 |
 | `utils/*` | `pholix-core::util` | M1 |
@@ -824,7 +821,7 @@ Rune 热点 crate 单独 `-O3`；`dev-fast` 供 UI 迭代；CI 用 `release`。
 | `chaquo/*` | `pholix-py` | M4 |
 | `thunder/*` | `pholix-platform::thunder` | M6 |
 | `newpipe/*` | `pholix-playback::youtube` | M6 |
-| `tvbus/*` | Android `android/src` | M6 |
+| `tvbus/*` | `pholix-platform::android`（Rust JNI） | M6 |
 
 ### B. 命令速查
 
