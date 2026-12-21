@@ -6,6 +6,7 @@
 #   2. 领域 crate 不得依赖 features/*、pholix-ui、pholix-platform。
 #   3. feature crate 之间不得互相依赖。
 #   4. 每个 crate 必须 [lints] workspace = true。
+#   5. 项目自有代码 100% Rust：src/crates/features 下不得出现 Kotlin/Java/Swift/ObjC/C/C++。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -69,6 +70,12 @@ check_manifest() {
         }
     ' "$manifest")
 }
+
+while IFS= read -r foreign; do
+    fail "非 Rust 源文件: $foreign（约定见 AGENTS.md）"
+done < <(find src crates features android ios -type f \( \
+    -name '*.kt' -o -name '*.java' -o -name '*.swift' -o -name '*.m' -o -name '*.mm' \
+    -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) 2>/dev/null)
 
 for manifest in crates/pholix-*/Cargo.toml features/*/Cargo.toml; do
     [ -f "$manifest" ] || continue
