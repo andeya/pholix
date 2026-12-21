@@ -12,6 +12,11 @@
 
 ## 已实现
 
+- XMLTV：`epg::parse`（channel/display-name/icon/programme，`+0800`/`Z`/UTC、
+  省略分秒），`epg::current_program` 按 `tvgId` 或显示名匹配正在播出的节目；
+  桌面/移动端直播页后台拉取并显示节目名。
+- HTTP 直播源：`PHOLIX_LIVE` 支持 `http(s)://`。
+
 - M3U：`#EXTM3U` 的 `catchup*`、`tvg-url`/`url-tvg`；`#EXTINF` 的
   `group-title`/`tvg-id`/`tvg-name`/`tvg-chno`/`tvg-logo`/`http-user-agent`；
   `#EXTVLCOPT`/`#EXTHTTP`/`#KODIPROP` 请求头与 DRM/format。
