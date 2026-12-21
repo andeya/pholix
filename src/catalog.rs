@@ -45,9 +45,13 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
 
 /// 分类第一页。
 #[cfg(not(target_arch = "wasm32"))]
-pub fn category(site: Site, tid: String, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
+pub fn category(
+    site: Site,
+    tid: String,
+    extend: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        let extend = std::collections::BTreeMap::new();
         let query = pholix_spider::plain::category_query(&site, &tid, "1", &extend)?;
         let result =
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
@@ -284,7 +288,12 @@ pub fn home(_site: Site, _wake: Option<Waker>) -> Option<Receiver<Loaded>> {
 
 #[cfg(target_arch = "wasm32")]
 /// 浏览器目标尚未接入 `fetch`。
-pub fn category(_site: Site, _tid: String, _wake: Option<Waker>) -> Option<Receiver<Loaded>> {
+pub fn category(
+    _site: Site,
+    _tid: String,
+    _extend: std::collections::BTreeMap<String, String>,
+    _wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
     None
 }
 

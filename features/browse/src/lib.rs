@@ -3,10 +3,19 @@
 //! 分类来自站点首页载荷的 `class`；`type_id` 是请求分类内容的参数，
 //! `type_name` 只用于显示。
 
-use pholix_core::model::Category;
+use std::collections::BTreeMap;
+
+use pholix_core::model::{Category, Filter};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
 use rune::{El, col, text};
+
+/// 当前分类的筛选条件；`index` 指向已选值。
+#[derive(Debug, Clone)]
+pub struct SelectedFilter {
+    pub filter: Filter,
+    pub index: usize,
+}
 
 /// 分类浏览状态。
 #[derive(Debug, Default)]
@@ -14,6 +23,9 @@ pub struct BrowseState {
     site_name: String,
     categories: Vec<Category>,
     cursor: ListCursor,
+    filters: Vec<SelectedFilter>,
+    filter_cursor: ListCursor,
+    on_filters: bool,
 }
 
 impl BrowseState {
@@ -34,10 +46,15 @@ impl BrowseState {
     #[must_use]
     pub fn with_categories(site_name: impl Into<String>, categories: Vec<Category>) -> Self {
         let cursor = ListCursor::new(categories.len());
+        let filters = filters_of(categories.first());
+        let filter_cursor = ListCursor::new(filters.len());
         Self {
             site_name: site_name.into(),
             categories,
             cursor,
+            filters,
+            filter_cursor,
+            on_filters: false,
         }
     }
 
@@ -51,12 +68,84 @@ impl BrowseState {
         &self.categories
     }
 
+    /// 分类间移动；在最后一个分类上继续向下进入筛选行。
     pub fn move_down(&mut self) -> bool {
-        self.cursor.move_next()
+        if self.on_filters {
+            return self.filter_cursor.move_next();
+        }
+        if self.cursor.selected() == Some(self.categories.len().saturating_sub(1))
+            && !self.filters.is_empty()
+        {
+            self.on_filters = true;
+            self.filter_cursor = ListCursor::new(self.filters.len());
+            return true;
+        }
+        let moved = self.cursor.move_next();
+        if moved {
+            self.reload_filters();
+        }
+        moved
     }
 
     pub fn move_up(&mut self) -> bool {
-        self.cursor.move_prev()
+        if self.on_filters {
+            if self.filter_cursor.move_prev() {
+                return true;
+            }
+            self.on_filters = false;
+            return true;
+        }
+        let moved = self.cursor.move_prev();
+        if moved {
+            self.reload_filters();
+        }
+        moved
+    }
+
+    /// 左右切换当前筛选项的取值。
+    pub fn move_value(&mut self, forward: bool) -> bool {
+        if !self.on_filters {
+            return false;
+        }
+        let Some(index) = self.filter_cursor.selected() else {
+            return false;
+        };
+        let Some(selected) = self.filters.get_mut(index) else {
+            return false;
+        };
+        let len = selected.filter.value.len();
+        if len == 0 {
+            return false;
+        }
+        let next = if forward {
+            (selected.index + 1) % len
+        } else {
+            (selected.index + len - 1) % len
+        };
+        if next == selected.index {
+            return false;
+        }
+        selected.index = next;
+        true
+    }
+
+    /// 当前分类与筛选项，构造 `extend`；空值不发送。
+    #[must_use]
+    pub fn extend(&self) -> BTreeMap<String, String> {
+        self.filters
+            .iter()
+            .filter_map(|selected| {
+                let value = selected.filter.value.get(selected.index)?;
+                (!value.v.is_empty() && !selected.filter.key.is_empty())
+                    .then(|| (selected.filter.key.clone(), value.v.clone()))
+            })
+            .collect()
+    }
+
+    fn reload_filters(&mut self) {
+        self.filters = filters_of(self.selected());
+        self.filter_cursor = ListCursor::new(self.filters.len());
+        self.on_filters = false;
     }
 
     #[must_use]
@@ -98,8 +187,42 @@ impl BrowseState {
                 dark,
             ));
         }
+        for (index, selected) in self.filters.iter().enumerate() {
+            let value = selected
+                .filter
+                .value
+                .get(selected.index)
+                .map_or("", |value| value.n.as_str());
+            let label = format!("{}  ·  {}", selected.filter.name, value);
+            rows = rows.child(pholix_ui::menu_row(
+                &label,
+                self.on_filters && Some(index) == self.filter_cursor.selected(),
+                format!("filter-{index}"),
+                dark,
+            ));
+        }
         pholix_ui::page(&title, dark, rows)
     }
+}
+
+/// 分类的筛选条件；`init` 命中某个值时作为初始选项。
+fn filters_of(category: Option<&Category>) -> Vec<SelectedFilter> {
+    category
+        .into_iter()
+        .flat_map(|category| &category.filters)
+        .filter(|filter| !filter.value.is_empty())
+        .map(|filter| {
+            let index = filter
+                .value
+                .iter()
+                .position(|value| !filter.init.is_empty() && value.v == filter.init)
+                .unwrap_or(0);
+            SelectedFilter {
+                filter: filter.clone(),
+                index,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -116,6 +239,37 @@ mod tests {
         assert_eq!(state.selected().unwrap().type_name, "剧集");
         assert!(!state.move_down());
         assert!(state.move_up());
+    }
+
+    #[test]
+    fn filters_move_values_and_build_extend() {
+        let category = Category {
+            type_id: "1".to_owned(),
+            type_name: "电影".to_owned(),
+            filters: vec![Filter {
+                key: "area".to_owned(),
+                name: "地区".to_owned(),
+                init: "大陆".to_owned(),
+                value: vec![
+                    pholix_core::model::FilterValue {
+                        n: "全部".to_owned(),
+                        v: String::new(),
+                    },
+                    pholix_core::model::FilterValue {
+                        n: "大陆".to_owned(),
+                        v: "大陆".to_owned(),
+                    },
+                ],
+            }],
+            ..Category::default()
+        };
+        let mut state = BrowseState::with_categories("站", vec![category]);
+        assert!(state.move_down(), "唯一分类再向下应进入筛选");
+        assert_eq!(state.extend()["area"], "大陆");
+        assert!(state.move_value(true), "循环到“全部”");
+        assert!(state.extend().is_empty());
+        assert!(state.move_up());
+        assert!(state.move_down(), "回到唯一分类后仍可再进筛选");
     }
 
     #[test]
