@@ -68,7 +68,8 @@
 | 3.3 | `playerContent`（type 4 JSON 站点） | 完成 | 详情 Enter 后台请求 `api?play=&flag=`，解析字符串/数组/对象三种 `url` 形态并带 `header` 起播；Android 模拟器请求命中 mock，`Playing 0s / 1s`，截图 `docs/evidence/android-play-content.png` |
 | 3.4 | JX/网页解析与引擎选择 | 未开始 | `parse=1` 与 type 3 插件站点在播放页显示未接入提示 |
 | 3.5 | 播放历史与续播 | 完成 | 播放中每 2 秒写 `pholix-store` History（`position/duration/vodFlag/episodeUrl`），同集续播、片尾归零并自动下一集；10 个根测试；Android 构建含 rusqlite 通过 |
-| 3.6 | 历史页 | 完成 | 首页 `H` 打开最近 60 条，Enter 起播（type 4 重新取 `playerContent`），Esc 回首页；11 个根测试 |
+| 3.6 | 播放控制增强 | 完成 | 倍速 `[`/`]`（0.25–4x，跨集保持）、`M` 静音、PgUp/PgDn 上下集，播放状态显示倍速与静音；15 个根测试 |
+| 3.6a | 历史页 | 完成 | 首页 `H` 打开最近 60 条，Enter 起播（type 4 重新取 `playerContent`），Esc 回首页；11 个根测试 |
 | 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；14 个根测试 + 6 个 store 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
