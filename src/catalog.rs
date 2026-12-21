@@ -20,6 +20,8 @@ pub enum Loaded {
     Detail(Box<Vod>),
     /// `playerContent` 载荷（播放地址、请求头与解析标记）。
     Play(Box<VodResult>),
+    /// 跨站搜索结果。
+    Search(Vec<SearchHit>),
     /// JSON 解析服务返回的真实播放地址。
     Parsed {
         url: String,
@@ -65,6 +67,66 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
             .ok_or_else(|| pholix_spider::SpiderError::new("详情为空"))?;
         Ok(Loaded::Detail(Box::new(vod)))
     })
+}
+
+/// 一条跨站搜索结果。
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub site: Site,
+    pub vod: Vod,
+}
+
+/// 并发搜索所有可搜索的普通站点，结果按站点顺序合并；单站失败不影响其它站。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_all(
+    sites: Vec<Site>,
+    keyword: String,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        let targets: Vec<Site> = sites
+            .into_iter()
+            .filter(|site| site.searchable != Some(0) && !pholix_spider::plain::is_spider(site))
+            .collect();
+        let mut hits: Vec<SearchHit> = Vec::new();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = targets
+                .into_iter()
+                .map(|site| {
+                    let keyword = keyword.clone();
+                    scope.spawn(move || {
+                        let query =
+                            pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()?;
+                        let result = with_client(|client| {
+                            pholix_spider::plain::fetch_result(client, &query, &site)
+                        })
+                        .ok()?;
+                        Some((site, result))
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let Ok(Some((site, result))) = handle.join() else {
+                    continue;
+                };
+                hits.extend(result.list.into_iter().map(|vod| SearchHit {
+                    site: site.clone(),
+                    vod,
+                }));
+            }
+        });
+        Ok(Loaded::Search(hits))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+/// 浏览器目标尚未接入 `fetch`。
+pub fn search_all(
+    _sites: Vec<Site>,
+    _keyword: String,
+    _wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    None
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。

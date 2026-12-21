@@ -1,0 +1,219 @@
+//! `search` 页面：关键词输入与跨站结果列表；不自己发请求，只把动作交给 app。
+
+use pholix_core::model::{Site, Vod};
+use pholix_ui::ListCursor;
+use rune::tok::type_;
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
+
+/// 一条跨站搜索结果。
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub site: Site,
+    pub vod: Vod,
+}
+
+/// 页面交给 app 的动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchAction {
+    /// 开始按关键词搜索。
+    Start(String),
+    /// 打开第几条结果。
+    Open(usize),
+}
+
+/// 搜索页状态。
+#[derive(Debug)]
+pub struct SearchState {
+    input: TextEdit,
+    hits: Vec<SearchHit>,
+    cursor: ListCursor,
+    action: Option<SearchAction>,
+    loading: bool,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            input: TextEdit::new(""),
+            hits: Vec::new(),
+            cursor: ListCursor::new(0),
+            action: None,
+            loading: false,
+        }
+    }
+}
+
+impl SearchState {
+    /// 用上一次的关键词重新打开页面。
+    #[must_use]
+    pub fn with_keyword(keyword: &str) -> Self {
+        Self {
+            input: TextEdit::new(keyword),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn keyword(&self) -> &str {
+        self.input.text.trim()
+    }
+
+    pub fn set_loading(&mut self, loading: bool) {
+        self.loading = loading;
+    }
+
+    /// 用新结果替换列表，光标回到第一条。
+    pub fn set_hits(&mut self, hits: Vec<SearchHit>) {
+        self.cursor = ListCursor::new(hits.len());
+        self.hits = hits;
+        self.loading = false;
+    }
+
+    #[must_use]
+    pub fn hits(&self) -> &[SearchHit] {
+        &self.hits
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> Option<&SearchHit> {
+        self.cursor
+            .selected()
+            .and_then(|index| self.hits.get(index))
+    }
+
+    pub fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    #[must_use]
+    pub fn take_action(&mut self) -> Option<SearchAction> {
+        self.action.take()
+    }
+
+    fn submit(&mut self) {
+        self.action = Some(if self.hits.is_empty() {
+            SearchAction::Start(self.keyword().to_owned())
+        } else {
+            SearchAction::Open(self.cursor.index())
+        });
+    }
+
+    /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let field = text_input(&self.input, type_::BODY.lh(26.0))
+            .key("search-input")
+            .single_line()
+            .grow(1.0)
+            .color(t.text)
+            .placeholder("输入关键词后回车搜索", t.text_secondary)
+            .on_edit(|state: &mut Self| &mut state.input)
+            .on_input_key(
+                |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
+                    Key::Down => state.move_down(),
+                    Key::Up => state.move_up(),
+                    Key::Enter => {
+                        state.submit();
+                        true
+                    }
+                    _ => false,
+                },
+            )
+            .on_submit(|state: &mut Self, _tx: &mut Tx| state.submit());
+        let mut rows = col().key("search").gap(6.0);
+        if self.loading {
+            rows = rows.child(
+                text("搜索中…")
+                    .key("search-loading")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        } else if self.hits.is_empty() {
+            rows = rows.child(
+                text("没有结果")
+                    .key("search-empty")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        for (index, hit) in self.hits.iter().enumerate() {
+            let name = if hit.vod.vod_name.is_empty() {
+                hit.vod.vod_id.as_str()
+            } else {
+                hit.vod.vod_name.as_str()
+            };
+            let label = format!("{} · {name}", hit.site.name);
+            rows = rows.child(pholix_ui::menu_row(
+                &label,
+                self.cursor.selected() == Some(index),
+                format!("search-{index}"),
+                dark,
+            ));
+        }
+        pholix_ui::page(
+            "搜索",
+            dark,
+            col().w_full().gap(10.0).child(field).child(rows),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(name: &str) -> SearchHit {
+        SearchHit {
+            site: Site {
+                key: "s".to_owned(),
+                name: "站点".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: name.to_owned(),
+                ..Vod::default()
+            },
+        }
+    }
+
+    #[test]
+    fn submit_searches_before_results_exist() {
+        let mut state = SearchState::with_keyword(" 英雄 ");
+        state.submit();
+        assert_eq!(
+            state.take_action(),
+            Some(SearchAction::Start("英雄".to_owned()))
+        );
+        assert_eq!(state.take_action(), None);
+    }
+
+    #[test]
+    fn submit_opens_the_selected_hit() {
+        let mut state = SearchState::default();
+        state.set_hits(vec![hit("A"), hit("B")]);
+        assert!(state.move_down());
+        state.submit();
+        assert_eq!(state.take_action(), Some(SearchAction::Open(1)));
+        assert_eq!(
+            state.selected().map(|hit| hit.vod.vod_name.as_str()),
+            Some("B")
+        );
+    }
+
+    #[test]
+    fn new_hits_reset_the_cursor() {
+        let mut state = SearchState::default();
+        state.set_hits(vec![hit("A"), hit("B")]);
+        assert!(state.move_down());
+        state.set_hits(vec![hit("C")]);
+        assert_eq!(
+            state.selected().map(|hit| hit.vod.vod_name.as_str()),
+            Some("C")
+        );
+    }
+}

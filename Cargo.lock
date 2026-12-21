@@ -907,6 +907,7 @@ dependencies = [
  "pholix-feature-home",
  "pholix-feature-list",
  "pholix-feature-live",
+ "pholix-feature-search",
  "pholix-live",
  "pholix-net",
  "pholix-spider",
@@ -997,6 +998,15 @@ version = "0.1.0"
 [[package]]
 name = "pholix-feature-remote"
 version = "0.1.0"
+
+[[package]]
+name = "pholix-feature-search"
+version = "0.1.0"
+dependencies = [
+ "pholix-core",
+ "pholix-ui",
+ "rune",
+]
 
 [[package]]
 name = "pholix-feature-settings"
