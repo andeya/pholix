@@ -56,6 +56,7 @@ pub struct AppState {
     current_site: Option<Site>,
     current_category: Option<Category>,
     pending: Option<Receiver<Loaded>>,
+    error: Option<String>,
     wake: Wake,
     media: Option<Player>,
 }
@@ -79,6 +80,7 @@ impl AppState {
             current_site: None,
             current_category: None,
             pending: None,
+            error: None,
             wake: Wake::default(),
             media: None,
         }
@@ -90,6 +92,7 @@ impl AppState {
         };
         self.current_site = Some(site.clone());
         self.browse = BrowseState::default();
+        self.error = None;
         self.screen = Screen::Browse;
         self.pending = catalog::home(site, self.wake.0.clone());
         true
@@ -102,6 +105,7 @@ impl AppState {
             return false;
         };
         self.list = None;
+        self.error = None;
         self.screen = Screen::List;
         self.pending = catalog::category(site, category.type_id, self.wake.0.clone());
         true
@@ -120,12 +124,14 @@ impl AppState {
             return false;
         };
         self.detail = None;
+        self.error = None;
         self.screen = Screen::Detail;
         self.pending = catalog::detail(site, id, self.wake.0.clone());
         true
     }
 
     fn back(&mut self) -> bool {
+        self.error = None;
         match self.screen {
             Screen::Home => return false,
             Screen::Browse => self.screen = Screen::Home,
@@ -169,8 +175,7 @@ impl AppState {
                 }
             }
             Loaded::Failed(message) => {
-                // 失败页保持可返回；错误落到详情/列表的空态，避免假装有数据。
-                let _ = message;
+                self.error = Some(message);
                 true
             }
         }
@@ -195,22 +200,31 @@ fn poll(state: &mut AppState, _now: f64, _tx: &mut Tx) -> bool {
     }
 }
 
-/// 配置路径：`PHOLIX_CONFIG` 优先，其次工作目录的 `config.json`。
-fn config_path() -> Option<std::path::PathBuf> {
+/// 配置候选：`PHOLIX_CONFIG` 优先，其次工作目录、共享存储与临时目录。
+fn config_candidates() -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
     if let Ok(path) = std::env::var("PHOLIX_CONFIG")
         && !path.trim().is_empty()
     {
-        return Some(path.into());
+        paths.push(path.into());
     }
-    let local = std::path::PathBuf::from("config.json");
-    local.is_file().then_some(local)
+    paths.push(std::path::PathBuf::from("config.json"));
+    // Android 模拟器/真机冒烟：包内 cwd 不可写，允许从共享存储或临时目录读取。
+    paths.push(std::path::PathBuf::from(
+        "/sdcard/Android/data/dev.pholix.app/files/config.json",
+    ));
+    paths.push(std::path::PathBuf::from("/sdcard/config.json"));
+    paths.push(std::path::PathBuf::from(
+        "/data/local/tmp/pholix-config.json",
+    ));
+    paths
 }
 
 fn load_sites() -> Vec<Site> {
-    let Some(path) = config_path() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Some(text) = config_candidates()
+        .into_iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+    else {
         return Vec::new();
     };
     match parse_json(&text) {
@@ -221,8 +235,19 @@ fn load_sites() -> Vec<Site> {
 
 /// 直播源路径：`PHOLIX_LIVE`；本地 M3U/TXT，HTTP 源留给网络加载层。
 fn load_live() -> Option<pholix_live::model::Live> {
-    let path = std::env::var("PHOLIX_LIVE").ok()?;
-    let text = std::fs::read_to_string(path.trim()).ok()?;
+    let mut paths = Vec::new();
+    if let Ok(path) = std::env::var("PHOLIX_LIVE") {
+        paths.push(std::path::PathBuf::from(path));
+    }
+    paths.push(std::path::PathBuf::from("live.m3u"));
+    paths.push(std::path::PathBuf::from(
+        "/sdcard/Android/data/dev.pholix.app/files/live.m3u",
+    ));
+    paths.push(std::path::PathBuf::from("/sdcard/pholix-live.m3u"));
+    paths.push(std::path::PathBuf::from("/data/local/tmp/pholix-live.m3u"));
+    let (_path, text) = paths
+        .into_iter()
+        .find_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)))?;
     let mut live = pholix_live::model::Live::default();
     pholix_live::parser::parse(&mut live, &text);
     (!live.groups.is_empty()).then_some(live)
@@ -250,21 +275,28 @@ impl AppState {
     }
 }
 
-fn loading(dark: bool, title: &str) -> El {
+fn status_page(dark: bool, title: &str, message: &str, key: &str) -> El {
     let t = tok::theme(dark);
     pholix_ui::page(
         title,
         dark,
-        text("正在加载…")
-            .key("loading")
+        text(message.to_owned())
+            .key(key.to_owned())
             .font(type_::BODY)
             .color(t.text_secondary),
     )
 }
 
+fn loading(dark: bool, title: &str) -> El {
+    status_page(dark, title, "正在加载…", "loading")
+}
+
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
+    if let Some(error) = &state.error {
+        return status_page(dark, "加载失败", error, "load-error");
+    }
     let mut root = match state.screen {
         Screen::Home => state.home.view(dark),
         Screen::Browse if state.pending.is_some() => loading(dark, "分类"),
