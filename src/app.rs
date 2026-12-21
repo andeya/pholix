@@ -12,10 +12,20 @@ use rune::{App, AppSpec, Cx, El, MediaStream, Player, SurfaceFit, col, el, text}
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
 /// 根状态。页面状态将由各 feature 通过 `StateSlots` 注册；现在只有启动标记与自检播放器。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AppState {
     ready: bool,
     media: Option<Player>,
+}
+
+impl Default for AppState {
+    /// 真实运行没有 `--scene`，默认即视为就绪；`home` 场景只用于 headless 快照。
+    fn default() -> Self {
+        Self {
+            ready: true,
+            media: None,
+        }
+    }
 }
 
 impl AppState {
