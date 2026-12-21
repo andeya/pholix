@@ -14,6 +14,7 @@ pub struct LiveState {
     group_cursor: ListCursor,
     channel_cursor: ListCursor,
     favorites: BTreeSet<String>,
+    now: std::collections::BTreeMap<String, String>,
 }
 
 impl LiveState {
@@ -38,6 +39,7 @@ impl LiveState {
             group_cursor,
             channel_cursor,
             favorites: BTreeSet::new(),
+            now: std::collections::BTreeMap::new(),
         }
     }
 
@@ -88,6 +90,16 @@ impl LiveState {
         self.favorites = names.into_iter().collect();
     }
 
+    /// 频道名 → 当前节目名；由 app 在拿到 EPG 后刷新。
+    pub fn set_now(&mut self, now: std::collections::BTreeMap<String, String>) {
+        self.now = now;
+    }
+
+    #[must_use]
+    pub fn now_label(&self, channel: &str) -> Option<&str> {
+        self.now.get(channel).map(String::as_str)
+    }
+
     #[must_use]
     pub fn selected_channel_name(&self) -> Option<String> {
         self.selected_channel().map(|channel| channel.name.clone())
@@ -114,13 +126,17 @@ impl LiveState {
                 .color(t.text_secondary),
         );
         for (index, channel) in group.channel.iter().enumerate() {
-            let label = if channel.name.is_empty() {
+            let mut label = if channel.name.is_empty() {
                 channel.number.clone()
             } else if self.favorites.contains(&channel.name) {
                 format!("★ {}", channel.name)
             } else {
                 channel.name.clone()
             };
+            if let Some(program) = self.now.get(&channel.name) {
+                label.push_str("  ·  ");
+                label.push_str(program);
+            }
             body = body.child(pholix_ui::menu_row(
                 &label,
                 Some(index) == self.channel_cursor.selected(),

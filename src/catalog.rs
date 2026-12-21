@@ -240,6 +240,22 @@ fn spawn(
     Some(rx)
 }
 
+/// 原生目标的通用 GET；wasm 暂无 `fetch`。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_text(url: &str) -> Option<String> {
+    with_client(|client| {
+        client
+            .get_text(url)
+            .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+    })
+    .ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_text(_url: &str) -> Option<String> {
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn with_client<T>(
     run: impl FnOnce(&pholix_net::http::HttpClient) -> Result<T, pholix_spider::SpiderError>,

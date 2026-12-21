@@ -333,6 +333,8 @@ pub struct AppState {
     error: Option<String>,
     player_title: String,
     player_from_live: bool,
+    epg: Vec<pholix_live::epg::EpgChannel>,
+    epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
     player_back: Screen,
     play_rate: f32,
     tick: f64,
@@ -374,6 +376,8 @@ impl AppState {
             error: None,
             player_title: String::new(),
             player_from_live: false,
+            epg: Vec::new(),
+            epg_pending: None,
             player_back: Screen::Detail,
             play_rate: 1.0,
             tick: 0.0,
@@ -574,6 +578,17 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
+    if let Some(rx) = state.epg_pending.take() {
+        match rx.try_recv() {
+            Ok(epg) => {
+                state.epg = epg;
+                state.refresh_epg_labels();
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.epg_pending = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
     if let Some(rx) = &state.pending {
         match rx.try_recv() {
             Ok(loaded) => dirty = state.apply_loaded(loaded),
@@ -642,24 +657,68 @@ fn load_config() -> pholix_core::config::VodConfig {
     }
 }
 
-/// 直播源路径：`PHOLIX_LIVE`；本地 M3U/TXT，HTTP 源留给网络加载层。
+/// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
 fn load_live() -> Option<pholix_live::model::Live> {
-    let mut paths = Vec::new();
-    if let Ok(path) = std::env::var("PHOLIX_LIVE") {
-        paths.push(std::path::PathBuf::from(path));
+    let mut sources = Vec::new();
+    if let Ok(source) = std::env::var("PHOLIX_LIVE") {
+        sources.push(source);
     }
-    paths.push(std::path::PathBuf::from("live.m3u"));
-    paths.push(std::path::PathBuf::from(
-        "/sdcard/Android/data/dev.pholix.app/files/live.m3u",
-    ));
-    paths.push(std::path::PathBuf::from("/sdcard/pholix-live.m3u"));
-    paths.push(std::path::PathBuf::from("/data/local/tmp/pholix-live.m3u"));
-    let (_path, text) = paths
-        .into_iter()
-        .find_map(|path| std::fs::read_to_string(&path).ok().map(|text| (path, text)))?;
+    sources.extend([
+        "live.m3u".to_owned(),
+        "/sdcard/Android/data/dev.pholix.app/files/live.m3u".to_owned(),
+        "/sdcard/pholix-live.m3u".to_owned(),
+        "/data/local/tmp/pholix-live.m3u".to_owned(),
+    ]);
+    let text = sources.into_iter().find_map(|source| {
+        if source.starts_with("http://") || source.starts_with("https://") {
+            catalog::fetch_text(&source)
+        } else {
+            std::fs::read_to_string(&source).ok()
+        }
+    })?;
     let mut live = pholix_live::model::Live::default();
     pholix_live::parser::parse(&mut live, &text);
     (!live.groups.is_empty()).then_some(live)
+}
+
+/// EPG 地址：`PHOLIX_EPG` 优先，其次 M3U 的 `tvg-url`；逗号分隔。
+fn epg_urls(live: &pholix_live::model::Live) -> Vec<String> {
+    let env = std::env::var("PHOLIX_EPG").unwrap_or_default();
+    let source = if env.trim().is_empty() {
+        live.epg.as_str()
+    } else {
+        env.as_str()
+    };
+    source
+        .split(',')
+        .map(str::trim)
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_epg(urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let offset = pholix_live::epg::local_offset_minutes();
+        let mut channels = Vec::new();
+        for url in urls {
+            if let Some(xml) = catalog::fetch_text(&url)
+                && let Some(mut parsed) = pholix_live::epg::parse(&xml, offset)
+            {
+                channels.append(&mut parsed);
+            }
+        }
+        let _ = tx.send(channels);
+    });
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_epg(_urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
+    let (_tx, rx) = std::sync::mpsc::channel();
+    rx
 }
 
 impl AppState {
@@ -1078,6 +1137,32 @@ impl AppState {
         self.pending.is_some()
     }
 
+    /// 拿已解析的 EPG 重算每个频道“正在播”的节目名。
+    fn refresh_epg_labels(&mut self) {
+        if self.epg.is_empty() {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let now = now_millis();
+        let mut labels = std::collections::BTreeMap::new();
+        for group in &live.live().groups {
+            for channel in &group.channel {
+                if let Some(program) = pholix_live::epg::current_program(
+                    &self.epg,
+                    &channel.tvg_id,
+                    &channel.tvg_name,
+                    &channel.name,
+                    now,
+                ) {
+                    labels.insert(channel.name.clone(), program.title.clone());
+                }
+            }
+        }
+        live.set_now(labels);
+    }
+
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.live = load_live().map(LiveState::new);
@@ -1091,7 +1176,14 @@ impl AppState {
                 .filter_map(|record| record.vod_name)
                 .collect::<Vec<_>>();
             live.set_favorites(names);
+            if self.epg.is_empty() && self.epg_pending.is_none() {
+                let urls = epg_urls(live.live());
+                if !urls.is_empty() {
+                    self.epg_pending = Some(load_epg(urls));
+                }
+            }
         }
+        self.refresh_epg_labels();
         self.screen = Screen::Live;
         true
     }
@@ -1477,6 +1569,41 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn epg_labels_the_channel_with_its_current_program() {
+        use pholix_live::model::{Channel, Group, Live};
+        let now = now_millis();
+        let mut state = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![Channel {
+                        name: "CCTV1".to_owned(),
+                        tvg_id: "cctv1".to_owned(),
+                        ..Channel::default()
+                    }],
+                    pass: String::new(),
+                }],
+                ..Live::default()
+            })),
+            epg: vec![pholix_live::epg::EpgChannel {
+                id: "cctv1".to_owned(),
+                programs: vec![pholix_live::epg::Program {
+                    title: "新闻联播".to_owned(),
+                    start_ms: now - 60_000,
+                    end_ms: now + 60_000,
+                }],
+                ..pholix_live::epg::EpgChannel::default()
+            }],
+            ..AppState::default()
+        };
+        state.refresh_epg_labels();
+        assert_eq!(
+            state.live.as_ref().and_then(|live| live.now_label("CCTV1")),
+            Some("新闻联播")
+        );
     }
 
     #[test]
