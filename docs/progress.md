@@ -47,3 +47,12 @@
 | 1.3 | `pholix-net`（请求/缓存/下载） | 完成（DoH 待接） | reqwest blocking + rustls + cookie_store；DiskCache 512MB LRU；`.part` 续传 + SHA-256；14 个测试；见 `crates/pholix-net/PORTING.md` |
 | 1.4 | `pholix-store`（SQLite，对齐 Room v36） | 完成 | 七表逐列复刻、user_version=36、Config/History/Site/Keep/Live/Device/Track 读写；5 个测试；见 `crates/pholix-store/PORTING.md` |
 | 1.5 | 第一个 `crates/units/json` | 完成（diff/gate 受阻） | `isObj`/`isArray` 纯 Rust 移植 + 2 测试；rust-anything `record` 因 Android/Gson 依赖无法在主机 JVM 编译，已记入 `crates/units/json/PORTING.md`；根 workspace 接入 `crates/units/*` |
+
+## M2 任务表
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| 2.1 | `pholix-spider` ABI trait 与运行时判定 | 完成 | 11 个方法默认值与 `SpiderKind::detect`；2 个测试；见 `crates/pholix-spider/PORTING.md` |
+| 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 未开始 | 先摘出 `VodBrowse`/`LiveBrowse` 纯函数 |
+| 2.3 | `features/home` + `features/browse` 首屏 | 未开始 | Rune 焦点与 `virtual_rows` |
+| 2.4 | `features/detail` + `features/live` | 未开始 | 遥控器/触屏 E2E 与 golden |
