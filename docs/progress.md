@@ -77,6 +77,6 @@
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
-| 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；3 个 crate 测试 + 20 个根测试 |
+| 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
 | 3.7a | 弹幕（B 站） | 完成（无渲染） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；3 个测试；渲染与其它站点 fetcher 未移植 |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
