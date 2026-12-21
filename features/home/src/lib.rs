@@ -37,6 +37,11 @@ impl HomeState {
         self.cursor.move_prev()
     }
 
+    /// 点击选中；越界返回 `false`。
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
     #[must_use]
     pub fn selected(&self) -> Option<&Site> {
         self.cursor
@@ -46,7 +51,7 @@ impl HomeState {
 
     /// 空列表也要有明确提示，不能只渲染标题。
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         if self.sites.is_empty() {
             return pholix_ui::page(
@@ -65,11 +70,13 @@ impl HomeState {
             } else {
                 &site.name
             };
-            rows = rows.child(pholix_ui::menu_row(
+            rows = rows.child(pholix_ui::tap_row(
                 label,
                 Some(index) == self.cursor.selected(),
                 format!("site-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Home(index),
             ));
         }
         pholix_ui::page("Pholix · 首页", dark, rows)

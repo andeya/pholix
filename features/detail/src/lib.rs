@@ -61,6 +61,21 @@ impl DetailState {
         })
     }
 
+    /// 点击线路；剧集焦点回到第一集。
+    pub fn select_flag(&mut self, index: usize) -> bool {
+        if !self.flag_cursor.select(index) {
+            return false;
+        }
+        self.episode_cursor =
+            ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
+        true
+    }
+
+    /// 点击剧集；线路不变。
+    pub fn select_episode(&mut self, index: usize) -> bool {
+        self.episode_cursor.select(index)
+    }
+
     /// 左右换线路，剧集焦点回到第一集。
     pub fn move_flag(&mut self, forward: bool) -> bool {
         let moved = if forward {
@@ -85,7 +100,7 @@ impl DetailState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = if self.vod.vod_name.is_empty() {
             "详情".to_owned()
@@ -127,11 +142,13 @@ impl DetailState {
             );
         }
         for (index, flag) in self.flags.iter().enumerate() {
-            body = body.child(pholix_ui::menu_row(
+            body = body.child(pholix_ui::tap_row(
                 flag.show_or_flag(),
                 Some(index) == self.flag_cursor.selected(),
                 format!("flag-{index}"),
                 dark,
+                taps,
+                pholix_ui::Tap::Flag(index),
             ));
         }
         body = body.child(
@@ -150,11 +167,13 @@ impl DetailState {
                 );
             }
             for (index, episode) in flag.episodes.iter().enumerate() {
-                body = body.child(pholix_ui::menu_row(
+                body = body.child(pholix_ui::tap_row(
                     &episode.name,
                     Some(index) == self.episode_cursor.selected(),
                     format!("episode-{index}"),
                     dark,
+                    taps,
+                    pholix_ui::Tap::Episode(index),
                 ));
             }
         }
@@ -195,7 +214,9 @@ mod tests {
         let state = DetailState::new(Vod::default());
         let mut rt = rune::Runtime::new(
             state,
-            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| state.view(true),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
         );
@@ -208,7 +229,9 @@ mod tests {
         let state = DetailState::new(vod());
         let mut rt = rune::Runtime::new(
             state,
-            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| state.view(true),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
         );
