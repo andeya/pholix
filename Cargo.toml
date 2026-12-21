@@ -23,6 +23,9 @@ exclude = ["oracle"]
 
 [dependencies]
 rune = { workspace = true }
+pholix-core = { path = "crates/pholix-core" }
+pholix-feature-browse = { path = "features/browse" }
+pholix-feature-home = { path = "features/home" }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # Apple 宿主通过 CAMetalLayer 出画；不启用 metal-backend 时 rune 会拒绝 attach。

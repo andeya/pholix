@@ -1,1 +1,108 @@
-//! `home` 页面：只依赖 `pholix-ui`、`pholix-core` 与宿主 trait，不读写其他 feature 的状态。
+//! `home` 页面：站点列表与键盘焦点；只依赖 `pholix-ui`、`pholix-core`。
+
+use pholix_core::model::Site;
+use pholix_ui::ListCursor;
+use rune::tok::type_;
+use rune::{El, col, text};
+
+/// 首页状态。
+#[derive(Debug, Default)]
+pub struct HomeState {
+    sites: Vec<Site>,
+    cursor: ListCursor,
+}
+
+impl HomeState {
+    #[must_use]
+    pub fn new(sites: Vec<Site>) -> Self {
+        let cursor = ListCursor::new(sites.len());
+        Self { sites, cursor }
+    }
+
+    #[must_use]
+    pub fn sites(&self) -> &[Site] {
+        &self.sites
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> ListCursor {
+        self.cursor
+    }
+
+    pub fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> Option<&Site> {
+        self.cursor
+            .selected()
+            .and_then(|index| self.sites.get(index))
+    }
+
+    /// 空列表也要有明确提示，不能只渲染标题。
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        if self.sites.is_empty() {
+            return pholix_ui::page(
+                "Pholix · 首页",
+                dark,
+                text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
+                    .key("home-empty")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            );
+        }
+        let mut rows = col().w_full().gap(4.0);
+        for (index, site) in self.sites.iter().enumerate() {
+            let label = if site.name.is_empty() {
+                &site.key
+            } else {
+                &site.name
+            };
+            rows = rows.child(pholix_ui::menu_row(
+                label,
+                Some(index) == self.cursor.selected(),
+                format!("site-{index}"),
+                dark,
+            ));
+        }
+        pholix_ui::page("Pholix · 首页", dark, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(key: &str, name: &str) -> Site {
+        Site {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            ..Site::default()
+        }
+    }
+
+    #[test]
+    fn cursor_moves_within_sites() {
+        let mut state = HomeState::new(vec![site("a", "A"), site("b", "B")]);
+        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
+        assert!(state.move_down());
+        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("b"));
+        assert!(!state.move_down());
+        assert!(state.move_up());
+        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn empty_state_has_no_selection() {
+        let state = HomeState::new(Vec::new());
+        assert!(state.selected().is_none());
+        assert!(state.cursor().is_empty());
+    }
+}

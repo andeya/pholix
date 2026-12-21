@@ -1,7 +1,7 @@
 //! 设计系统、主题、焦点与通用组件；唯一允许依赖 rune-kit 的领域 UI 层。
 
 use rune::tok::{self, type_};
-use rune::{Cx, El, col, text};
+use rune::{El, col, text};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -64,8 +64,8 @@ impl ListCursor {
 
 /// 页面骨架：标题 + 内容，统一背景/间距。
 #[must_use]
-pub fn page(title: &str, cx: &mut Cx<()>, body: El) -> El {
-    let t = tok::theme(cx.system_dark());
+pub fn page(title: &str, dark: bool, body: El) -> El {
+    let t = tok::theme(dark);
     col()
         .w_full()
         .h_full()
@@ -84,8 +84,8 @@ pub fn page(title: &str, cx: &mut Cx<()>, body: El) -> El {
 
 /// 菜单行：选中项用强调色背景，普通项透明。
 #[must_use]
-pub fn menu_row(label: &str, selected: bool, key: String, cx: &mut Cx<()>) -> El {
-    let t = tok::theme(cx.system_dark());
+pub fn menu_row(label: &str, selected: bool, key: String, dark: bool) -> El {
+    let t = tok::theme(dark);
     let fill = if selected { t.indicator } else { t.bg };
     let color = if selected { t.bg } else { t.text };
     col()
