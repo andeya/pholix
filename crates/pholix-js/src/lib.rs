@@ -53,6 +53,9 @@ impl JsEngine {
             Context::full(&runtime).map_err(|error| JsError::new(format!("{error:?}")))?;
         let logs = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&logs);
+        let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+            .map_err(|error| JsError::new(format!("HTTP 客户端初始化失败：{error}")))?;
+        let request_log = Rc::clone(&logs);
         context
             .with(|ctx| {
                 let log = Function::new(ctx.clone(), move |line: String| {
@@ -63,10 +66,29 @@ impl JsEngine {
                     lines.push(line);
                 })?;
                 ctx.globals().set("__pholix_log", log)?;
+                let request = Function::new(
+                    ctx.clone(),
+                    move |url: String, options: String| -> String {
+                        match send(&client, &url, &options) {
+                            Ok(body) => body,
+                            Err(error) => {
+                                let mut lines = request_log.borrow_mut();
+                                if lines.len() >= 200 {
+                                    lines.remove(0);
+                                }
+                                lines.push(format!("req {url}: {error}"));
+                                String::new()
+                            }
+                        }
+                    },
+                )?;
+                ctx.globals().set("__pholix_req", request)?;
                 ctx.eval::<(), _>(
                     r#"globalThis.console = {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
-                    };"#,
+                    };
+                    globalThis.req = (url, options) =>
+                        __pholix_req(url, options == null ? "" : JSON.stringify(options));"#,
                 )?;
                 Ok::<_, rquickjs::Error>(())
             })
@@ -146,6 +168,20 @@ impl JsEngine {
     }
 }
 
+/// CatVod `req(url, options)`：同步 HTTP，失败返回空串并把原因写进日志。
+fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Result<String, String> {
+    let options = pholix_net::options::RequestOptions::from_json(options)
+        .map_err(|error| error.to_string())?;
+    let request = pholix_net::http::Request {
+        url: url.to_owned(),
+        options,
+    };
+    client
+        .execute(&request)
+        .map(|response| response.text())
+        .map_err(|error| error.to_string())
+}
+
 fn json(value: Option<rquickjs::String<'_>>) -> String {
     value.map_or_else(
         || "null".to_owned(),
@@ -196,6 +232,36 @@ mod tests {
         assert_eq!(
             engine.eval_json("typeof missing").unwrap(),
             r#""undefined""#
+        );
+    }
+
+    #[test]
+    fn req_fetches_text_and_logs_failures() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 1024];
+            let _ = socket.read(&mut buffer);
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        let engine = JsEngine::new().unwrap();
+        let url = format!("http://{address}/x");
+        assert_eq!(
+            engine.eval_json(&format!("req(\"{url}\")")).unwrap(),
+            r#""ok""#
+        );
+        assert_eq!(
+            engine.eval_json("req(\"http://127.0.0.1:1/x\")").unwrap(),
+            r#""""#
+        );
+        assert!(
+            engine
+                .take_logs()
+                .iter()
+                .any(|line| line.starts_with("req "))
         );
     }
 

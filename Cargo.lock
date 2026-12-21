@@ -1036,7 +1036,9 @@ version = "0.1.0"
 name = "pholix-js"
 version = "0.1.0"
 dependencies = [
+ "pholix-net",
  "rquickjs",
+ "serde_json",
 ]
 
 [[package]]
