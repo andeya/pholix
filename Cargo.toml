@@ -18,9 +18,7 @@ path = "src/main.rs"
 workspace = true
 
 [workspace]
-members = ["features/*", "crates/pholix-*"]
-# 移植单元（crates/units/*）在 M1 第一个 unit 落地时加入：Cargo 不允许 members
-# 里的 glob 匹配不到任何包。
+members = ["features/*", "crates/pholix-*", "crates/units/*"]
 exclude = ["oracle"]
 
 [dependencies]

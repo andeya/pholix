@@ -1,0 +1,13 @@
+[package]
+name = "json-rs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Rust port of catvod/utils/Json.java's isObj/isArray"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[lints]
+workspace = true
