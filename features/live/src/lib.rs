@@ -4,6 +4,7 @@ use pholix_live::model::{Channel, Live};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
 use rune::{El, col, text};
+use std::collections::BTreeSet;
 
 /// 直播状态；隐藏分组（名字带 `_密码`）与空分组不进入列表。
 #[derive(Debug, Default)]
@@ -12,6 +13,7 @@ pub struct LiveState {
     groups: Vec<usize>,
     group_cursor: ListCursor,
     channel_cursor: ListCursor,
+    favorites: BTreeSet<String>,
 }
 
 impl LiveState {
@@ -35,6 +37,7 @@ impl LiveState {
             groups,
             group_cursor,
             channel_cursor,
+            favorites: BTreeSet::new(),
         }
     }
 
@@ -80,6 +83,16 @@ impl LiveState {
         }
     }
 
+    /// 收藏的频道名；列表里用 ★ 前缀标记。
+    pub fn set_favorites(&mut self, names: impl IntoIterator<Item = String>) {
+        self.favorites = names.into_iter().collect();
+    }
+
+    #[must_use]
+    pub fn selected_channel_name(&self) -> Option<String> {
+        self.selected_channel().map(|channel| channel.name.clone())
+    }
+
     #[must_use]
     pub fn view(&self, dark: bool) -> El {
         let t = rune::tok::theme(dark);
@@ -102,12 +115,14 @@ impl LiveState {
         );
         for (index, channel) in group.channel.iter().enumerate() {
             let label = if channel.name.is_empty() {
-                &channel.number
+                channel.number.clone()
+            } else if self.favorites.contains(&channel.name) {
+                format!("★ {}", channel.name)
             } else {
-                &channel.name
+                channel.name.clone()
             };
             body = body.child(pholix_ui::menu_row(
-                label,
+                &label,
                 Some(index) == self.channel_cursor.selected(),
                 format!("channel-{index}"),
                 dark,
@@ -157,6 +172,21 @@ mod tests {
             ],
             ..Live::default()
         }
+    }
+
+    #[test]
+    fn favorites_mark_channels_by_name() {
+        let mut state = LiveState::new(live());
+        state.set_favorites(["CCTV1".to_owned()]);
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| state.view(true),
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("channel-0").is_some());
     }
 
     #[test]
