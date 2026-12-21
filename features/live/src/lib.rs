@@ -1,1 +1,192 @@
-//! `live` 页面：只依赖 `pholix-ui`、`pholix-core` 与宿主 trait，不读写其他 feature 的状态。
+//! `live` 页面：分组与频道列表。
+
+use pholix_live::model::{Channel, Live};
+use pholix_ui::ListCursor;
+use rune::tok::type_;
+use rune::{El, col, text};
+
+/// 直播状态；隐藏分组（名字带 `_密码`）与空分组不进入列表。
+#[derive(Debug, Default)]
+pub struct LiveState {
+    live: Live,
+    groups: Vec<usize>,
+    group_cursor: ListCursor,
+    channel_cursor: ListCursor,
+}
+
+impl LiveState {
+    #[must_use]
+    pub fn new(live: Live) -> Self {
+        let groups: Vec<usize> = live
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| !group.is_hidden() && !group.channel.is_empty())
+            .map(|(index, _)| index)
+            .collect();
+        let group_cursor = ListCursor::new(groups.len());
+        let channel_cursor = ListCursor::new(
+            groups
+                .first()
+                .map_or(0, |index| live.groups[*index].channel.len()),
+        );
+        Self {
+            live,
+            groups,
+            group_cursor,
+            channel_cursor,
+        }
+    }
+
+    #[must_use]
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
+    #[must_use]
+    pub fn selected_group(&self) -> Option<&pholix_live::model::Group> {
+        let index = *self.groups.get(self.group_cursor.selected()?)?;
+        self.live.groups.get(index)
+    }
+
+    #[must_use]
+    pub fn selected_channel(&self) -> Option<&Channel> {
+        self.selected_group().and_then(|group| {
+            self.channel_cursor
+                .selected()
+                .and_then(|index| group.channel.get(index))
+        })
+    }
+
+    /// 左右切分组；新分组的频道焦点回到第一个。
+    pub fn move_group(&mut self, forward: bool) -> bool {
+        let moved = if forward {
+            self.group_cursor.move_next()
+        } else {
+            self.group_cursor.move_prev()
+        };
+        if moved {
+            self.channel_cursor =
+                ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
+        }
+        moved
+    }
+
+    pub fn move_channel(&mut self, forward: bool) -> bool {
+        if forward {
+            self.channel_cursor.move_next()
+        } else {
+            self.channel_cursor.move_prev()
+        }
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let title = "直播".to_owned();
+        let Some(group) = self.selected_group() else {
+            return pholix_ui::page(
+                &title,
+                dark,
+                text("没有可用的直播源（设置 PHOLIX_LIVE 指向 M3U/TXT）")
+                    .key("live-empty")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            );
+        };
+        let mut body = col().w_full().gap(6.0).child(
+            text(group.name.clone())
+                .key("live-group")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        for (index, channel) in group.channel.iter().enumerate() {
+            let label = if channel.name.is_empty() {
+                &channel.number
+            } else {
+                &channel.name
+            };
+            body = body.child(pholix_ui::menu_row(
+                label,
+                Some(index) == self.channel_cursor.selected(),
+                format!("channel-{index}"),
+                dark,
+            ));
+        }
+        pholix_ui::page(&title, dark, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use pholix_live::model::Group;
+
+    fn live() -> Live {
+        Live {
+            groups: vec![
+                Group {
+                    name: "央视".to_owned(),
+                    channel: vec![
+                        Channel {
+                            name: "CCTV1".to_owned(),
+                            ..Channel::default()
+                        },
+                        Channel {
+                            name: "CCTV2".to_owned(),
+                            ..Channel::default()
+                        },
+                    ],
+                    pass: String::new(),
+                },
+                Group {
+                    name: "隐藏".to_owned(),
+                    pass: "x".to_owned(),
+                    channel: vec![Channel::default()],
+                },
+                Group {
+                    name: "卫视".to_owned(),
+                    channel: vec![Channel {
+                        name: "湖南".to_owned(),
+                        ..Channel::default()
+                    }],
+                    pass: String::new(),
+                },
+            ],
+            ..Live::default()
+        }
+    }
+
+    #[test]
+    fn hidden_groups_are_not_listed() {
+        let state = LiveState::new(live());
+        assert_eq!(state.groups.len(), 2);
+        assert_eq!(state.selected_group().unwrap().name, "央视");
+    }
+
+    #[test]
+    fn navigation_switches_group_and_resets_the_channel() {
+        let mut state = LiveState::new(live());
+        assert!(state.move_channel(true));
+        assert_eq!(state.selected_channel().unwrap().name, "CCTV2");
+        assert!(state.move_group(true));
+        assert_eq!(state.selected_group().unwrap().name, "卫视");
+        assert_eq!(state.selected_channel().unwrap().name, "湖南");
+        assert!(!state.move_group(true));
+    }
+
+    #[test]
+    fn empty_state_renders_a_hint() {
+        let state = LiveState::new(Live::default());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| state.view(true),
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("live-empty").is_some());
+    }
+}

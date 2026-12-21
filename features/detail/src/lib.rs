@@ -1,1 +1,202 @@
-//! `detail` 页面：只依赖 `pholix-ui`、`pholix-core` 与宿主 trait，不读写其他 feature 的状态。
+//! `detail` 页面：线路与剧集列表。
+
+use pholix_core::model::{Episode, Flag, Vod};
+use pholix_ui::ListCursor;
+use rune::tok::type_;
+use rune::{El, col, text};
+
+/// 详情状态；线路来自 `pholix_core::detail::flags`。
+#[derive(Debug, Default)]
+pub struct DetailState {
+    vod: Vod,
+    flags: Vec<Flag>,
+    flag_cursor: ListCursor,
+    episode_cursor: ListCursor,
+}
+
+impl DetailState {
+    #[must_use]
+    pub fn new(vod: Vod) -> Self {
+        let flags = pholix_core::detail::flags(&vod);
+        let flag_cursor = ListCursor::new(flags.len());
+        let episode_cursor = ListCursor::new(flags.first().map_or(0, |flag| flag.episodes.len()));
+        Self {
+            vod,
+            flags,
+            flag_cursor,
+            episode_cursor,
+        }
+    }
+
+    #[must_use]
+    pub fn vod(&self) -> &Vod {
+        &self.vod
+    }
+
+    #[must_use]
+    pub fn flags(&self) -> &[Flag] {
+        &self.flags
+    }
+
+    #[must_use]
+    pub fn selected_flag(&self) -> Option<&Flag> {
+        self.flag_cursor
+            .selected()
+            .and_then(|index| self.flags.get(index))
+    }
+
+    #[must_use]
+    pub fn selected_episode(&self) -> Option<&Episode> {
+        self.selected_flag().and_then(|flag| {
+            self.episode_cursor
+                .selected()
+                .and_then(|index| flag.episodes.get(index))
+        })
+    }
+
+    /// 左右换线路，剧集焦点回到第一集。
+    pub fn move_flag(&mut self, forward: bool) -> bool {
+        let moved = if forward {
+            self.flag_cursor.move_next()
+        } else {
+            self.flag_cursor.move_prev()
+        };
+        if moved {
+            self.episode_cursor =
+                ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
+        }
+        moved
+    }
+
+    /// 上下换集；当前线路没有剧集时不移动。
+    pub fn move_episode(&mut self, forward: bool) -> bool {
+        if forward {
+            self.episode_cursor.move_next()
+        } else {
+            self.episode_cursor.move_prev()
+        }
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let title = if self.vod.vod_name.is_empty() {
+            "详情".to_owned()
+        } else {
+            self.vod.vod_name.clone()
+        };
+        if self.flags.is_empty() {
+            return pholix_ui::page(
+                &title,
+                dark,
+                text("该影片没有可播放线路")
+                    .key("detail-empty")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            );
+        }
+        let meta = [self.vod.vod_year.as_str(), self.vod.vod_area.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut body = col().w_full().gap(8.0);
+        if !meta.is_empty() {
+            body = body.child(
+                text(meta)
+                    .key("detail-meta")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        for (index, flag) in self.flags.iter().enumerate() {
+            body = body.child(pholix_ui::menu_row(
+                flag.show_or_flag(),
+                Some(index) == self.flag_cursor.selected(),
+                format!("flag-{index}"),
+                dark,
+            ));
+        }
+        body = body.child(
+            text("剧集")
+                .key("episode-title")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        if let Some(flag) = self.selected_flag() {
+            if flag.episodes.is_empty() {
+                body = body.child(
+                    text("该线路没有剧集")
+                        .key("episode-empty")
+                        .font(type_::BODY)
+                        .color(t.text_secondary),
+                );
+            }
+            for (index, episode) in flag.episodes.iter().enumerate() {
+                body = body.child(pholix_ui::menu_row(
+                    &episode.name,
+                    Some(index) == self.episode_cursor.selected(),
+                    format!("episode-{index}"),
+                    dark,
+                ));
+            }
+        }
+        pholix_ui::page(&title, dark, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    fn vod() -> Vod {
+        Vod {
+            vod_name: "测试剧".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2$$$第1集$https://b/1".to_owned(),
+            ..Vod::default()
+        }
+    }
+
+    #[test]
+    fn flags_and_episodes_are_navigable() {
+        let mut state = DetailState::new(vod());
+        assert_eq!(state.flags().len(), 2);
+        assert_eq!(state.selected_episode().unwrap().url, "https://a/1");
+        assert!(state.move_episode(true));
+        assert_eq!(state.selected_episode().unwrap().url, "https://a/2");
+        assert!(!state.move_episode(true));
+        assert!(state.move_flag(true));
+        assert_eq!(state.selected_flag().unwrap().flag, "线路B");
+        assert_eq!(state.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn empty_detail_renders_a_hint() {
+        let state = DetailState::new(Vod::default());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| state.view(true),
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-empty").is_some());
+    }
+
+    #[test]
+    fn view_exposes_flags_and_episodes() {
+        let state = DetailState::new(vod());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| state.view(true),
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("flag-0").is_some());
+        assert!(rt.find("episode-1").is_some());
+    }
+}
