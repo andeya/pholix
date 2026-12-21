@@ -58,6 +58,8 @@ pub struct AppState {
     current_category: Option<Category>,
     pending: Option<Receiver<Loaded>>,
     error: Option<String>,
+    player_title: String,
+    player_from_live: bool,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -83,6 +85,8 @@ impl AppState {
             current_category: None,
             pending: None,
             error: None,
+            player_title: String::new(),
+            player_from_live: false,
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -145,7 +149,11 @@ impl AppState {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
-                self.screen = Screen::Detail;
+                self.screen = if self.player_from_live {
+                    Screen::Live
+                } else {
+                    Screen::Detail
+                };
             }
         }
         true
@@ -297,11 +305,47 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
-        let clip = Player::url(episode.url);
+        let clip = Player::request(episode.url).video();
         clip.set_muted(false);
         clip.play();
         self.media = Some(clip);
         self.error = None;
+        self.player_title = episode.name;
+        self.player_from_live = false;
+        self.screen = Screen::Player;
+        true
+    }
+
+    /// 直播频道起播；切台先停旧播放器，避免叠加解码线程。
+    fn play_channel(&mut self) -> bool {
+        let Some(channel) = self
+            .live
+            .as_ref()
+            .and_then(LiveState::selected_channel)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(url) = channel.urls.first().cloned() else {
+            return false;
+        };
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        let mut request = Player::request(url);
+        for (name, value) in &channel.header {
+            request = request.header(name.clone(), value.clone());
+        }
+        if !channel.ua.is_empty() {
+            request = request.header("User-Agent", channel.ua.clone());
+        }
+        let clip = request.video();
+        clip.set_muted(false);
+        clip.play();
+        self.media = Some(clip);
+        self.error = None;
+        self.player_title = channel.name;
+        self.player_from_live = true;
         self.screen = Screen::Player;
         true
     }
@@ -376,11 +420,11 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 
 fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
-    let title = state
-        .detail
-        .as_ref()
-        .and_then(DetailState::selected_episode)
-        .map_or_else(|| "播放".to_owned(), |episode| episode.name.clone());
+    let title = if state.player_title.is_empty() {
+        "播放".to_owned()
+    } else {
+        state.player_title.clone()
+    };
     let Some(clip) = state.media.as_ref() else {
         return status_page(dark, "播放", "没有可播放的地址", "player-error");
     };
@@ -508,7 +552,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 true
             }
             Screen::Detail => state.play_selected(),
-            Screen::Live => false,
+            Screen::Live => state.play_channel(),
         },
         Key::Escape => state.back(),
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
@@ -612,6 +656,32 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+    }
+
+    #[test]
+    fn live_enter_opens_the_player_screen() {
+        use pholix_live::model::{Channel, Group, Live};
+        let live = Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV-1".to_owned(),
+                    urls: vec!["https://example.com/live.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                ..Group::default()
+            }],
+            ..Live::default()
+        };
+        let mut state = AppState {
+            screen: Screen::Live,
+            live: Some(LiveState::new(live)),
+            ..AppState::default()
+        };
+        assert!(state.play_channel(), "直播页 Enter 应起播当前频道");
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.player_title, "CCTV-1");
+        assert!(state.player_from_live);
     }
 
     #[test]
