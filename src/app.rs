@@ -78,6 +78,17 @@ impl HistoryState {
             .and_then(|index| self.records.get(index))
     }
 
+    /// 删除当前项并返回其 key。
+    fn remove_selected(&mut self) -> Option<String> {
+        let index = self.cursor.selected()?;
+        if index >= self.records.len() {
+            return None;
+        }
+        let record = self.records.remove(index);
+        self.cursor.reset(self.records.len());
+        Some(record.key)
+    }
+
     fn view(&self, dark: bool) -> El {
         if self.records.is_empty() {
             return status_page(dark, "播放历史", "还没有播放记录", "history-empty");
@@ -95,6 +106,12 @@ impl HistoryState {
                 dark,
             ));
         }
+        let body = body.child(
+            text("Enter 续播 · Del 删除")
+                .key("history-help")
+                .font(type_::LABEL)
+                .color(tok::theme(dark).text_secondary),
+        );
         pholix_ui::page("播放历史", dark, body)
     }
 }
@@ -124,6 +141,17 @@ impl FavoritesState {
         self.cursor
             .selected()
             .and_then(|index| self.records.get(index))
+    }
+
+    /// 删除当前项并返回其 key。
+    fn remove_selected(&mut self) -> Option<String> {
+        let index = self.cursor.selected()?;
+        if index >= self.records.len() {
+            return None;
+        }
+        let record = self.records.remove(index);
+        self.cursor.reset(self.records.len());
+        Some(record.key)
     }
 
     fn view(&self, dark: bool) -> El {
@@ -156,6 +184,12 @@ impl FavoritesState {
                 dark,
             ));
         }
+        let body = body.child(
+            text("Enter 打开 · Del 删除")
+                .key("favorites-help")
+                .font(type_::LABEL)
+                .color(tok::theme(dark).text_secondary),
+        );
         pholix_ui::page("收藏", dark, body)
     }
 }
@@ -268,6 +302,26 @@ impl LocalDb {
 
     #[cfg(target_arch = "wasm32")]
     fn clear_favorite(&self, _key: &str) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn delete_history(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_history(0, key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn delete_history(&self, _key: &str) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn delete_keep(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_keep(key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn delete_keep(&self, _key: &str) {}
 
     #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, record: &pholix_store::model::HistoryRecord) {
@@ -935,6 +989,35 @@ impl AppState {
             .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
         self.start_player(&episode.url, &header);
         true
+    }
+
+    /// 删除历史或收藏的当前项。
+    fn delete_selected(&mut self) -> bool {
+        match self.screen {
+            Screen::History => {
+                let Some(key) = self
+                    .history_state
+                    .as_mut()
+                    .and_then(HistoryState::remove_selected)
+                else {
+                    return false;
+                };
+                self.history_db.delete_history(&key);
+                true
+            }
+            Screen::Favorites => {
+                let Some(key) = self
+                    .favorites_state
+                    .as_mut()
+                    .and_then(FavoritesState::remove_selected)
+                else {
+                    return false;
+                };
+                self.history_db.delete_keep(&key);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// 当前时间应显示的字幕；关闭字幕时为空。
@@ -1664,6 +1747,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Favorites => state.open_favorite(),
             Screen::Search => false,
         },
+        Key::Delete => state.delete_selected(),
         Key::Escape => state.back(),
         Key::PageDown => match state.screen {
             Screen::List => state.load_more(),
@@ -2198,6 +2282,20 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn removing_a_history_entry_clamps_the_cursor() {
+        let record = |key: &str| pholix_store::model::HistoryRecord {
+            key: key.to_owned(),
+            ..pholix_store::model::HistoryRecord::default()
+        };
+        let mut state = HistoryState::new(vec![record("a"), record("b")]);
+        assert!(state.move_down());
+        assert_eq!(state.remove_selected().as_deref(), Some("b"));
+        assert_eq!(state.selected().unwrap().key, "a");
+        assert_eq!(state.remove_selected().as_deref(), Some("a"));
+        assert!(state.remove_selected().is_none());
     }
 
     #[test]

@@ -78,6 +78,7 @@
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
+| 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项：写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；22 个根测试 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy` 命中规则；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；3 个 crate 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
 | 3.7a | 弹幕（B 站） | 完成（无渲染） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；3 个测试；渲染与其它站点 fetcher 未移植 |
