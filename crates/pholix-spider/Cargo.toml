@@ -5,5 +5,13 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[dependencies]
+base64 = "0.22"
+pholix-core = { path = "../pholix-core" }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pholix-net = { path = "../pholix-net" }
+
 [lints]
 workspace = true
