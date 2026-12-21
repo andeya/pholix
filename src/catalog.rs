@@ -49,10 +49,11 @@ pub fn category(
     site: Site,
     tid: String,
     extend: std::collections::BTreeMap<String, String>,
+    page: String,
     wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        let query = pholix_spider::plain::category_query(&site, &tid, "1", &extend)?;
+        let query = pholix_spider::plain::category_query(&site, &tid, &page, &extend)?;
         let result =
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
         Ok(Loaded::Page(Box::new(result)))
@@ -292,6 +293,7 @@ pub fn category(
     _site: Site,
     _tid: String,
     _extend: std::collections::BTreeMap<String, String>,
+    _page: String,
     _wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     None

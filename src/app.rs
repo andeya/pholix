@@ -330,6 +330,9 @@ pub struct AppState {
     current_site: Option<Site>,
     current_category: Option<Category>,
     pending: Option<Receiver<Loaded>>,
+    list_page: u32,
+    list_pages: i64,
+    list_append: bool,
     error: Option<String>,
     player_title: String,
     player_from_live: bool,
@@ -373,6 +376,9 @@ impl AppState {
             current_site: None,
             current_category: None,
             pending: None,
+            list_page: 1,
+            list_pages: 0,
+            list_append: false,
             error: None,
             player_title: String::new(),
             player_from_live: false,
@@ -419,8 +425,48 @@ impl AppState {
         self.list = None;
         self.error = None;
         self.screen = Screen::List;
-        self.pending = catalog::category(site, category.type_id, extend, self.wake.0.clone());
+        self.list_page = 1;
+        self.list_pages = 0;
+        self.list_append = false;
+        self.pending = catalog::category(
+            site,
+            category.type_id,
+            extend,
+            "1".to_owned(),
+            self.wake.0.clone(),
+        );
         true
+    }
+
+    /// 列表页下一页；无更多、请求在途或不在列表页时返回 `false`。
+    fn load_more(&mut self) -> bool {
+        if self.screen != Screen::List
+            || self.list_append
+            || self.pending.is_some()
+            || !self.list.as_ref().is_some_and(ListState::has_more)
+        {
+            return false;
+        }
+        let (Some(site), Some(category)) =
+            (self.current_site.clone(), self.current_category.clone())
+        else {
+            return false;
+        };
+        let page = self.list_page + 1;
+        self.pending = catalog::category(
+            site,
+            category.type_id,
+            self.browse.extend(),
+            page.to_string(),
+            self.wake.0.clone(),
+        );
+        self.pending
+            .is_some()
+            .then(|| {
+                self.list_page = page;
+                self.list_append = true;
+            })
+            .is_some()
     }
 
     fn open_selected_vod(&mut self) -> bool {
@@ -482,11 +528,33 @@ impl AppState {
                     }
                 }
                 Screen::List => {
-                    let title = self
-                        .current_category
-                        .as_ref()
-                        .map_or_else(String::new, |category| category.type_name.clone());
-                    self.list = Some(ListState::new(title, page.list));
+                    self.list_pages = page.pagecount.unwrap_or(0);
+                    if self.list_append {
+                        self.list_append = false;
+                        if page.list.is_empty() {
+                            self.list_pages = i64::from(self.list_page);
+                        }
+                        if let Some(list) = self.list.as_mut() {
+                            list.append(page.list);
+                            list.set_pages(self.list_page, self.list_pages);
+                        } else {
+                            let title = self
+                                .current_category
+                                .as_ref()
+                                .map_or_else(String::new, |category| category.type_name.clone());
+                            let mut list = ListState::new(title, page.list);
+                            list.set_pages(self.list_page, self.list_pages);
+                            self.list = Some(list);
+                        }
+                    } else {
+                        let title = self
+                            .current_category
+                            .as_ref()
+                            .map_or_else(String::new, |category| category.type_name.clone());
+                        let mut list = ListState::new(title, page.list);
+                        list.set_pages(self.list_page, self.list_pages);
+                        self.list = Some(list);
+                    }
                     true
                 }
                 _ => false,
@@ -571,6 +639,10 @@ impl AppState {
             Loaded::Failed(message) => {
                 if let Some(search) = self.search.as_mut() {
                     search.set_loading(false);
+                }
+                if self.list_append {
+                    self.list_append = false;
+                    self.list_page = self.list_page.saturating_sub(1).max(1);
                 }
                 self.error = Some(message);
                 true
@@ -1436,6 +1508,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         },
         Key::Escape => state.back(),
         Key::PageDown => match state.screen {
+            Screen::List => state.load_more(),
             Screen::Detail => state
                 .detail
                 .as_mut()
@@ -1960,6 +2033,48 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn next_page_appends_and_stops_at_pagecount() {
+        use pholix_core::model::Vod;
+        let mut state = AppState {
+            screen: Screen::List,
+            current_site: Some(site("a", "甲站")),
+            ..AppState::default()
+        };
+        let first = pholix_core::model::Result {
+            list: vec![Vod {
+                vod_id: "1".to_owned(),
+                vod_name: "甲".to_owned(),
+                ..Vod::default()
+            }],
+            pagecount: Some(2),
+            ..pholix_core::model::Result::default()
+        };
+        assert!(state.apply_loaded(Loaded::Page(Box::new(first))));
+        assert!(state.list.as_ref().unwrap().has_more());
+        assert!(!state.load_more(), "默认状态下没有 current_category");
+        state.current_category = Some(pholix_core::model::Category {
+            type_id: "1".to_owned(),
+            type_name: "电影".to_owned(),
+            ..pholix_core::model::Category::default()
+        });
+        let second = pholix_core::model::Result {
+            list: vec![Vod {
+                vod_id: "2".to_owned(),
+                vod_name: "乙".to_owned(),
+                ..Vod::default()
+            }],
+            pagecount: Some(2),
+            ..pholix_core::model::Result::default()
+        };
+        state.list_page = 2;
+        state.list_append = true;
+        assert!(state.apply_loaded(Loaded::Page(Box::new(second))));
+        let list = state.list.as_ref().unwrap();
+        assert_eq!(list.items().len(), 2);
+        assert!(!list.has_more());
     }
 
     #[test]

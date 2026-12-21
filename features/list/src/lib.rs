@@ -11,6 +11,8 @@ pub struct ListState {
     title: String,
     items: Vec<Vod>,
     cursor: ListCursor,
+    page: u32,
+    pages: i64,
 }
 
 impl ListState {
@@ -21,12 +23,32 @@ impl ListState {
             title: title.into(),
             items,
             cursor,
+            page: 1,
+            pages: 0,
         }
     }
 
     #[must_use]
     pub fn items(&self) -> &[Vod] {
         &self.items
+    }
+
+    /// 追加下一页并保留光标位置。
+    pub fn append(&mut self, items: Vec<Vod>) {
+        self.items.extend(items);
+        self.cursor.reset(self.items.len());
+    }
+
+    /// 记录已加载页与站点声明的总页数；`pages <= 0` 表示未知。
+    pub fn set_pages(&mut self, page: u32, pages: i64) {
+        self.page = page;
+        self.pages = pages;
+    }
+
+    /// 是否还有下一页；未知总页数时一直认为有。
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.pages <= 0 || i64::from(self.page) < self.pages
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -47,11 +69,14 @@ impl ListState {
     #[must_use]
     pub fn view(&self, dark: bool) -> El {
         let t = rune::tok::theme(dark);
-        let title = if self.title.is_empty() {
+        let mut title = if self.title.is_empty() {
             "列表".to_owned()
         } else {
             self.title.clone()
         };
+        if self.pages > 0 {
+            title = format!("{title} · {}/{}", self.page, self.pages);
+        }
         if self.items.is_empty() {
             return pholix_ui::page(
                 &title,
@@ -106,6 +131,19 @@ mod tests {
         assert!(state.move_down());
         assert_eq!(state.selected().unwrap().vod_name, "B");
         assert!(!state.move_down());
+    }
+
+    #[test]
+    fn append_keeps_cursor_and_tracks_pages() {
+        let mut state = ListState::new("电影", vec![vod("A"), vod("B")]);
+        state.set_pages(1, 2);
+        assert!(state.move_down());
+        assert!(state.has_more());
+        state.append(vec![vod("C")]);
+        assert_eq!(state.selected().unwrap().vod_name, "B");
+        state.set_pages(2, 2);
+        assert!(!state.has_more());
+        assert_eq!(state.items().len(), 3);
     }
 
     #[test]
