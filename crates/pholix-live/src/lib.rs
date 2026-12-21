@@ -1,1 +1,4 @@
-//! 直播源（M3U/TXT）、EPG 与时移模型。
+//! 直播源（M3U/TXT）、频道模型与时移解析。
+
+pub mod model;
+pub mod parser;

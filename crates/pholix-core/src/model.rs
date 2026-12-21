@@ -107,6 +107,18 @@ pub struct Flag {
     pub position: i32,
 }
 
+impl Flag {
+    /// TV `Flag.getShow()`：`show` 为空时回退到线路名。
+    #[must_use]
+    pub fn show_or_flag(&self) -> &str {
+        if self.show.is_empty() {
+            &self.flag
+        } else {
+            &self.show
+        }
+    }
+}
+
 /// 单集。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

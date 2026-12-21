@@ -1,0 +1,324 @@
+//! TV `bean/{Live,Group,Channel,Catchup}` 的 JSON 形状。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// 时移配置；`source` 为空视为未配置。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Catchup {
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub days: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub regex: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub replace: String,
+}
+
+impl Catchup {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.source.is_empty()
+    }
+
+    /// 把 `{...}` token 展开成回看 URL；`default` 只返回 source。
+    ///
+    /// 支持 `{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`；
+    /// 时间格式按 TV 的 `DateTimeFormatter` 惯例（`yyyyMMddHHmmss`、`|UTC` 后缀）。
+    #[must_use]
+    pub fn format(&self, url: &str, start_ms: i64, end_ms: i64) -> String {
+        let mut result = self.source.clone();
+        let mut cursor = 0;
+        while let Some(open) = result[cursor..].find(['{', '$']) {
+            let open = cursor + open;
+            let Some(close) = result[open..].find('}') else {
+                break;
+            };
+            let close = open + close;
+            let token = &result[open..=close];
+            let start = token.find('{').map_or(open, |offset| open + offset);
+            let group = &result[start + 1..close];
+            let replacement = render_token(group, start_ms, end_ms);
+            result.replace_range(open..=close, &replacement);
+            cursor = open + replacement.len();
+        }
+        if self.kind == "default" {
+            result
+        } else {
+            self.append(url, &result)
+        }
+    }
+
+    fn append(&self, url: &str, result: &str) -> String {
+        let mut url = url.to_owned();
+        if let Some((from, to)) = self.replace.split_once(',') {
+            url = url.replace(from, to);
+        }
+        if url.contains('?') {
+            return format!("{url}{}", result.replace('?', "&"));
+        }
+        format!("{url}{result}")
+    }
+
+    /// TV `Catchup.decide`：频道级优先，其次播放列表级。
+    #[must_use]
+    pub fn decide(major: Self, minor: Self) -> Option<Self> {
+        if !major.is_empty() {
+            Some(major)
+        } else if !minor.is_empty() {
+            Some(minor)
+        } else {
+            None
+        }
+    }
+}
+
+fn render_token(group: &str, start_ms: i64, end_ms: i64) -> String {
+    if let Some(rest) = group.strip_prefix("(b")
+        && let Some((_, fmt)) = rest.split_once(')')
+    {
+        return format_time(start_ms, fmt);
+    }
+    if let Some(rest) = group.strip_prefix("(e")
+        && let Some((_, fmt)) = rest.split_once(')')
+    {
+        return format_time(end_ms, fmt);
+    }
+    if group.starts_with("utcend:") {
+        return (end_ms / 1000).to_string();
+    }
+    if group.starts_with("utc:") {
+        return (start_ms / 1000).to_string();
+    }
+    String::new()
+}
+
+fn format_time(millis: i64, fmt: &str) -> String {
+    let utc = fmt.ends_with("|UTC");
+    let fmt = fmt.strip_suffix("|UTC").unwrap_or(fmt);
+    if fmt == "timestamp" {
+        return (millis / 1000).to_string();
+    }
+    let Some(instant) = chrono::DateTime::from_timestamp_millis(millis) else {
+        return String::new();
+    };
+    let pattern = java_pattern(fmt);
+    if utc {
+        instant.format(&pattern).to_string()
+    } else {
+        instant
+            .with_timezone(&chrono::Local)
+            .format(&pattern)
+            .to_string()
+    }
+}
+
+/// TV 的 token 使用 Java `DateTimeFormatter` 字母，而 chrono 使用 strftime。
+fn java_pattern(fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len() + 8);
+    let chars: Vec<char> = fmt.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let mut run = 1;
+        while i + run < chars.len() && chars[i + run] == ch {
+            run += 1;
+        }
+        match ch {
+            'y' if run >= 4 => out.push_str("%Y"),
+            'y' => out.push_str("%y"),
+            'M' => out.push_str("%m"),
+            'd' => out.push_str("%d"),
+            'H' => out.push_str("%H"),
+            'm' => out.push_str("%M"),
+            's' => out.push_str("%S"),
+            'S' => out.push_str("%.f"),
+            '\'' => {}
+            _ => {
+                for _ in 0..run {
+                    out.push(ch);
+                }
+                i += run;
+                continue;
+            }
+        }
+        i += run;
+    }
+    out
+}
+
+/// 频道头；`header` 用 `BTreeMap` 保持输出稳定。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Channel {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub number: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub epg: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ua: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub click: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub referer: String,
+    #[serde(rename = "tvgId", skip_serializing_if = "String::is_empty")]
+    pub tvg_id: String,
+    #[serde(rename = "tvgName", skip_serializing_if = "String::is_empty")]
+    pub tvg_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catchup: Option<Catchup>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parse: Option<i32>,
+}
+
+impl Channel {
+    /// TV `Channel.equals`：两边都有名字比名字，否则两边都有编号比编号。
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        if !self.name.is_empty() && !other.name.is_empty() {
+            return self.name == other.name;
+        }
+        !self.number.is_empty() && self.number == other.number
+    }
+
+    /// TV `setNumber(int)`：三位零填充。
+    pub fn assign_number(&mut self, number: usize) {
+        self.number = format!("{number:03}");
+    }
+}
+
+/// 分组；名字里的 `_` 把剩余部分当作密码（隐藏分组）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channel: Vec<Channel>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pass: String,
+}
+
+impl Group {
+    /// `pass` 为真时保留完整名字，不再把后缀解释成密码。
+    #[must_use]
+    pub fn new(name: &str, pass: bool) -> Self {
+        let mut group = Self::default();
+        if pass {
+            group.name = name.to_owned();
+        } else if let Some((head, tail)) = name.split_once('_') {
+            group.name = head.to_owned();
+            group.pass = tail.to_owned();
+        } else {
+            group.name = name.to_owned();
+        }
+        group
+    }
+
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        !self.pass.is_empty()
+    }
+
+    /// TV `Group.find(Channel)`：按 `same_as` 合并 URL。
+    pub fn find_channel(&mut self, mut channel: Channel) -> &mut Channel {
+        if let Some(index) = self.channel.iter().position(|item| item.same_as(&channel)) {
+            let existing = &mut self.channel[index];
+            existing.urls.append(&mut channel.urls);
+            existing
+        } else {
+            self.channel.push(channel);
+            self.channel.last_mut().expect("just pushed")
+        }
+    }
+}
+
+/// 直播源；`groups` 顺序即播放列表顺序。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Live {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub epg: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    #[serde(skip)]
+    pub pass: bool,
+}
+
+impl Live {
+    /// 按名字找分组，找不到就追加；与 TV `Live.find` 相同。
+    pub fn find_group(&mut self, group: Group) -> &mut Group {
+        if let Some(index) = self.groups.iter().position(|item| item.name == group.name) {
+            &mut self.groups[index]
+        } else {
+            self.groups.push(group);
+            self.groups.last_mut().expect("just pushed")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn catchup_formats_timestamp_and_utc_tokens() {
+        let catchup = Catchup {
+            source: "?start={utc:1}&end={utcend:2}&b={(b)yyyyMMddHHmmss|UTC}&e={(e)timestamp}"
+                .to_owned(),
+            ..Catchup::default()
+        };
+        let start = 1_704_067_200_000;
+        let end = start + 3_600_000;
+        assert_eq!(
+            catchup.format("http://x/live.m3u8", start, end),
+            "http://x/live.m3u8?start=1704067200&end=1704070800&b=20240101000000&e=1704070800"
+        );
+    }
+
+    #[test]
+    fn catchup_default_type_ignores_the_live_url() {
+        let catchup = Catchup {
+            kind: "default".to_owned(),
+            source: "http://catchup/{utc:1}".to_owned(),
+            ..Catchup::default()
+        };
+        assert_eq!(
+            catchup.format("http://live", 1_000, 2_000),
+            "http://catchup/1"
+        );
+    }
+
+    #[test]
+    fn catchup_append_replaces_the_pattern_and_switches_to_an_ampersand() {
+        let catchup = Catchup {
+            kind: "append".to_owned(),
+            source: "?playseek={utc:1}".to_owned(),
+            replace: "/PLTV/,/TVOD/".to_owned(),
+            ..Catchup::default()
+        };
+        assert_eq!(
+            catchup.format("http://x/PLTV/1.m3u8?token=a", 5_000, 9_000),
+            "http://x/TVOD/1.m3u8?token=a&playseek=5"
+        );
+    }
+}
