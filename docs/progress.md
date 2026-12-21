@@ -20,19 +20,19 @@
 | 0.5 | 媒体自检页（`--scene media`） | 完成 | `cargo test -p pholix-app` 2 passed；`/tmp/pholix-media.png` 960×600；CPU 首帧提示 `degraded GPU-only feature NativeSurface` |
 | 0.6 | Android manifest（leanback / 纯 Rust） | 完成 | `dist/android/pholix-app-arm64-v8a.apk` 24 MB；`aapt2 dump xmltree`：`dev.rune.RuneActivity` + `LEANBACK_LAUNCHER` |
 | 0.7 | Android arm64 release APK | 完成 | `dist/android/pholix-app-arm64-v8a.apk` |
-| 0.8 | Android x86_64 APK + 模拟器出画 | 进行中 | 构建服务 `proc://android-x86`；AVD `Pixel` 已启动（`sys.boot_completed=1`，abi `x86_64`） |
-| 0.9 | wasm 构建 + 浏览器首帧 | 未开始 | 需 `wasm32-unknown-unknown`、匹配 `Cargo.lock` 的 `wasm-bindgen-cli` |
+| 0.8 | Android x86_64 APK + 模拟器出画 | 完成 | `dist/android/pholix-app-x86_64.apk`；`Pixel` 模拟器安装启动，OCR 识别到 “Pholix / 基础骨架已就绪”，截图 `docs/evidence/android-home.png` |
+| 0.9 | wasm 构建 + 浏览器首帧 | 进行中 | 已装 `wasm32-unknown-unknown`、`wasm-bindgen-cli 0.2.130`；构建服务 `proc://wasm-build` |
 | 0.10 | iOS 构建 + 模拟器出画 | 未开始 | 需 `aarch64-apple-ios` / `aarch64-apple-ios-sim`，检查 `packaging/ios/Template` |
 | 0.11 | 桌面 GPU 媒体出画 | 待验证 | CPU 无 NativeSurface；需给 rune 加 `metal-backend`/`wgpu-metal-fallback` 后 `RUNE_CPU_FIRST=off --scene media` |
 
 ## M0 退出标准对照
 
 - [x] 七平台空壳可打包：配置与入口齐备（Android arm64 实测；其余按目标构建逐项补证据）。
-- [ ] RuneEngine 在 Android/iOS/桌面/Web 各出画一次：Android 模拟器进行中，桌面/Web/iOS 待办。
+- [ ] RuneEngine 在 Android/iOS/桌面/Web 各出画一次：Android 模拟器已出画；桌面 golden 已出画；Web/iOS 待办。
 
 ## 下一项
 
-1. 等 `android-x86` 完成，`adb install -r` 到 `Pixel`，`am start` 后用 `adb exec-out screencap -p` 截图，确认首页与 `media` 页非空。
+1. ~~Android 模拟器安装、启动、截图~~（已完成，见 0.8）。
 2. wasm：安装 target 与 `wasm-bindgen-cli`（版本对齐 `Cargo.lock` 的 `wasm-bindgen`），跑 `cargo-rune-pkg wasm --release`，用浏览器/静态服务器验证首帧。
 3. iOS：补 targets，确认 Template，跑 `cargo-rune-pkg ios` 与模拟器。
 4. 桌面 GPU 媒体出画：评估 `metal-backend` feature 的代价，再决定是否加入 workspace 依赖。
