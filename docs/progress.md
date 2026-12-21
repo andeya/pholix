@@ -52,7 +52,6 @@
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| 2.1 | `pholix-spider` ABI trait 与运行时判定 | 完成 | 11 个方法默认值与 `SpiderKind::detect`；2 个测试；见 `crates/pholix-spider/PORTING.md` |
 | 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 完成 | `browse.rs`：历史/剧集/搜索/直播 id 与 `wrap_index`/`page_bounds`；6 个测试；Media3 构造留在 feature |
 | 2.3 | `features/home` + `features/browse` 首屏 | 未开始 | Rune 焦点与 `virtual_rows` |
 | 2.4 | `features/detail` + `features/live` | 未开始 | 遥控器/触屏 E2E 与 golden |
