@@ -72,7 +72,7 @@ check_manifest() {
 }
 
 while IFS= read -r foreign; do
-    fail "非 Rust 源文件: $foreign（约定见 AGENTS.md）"
+    fail "非 Rust 源文件: ${foreign}（约定见 AGENTS.md）"
 done < <(find src crates features android ios -type f \( \
     -name '*.kt' -o -name '*.java' -o -name '*.swift' -o -name '*.m' -o -name '*.mm' \
     -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) 2>/dev/null)
