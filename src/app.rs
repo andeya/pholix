@@ -404,6 +404,7 @@ pub struct AppState {
     player_from_live: bool,
     epg: Vec<pholix_live::epg::EpgChannel>,
     epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
+    epg_tick: f64,
     player_back: Screen,
     play_rate: f32,
     subtitles: Vec<pholix_subtitle::Cue>,
@@ -457,6 +458,7 @@ impl AppState {
             player_from_live: false,
             epg: Vec::new(),
             epg_pending: None,
+            epg_tick: 0.0,
             player_back: Screen::Detail,
             play_rate: 1.0,
             subtitles: Vec::new(),
@@ -774,6 +776,14 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
                 state.pending = None;
                 dirty = true;
             }
+        }
+    }
+    // 直播页每分钟重算“正在播”，跨零点的节目名也会更新。
+    if state.screen == Screen::Live && now - state.epg_tick >= 60.0 {
+        state.epg_tick = now;
+        if !state.epg.is_empty() {
+            state.refresh_epg_labels();
+            dirty = true;
         }
     }
     // 播放页的时间/状态标签需要稳定重绘；画面本身由媒体后端推送。
@@ -1494,6 +1504,7 @@ impl AppState {
             }
         }
         self.refresh_epg_labels();
+        self.epg_tick = 0.0;
         self.screen = Screen::Live;
         true
     }
