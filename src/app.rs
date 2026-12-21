@@ -61,7 +61,12 @@ mod tests {
 
     #[test]
     fn home_renders_title_and_status() {
-        let mut rt = Runtime::new(AppState::default, view, (960.0, 600.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(
+            AppState::default(),
+            view,
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
         rt.frame(0.0);
         assert!(rt.find("home-title").is_some(), "标题必须可定位");
         assert!(rt.find("home-status").is_some(), "状态行必须可定位");

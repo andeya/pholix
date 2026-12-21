@@ -6,7 +6,7 @@ bin = "pholix"
 name = "Pholix"
 id = "dev.pholix.app"
 icon = "packaging/macos/AppIcon.icns"
-category = "public.app-category.utilities"
+category = "public.app-category.entertainment"
 copyright = "© Pholix"
 formats = ["app", "dmg"]
 out_dir = "dist"
@@ -16,12 +16,12 @@ min_macos = "12.0"
 [android]
 manifest = "packaging/android/AndroidManifest.xml"
 res = "packaging/android/res"
-abis = ["arm64-v8a"]
+abis = ["arm64-v8a", "armeabi-v7a"]
 out_dir = "dist"
 
 # rune-pkg's own project glue (the official Rune CLI does not read this section); omitted entries use tool defaults.
 [rune-pkg]
-all = ["mac", "windows", "android", "ios"]
+all = ["mac", "windows", "android", "ios", "linux", "wasm"]
 
 [rune-pkg.icons]
 source = "assets/icon-1024.png"
@@ -31,4 +31,10 @@ icon = "packaging/windows/pholix.ico"
 manifest = "packaging/windows/pholix.manifest"
 
 [rune-pkg.verify]
-scenes = []
+scenes = ["home"]
+size = "960x600"
+
+[rune-pkg.linux]
+id = "dev.pholix"
+icon = "assets/icon.svg"
+category = "AudioVideo"

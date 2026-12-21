@@ -7,9 +7,3 @@ publish = false
 
 [lints]
 workspace = true
-
-[dependencies]
-rune = { workspace = true }
-pholix-core = { path = "../pholix-core" }
-pholix-webview = { path = "../pholix-webview" }
-thiserror = { workspace = true }
