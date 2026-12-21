@@ -44,6 +44,5 @@
 | --- | --- | --- | --- |
 | 1.1 | `pholix-core::model`（bean JSON 契约） | 完成 | 19 个类型；`cargo test -p pholix-core` 5 passed；映射与差异见 `crates/pholix-core/PORTING.md` |
 | 1.2 | `pholix-core::config`（点播配置解析） | 完成 | `parse_json`/`parse`：msg、depot、sites 去重与 jar 回填、超级解析、选中规则、保存开关同步；6 个测试 |
-| 1.3 | `pholix-net`（UA/超时/Cookie/缓存/下载） | 未开始 | reqwest + rustls |
 | 1.4 | `pholix-store`（SQLite v1，对齐 Room v36 八表） | 未开始 | 先落 schema 与迁移测试 |
 | 1.5 | 第一个 `crates/units/<unit>` | 未开始 | 从 bean 或 utils 选 A 档 unit，走 rust-anything gate |
