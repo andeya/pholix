@@ -1,0 +1,100 @@
+//! TV Room v36 的七张表记录；字段名与 Gson 备份 JSON 一致。
+
+use serde::{Deserialize, Serialize};
+
+/// `Keep`：收藏。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KeepRecord {
+    pub key: String,
+    pub site_name: Option<String>,
+    pub vod_name: Option<String>,
+    pub vod_pic: Option<String>,
+    pub create_time: i64,
+    pub kind: i32,
+    pub cid: i32,
+}
+
+/// `Site`：站点开关覆盖。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SiteRecord {
+    pub key: String,
+    pub searchable: Option<i32>,
+    pub changeable: Option<i32>,
+}
+
+/// `Live`：直播源收藏与启动项。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LiveRecord {
+    pub name: String,
+    pub keep: Option<String>,
+    pub boot: i32,
+    pub pass: i32,
+}
+
+/// `Track`：字幕/音轨偏好。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TrackRecord {
+    pub id: i64,
+    pub kind: i32,
+    pub role: i32,
+    pub ordinal: i32,
+    pub key: Option<String>,
+    pub name: Option<String>,
+    pub format: Option<String>,
+    pub label: Option<String>,
+    pub language: Option<String>,
+    pub mime_type: Option<String>,
+    pub selected: bool,
+}
+
+/// `Config`：订阅配置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConfigRecord {
+    pub id: i64,
+    pub kind: i32,
+    pub time: i64,
+    pub url: Option<String>,
+    pub json: Option<String>,
+    pub name: Option<String>,
+    pub logo: Option<String>,
+    pub home: Option<String>,
+    pub parse: Option<String>,
+}
+
+/// `Device`：投屏/遥控设备。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeviceRecord {
+    pub id: i64,
+    pub uuid: Option<String>,
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub kind: i32,
+}
+
+/// `History`：播放历史。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HistoryRecord {
+    pub key: String,
+    pub vod_pic: Option<String>,
+    pub vod_name: Option<String>,
+    pub vod_flag: Option<String>,
+    pub vod_remarks: Option<String>,
+    pub episode_url: Option<String>,
+    pub rev_sort: bool,
+    pub rev_play: bool,
+    pub create_time: i64,
+    pub opening: i64,
+    pub ending: i64,
+    pub position: i64,
+    pub duration: i64,
+    pub speed: f32,
+    pub scale: i32,
+    pub cid: i32,
+}
