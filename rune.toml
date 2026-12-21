@@ -33,6 +33,7 @@ manifest = "packaging/windows/pholix.manifest"
 [rune-pkg.verify]
 scenes = ["home"]
 size = "960x600"
+golden = "packaging/golden"
 
 [rune-pkg.linux]
 id = "dev.pholix"

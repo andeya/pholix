@@ -33,9 +33,6 @@ console_error_panic_hook = "0.1"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "json", "media", "headless", "devtools", "desktop-shell", "cpu-boot", "retained-paint", "partial-damage", "layer-effects"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["shell-layout"] }
-thiserror = "2"
-tracing = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
