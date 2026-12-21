@@ -1,0 +1,38 @@
+# PORTING — `catvod/net` → `pholix-net`
+
+## 范围
+
+| TV | Rust | 状态 |
+| --- | --- | --- |
+| `NetOptions` | `options::RequestOptions` | 方法/头/正文/超时/重定向/Cookie/charset |
+| `CacheOptions` | `cache::CacheOptions` | ttl/stale/persist 校验一致 |
+| 缓存键 | `cache::cache_key` | `method + url + sorted(headers) + SHA-256(body)` |
+| `NetStore` 落盘 | `cache::DiskCache` | 512MB 上限由调用方传入，按文件 mtime 淘汰 |
+| `Download` | `download::download` | `.part` + `Range` 续传、大小上限、SHA-256、重试 3 次 |
+| `OkHttp` 客户端 | `http::HttpClient` | reqwest blocking + rustls + cookie_store；重定向开/关两个连接池 |
+| `OkDns` hosts | `http::ClientConfig::hosts` | 仅精确 `host=ip`；通配与 DoH 未接入 |
+
+## 行为清单
+
+- 连接超时 10s、读超时 20s，单请求可覆盖；默认 UA 为空，由调用方按站点设置。
+- POST 未给 `Content-Type` 时补 `application/json; charset=utf-8`。
+- `charset=` 解码优先；未知标签回退 UTF-8（替换非法字节，而非抛错）。
+- 非 2xx 不视为传输错误：`HttpResponse` 原样返回，下载器单独判断。
+- 缓存键包含正文 SHA-256；空正文不追加哈希。
+- 磁盘缓存先用 SHA-256(key) 作文件名，元数据 `{key,time,etag,last_modified}` 单独存 `.json`。
+- 下载先在 `.part` 写入，完整校验后 rename；续传请求 `Range: bytes=N-`，206 追加、200 截断重写。
+
+## 有意差异
+
+1. 不复制 OkHttp 的连接池、拦截器与重试语义；请求日志、代理选择器、认证器留到平台层。
+2. `NetOptions` 的 `buffer`/`ping`/`idle`/`reconnect`/`maxBytes`/`size`/`threads` 及 `proxy` 尚未进入请求模型；解析到这些键会忽略（不是错误），由下载器参数承接大小/线程。
+3. DoH（hickory-resolver）、HTTP 缓存按 ETag 条件请求、分片并发下载未在 1.3 落地；`http::ClientConfig::hosts` 只做精确映射。
+4. wasm 目标暂不提供 `http`/`download` 模块，Web 里程碑用浏览器 `fetch` 实现同一接口。
+
+## 验证
+
+```sh
+cargo test -p pholix-net
+cargo clippy -p pholix-net --all-targets -- -D warnings
+cargo check -p pholix-net --target wasm32-unknown-unknown
+```

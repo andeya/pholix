@@ -1,1 +1,10 @@
-//! HTTP 客户端、缓存、下载器与 Cookie；对外暴露纯 Rust 类型，不依赖 Rune。
+//! 网络层：TV `catvod/net` 的纯函数与原生 HTTP 客户端。
+//!
+//! 当前里程碑只覆盖原生（桌面/移动）宿主；`wasm32` 使用浏览器 `fetch` 的适配在 Web 里程碑接入。
+
+pub mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod download;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
+pub mod options;
