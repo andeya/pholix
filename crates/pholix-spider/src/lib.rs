@@ -3,6 +3,8 @@
 //! 边界与 TV `com.github.catvod.crawler.Spider` 一致：方法只交换 JSON 字符串，
 //! 字段名不在这里改写。具体运行时（JS/Python/Node/Jar）在 M4 接入。
 
+pub mod plain;
+
 use std::collections::BTreeMap;
 
 /// 爬虫方法失败；消息进入 UI 错误提示。

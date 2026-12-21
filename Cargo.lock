@@ -942,6 +942,12 @@ version = "0.1.0"
 [[package]]
 name = "pholix-spider"
 version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "pholix-core",
+ "pholix-net",
+ "serde_json",
+]
 
 [[package]]
 name = "pholix-store"

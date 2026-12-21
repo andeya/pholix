@@ -29,3 +29,23 @@
 cargo test -p pholix-spider
 cargo clippy -p pholix-spider --all-targets -- -D warnings
 ```
+
+## 无插件站点的 HTTP 协议（`plain`）
+
+实现 TV `SiteApi` 中 `type != 3` 的请求构造：
+
+| TV | Rust |
+| --- | --- |
+| `OkHttp.newCall(api, header, params)` | `plain::Query` + `plain::fetch` |
+| `SiteApi.homeContent` | `home_query`（type 4 加 `filter=true`，URL 用 `ext`） |
+| `SiteApi.categoryContent` | `category_query`（type 1 发 `f=<json>`，type 4 发 `ext=<base64url json>`） |
+| `SiteApi.detailContent` | `detail_query`（`ac=detail&ids=`） |
+| `SiteApi.searchContent` | `search_query`（`wd/quick/extend`，`page != 1` 才发 `pg`） |
+| `parseResult` | `fetch_result`（`serde_json` → `model::Result`） |
+
+有意差异：
+
+1. `type = 0` 的 XML 结果（TV `Persister`）暂不支持；`fetch_result` 报 JSON 错误。
+2. `SiteApi.fetchPic`（列表无封面时补抓）与 `<base>` 相对封面解析未移植，需调用方解析响应 URL。
+3. `Trans.convert` 搜索词翻译未接入。
+4. `playerContent` 的嗅探/直链分支属于播放层，M3 处理。
