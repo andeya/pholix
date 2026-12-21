@@ -84,3 +84,9 @@
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
 | 3.7a | 弹幕（B 站） | 完成（无渲染） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；3 个测试；渲染与其它站点 fetcher 未移植 |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
+
+## M4 任务表
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| 4.1a | JS 引擎内核（`pholix-js`） | 完成（无宿主 API） | `JsEngine`：quickjs 运行时、`eval_json`、`call_json`（JSON 数组参数、标识符校验）、`console.log` 环形捕获；wasm32 不编译；3 个 crate 测试；Host API 与 Spider ABI 待移植，见 `crates/pholix-js/PORTING.md` |
