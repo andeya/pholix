@@ -54,16 +54,27 @@ impl HomeState {
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
         let t = rune::tok::theme(dark);
         let bar = menu_bar(dark, taps, menu);
+        let help = || {
+            text("↑ 功能栏 · Enter 进入 · L/H/S/F/G 快捷入口")
+                .key("home-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+        };
         if self.sites.is_empty() {
             return pholix_ui::page(
                 "Pholix · 首页",
                 dark,
-                col().w_full().gap(8.0).child(bar).child(
-                    text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
-                        .key("home-empty")
-                        .font(type_::BODY)
-                        .color(t.text_secondary),
-                ),
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(bar)
+                    .child(
+                        text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
+                            .key("home-empty")
+                            .font(type_::BODY)
+                            .color(t.text_secondary),
+                    )
+                    .child(help()),
             );
         }
         let mut rows = col().w_full().gap(4.0).child(bar);
@@ -82,7 +93,7 @@ impl HomeState {
                 pholix_ui::Tap::Home(index),
             ));
         }
-        pholix_ui::page("Pholix · 首页", dark, rows)
+        pholix_ui::page("Pholix · 首页", dark, rows.child(help()))
     }
 }
 

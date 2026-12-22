@@ -2517,6 +2517,7 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("page-title").is_some(), "标题必须可定位");
         assert!(rt.find("site-0").is_some(), "站点必须可定位");
+        assert!(rt.find("home-help").is_some(), "首页快捷入口提示必须可定位");
         rt.click("site-0");
         rt.frame(0.1);
         rt.frame(0.2);
@@ -2605,6 +2606,7 @@ mod tests {
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("home-empty").is_some());
+        assert!(rt.find("home-help").is_some());
     }
 
     #[test]
