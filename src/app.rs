@@ -1077,6 +1077,24 @@ fn is_zip_track(sub: &pholix_core::model::Sub) -> bool {
         || sub.url.to_ascii_lowercase().ends_with(".zip")
 }
 
+/// 每次安装只生成一次的 DLNA UDN；缺 `uuid:` 前缀。
+#[cfg(not(target_arch = "wasm32"))]
+fn new_renderer_uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut first = std::collections::hash_map::RandomState::new().build_hasher();
+    first.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos()),
+    );
+    first.write_u32(std::process::id());
+    let seed = first.finish();
+    let mut second = std::collections::hash_map::RandomState::new().build_hasher();
+    second.write_u64(seed);
+    format!("uuid:{seed:016x}-{:016x}", second.finish())
+}
+
 /// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -3533,13 +3551,15 @@ impl AppState {
         let renderer = Arc::new(Mutex::new(pholix_dlna::renderer::Renderer::default()));
         let ip = pholix_dlna::host::local_ipv4();
         let bind = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
-        match pholix_dlna::host::start(
-            Arc::clone(&renderer),
-            "Pholix",
-            "uuid:pholix-renderer",
-            ip,
-            bind,
-        ) {
+        let uuid = if self.settings.dlna_uuid().is_empty() {
+            let uuid = new_renderer_uuid();
+            self.settings.set_dlna_uuid(uuid.clone());
+            save_settings(self.settings.settings());
+            uuid
+        } else {
+            self.settings.dlna_uuid().to_owned()
+        };
+        match pholix_dlna::host::start(Arc::clone(&renderer), "Pholix", &uuid, ip, bind) {
             Ok(host) => {
                 self.error = None;
                 self.dlna_receive = Some(DlnaReceive {
@@ -6031,6 +6051,14 @@ mod tests {
         state.save_history(600.0, Some(600.0), true, 20.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn renderer_uuid_is_unique_with_a_uuid_prefix() {
+        let first = new_renderer_uuid();
+        let second = new_renderer_uuid();
+        assert!(first.starts_with("uuid:"));
+        assert_ne!(first, second);
     }
 
     #[test]

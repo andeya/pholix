@@ -20,6 +20,8 @@ pub struct Settings {
     pub opensubtitles_key: String,
     /// 无痕播放：不写观看历史。
     pub incognito: bool,
+    /// DLNA 渲染器 UDN；空串表示首次启动时生成。
+    pub dlna_uuid: String,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
             incognito: false,
+            dlna_uuid: String::new(),
         }
     }
 }
@@ -95,6 +98,17 @@ impl SettingsState {
 
     pub fn set_speed(&mut self, speed: f32) {
         self.settings.speed = speed;
+    }
+
+    /// 持久化的 DLNA UDN；首次启动为空。
+    #[must_use]
+    pub fn dlna_uuid(&self) -> &str {
+        &self.settings.dlna_uuid
+    }
+
+    /// 记录新生成的 DLNA UDN。
+    pub fn set_dlna_uuid(&mut self, uuid: impl Into<String>) {
+        self.settings.dlna_uuid = uuid.into();
     }
 
     /// 起停接收端失败时回写开关。
@@ -464,6 +478,15 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().incognito);
+    }
+
+    #[test]
+    fn dlna_uuid_survives_round_trips() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.dlna_uuid().is_empty());
+        state.set_dlna_uuid("uuid:abc");
+        assert_eq!(state.dlna_uuid(), "uuid:abc");
+        assert_eq!(state.settings().dlna_uuid, "uuid:abc");
     }
 
     #[test]
