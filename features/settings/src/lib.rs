@@ -36,6 +36,8 @@ pub struct Settings {
     pub danmaku_scale: u8,
     /// 弹幕不透明度百分比（40/60/80/100）。
     pub danmaku_alpha: u8,
+    /// 滚动弹幕在屏秒数（4/6/8/10/12）。
+    pub danmaku_seconds: u8,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
     /// 上次播放音量百分比（0–100）。
@@ -66,6 +68,7 @@ impl Default for Settings {
             subtitle_bottom: 44,
             danmaku_scale: 100,
             danmaku_alpha: 100,
+            danmaku_seconds: 8,
             theme: 0,
             volume: 100,
             remote_enabled: false,
@@ -96,11 +99,12 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 21;
+const ROWS: usize = 22;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
 const DANMAKU_ALPHAS: [u8; 4] = [40, 60, 80, 100];
+const DANMAKU_SECONDS: [u8; 5] = [4, 6, 8, 10, 12];
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -191,6 +195,12 @@ impl SettingsState {
         self.settings.danmaku_alpha.clamp(20, 100)
     }
 
+    /// 滚动弹幕在屏秒数，越界夹到 3..=15。
+    #[must_use]
+    pub fn danmaku_seconds(&self) -> u8 {
+        self.settings.danmaku_seconds.clamp(3, 15)
+    }
+
     /// 主题，越界回落到跟随系统。
     #[must_use]
     pub fn theme(&self) -> u8 {
@@ -225,6 +235,11 @@ impl SettingsState {
     /// 设置弹幕不透明度；吸附到最近的档位。
     pub fn set_danmaku_alpha(&mut self, alpha: u8) {
         self.settings.danmaku_alpha = nearest(&DANMAKU_ALPHAS, alpha);
+    }
+
+    /// 设置滚动弹幕在屏秒数；吸附到最近的档位。
+    pub fn set_danmaku_seconds(&mut self, seconds: u8) {
+        self.settings.danmaku_seconds = nearest(&DANMAKU_SECONDS, seconds);
     }
 
     /// 持久化的 DLNA UDN；首次启动为空。
@@ -338,7 +353,8 @@ impl SettingsState {
             17 => self.cycle_subtitle_bottom(1),
             18 => self.cycle_danmaku_scale(1),
             19 => self.cycle_danmaku_alpha(1),
-            20 => self.cycle_theme(1),
+            20 => self.cycle_danmaku_seconds(1),
+            21 => self.cycle_theme(1),
             _ => false,
         }
     }
@@ -353,7 +369,8 @@ impl SettingsState {
             17 => self.cycle_subtitle_bottom(step),
             18 => self.cycle_danmaku_scale(step),
             19 => self.cycle_danmaku_alpha(step),
-            20 => self.cycle_theme(step),
+            20 => self.cycle_danmaku_seconds(step),
+            21 => self.cycle_theme(step),
             _ => false,
         }
     }
@@ -372,6 +389,13 @@ impl SettingsState {
 
     fn cycle_scale(&mut self, step: i32) -> bool {
         self.settings.scale_mode = (i32::from(self.settings.scale_mode) + step).rem_euclid(3) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_danmaku_seconds(&mut self, step: i32) -> bool {
+        self.settings.danmaku_seconds =
+            cycle(&DANMAKU_SECONDS, self.settings.danmaku_seconds, step);
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -455,6 +479,13 @@ impl SettingsState {
             (
                 "弹幕不透明度",
                 format!("{}%", nearest(&DANMAKU_ALPHAS, self.settings.danmaku_alpha)),
+            ),
+            (
+                "弹幕速度",
+                format!(
+                    "{} 秒",
+                    nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds)
+                ),
             ),
             ("主题", theme_label(self.theme()).to_owned()),
         ];
@@ -806,6 +837,13 @@ mod tests {
         assert_eq!(state.danmaku_alpha(), 40);
         assert!(state.select(20));
         assert!(state.activate());
+        assert_eq!(state.danmaku_seconds(), 10);
+        assert!(state.cycle(-1));
+        assert_eq!(state.danmaku_seconds(), 8);
+        state.set_danmaku_seconds(1);
+        assert_eq!(state.danmaku_seconds(), 4);
+        assert!(state.select(21));
+        assert!(state.activate());
         assert_eq!(state.theme(), 1);
         assert!(state.cycle(1));
         assert_eq!(state.theme(), 2);
@@ -822,6 +860,7 @@ mod tests {
         assert_eq!(settings.subtitle_bottom, 44);
         assert_eq!(settings.danmaku_scale, 100);
         assert_eq!(settings.danmaku_alpha, 100);
+        assert_eq!(settings.danmaku_seconds, 8);
         assert_eq!(settings.theme, 0);
         assert_eq!(settings.volume, 100);
         assert!(!settings.danmaku);

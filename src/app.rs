@@ -3782,7 +3782,8 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = state.danmaku_pending.take() {
         match rx.try_recv() {
             Ok(entries) => {
-                state.danmaku_lanes = danmaku_lane_plan(&entries);
+                state.danmaku_lanes =
+                    danmaku_lane_plan(&entries, f64::from(state.settings.danmaku_seconds()));
                 state.danmaku = entries;
                 dirty = true;
             }
@@ -5617,6 +5618,8 @@ impl AppState {
                 if let Some(clip) = self.media.as_ref() {
                     clip.set_rate(prefs.speed);
                 }
+                self.danmaku_lanes =
+                    danmaku_lane_plan(&self.danmaku, f64::from(prefs.danmaku_seconds));
                 save_settings(prefs);
                 self.sync_cast_receive();
                 self.pump_cast_receive();
@@ -6469,10 +6472,6 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
-/// 当前时间前 3 秒内的最后几条弹幕；行内展示，无弹幕时为空格避免跳动。
-/// 弹幕在屏时长（秒）。与 TV 的滚动时长同量级。
-const DANMAKU_SECONDS: f64 = 8.0;
-
 /// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
 const DANMAKU_TRAVEL: f32 = 1200.0;
 
@@ -6489,8 +6488,8 @@ fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a str {
         .unwrap_or(source)
 }
 
-fn danmaku_x(age: f64) -> f32 {
-    let progress = (age / DANMAKU_SECONDS).clamp(0.0, 1.0) as f32;
+fn danmaku_x(age: f64, seconds: f64) -> f32 {
+    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
     DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
 }
 
@@ -6498,6 +6497,8 @@ fn danmaku_x(age: f64) -> f32 {
 const DANMAKU_LANES: usize = 7;
 /// 两段滚动弹幕之间的最小水平间隔（逻辑像素）。
 const DANMAKU_GAP: f32 = 24.0;
+/// 同屏最多绘制条数；对齐 TV `DanmakuSetting.getMaxOnScreen` 默认值。
+const DANMAKU_MAX_ON_SCREEN: usize = 150;
 
 /// 估算弹幕宽度：ASCII 按半角，其余按全角；只用于选轨，不参与绘制。
 fn danmaku_text_width(entry: &pholix_danmaku::Entry) -> f32 {
@@ -6514,9 +6515,9 @@ fn danmaku_text_width(entry: &pholix_danmaku::Entry) -> f32 {
 ///
 /// 一条弹幕只在「文字完全进入画面」前占用轨道；之后下一条可以紧跟其后进入，
 /// 因此同一轨道可以连续承载多条。固定顶部/底部弹幕不占滚动轨道。
-fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry]) -> Vec<usize> {
+fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usize> {
     let mut free = [0.0_f64; DANMAKU_LANES];
-    let speed = f64::from(DANMAKU_TRAVEL / DANMAKU_SECONDS as f32);
+    let speed = f64::from(DANMAKU_TRAVEL) / seconds.max(0.1);
     let mut lanes = Vec::with_capacity(entries.len());
     for entry in entries {
         if entry.mode != 1 || entry.text.trim().is_empty() {
@@ -6557,6 +6558,7 @@ fn danmaku_layer(
     stage_height: f32,
     scale: u8,
     alpha: u8,
+    seconds: f64,
 ) -> El {
     let mut layer = el()
         .key("player-danmaku-layer")
@@ -6564,7 +6566,9 @@ fn danmaku_layer(
         .w_full()
         .h_full();
     let end = entries.partition_point(|entry| entry.time <= now);
-    let start = entries[..end].partition_point(|entry| entry.time < now - DANMAKU_SECONDS);
+    let start = entries[..end]
+        .partition_point(|entry| entry.time < now - seconds)
+        .max(end.saturating_sub(DANMAKU_MAX_ON_SCREEN));
     for (offset, entry) in entries[start..end].iter().enumerate() {
         let message = entry.text.trim();
         if message.is_empty() {
@@ -6589,7 +6593,7 @@ fn danmaku_layer(
             _ => {
                 let lane = lanes.get(start + offset).copied().unwrap_or_default();
                 let top = 12.0 + lane.min(DANMAKU_LANES - 1) as f32 * 30.0;
-                let left = danmaku_x(now - entry.time);
+                let left = danmaku_x(now - entry.time, seconds);
                 layer.child(line.absolute(left, top))
             }
         };
@@ -6926,6 +6930,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         PLAYER_STAGE_HEIGHT,
                         state.settings.danmaku_scale(),
                         state.settings.danmaku_alpha(),
+                        f64::from(state.settings.danmaku_seconds()),
                     )
                 } else {
                     el().key("player-danmaku-layer")
@@ -9214,10 +9219,15 @@ mod tests {
 
     #[test]
     fn danmaku_scrolls_from_right_to_left_inside_eight_seconds() {
-        assert_eq!(danmaku_x(0.0), DANMAKU_TRAVEL * 0.75);
-        assert_eq!(danmaku_x(4.0), DANMAKU_TRAVEL * 0.25);
-        assert_eq!(danmaku_x(8.0), -DANMAKU_TRAVEL * 0.25);
-        assert_eq!(danmaku_x(100.0), -DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_x(0.0, 8.0), DANMAKU_TRAVEL * 0.75);
+        assert_eq!(danmaku_x(4.0, 8.0), DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_x(8.0, 8.0), -DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_x(100.0, 8.0), -DANMAKU_TRAVEL * 0.25);
+        assert_eq!(
+            danmaku_x(4.0, 4.0),
+            -DANMAKU_TRAVEL * 0.25,
+            "4 秒档在 4 秒时已完全离场"
+        );
     }
 
     #[test]
@@ -9232,12 +9242,16 @@ mod tests {
         let entries: Vec<_> = (0..DANMAKU_LANES)
             .map(|index| entry(0.0, &format!("弹幕{index}")))
             .collect();
-        let lanes = danmaku_lane_plan(&entries);
+        let lanes = danmaku_lane_plan(&entries, 8.0);
         let mut unique = lanes.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), DANMAKU_LANES, "同时出现应各占一行");
-        assert_eq!(lanes, danmaku_lane_plan(&entries), "同一输入轨道必须稳定");
+        assert_eq!(
+            lanes,
+            danmaku_lane_plan(&entries, 8.0),
+            "同一输入轨道必须稳定"
+        );
         assert_eq!(lanes[0], 0);
         assert_eq!(lanes[DANMAKU_LANES - 1], DANMAKU_LANES - 1);
     }
@@ -9251,11 +9265,11 @@ mod tests {
             color: 0xff_ff_ff,
             text: "测试".to_owned(),
         };
-        let lanes = danmaku_lane_plan(&[entry(0.0, 5), entry(0.0, 1)]);
+        let lanes = danmaku_lane_plan(&[entry(0.0, 5), entry(0.0, 1)], 8.0);
         assert_eq!(lanes[1], 0, "顶部固定弹幕不占滚动轨道");
         let mut entries: Vec<_> = (0..DANMAKU_LANES).map(|_| entry(0.0, 1)).collect();
         entries.extend((0..DANMAKU_LANES).map(|_| entry(10.0, 1)));
-        let lanes = danmaku_lane_plan(&entries);
+        let lanes = danmaku_lane_plan(&entries, 8.0);
         assert_eq!(
             &lanes[DANMAKU_LANES..DANMAKU_LANES * 2],
             &lanes[..DANMAKU_LANES],
