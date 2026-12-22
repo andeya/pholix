@@ -142,6 +142,8 @@ pub enum Tap {
     Flag(usize),
     Episode(usize),
     Live(usize),
+    /// 直播分组标题：点一次切到下一组。
+    LiveGroup,
     Search(usize),
     History(usize),
     Favorite(usize),

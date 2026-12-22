@@ -1394,6 +1394,10 @@ impl AppState {
                     .is_some_and(|detail| detail.select_episode(index))
                     && self.activate()
             }
+            (Screen::Live, pholix_ui::Tap::LiveGroup) => self
+                .live
+                .as_mut()
+                .is_some_and(LiveState::move_group_forward),
             (Screen::Live, pholix_ui::Tap::Live(index)) => {
                 self.live
                     .as_mut()
@@ -2892,6 +2896,39 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn live_group_tap_switches_the_group() {
+        let live = pholix_live::model::Live {
+            groups: vec![
+                pholix_live::model::Group {
+                    name: "央视".to_owned(),
+                    channel: vec![pholix_live::model::Channel::default()],
+                    ..pholix_live::model::Group::default()
+                },
+                pholix_live::model::Group {
+                    name: "卫视".to_owned(),
+                    channel: vec![pholix_live::model::Channel::default()],
+                    ..pholix_live::model::Group::default()
+                },
+            ],
+            ..pholix_live::model::Live::default()
+        };
+        let mut state = AppState {
+            screen: Screen::Live,
+            live: Some(LiveState::new(live)),
+            ..AppState::default()
+        };
+        assert!(state.apply_tap(pholix_ui::Tap::LiveGroup));
+        assert_eq!(
+            state
+                .live
+                .as_ref()
+                .and_then(LiveState::selected_group)
+                .map(|group| group.name.as_str()),
+            Some("卫视")
+        );
     }
 
     #[test]

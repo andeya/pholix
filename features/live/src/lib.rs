@@ -48,6 +48,15 @@ impl LiveState {
         &self.live
     }
 
+    /// 当前分组位置（从 1 起）与分组总数。
+    #[must_use]
+    pub fn group_position(&self) -> (usize, usize) {
+        (
+            self.group_cursor.selected().map_or(1, |index| index + 1),
+            self.groups.len(),
+        )
+    }
+
     #[must_use]
     pub fn selected_group(&self) -> Option<&pholix_live::model::Group> {
         let index = *self.groups.get(self.group_cursor.selected()?)?;
@@ -75,6 +84,19 @@ impl LiveState {
                 ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
         }
         moved
+    }
+
+    /// 点击分组标题：切到下一组；只有一组时返回 `false`。
+    pub fn move_group_forward(&mut self) -> bool {
+        if self.groups.len() < 2 {
+            return false;
+        }
+        if !self.group_cursor.move_next() {
+            self.group_cursor.select(0);
+        }
+        self.channel_cursor =
+            ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
+        true
     }
 
     /// 点击频道选中；越界返回 `false`。
@@ -124,12 +146,20 @@ impl LiveState {
                     .color(t.text_secondary),
             );
         };
-        let mut body = col().w_full().gap(6.0).child(
-            text(group.name.clone())
-                .key("live-group")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        let (position, total) = self.group_position();
+        let label = if total > 1 {
+            format!("分组 {position}/{total} · {}", group.name)
+        } else {
+            group.name.clone()
+        };
+        let mut body = col().w_full().gap(6.0).child(pholix_ui::tap_row(
+            &label,
+            false,
+            "live-group".to_owned(),
+            dark,
+            taps,
+            pholix_ui::Tap::LiveGroup,
+        ));
         for (index, channel) in group.channel.iter().enumerate() {
             let mut label = if channel.name.is_empty() {
                 channel.number.clone()
@@ -151,6 +181,12 @@ impl LiveState {
                 pholix_ui::Tap::Live(index),
             ));
         }
+        body = body.child(
+            text("←→/点击分组标题切换 · ↑↓ 频道 · Enter 播放 · F 收藏 · Esc 返回")
+                .key("live-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
         pholix_ui::page(&title, dark, body)
     }
 }
@@ -230,6 +266,33 @@ mod tests {
         assert_eq!(state.selected_group().unwrap().name, "卫视");
         assert_eq!(state.selected_channel().unwrap().name, "湖南");
         assert!(!state.move_group(true));
+    }
+
+    #[test]
+    fn tapping_the_group_title_wraps_to_the_first_group() {
+        let mut state = LiveState::new(live());
+        assert_eq!(state.group_position(), (1, 2));
+        assert!(state.move_group_forward());
+        assert_eq!(state.group_position(), (2, 2));
+        assert_eq!(state.selected_group().unwrap().name, "卫视");
+        assert!(state.move_group_forward(), "最后一组再点回到第一组");
+        assert_eq!(state.group_position(), (1, 2));
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
+    }
+
+    #[test]
+    fn group_title_click_queues_a_group_tap() {
+        fn view(
+            state: &(LiveState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(LiveState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(true, &state.1)
+        }
+        let state = (LiveState::new(live()), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("live-group");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::LiveGroup]);
     }
 
     #[test]
