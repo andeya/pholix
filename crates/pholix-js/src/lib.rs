@@ -9,7 +9,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use md5::{Digest as _, Md5};
 use rquickjs::{Context, Function, Runtime, Value};
+use sha2::Sha256;
 
 /// 运行期错误；消息保留 rquickjs 的原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,12 +87,39 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_req", request)?;
+                let base64_encode = Function::new(ctx.clone(), |input: String| {
+                    BASE64.encode(input.as_bytes())
+                })?;
+                ctx.globals().set("__pholix_base64", base64_encode)?;
+                let base64_decode = Function::new(ctx.clone(), |input: String| {
+                    BASE64
+                        .decode(input.trim())
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default()
+                })?;
+                ctx.globals().set("__pholix_base64_decode", base64_decode)?;
+                let md5 = Function::new(ctx.clone(), |input: String| {
+                    let mut hasher = Md5::new();
+                    hasher.update(input.as_bytes());
+                    hex(&hasher.finalize())
+                })?;
+                ctx.globals().set("__pholix_md5", md5)?;
+                let sha256 = Function::new(ctx.clone(), |input: String| {
+                    let mut hasher = Sha256::new();
+                    hasher.update(input.as_bytes());
+                    hex(&hasher.finalize())
+                })?;
+                ctx.globals().set("__pholix_sha256", sha256)?;
                 ctx.eval::<(), _>(
                     r#"globalThis.console = {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
                     };
                     globalThis.req = (url, options) =>
-                        __pholix_req(url, options == null ? "" : JSON.stringify(options));"#,
+                        __pholix_req(url, options == null ? "" : JSON.stringify(options));
+                    globalThis.base64 = globalThis.base64Encode = (input) => __pholix_base64(String(input));
+                    globalThis.base64Decode = (input) => __pholix_base64_decode(String(input));
+                    globalThis.md5 = (input) => __pholix_md5(String(input));
+                    globalThis.sha256 = (input) => __pholix_sha256(String(input));"#,
                 )?;
                 Ok::<_, rquickjs::Error>(())
             })
@@ -182,6 +213,16 @@ fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Resu
         .map_err(|error| error.to_string())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
 fn json(value: Option<rquickjs::String<'_>>) -> String {
     value.map_or_else(
         || "null".to_owned(),
@@ -263,6 +304,28 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("req "))
         );
+    }
+
+    #[test]
+    fn hashes_and_base64_match_the_catvod_host() {
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine.eval_json("md5(\"abc\")").unwrap(),
+            r#""900150983cd24fb0d6963f7d28e17f72""#
+        );
+        assert_eq!(
+            engine.eval_json("sha256(\"abc\")").unwrap(),
+            r#""ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#
+        );
+        assert_eq!(
+            engine.eval_json("base64(\"hello\")").unwrap(),
+            r#""aGVsbG8=""#
+        );
+        assert_eq!(
+            engine.eval_json("base64Decode(\"5L2g5aW9\")").unwrap(),
+            r#""你好""#
+        );
+        assert_eq!(engine.eval_json("base64Decode(\"%%%\")").unwrap(), r#""""#);
     }
 
     #[test]
