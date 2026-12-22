@@ -113,6 +113,16 @@ impl ListState {
                 pholix_ui::Tap::List(index),
             ));
         }
+        if self.has_more() {
+            rows = rows.child(pholix_ui::tap_row(
+                "加载下一页",
+                false,
+                "list-more".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::ListMore,
+            ));
+        }
         pholix_ui::page(&title, dark, rows)
     }
 }
@@ -151,6 +161,34 @@ mod tests {
         state.set_pages(2, 2);
         assert!(!state.has_more());
         assert_eq!(state.items().len(), 3);
+    }
+
+    #[test]
+    fn more_row_shows_while_pages_remain_and_queues_a_tap() {
+        fn view(
+            state: &(ListState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(ListState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(true, &state.1)
+        }
+        let mut list = ListState::new("电影", vec![vod("A")]);
+        list.set_pages(1, 2);
+        let state = (list, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("list-more").is_some());
+        rt.click("list-more");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ListMore]);
+        let mut last = ListState::new("电影", vec![vod("A")]);
+        last.set_pages(2, 2);
+        let mut rt = rune::Runtime::new(
+            (last, pholix_ui::Taps::new()),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("list-more").is_none(), "最后一页不再显示加载行");
     }
 
     #[test]

@@ -1381,6 +1381,7 @@ impl AppState {
                 let _ = self.browse.select(category);
                 self.browse.cycle_filter(filter)
             }
+            (Screen::List, pholix_ui::Tap::ListMore) => self.load_more(),
             (Screen::List, pholix_ui::Tap::List(index)) => {
                 self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
             }

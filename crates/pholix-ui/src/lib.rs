@@ -139,6 +139,8 @@ pub enum Tap {
     /// 分类筛选：第几个分类、第几个取值。
     Filter(usize, usize),
     List(usize),
+    /// 列表底部的「加载下一页」。
+    ListMore,
     Flag(usize),
     Episode(usize),
     Live(usize),
