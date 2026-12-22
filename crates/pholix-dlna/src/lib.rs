@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
+pub mod renderer;
+
 /// 媒体渲染器搜索目标。
 pub const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 /// SSDP 组播地址。
@@ -123,7 +125,7 @@ pub fn service_control_url(xml: &str, location: &str, service: &str) -> Option<S
 }
 
 /// 设备描述中 `serviceType`/`controlURL` 等文本字段，按文档顺序返回。
-fn fields(xml: &str) -> Vec<(String, String)> {
+pub(crate) fn fields(xml: &str) -> Vec<(String, String)> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut current = String::new();
