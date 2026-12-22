@@ -57,7 +57,7 @@
 | 2.3 | `features/home` + `features/browse` 首屏 | 完成 | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；headless CPU 快照与 `packaging/golden/home.png` 已纳入 `verify` |
 | 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
-| 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
+| 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；设备点击链路截图 `docs/evidence/android-tap-{home,browse,detail,player}.png`（播放器状态 `Playing 1s / 1s`）；旧页面入队的点击由 `apply_tap` 按当前 `Screen` 丢弃；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
 
 ## M3 任务表
 
