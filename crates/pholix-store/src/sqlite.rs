@@ -229,6 +229,24 @@ impl Database {
         Ok(())
     }
 
+    /// 清空全部观看历史（所有 `cid`）。
+    ///
+    /// # Errors
+    /// 删除失败。
+    pub fn clear_history(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM History", [])?;
+        Ok(())
+    }
+
+    /// 清空全部收藏（点播与直播）。
+    ///
+    /// # Errors
+    /// 删除失败。
+    pub fn clear_keeps(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM Keep", [])?;
+        Ok(())
+    }
+
     // Site
 
     /// # Errors
