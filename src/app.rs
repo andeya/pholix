@@ -512,6 +512,41 @@ fn spawn_cast_seek(control: String, seconds: u64, wake: Option<Waker>) -> Receiv
     rx
 }
 
+/// 每 2 秒读一次远端进度；接收端被丢弃后线程自行退出。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast_position(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(client) =
+            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        else {
+            return;
+        };
+        loop {
+            let Ok(text) = soap_call_text(
+                &client,
+                &control,
+                pholix_dlna::AV_TRANSPORT,
+                "GetPositionInfo",
+                pholix_dlna::get_position_info_body(),
+            ) else {
+                return;
+            };
+            let Some((position, duration)) = pholix_dlna::parse_position_info(&text) else {
+                return;
+            };
+            if tx.send(CastMsg::Position { position, duration }).is_err() {
+                return;
+            }
+            if let Some(wake) = &wake {
+                wake();
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+    rx
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
@@ -840,6 +875,11 @@ fn spawn_cast_seek(_control: String, _seconds: u64, _wake: Option<Waker>) -> Rec
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
     rx
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_cast_position(_control: String, _wake: Option<Waker>) -> Receiver<CastMsg> {
+    mpsc::channel().1
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1209,6 +1249,7 @@ pub struct AppState {
     scrub_preview: Option<f64>,
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
+    cast_poll: Option<Receiver<CastMsg>>,
     #[cfg(not(target_arch = "wasm32"))]
     dlna_receive: Option<DlnaReceive>,
     web: Option<WebState>,
@@ -1238,6 +1279,11 @@ enum CastMsg {
     Devices(Vec<CastDevice>),
     Started(CastDevice),
     Volume(u8),
+    /// 远端 `GetPositionInfo`：已播放秒与总时长秒。
+    Position {
+        position: u64,
+        duration: u64,
+    },
     Status(String),
 }
 
@@ -1266,6 +1312,8 @@ struct CastState {
     volume: u8,
     muted: bool,
     volume_before_mute: u8,
+    position: u64,
+    duration: u64,
 }
 
 impl CastState {
@@ -1301,6 +1349,10 @@ impl CastState {
             CastMsg::Volume(volume) => {
                 self.volume = volume;
             }
+            CastMsg::Position { position, duration } => {
+                self.position = position;
+                self.duration = duration;
+            }
             CastMsg::Status(status) => {
                 self.searching = false;
                 self.status = status;
@@ -1322,9 +1374,18 @@ impl CastState {
             ));
         }
         if let Some(active) = &self.active {
+            let progress = if self.duration > 0 {
+                format!(
+                    " · 远程 {} / {}",
+                    format_seconds(self.position as i64),
+                    format_seconds(self.duration as i64)
+                )
+            } else {
+                String::new()
+            };
             body = body.child(
                 text(format!(
-                    "当前设备：{} · 音量 {}%{}",
+                    "当前设备：{} · 音量 {}%{}{progress}",
                     active.name,
                     self.volume,
                     if self.muted { " · 静音" } else { "" }
@@ -1871,6 +1932,7 @@ impl AppState {
             scrub_preview: None,
             cast: CastState::default(),
             cast_rx: None,
+            cast_poll: None,
             #[cfg(not(target_arch = "wasm32"))]
             dlna_receive: None,
             web: None,
@@ -2495,7 +2557,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(rx) = state.cast_rx.take() {
         match rx.try_recv() {
             Ok(msg) => {
+                let started = matches!(msg, CastMsg::Started(_));
                 state.cast.apply(msg);
+                if started {
+                    state.start_cast_poll();
+                }
                 dirty = true;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.cast_rx = Some(rx),
@@ -2503,6 +2569,17 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 state.cast.searching = false;
                 dirty = true;
             }
+        }
+    }
+    if let Some(rx) = state.cast_poll.take() {
+        match rx.try_recv() {
+            Ok(msg) => {
+                state.cast.apply(msg);
+                dirty = true;
+                state.cast_poll = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.cast_poll = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
     }
     if let Some(rx) = state.epg_pending.take() {
@@ -3739,6 +3816,7 @@ impl AppState {
                 self.cast.searching = true;
                 self.cast.status.clear();
                 self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
+                self.start_cast_poll();
             }
         }
         true
@@ -3768,6 +3846,14 @@ impl AppState {
         let title = self.player_title.clone();
         self.cast_rx = Some(spawn_cast(device, uri, title, self.wake.0.clone()));
         true
+    }
+
+    /// 起一个远端进度轮询；重复调用会替换旧线程。
+    fn start_cast_poll(&mut self) {
+        let Some(device) = self.cast.active.clone() else {
+            return;
+        };
+        self.cast_poll = Some(spawn_cast_position(device.av_control, self.wake.0.clone()));
     }
 
     /// 调整投屏音量；设备没有 RenderingControl 时只提示。
@@ -3820,8 +3906,17 @@ impl AppState {
         let Some(device) = self.cast.active.clone() else {
             return false;
         };
-        let current = self.media.as_ref().map_or(0.0, |clip| clip.time());
+        let current = if self.cast.duration > 0 {
+            f64::from(u32::try_from(self.cast.position).unwrap_or(u32::MAX))
+        } else {
+            self.media.as_ref().map_or(0.0, |clip| clip.time())
+        };
         let target = (current + delta as f64).max(0.0) as u64;
+        self.cast.position = if self.cast.duration > 0 {
+            target.min(self.cast.duration)
+        } else {
+            target
+        };
         self.cast.searching = true;
         self.cast.status = format!("正在跳转到 {}…", format_seconds(target as i64));
         self.cast_rx = Some(spawn_cast_seek(
@@ -3839,6 +3934,10 @@ impl AppState {
         };
         self.cast.searching = true;
         self.cast.status = "正在停止投屏…".to_owned();
+        self.cast_poll = None;
+        self.cast.active = None;
+        self.cast.position = 0;
+        self.cast.duration = 0;
         self.cast_rx = Some(spawn_cast_stop(device.av_control, self.wake.0.clone()));
         true
     }
@@ -5909,6 +6008,27 @@ mod tests {
         state.save_history(600.0, Some(600.0), true, 20.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn cast_seek_uses_the_remote_position() {
+        let mut state = AppState {
+            cast: CastState {
+                active: Some(CastDevice {
+                    name: "客厅电视".to_owned(),
+                    av_control: "http://127.0.0.1:9/avt".to_owned(),
+                    rendering_control: None,
+                }),
+                position: 100,
+                duration: 600,
+                ..CastState::default()
+            },
+            ..AppState::default()
+        };
+        assert!(state.cast_seek(10));
+        assert_eq!(state.cast.position, 110);
+        assert!(state.cast_seek(10_000));
+        assert_eq!(state.cast.position, 600, "不能越过远端总时长");
     }
 
     #[test]
