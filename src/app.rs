@@ -4355,8 +4355,13 @@ fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)>
         sources.push(source);
     }
     #[cfg(target_arch = "wasm32")]
-    if let Some(source) = web_query_param("live") {
-        sources.push(source);
+    {
+        if let Some(source) = web_query_param("live") {
+            sources.push(source);
+        }
+        if let Some(source) = web_config_url() {
+            sources.push(source);
+        }
     }
     if !config_url.trim().is_empty() {
         sources.push(config_url.trim().to_owned());
@@ -5120,11 +5125,6 @@ impl AppState {
         self.subtitle_search = Some(rx);
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn search_more_subtitles_async(&mut self, _cursor: SubtitleCursor) {
-        self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     fn search_subtitles_async(&mut self, query: pholix_subtitle::service::Query) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -5142,6 +5142,30 @@ impl AppState {
                 waker();
             }
         });
+        self.subtitle_search = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn search_more_subtitles_async(&mut self, cursor: SubtitleCursor) {
+        let assrt_token = self.settings.settings().assrt_token;
+        let outcome = match cursor {
+            SubtitleCursor::SubtitleDb(query, offset) => search_subtitle_db_page(&query, offset)
+                .map(|(items, next)| {
+                    (
+                        items.into_iter().map(sub_from_item).collect(),
+                        next.map(|next| SubtitleCursor::SubtitleDb(query, next)),
+                    )
+                }),
+            SubtitleCursor::Assrt(query, offset) => search_assrt_page(&query, &assrt_token, offset)
+                .map(|(items, next)| {
+                    (
+                        items.into_iter().map(sub_from_item).collect(),
+                        next.map(|next| SubtitleCursor::Assrt(query, next)),
+                    )
+                }),
+        };
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(outcome);
         self.subtitle_search = Some(rx);
     }
 
