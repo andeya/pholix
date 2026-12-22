@@ -2804,8 +2804,10 @@ impl AppState {
         let screen = format!("{:?}", self.screen);
         let title = if self.player_title.is_empty() {
             screen.clone()
-        } else {
+        } else if self.player_artist.is_empty() || self.player_artist == self.player_title {
             self.player_title.clone()
+        } else {
+            format!("{} · {}", self.player_title, self.player_artist)
         };
         pholix_remote::Status {
             title,
@@ -5366,9 +5368,15 @@ impl AppState {
         if !channel.ua.is_empty() {
             header.insert("User-Agent".to_owned(), channel.ua.clone());
         }
+        let now = self
+            .live
+            .as_ref()
+            .and_then(|live| live.now_label(&channel.name))
+            .unwrap_or_default()
+            .to_owned();
         self.error = None;
         self.player_title = channel.name;
-        self.player_artist.clear();
+        self.player_artist = now;
         self.player_episode_label.clear();
         self.player_artwork.clear();
         self.player_from_live = true;
@@ -7523,6 +7531,43 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn live_player_title_carries_the_current_program() {
+        use pholix_live::model::{Channel, Group, Live};
+        let mut live = LiveState::new(Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec!["https://example.com/cctv1.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                pass: String::new(),
+            }],
+            ..Live::default()
+        });
+        live.set_now([("CCTV1".to_owned(), "新闻联播".to_owned())].into());
+        let mut state = AppState {
+            live: Some(live),
+            ..AppState::default()
+        };
+        assert!(state.play_channel());
+        assert_eq!(state.player_title, "CCTV1");
+        assert_eq!(state.player_artist, "新闻联播");
+        assert_eq!(state.remote_snapshot().title, "CCTV1 · 新闻联播");
+        assert_eq!(state.screen, Screen::Player);
+    }
+
+    #[test]
+    fn remote_title_includes_the_episode() {
+        let state = AppState {
+            player_title: "漫长的季节".to_owned(),
+            player_artist: "第1集".to_owned(),
+            ..AppState::default()
+        };
+        assert_eq!(state.remote_snapshot().title, "漫长的季节 · 第1集");
     }
 
     #[test]
