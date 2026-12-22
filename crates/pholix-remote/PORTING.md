@@ -4,7 +4,7 @@
 
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
-| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/status` | 部分（按键、播放状态与海报） |
+| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/seek`、`/remote/status` | 部分（按键、进度跳转、播放状态与海报） |
 | `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询） | 简化重写 |
 | `server/process/Remote.java` 的 `/remote/artwork`、`/remote/subtitle`、`/remote/danmaku`、`/log/info` | `Status.artwork` + 页面 `<img>` | 部分（直接引用海报地址，没有本机代理） |
 
@@ -14,7 +14,9 @@
 2. 所有命令与状态端点都要求 `?k=<token>`；token 不符返回 403，开关关闭也返回 403。
 3. 页面按键映射：`up/down/left/right/enter/back/play/next/prev/fwd/rew`；宿主转成 `KeyEvent` 走与物理按键相同的 `on_key` 路径。
 4. 状态 JSON 字段 `title`、`screen`、`artwork`、`playing`、`position`、`duration`；宿主每次 `poll` 写一次快照；海报地址为空时页面隐藏图。
-5. 关闭开关只停用命令端点，服务与地址保留，重新开启无需换网址。
+5. `/remote/seek?t=<毫秒>` 发送 `Command::Seek`，宿主按媒体时长夹取后 `seek`；页面进度条拖动期间不被轮询覆盖，松手才提交。`t` 缺失、负数或非数字返回 400。
+6. 进度条在直播（`duration == 0`）时禁用。
+7. 关闭开关只停用命令端点，服务与地址保留，重新开启无需换网址。
 
 ## 未移植
 

@@ -2764,6 +2764,17 @@ impl AppState {
         }
         let mut dirty = false;
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let pholix_remote::Command::Seek(millis) = command {
+                if let Some(clip) = self.media.as_ref() {
+                    let target = (millis as f64 / 1000.0).max(0.0);
+                    clip.seek(
+                        clip.duration()
+                            .map_or(target, |duration| target.min(duration)),
+                    );
+                    dirty = true;
+                }
+                continue;
+            }
             let key = match command {
                 pholix_remote::Command::Up => Key::Up,
                 pholix_remote::Command::Down => Key::Down,
@@ -2776,6 +2787,7 @@ impl AppState {
                 pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
                 pholix_remote::Command::FastForward => Key::Media(MediaKey::FastForward),
                 pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
+                pholix_remote::Command::Seek(_) => continue,
             };
             dirty |= on_key(
                 self,
