@@ -840,10 +840,23 @@ fn spawn_cover(
     wake: Option<Waker>,
 ) -> Option<Receiver<Result<Vec<u8>, String>>> {
     let (tx, rx) = mpsc::channel();
+    let cache_headers = headers.clone();
     std::thread::Builder::new()
         .name("pholix-cover".to_owned())
         .spawn(move || {
-            let result = fetch_cover_bytes(&url, headers);
+            let cached = cover_cache_slot(&url, &cache_headers)
+                .and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| is_image_bytes(bytes));
+            let result = cached.map_or_else(
+                || {
+                    let result = fetch_cover_bytes(&url, headers);
+                    if let Ok(bytes) = &result {
+                        store_cover(&url, &cache_headers, bytes);
+                    }
+                    result
+                },
+                Ok,
+            );
             let _ = tx.send(result);
             if let Some(wake) = wake {
                 wake();
@@ -851,6 +864,117 @@ fn spawn_cover(
         })
         .ok()?;
     Some(rx)
+}
+
+/// 封面缓存目录：与 JS 插件 `local` 复用 `PHOLIX_DATA_DIR`/用户数据目录。
+#[cfg(not(target_arch = "wasm32"))]
+fn cover_cache_dir() -> Option<std::path::PathBuf> {
+    let root = if let Ok(path) = std::env::var("PHOLIX_DATA_DIR")
+        && !path.trim().is_empty()
+    {
+        std::path::PathBuf::from(path)
+    } else if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        std::path::PathBuf::from(home).join(".local/share/pholix")
+    } else {
+        std::path::PathBuf::from("/data/user/0/dev.pholix.app/files")
+    };
+    Some(root.join("covers"))
+}
+
+/// 缓存键含请求头：同一地址在不同站点 Referer 下可能返回不同图。
+#[cfg(not(target_arch = "wasm32"))]
+fn cover_cache_name(url: &str, headers: &std::collections::BTreeMap<String, String>) -> String {
+    fn feed(hash: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *hash ^= u64::from(*byte);
+            *hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+        *hash ^= 0;
+        *hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    feed(&mut hash, url.as_bytes());
+    for (name, value) in headers {
+        feed(&mut hash, name.to_ascii_lowercase().as_bytes());
+        feed(&mut hash, b"=");
+        feed(&mut hash, value.as_bytes());
+    }
+    format!("{hash:016x}.img")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cover_cache_slot(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Option<std::path::PathBuf> {
+    let dir = cover_cache_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(cover_cache_name(url, headers)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_image_bytes(bytes: &[u8]) -> bool {
+    const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10];
+    bytes.starts_with(PNG)
+        || bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+        || bytes.starts_with(b"BM")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn store_cover(url: &str, headers: &std::collections::BTreeMap<String, String>, bytes: &[u8]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    if bytes.len() > 8 * 1024 * 1024 || !is_image_bytes(bytes) {
+        return;
+    }
+    let Some(path) = cover_cache_slot(url, headers) else {
+        return;
+    };
+    let temp = path.with_extension("part");
+    if std::fs::write(&temp, bytes).is_ok() {
+        let _ = std::fs::rename(&temp, &path);
+    }
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
+        prune_cover_cache(&path);
+    }
+}
+
+/// 缓存上限 64 MiB / 512 张；按修改时间删最旧的 1/4。
+#[cfg(not(target_arch = "wasm32"))]
+fn prune_cover_cache(recent: &std::path::Path) {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_FILES: usize = 512;
+    let Some(dir) = recent.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("img") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len(), path))
+        })
+        .collect();
+    let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    if files.len() <= MAX_FILES && total <= MAX_BYTES {
+        return;
+    }
+    files.sort_by_key(|(time, _, _)| *time);
+    let target = files.len() * 3 / 4;
+    for (_, _, path) in files.iter().take(files.len() - target.min(files.len())) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -7399,6 +7523,34 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn cover_cache_keys_follow_url_and_headers() {
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("Referer".to_owned(), "https://a".to_owned());
+        let first = cover_cache_name("https://img/1.jpg", &headers);
+        assert_eq!(
+            first,
+            cover_cache_name("https://img/1.jpg", &headers),
+            "键必须稳定"
+        );
+        assert_ne!(first, cover_cache_name("https://img/2.jpg", &headers));
+        headers.insert("Referer".to_owned(), "https://b".to_owned());
+        assert_ne!(
+            first,
+            cover_cache_name("https://img/1.jpg", &headers),
+            "头像/Referer 不同的图不能共用"
+        );
+    }
+
+    #[test]
+    fn cover_cache_accepts_only_image_bytes() {
+        assert!(is_image_bytes(&[137, 80, 78, 71, 13, 10, 26, 10, 0]));
+        assert!(is_image_bytes(&[0xff, 0xd8, 0xff, 0]));
+        assert!(is_image_bytes(b"RIFF0000WEBP"));
+        assert!(!is_image_bytes(b"<html>"));
+        assert!(!is_image_bytes(&[]));
     }
 
     #[test]
