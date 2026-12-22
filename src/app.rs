@@ -20,8 +20,8 @@ use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaStream, Phase, Player, SurfaceFit,
-    TextEdit, TextStyle, Tx, Waker, col, el, row, text, text_input,
+    App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
+    SurfaceFit, TextEdit, TextStyle, Tx, Waker, col, el, row, text, text_input,
 };
 
 use crate::catalog::{self, Loaded};
@@ -807,6 +807,7 @@ pub struct AppState {
     drag_start_time: f64,
     drag_start_volume: f32,
     seek_preview: Option<f64>,
+    scrub_preview: Option<f64>,
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
     web: Option<WebState>,
@@ -1444,6 +1445,7 @@ impl AppState {
             drag_start_time: 0.0,
             drag_start_volume: 1.0,
             seek_preview: None,
+            scrub_preview: None,
             cast: CastState::default(),
             cast_rx: None,
             web: None,
@@ -3428,6 +3430,41 @@ fn drag_seek_target(start: f64, dx: f32, width: f32, duration: Option<f64>) -> O
     Some(target.clamp(0.0, duration))
 }
 
+/// 进度条横向位置换算的播放时间。
+fn scrub_target(x: f32, width: f32, duration: Option<f64>) -> Option<f64> {
+    let duration = duration.filter(|duration| *duration > 0.0)?;
+    if width <= 0.0 {
+        return None;
+    }
+    Some(f64::from((x / width).clamp(0.0, 1.0)) * duration)
+}
+
+/// 播放进度文本：`00:12 ━━━●──── 10:00`；直播只显示 `LIVE`。
+fn scrub_line(time: f64, duration: Option<f64>) -> String {
+    const WIDTH: usize = 20;
+    let Some(duration) = duration.filter(|duration| *duration > 0.0) else {
+        return format!("LIVE  {}", clock(time));
+    };
+    let ratio = (time / duration).clamp(0.0, 1.0);
+    let index = ((ratio * (WIDTH - 1) as f64).round() as usize).min(WIDTH - 1);
+    let mut bar = String::new();
+    for i in 0..WIDTH {
+        bar.push(if i == index { '●' } else { '━' });
+    }
+    format!("{} {bar} {}", clock(time), clock(duration))
+}
+
+/// `mm:ss`，超过一小时用 `h:mm:ss`。
+fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes:02}:{secs:02}")
+    }
+}
+
 /// 垂直拖动换算的音量：满高为 0..1。
 fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
     if height <= 0.0 {
@@ -3503,6 +3540,35 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     }
 }
 
+/// 进度条拖动：按下/移动用 `seek_fast` 预览，松手精确 seek。
+fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
+    let Some(clip) = state.media.as_ref() else {
+        return;
+    };
+    let Some(target) = scrub_target(drag.x, drag.w, clip.duration()) else {
+        return;
+    };
+    match drag.phase {
+        Phase::Down => {
+            clip.seek_fast(target);
+            state.scrub_preview = Some(target);
+        }
+        Phase::Move => {
+            clip.seek_fast(target);
+            state.scrub_preview = Some(target);
+        }
+        Phase::Up => {
+            state.scrub_preview = None;
+            let final_time = if drag.cancelled() {
+                clip.time()
+            } else {
+                target
+            };
+            clip.seek(final_time);
+        }
+    }
+}
+
 fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
@@ -3533,7 +3599,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
         .map(|sub| format!(" · 字幕 {}", sub.name));
     let status = format!("{status}{}", subtitle_track.unwrap_or_default());
-    let status = if let Some(preview) = state.seek_preview {
+    let status = if let Some(preview) = state.scrub_preview.or(state.seek_preview) {
         format!("{status}  → {preview:.0}s")
     } else {
         status
@@ -3542,13 +3608,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
     let body = col()
         .key("player")
         .gap(8.0)
-        .on_drag(player_drag)
         .child(
             el().key("player-stage")
                 .w_full()
                 .h(300.0)
                 .radius(8.0)
                 .fill(Color::BLACK)
+                .on_drag(player_drag)
                 .child(
                     el().key("player-video")
                         .w_full()
@@ -3560,6 +3626,28 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 } else {
                     el().key("player-danmaku-layer")
                 }),
+        )
+        .child(
+            el().key("player-scrub")
+                .w_full()
+                .h(24.0)
+                .role("slider")
+                .label("播放进度")
+                .range_value(
+                    state.scrub_preview.unwrap_or_else(|| clip.time()),
+                    0.0,
+                    clip.duration().unwrap_or(0.0).max(1e-6),
+                )
+                .on_drag(player_scrub_drag)
+                .child(
+                    text(scrub_line(
+                        state.scrub_preview.unwrap_or_else(|| clip.time()),
+                        clip.duration(),
+                    ))
+                    .key("player-scrub-text")
+                    .font(type_::LABEL)
+                    .color(t.text),
+                ),
         )
         .child(
             row()
@@ -3626,6 +3714,41 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Key::Up => return state.depot.as_mut().is_some_and(DepotState::move_up),
             Key::Enter => return state.open_depot(),
             _ => return false,
+        }
+    }
+    if state.screen == Screen::Player
+        && let Some(clip) = state.media.as_ref()
+    {
+        let handled = match event.key {
+            Key::Media(MediaKey::PlayPause) => {
+                toggle_playback(state);
+                true
+            }
+            Key::Media(MediaKey::Play) => {
+                clip.play();
+                true
+            }
+            Key::Media(MediaKey::Pause) => {
+                clip.pause();
+                true
+            }
+            Key::Media(MediaKey::Stop) => {
+                clip.pause();
+                clip.seek(0.0);
+                true
+            }
+            Key::Media(MediaKey::Next | MediaKey::FastForward) => {
+                clip.seek(clip.time() + 10.0);
+                true
+            }
+            Key::Media(MediaKey::Previous | MediaKey::Rewind) => {
+                clip.seek((clip.time() - 10.0).max(0.0));
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            return true;
         }
     }
     match event.key {
@@ -4658,6 +4781,8 @@ mod tests {
         rt.frame(0.0);
         for key in [
             "player-stage",
+            "player-scrub",
+            "player-scrub-text",
             "player-controls",
             "player-prev",
             "player-toggle",
@@ -4742,6 +4867,26 @@ mod tests {
         );
         assert_eq!(drag_seek_target(10.0, 100.0, 400.0, None), None);
         assert_eq!(drag_seek_target(10.0, 100.0, 0.0, Some(60.0)), None);
+    }
+
+    #[test]
+    fn scrub_target_maps_horizontal_position_to_time() {
+        assert_eq!(scrub_target(0.0, 400.0, Some(120.0)), Some(0.0));
+        assert_eq!(scrub_target(100.0, 400.0, Some(120.0)), Some(30.0));
+        assert_eq!(scrub_target(400.0, 400.0, Some(120.0)), Some(120.0));
+        assert_eq!(scrub_target(500.0, 400.0, Some(120.0)), Some(120.0));
+        assert_eq!(scrub_target(100.0, 400.0, None), None);
+        assert_eq!(scrub_target(100.0, 0.0, Some(120.0)), None);
+    }
+
+    #[test]
+    fn scrub_line_marks_position_and_clocks_time() {
+        assert_eq!(
+            scrub_line(30.0, Some(120.0)),
+            "00:30 ━━━━━●━━━━━━━━━━━━━━ 02:00"
+        );
+        assert_eq!(scrub_line(3725.0, None), "LIVE  1:02:05");
+        assert_eq!(scrub_line(0.0, Some(0.0)), "LIVE  00:00");
     }
 
     #[test]
