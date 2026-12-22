@@ -708,18 +708,19 @@ impl AppState {
                     );
                     return true;
                 }
-                self.start_player(&source, &play.header);
                 self.skip_segments = play
                     .skip_segments
                     .iter()
                     .filter_map(pholix_playback::skip::Segment::from_model)
                     .collect();
+                self.start_player(&source, &play.header);
                 true
             }
             Loaded::Parsed { url, header } => {
                 if self.screen != Screen::Player {
                     return false;
                 }
+                self.skip_segments.clear();
                 self.start_player(&url, &header);
                 true
             }
@@ -1206,7 +1207,6 @@ impl AppState {
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
-        self.skip_segments.clear();
         self.playback_failed = false;
         if let Some(old) = self.media.take() {
             old.pause();
@@ -1221,9 +1221,14 @@ impl AppState {
         clip.play();
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
-            && let Some(seconds) = resume_seconds(&record, &self.episode_url)
         {
-            clip.seek(seconds);
+            let resume = resume_seconds(&record, &self.episode_url)
+                .map_or(0, |seconds| (seconds * 1000.0) as i64);
+            let start =
+                pholix_playback::skip::start_position(&self.skip_segments, record.opening, resume);
+            if start > 0 {
+                clip.seek(start as f64 / 1000.0);
+            }
         }
         self.media = Some(clip);
         self.error = None;
