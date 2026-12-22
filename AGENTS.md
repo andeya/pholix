@@ -36,6 +36,7 @@
 - 最小门禁（默认）：`cargo fmt --all --check`、`cargo clippy -p <改动 crate> --all-targets -- -D warnings`、改动相关测试、`bash scripts/arch-check.sh`。
 - 全平台门禁（仅当变更涉及多平台兼容或打包）：再跑 `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo rune-pkg verify` 与目标平台构建（`android`/`ios`/`wasm`/桌面）。
 - 验证打包用 `debug` 档（缩短编译时间）；只有发布产物才用 `--release`。
+- 本地开发/打包统一走 `bash scripts/rune-pkg.sh`（优先 `ander/tools/rune-pkg` 开发构建）；命令与产物见 `docs/rune-pkg.md`，不要直接调用 PATH 上的旧版。
 - 提交粒度可放大：一个内聚行为一个提交；提交信息仍写“为什么 / 改了什么 / 怎么证明”。
 - 移植 unit 额外跑 `crapper`（CRAP < 10）、`dryer`（相似度 < 0.8）、`mutator`（存活体清零），并在 `PORTING.md` 记录 API/测试映射与有意差异。
 - 禁止 `unwrap()`（测试除外）、无 `// SAFETY:` 的 `unsafe`、公开签名中的 `&String`/`&Vec<T>`、只为过借用检查的 `clone()`。
