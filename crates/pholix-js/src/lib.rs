@@ -149,6 +149,14 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_req", request)?;
+                let download_client = stream_client.clone();
+                let download = Function::new(
+                    ctx.clone(),
+                    move |url: String, path: String, options: String| -> Option<String> {
+                        download_file(&download_client, &url, &path, &options).err()
+                    },
+                )?;
+                ctx.globals().set("__pholix_download", download)?;
                 let stream_table = Rc::clone(&streams);
                 let stream_ids = Rc::clone(&next_stream);
                 let open_stream = Function::new(
@@ -532,7 +540,10 @@ impl JsEngine {
                         connect: () => { throw new Error("socket is not supported on this platform yet"); },
                         socketSend: () => false,
                         socketClose: () => {},
-                        download: (_url, _path, _options, callback) => callback && callback("download is not supported on this platform yet"),
+                        download: (url, path, options, callback) => {
+                            const error = __pholix_download(String(url), String(path), JSON.stringify(options || {}));
+                            if (callback) Promise.resolve().then(() => callback(error));
+                        },
                     };"#,
                 )?;
                 Ok::<_, rquickjs::Error>(())
@@ -822,6 +833,28 @@ fn send(
     .to_string())
 }
 
+fn download_file(
+    client: &pholix_net::http::HttpClient,
+    url: &str,
+    path: &str,
+    options_text: &str,
+) -> Result<(), String> {
+    let raw: serde_json::Value = serde_json::from_str(options_text).unwrap_or_default();
+    let mut spec = pholix_net::download::DownloadSpec::new(url, path);
+    spec.options = pholix_net::options::RequestOptions::from_json(options_text)
+        .map_err(|error| error.to_string())?;
+    if let Some(max_bytes) = raw
+        .get("maxBytes")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|value| *value > 0)
+    {
+        spec.max_bytes = max_bytes;
+    }
+    pholix_net::download::download(client, &spec)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 fn open_stream(
     client: &pholix_net::http::HttpClient,
     streams: &Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpStream>>>,
@@ -1022,6 +1055,54 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], false);
+    }
+
+    #[test]
+    fn downloads_files_through_the_net_module() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                )
+                .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let target =
+            std::env::temp_dir().join(format!("pholix-download-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&target);
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.downloadRun = () => net.download({}, {}, {{ headers: {{ "X-Test": "1" }} }});"#,
+                    serde_json::to_string(&format!("http://{address}/file")).unwrap(),
+                    serde_json::to_string(&target.display().to_string()).unwrap()
+                ),
+                "download-test",
+            )
+            .unwrap();
+        engine.call_json("downloadRun", "[]").unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.to_ascii_lowercase().contains("x-test: 1"),
+            "{request}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+        let _ = std::fs::remove_file(target);
     }
 
     #[test]
