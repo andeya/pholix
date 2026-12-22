@@ -5246,6 +5246,19 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         .h_full()
                         .video(clip, SurfaceFit::Fit),
                 )
+                .child(
+                    el()
+                        .key("player-subtitle-layer")
+                        .absolute(0.0, (PLAYER_STAGE_HEIGHT - 44.0).max(0.0))
+                        .w_full()
+                        .center()
+                        .child(
+                            text(subtitle)
+                                .key("player-subtitle")
+                                .font(type_::BODY)
+                                .color(t.text),
+                        ),
+                )
                 .child(if state.danmaku_on {
                     danmaku_layer(
                         &state.danmaku,
@@ -5352,12 +5365,6 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     &state.taps,
                     pholix_ui::Tap::PlayerStep(1),
                 )),
-        )
-        .child(
-            text(subtitle)
-                .key("player-subtitle")
-                .font(type_::BODY)
-                .color(t.text),
         )
         .child(
             text(title)
@@ -6737,6 +6744,12 @@ mod tests {
             let (_, y) = rt.find(key).unwrap();
             assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
         }
+        let (_, stage) = rt.find("player-stage").unwrap();
+        let (_, subtitle) = rt.find("player-subtitle-layer").unwrap();
+        assert!(
+            subtitle > stage && subtitle < stage + PLAYER_STAGE_HEIGHT * 0.5,
+            "字幕必须叠在视频画面下半部，stage 中心 {stage}，字幕 {subtitle}"
+        );
     }
 
     #[test]

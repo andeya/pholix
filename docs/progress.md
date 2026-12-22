@@ -20,7 +20,7 @@
 
 结论：rust-anything 的 `diff`/`fuzz`/`gate` 目前**不能**为已完成项背书；本文件的“完成”指功能与 Rust 测试完成，不等于 rust-anything gate 通过。后续只有满足 `AGENTS.md` §6.2 的 unit 才建 bridge 并提交录制，其余继续以行为清单 + characterization 测试交付。
 
-已知未闭合：`crates/units/json` 的 `record` 因 Android/Gson 依赖阻塞；wasm 产物 19 MB 超 12 MB 预算；`pholix-subtitle` 8 站解析已就绪但 UI 只接 Shooter/迅雷。
+已知未闭合：`crates/units/json` 的 `record` 因 Android/Gson 依赖阻塞；wasm 产物 19 MB 超 12 MB 预算；`pholix-subtitle` 9 站解析已就绪，播放页实际接 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像与三个密钥站。
 
 ## M0 任务表
 
@@ -115,7 +115,7 @@
 | 3.7e | 播放状态回报 | 完成（type 3 插件） | 复刻 TV `PlaybackReporter`：`report.rs` 维护会话，起播发 `start`，状态变化发 `pause`/`resume`/`state`，位置跳变发 `seek`，每 10 秒发 `progress`，结束发 `stop`；载荷 `{type:"playbackReport",item,sessionId,event,state,positionMs,durationMs,canSeek}`；插件 `action` 返回 401/403 后永久停止；4 个纯状态机测试 |
 | 3.7d | 在线字幕搜索（免密六站） | 完成（免密六站） | `pholix-subtitle::service`：`SubtitleQuery` 季集解析、8 个站点的请求构造/响应解析（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource），统一 `Request`/`Page`，同 host+https 链接校验与 zip 判定；播放页 `S` 用 scoped 线程并行搜索 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像，单站失败不影响其他站，按 URL 去重追加字幕轨并自动选中，状态行显示结果，SubtitleDB 结果带 `next_offset` 时按 `N` 追加下一页；11 个新 crate 测试 + 65 个根测试；curl 实测 Shooter/迅雷返回可解析；Subtis 仅电影、Gestdown 仅剧集，设置页「字幕站点密钥」可配置 SubDL/OpenSubtitles/SubSource API key（存本机 `settings.json`），搜索时自动加入；SubSource 先按片名取 `movieId` 再列字幕，下载端点补 `X-API-Key`；ASSRT 免密走三台镜像站（`/download/...` 同 host 校验），无凭据时也能搜 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy`：`is_auto_skip`/`is_enabled`/`active_for` 按历史 `opening/ending` 决定是否跳片头/片尾（片中恒跳），`start_position` 区分自动与手写值；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；起播位置与播放载荷 `position` 取大（`start_position_with_result`），插件给的进度优先于片头与历史；5 个 skip 测试 + 21 个根测试 |
-| 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
+| 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，当前句叠在视频画面底部（`player-subtitle-layer`），`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
 | 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
 
