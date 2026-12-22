@@ -76,22 +76,38 @@ impl ListCursor {
 /// 页面骨架：标题 + 内容，统一背景/间距。
 #[must_use]
 pub fn page(title: &str, dark: bool, body: El) -> El {
+    page_with_background(title, dark, body, None)
+}
+
+/// 与 [`page`] 相同，但在内容下方铺一张半透明壁纸。
+#[must_use]
+pub fn page_with_background(title: &str, dark: bool, body: El, wall: Option<&rune::Image>) -> El {
     let t = tok::theme(dark);
-    col()
+    let mut root = col()
         .w_full()
         .h_full()
         .fill(t.bg)
         .scroll(rune::ScrollSpec::default())
         .gap(16.0)
         .px(24.0)
-        .py(24.0)
-        .child(
-            text(title.to_owned())
-                .key("page-title")
-                .font(type_::TITLE)
-                .color(t.text),
-        )
-        .child(body)
+        .py(24.0);
+    if let Some(wall) = wall {
+        root = root.child(
+            el().key("page-wall")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .pixels_fit(wall.pixels(), SurfaceFit::Fill)
+                .opacity(0.28),
+        );
+    }
+    root.child(
+        text(title.to_owned())
+            .key("page-title")
+            .font(type_::TITLE)
+            .color(t.text),
+    )
+    .child(body)
 }
 
 /// 菜单行：选中项用强调色背景，普通项透明。

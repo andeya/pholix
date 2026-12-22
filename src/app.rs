@@ -1713,6 +1713,8 @@ enum CoverSlot {
     Live(usize),
     History(usize),
     Favorite(usize),
+    /// 首页壁纸，不随页面切换丢弃。
+    Wall,
 }
 
 #[derive(Debug)]
@@ -2455,11 +2457,12 @@ impl Default for AppState {
                 catalog::configure(&config);
                 let mut home = HomeState::new(config.sites.clone());
                 home.set_notice(&config.notice);
-                let state = Self {
+                let mut state = Self {
                     parses: config.parses.clone(),
                     ..Self::with_home(home)
                 };
                 state.remember_config(&config);
+                state.queue_wall(&config.wallpaper);
                 state
             }
             ConfigDocument::Depot(entries) => {
@@ -2669,6 +2672,18 @@ impl AppState {
         }
     }
 
+    /// 首页壁纸：只认 http(s) 与 data URI，与封面共用串行下载队列。
+    fn queue_wall(&mut self, wallpaper: &str) {
+        if wallpaper.trim().is_empty() {
+            return;
+        }
+        self.enqueue_cover(
+            CoverSlot::Wall,
+            wallpaper,
+            &std::collections::BTreeMap::new(),
+        );
+    }
+
     /// 当前直播分组的台标入队；换组时先 `reset_covers` 丢弃旧结果。
     fn queue_live_covers(&mut self) {
         let Some(live) = self.live.as_ref() else {
@@ -2696,6 +2711,7 @@ impl AppState {
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
+            CoverSlot::Wall => true,
         };
         if !visible {
             return false;
@@ -2730,6 +2746,10 @@ impl AppState {
                 .favorites_state
                 .as_mut()
                 .is_some_and(|favorites| favorites.set_cover(index, image)),
+            CoverSlot::Wall => {
+                self.home.set_wall(image);
+                true
+            }
         }
     }
 
@@ -3066,6 +3086,7 @@ impl AppState {
         self.home = HomeState::new(config.sites);
         self.home.set_notice(&config.notice);
         self.home_menu = None;
+        self.queue_wall(&config.wallpaper);
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
