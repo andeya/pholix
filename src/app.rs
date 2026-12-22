@@ -7487,8 +7487,8 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerNext,
                 )),
         )
-        .child(
-            row()
+        .child({
+            let mut switch_controls = row()
                 .key("player-switch-controls")
                 .w_full()
                 .gap(8.0)
@@ -7514,15 +7514,6 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerDanmaku,
-                ))
-                .child(pholix_ui::tap_button(
-                    &state
-                        .danmaku_track_label()
-                        .unwrap_or_else(|| "弹幕源".to_owned()),
-                    "player-danmaku-track".to_owned(),
-                    dark,
-                    &state.taps,
-                    pholix_ui::Tap::PlayerDanmakuTrack,
                 ))
                 .child(pholix_ui::tap_button(
                     &format!("画面{}", scale_name(state.settings.scale_mode())),
@@ -7555,8 +7546,18 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerFaster,
-                )),
-        )
+                ));
+            if let Some(label) = state.danmaku_track_label() {
+                switch_controls = switch_controls.child(pholix_ui::tap_button(
+                    &label,
+                    "player-danmaku-track".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerDanmakuTrack,
+                ));
+            }
+            switch_controls
+        })
         .child(
             row()
                 .key("player-subtitle-controls")
