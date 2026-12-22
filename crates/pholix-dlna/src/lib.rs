@@ -17,6 +17,8 @@ pub const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 pub const SSDP_ADDR: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 255), 1900);
 /// AVTransport 服务类型。
 pub const AV_TRANSPORT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+/// RenderingControl 服务类型（音量/静音）。
+pub const RENDERING_CONTROL: &str = "urn:schemas-upnp-org:service:RenderingControl:1";
 
 /// 一次 SSDP 发现的设备入口。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,12 +102,18 @@ pub fn friendly_name(xml: &str) -> Option<String> {
 /// AVTransport 的控制 URL，相对路径按设备描述地址解析。
 #[must_use]
 pub fn control_url(xml: &str, location: &str) -> Option<String> {
-    let mut in_av_transport = false;
+    service_control_url(xml, location, AV_TRANSPORT)
+}
+
+/// 指定服务类型的控制 URL；相对路径按设备描述地址解析。
+#[must_use]
+pub fn service_control_url(xml: &str, location: &str, service: &str) -> Option<String> {
+    let mut in_service = false;
     let mut control = None;
     for (name, value) in fields(xml) {
         match name.as_str() {
-            "serviceType" => in_av_transport = value.contains("AVTransport"),
-            "controlURL" if in_av_transport && !value.is_empty() => {
+            "serviceType" => in_service = value == service,
+            "controlURL" if in_service && !value.is_empty() => {
                 control = Some(resolve(location, &value));
             }
             _ => {}
@@ -166,8 +174,14 @@ fn resolve(base: &str, path: &str) -> String {
 /// SOAP 请求信封。
 #[must_use]
 pub fn envelope(action: &str, body: &str) -> String {
+    envelope_for(AV_TRANSPORT, action, body)
+}
+
+/// 指定服务的 SOAP 请求信封。
+#[must_use]
+pub fn envelope_for(service: &str, action: &str, body: &str) -> String {
     format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{AV_TRANSPORT}\">{body}</u:{action}></s:Body></s:Envelope>"
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service}\">{body}</u:{action}></s:Body></s:Envelope>"
     )
 }
 
@@ -186,10 +200,65 @@ pub const fn play_body() -> &'static str {
     "<InstanceID>0</InstanceID><Speed>1</Speed>"
 }
 
+/// `Pause` 的参数。
+#[must_use]
+pub const fn pause_body() -> &'static str {
+    "<InstanceID>0</InstanceID><Speed>1</Speed>"
+}
+
+/// `Stop` 的参数。
+#[must_use]
+pub const fn stop_body() -> &'static str {
+    "<InstanceID>0</InstanceID>"
+}
+
+/// `Seek` 的参数；`seconds` 转为 `HH:MM:SS`。
+#[must_use]
+pub fn seek_body(seconds: u64) -> String {
+    let seconds = seconds.min(99 * 3600 + 59 * 60 + 59);
+    format!(
+        "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>{:02}:{:02}:{:02}</Target>",
+        seconds / 3600,
+        seconds % 3600 / 60,
+        seconds % 60
+    )
+}
+
+/// `SetVolume` 的参数；音量限制在 0..=100。
+#[must_use]
+pub fn set_volume_body(volume: u8) -> String {
+    format!(
+        "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{}</DesiredVolume>",
+        volume.min(100)
+    )
+}
+
+/// `GetVolume` 的参数。
+#[must_use]
+pub const fn get_volume_body() -> &'static str {
+    "<InstanceID>0</InstanceID><Channel>Master</Channel>"
+}
+
+/// 从 `GetVolume` 响应里取 `CurrentVolume`。
+#[must_use]
+pub fn parse_volume(xml: &str) -> Option<u8> {
+    fields(xml)
+        .into_iter()
+        .find(|(name, _)| name == "CurrentVolume")
+        .and_then(|(_, value)| value.parse::<u16>().ok())
+        .map(|value| value.min(100) as u8)
+}
+
 /// SOAPAction 头的值（含引号）。
 #[must_use]
 pub fn soap_action(action: &str) -> String {
-    format!("\"{AV_TRANSPORT}#{action}\"")
+    soap_action_for(AV_TRANSPORT, action)
+}
+
+/// 指定服务的 SOAPAction 头值（含引号）。
+#[must_use]
+pub fn soap_action_for(service: &str, action: &str) -> String {
+    format!("\"{service}#{action}\"")
 }
 
 /// SOAP Fault 的错误描述；成功响应返回 `None`。
@@ -284,6 +353,35 @@ mod tests {
         assert_eq!(
             soap_action("Play"),
             "\"urn:schemas-upnp-org:service:AVTransport:1#Play\""
+        );
+    }
+
+    #[test]
+    fn finds_rendering_control_and_builds_volume_actions() {
+        assert_eq!(
+            service_control_url(DESCRIPTION, "http://10.0.0.8/desc.xml", RENDERING_CONTROL)
+                .as_deref(),
+            Some("http://10.0.0.8/rc.xml")
+        );
+        assert!(set_volume_body(200).contains("<DesiredVolume>100</DesiredVolume>"));
+        assert!(set_volume_body(35).contains("<DesiredVolume>35</DesiredVolume>"));
+        assert_eq!(parse_volume("<CurrentVolume>42</CurrentVolume>"), Some(42));
+        assert_eq!(
+            parse_volume("<CurrentVolume>420</CurrentVolume>"),
+            Some(100)
+        );
+        assert_eq!(parse_volume("<Volume>42</Volume>"), None);
+    }
+
+    #[test]
+    fn seek_formats_rel_time_and_wraps_the_av_envelope() {
+        assert!(seek_body(65).contains("<Target>00:01:05</Target>"));
+        assert!(seek_body(3_723).contains("<Target>01:02:03</Target>"));
+        let xml = envelope_for(RENDERING_CONTROL, "SetVolume", &set_volume_body(10));
+        assert!(xml.contains(&format!("xmlns:u=\"{RENDERING_CONTROL}\"")));
+        assert_eq!(
+            soap_action_for(RENDERING_CONTROL, "SetVolume"),
+            "\"urn:schemas-upnp-org:service:RenderingControl:1#SetVolume\""
         );
     }
 
