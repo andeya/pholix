@@ -786,6 +786,26 @@ fn cover_spec(value: &str) -> Option<(String, std::collections::BTreeMap<String,
     Some((url, cover_headers(value)))
 }
 
+/// 内嵌图片：`data:image/png;base64,…`；超过 8 MiB 或不是 base64 时忽略。
+fn decode_data_uri(value: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (meta, body) = value.trim().strip_prefix("data:")?.split_once(',')?;
+    if !meta
+        .split(';')
+        .any(|part| part.eq_ignore_ascii_case("base64"))
+    {
+        return None;
+    }
+    let body: String = body
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    (bytes.len() <= 8 * 1024 * 1024).then_some(bytes)
+}
+
 fn cover_headers(value: &str) -> std::collections::BTreeMap<String, String> {
     let mut headers = std::collections::BTreeMap::new();
     if let Some(raw) = cover_param(value, "@Headers=")
@@ -2457,6 +2477,10 @@ impl AppState {
         pic: &str,
         headers: &std::collections::BTreeMap<String, String>,
     ) {
+        if let Some(bytes) = decode_data_uri(pic) {
+            self.set_cover(slot, bytes);
+            return;
+        }
         let Some((url, extra)) = cover_spec(pic) else {
             return;
         };
@@ -6941,6 +6965,21 @@ mod tests {
         assert_eq!(state.player_title, "测试电影");
         assert_eq!(state.player_artist, "第1集");
         assert_eq!(state.player_episode_label, "第1集");
+    }
+
+    #[test]
+    fn data_uri_covers_decode_base64_only() {
+        use base64::Engine as _;
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let inline = format!("data:image/png;base64,{encoded}");
+        assert_eq!(decode_data_uri(&inline).as_deref(), Some(PNG));
+        assert!(decode_data_uri("data:image/svg+xml,<svg/>").is_none());
+        assert!(decode_data_uri("https://img/1.jpg").is_none());
     }
 
     #[test]
