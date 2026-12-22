@@ -4,7 +4,7 @@
 
 | TV / catvod | Rust | 状态 |
 | --- | --- | --- |
-| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + base64/md5/sha256 + local 完成，其余宿主 API 未移植 |
+| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + 编解码/加密 + local/缓存 + ES 模块完成，stream/socket/dialog 未移植 |
 | `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`）均支持 |
 
 ## 已完成
@@ -19,13 +19,13 @@
 8. `base64`/`base64Encode`（标准字母表编码）、`base64Decode`（容忍首尾空白，非法输入返回空串）、`md5`/`sha256`（UTF-8 输入、小写十六进制）、`aes`/`des`/`rsa`/`random`（`randomX`）与 TV `Crypto` 同名同义：密钥/IV 不足块长补零、输入可 Base64、输出可 Base64，不支持的模式与非法输入返回空串。AES 支持 16/24/32 字节密钥的 CBC/ECB + PKCS7；DESede 16 字节密钥按 K1|K2|K1 扩展；RSA 支持 `RSA/PKCS1`、`RSA/None/OAEPPadding` 与 `RSA/None/NoPadding`（X509 公钥 / PKCS8 私钥，按模长分块；NoPadding 用模幂并左补零到块长，支持公钥加密与私钥签名两个方向）；`random` 返回 URL-safe Base64（无 padding，1..1024 字节）。AES-GCM 支持 16/32 字节密钥、12 字节 IV（密钥与 IV 为十六进制，密文含 16 字节 tag；加密默认输出十六进制、解密默认输出原文）。Java 允许任意 IV 长度，非 12 字节的 IV 返回空串。测试覆盖已知向量、CBC/ECB 往返、RSA 往返与随机串长度。
 9. `local`（catvod `Local` + `Cache.local`）：`get(key, fallback)`/`set(key, value)`/`delete(key)`，值按 JSON 存储；`JsEngine::open(site_key, dir)` 写到 `spider-local-<sha256(site_key)>.json`（先写 `.tmp` 再 rename），重启后可读；`JsEngine::new()` 只保留在内存。测试覆盖跨实例持久化、站点隔离、删除与 fallback。
 
-10. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。仅支持经典全局函数插件，`import` / `class extends Spider` / `catvod:host` 桥不在范围。
+10. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`、`export default class extends Spider`、`catvod:host` 桥）均支持。
 11. `catalog` 的 type 3 分支：下载 `.js` 源码（按 `api` 缓存）、按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 在 Android 上用 bindgen 生成绑定（`scripts/rune-pkg.sh` 注入 `LIBCLANG_PATH` 与 NDK sysroot 头文件），iOS 同样由脚本注入 iPhoneOS SDK 后 bindgen（`rune-pkg ios --debug` 已产出 xcframework）。
 
 12. 超时：`JsSpiderOptions::timeout`（默认 30s）在求值插件源码、`init` 和每次插件调用前设置 quickjs 中断截止时间；超时抛「JS 插件 … 超时」并把实例标记为不可复用（中断可能破坏 quickjs 引用计数）。`catalog` 收到「需重建实例」后从缓存表删除，下次点击重新启动插件。
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`assets`（TV 新版走 `assets://` 模块解析，本项目尚无资产目录）、`dialog`/`toast`、`cache`、`proxy`、`socket`、`openWeb`。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
+1. CatVod Host API：`dialog`/`toast`、`proxy`、`socket`、`stream`、`openWeb`、`download`；`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
 3. `catvod:host` 的 stream/socket/dialog/download 仍为显式“暂不支持”错误；`net.req`、`local`、文本/加密工具已可用。

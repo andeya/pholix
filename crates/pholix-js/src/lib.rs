@@ -311,6 +311,97 @@ impl JsEngine {
                         if (result.err !== undefined) throw new Error(result.err);
                         return result.ok;
                     };
+                    const hostCache = (() => {
+                        let store = null;
+                        const tickets = new Map();
+                        let next = 0;
+                        const load = () => {
+                            if (store != null) return store;
+                            try {
+                                const saved = local.get("__pholix_net_cache", null);
+                                store = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+                            } catch {
+                                store = {};
+                            }
+                            return store;
+                        };
+                        const save = () => {
+                            try { local.set("__pholix_net_cache", load()); } catch {}
+                        };
+                        const scope = (key, id) => (id == null ? "" : String(id) + "\u0000") + String(key);
+                        const prune = () => {
+                            const keys = Object.keys(load());
+                            if (keys.length <= 128) return;
+                            keys.sort((a, b) => (load()[a].at || 0) - (load()[b].at || 0));
+                            for (const key of keys.slice(0, keys.length - 128)) delete load()[key];
+                        };
+                        const start = (key, loader, complete, background, persist) => {
+                            const ticket = ++next;
+                            tickets.set(ticket, { key, complete, background, persist });
+                            Promise.resolve().then(() => loader(ticket)).catch(error => {
+                                const pending = tickets.get(ticket);
+                                if (!pending) return;
+                                tickets.delete(ticket);
+                                if (!pending.background) pending.complete(null, String(error?.message ?? error), null);
+                            });
+                        };
+                        return {
+                            cached(key, settings, id, loader, complete, background) {
+                                if (typeof loader !== "function" || typeof complete !== "function") return false;
+                                let options = {};
+                                try { options = JSON.parse(settings || "{}") || {}; } catch { return false; }
+                                const ttl = Number(options.ttl);
+                                if (!Number.isFinite(ttl) || ttl < 0) return false;
+                                const name = scope(key, id);
+                                const entry = ttl > 0 ? load()[name] : null;
+                                const fresh = entry != null && Date.now() - Number(entry.at || 0) < ttl;
+                                if (fresh) {
+                                    Promise.resolve().then(() => complete(entry.json, null, null));
+                                    return true;
+                                }
+                                if (entry != null && options.stale === true) {
+                                    Promise.resolve().then(() => complete(entry.json, null, null));
+                                }
+                                start(name, loader, complete, background === true, options.persist === true);
+                                return true;
+                            },
+                            resolve(ticket, json, error) {
+                                const pending = tickets.get(Number(ticket));
+                                if (!pending) return false;
+                                tickets.delete(Number(ticket));
+                                if (error != null) {
+                                    pending.complete(null, null, { reason: error.reason ?? String(error) });
+                                    return false;
+                                }
+                                if (json != null && pending.key) {
+                                    load()[pending.key] = { json, at: Date.now() };
+                                    prune();
+                                    if (pending.persist) save();
+                                }
+                                pending.complete(json, null, null);
+                                return true;
+                            },
+                            peek(key, id) {
+                                const entry = load()[scope(key, id)];
+                                if (entry == null) return JSON.stringify({ found: false });
+                                try {
+                                    return JSON.stringify({ found: true, value: JSON.parse(entry.json) });
+                                } catch (error) {
+                                    return JSON.stringify({ error: String(error?.message ?? error) });
+                                }
+                            },
+                            clear(key, id) {
+                                const prefix = id == null ? "" : String(id) + "\u0000";
+                                if (key == null) {
+                                    for (const name of Object.keys(load())) if (name.startsWith(prefix)) delete load()[name];
+                                } else {
+                                    delete load()[scope(key, id)];
+                                }
+                                save();
+                                return "";
+                            },
+                        };
+                    })();
                     globalThis.__pholix_host = {
                         get siteKey() { return globalThis.__pholix_site_key ?? ""; },
                         attach(spider) { globalThis.__pholix_attached = spider; },
@@ -341,9 +432,11 @@ impl JsEngine {
                         dialog: () => "{}",
                         toast: () => {},
                         eval: (source) => globalThis.eval(String(source)),
-                        cacheResolve: (ticket, json) => globalThis.__pholix_cache && globalThis.__pholix_cache(ticket, json),
-                        peek: () => JSON.stringify({found: false}),
-                        clearCache: () => "",
+                        cached: (key, settings, id, loader, complete, background) =>
+                            hostCache.cached(key, settings, id, loader, complete, background),
+                        cacheResolve: (ticket, json, error) => hostCache.resolve(ticket, json, error),
+                        peek: (key, id) => hostCache.peek(key, id),
+                        clearCache: (key, id) => hostCache.clear(key, id),
                         stream: () => { throw new Error("stream is not supported on this platform yet"); },
                         openStream: () => { throw new Error("stream is not supported on this platform yet"); },
                         streamBody: () => { throw new Error("stream is not supported on this platform yet"); },
@@ -667,6 +760,32 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn caches_module_loader_results_and_clears_them() {
+        let dir = std::env::temp_dir().join(format!("pholix-cache-{}", std::process::id()));
+        let engine = JsEngine::open("cache-test", &dir).unwrap();
+        engine
+            .eval_module(
+                r#"import {net} from "catvod";
+                globalThis.cacheRun = async () => {
+                    let calls = 0;
+                    const loader = async () => ({ value: ++calls });
+                    const first = await net.cached("k", { ttl: 60000 }, loader);
+                    const second = await net.cached("k", { ttl: 60000 }, loader);
+                    const peeked = net.peek("k");
+                    net.clearCache("k");
+                    const third = await net.cached("k", { ttl: 60000 }, loader);
+                    return { first, second, peeked, third, calls };
+                }"#,
+                "cache-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("cacheRun", "[]").unwrap(),
+            r#"{"first":{"value":1},"second":{"value":1},"peeked":{"value":1},"third":{"value":2},"calls":2}"#
+        );
+    }
 
     #[test]
     fn evaluates_json_results() {
