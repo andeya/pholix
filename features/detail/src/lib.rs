@@ -68,6 +68,32 @@ impl DetailState {
         })
     }
 
+    /// 当前线路下标；没有线路时 `None`。
+    #[must_use]
+    pub fn selected_flag_index(&self) -> Option<usize> {
+        self.flag_cursor.selected()
+    }
+
+    /// 当前剧集下标；光标越界时 `None`。
+    #[must_use]
+    pub fn selected_episode_index(&self) -> Option<usize> {
+        self.episode_cursor.selected()
+    }
+
+    /// 不移动光标的相邻剧集：供预取使用；越界夹到首/末集。
+    #[must_use]
+    pub fn adjacent_episode(&self, forward: bool) -> Option<&Episode> {
+        let flag = self.selected_flag()?;
+        let last = flag.episodes.len().checked_sub(1)?;
+        let current = self.selected_episode_index().unwrap_or(0);
+        let target = usize::try_from(
+            (i64::try_from(current).ok()? + i64::from(forward as i8))
+                .clamp(0, i64::try_from(last).ok()?),
+        )
+        .ok()?;
+        flag.episodes.get(target)
+    }
+
     /// 点击线路；剧集焦点回到第一集。
     pub fn select_flag(&mut self, index: usize) -> bool {
         if !self.flag_cursor.select(index) {
@@ -278,6 +304,21 @@ mod tests {
         assert!(state.move_flag(true));
         assert_eq!(state.selected_flag().unwrap().flag, "线路B");
         assert_eq!(state.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn adjacent_episode_clamps_without_moving_the_cursor() {
+        let mut state = DetailState::new(Vod {
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2#第3集$https://a/3".to_owned(),
+            ..Vod::default()
+        });
+        assert_eq!(state.adjacent_episode(true).unwrap().url, "https://a/2");
+        assert_eq!(state.adjacent_episode(false).unwrap().url, "https://a/1");
+        assert_eq!(state.selected_episode_index(), Some(0));
+        assert!(state.select_episode(2));
+        assert_eq!(state.adjacent_episode(true).unwrap().url, "https://a/3");
+        assert_eq!(state.selected_episode_index(), Some(2));
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub struct Settings {
     pub assrt_token: String,
     /// 无痕播放：不写观看历史。
     pub incognito: bool,
+    /// 预取下一集：点播播放 15 秒后提前解析并解码下一集首帧。
+    pub preload_next: bool,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -44,6 +46,7 @@ impl Default for Settings {
             subsource_key: String::new(),
             assrt_token: String::new(),
             incognito: false,
+            preload_next: false,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -72,7 +75,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 14;
+const ROWS: usize = 15;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -230,6 +233,11 @@ impl SettingsState {
                 self.action = Some(SettingsAction::ConfigUrl);
                 true
             }
+            14 => {
+                self.settings.preload_next = !self.settings.preload_next;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             _ => false,
         }
     }
@@ -237,7 +245,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 => self.activate(),
+            0 | 1 | 11 | 12 | 14 => self.activate(),
             2 => self.cycle_speed(step),
             _ => false,
         }
@@ -285,6 +293,7 @@ impl SettingsState {
             ("无痕播放", on_off(self.settings.incognito)),
             ("网页遥控", on_off(self.settings.remote_enabled)),
             ("配置地址", config_summary(&self.settings)),
+            ("预取下一集", on_off(self.settings.preload_next)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -663,6 +672,17 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().incognito);
+    }
+
+    #[test]
+    fn preload_row_toggles_and_reports_a_change() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(14));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().preload_next);
+        assert!(state.cycle(0));
+        assert!(!state.settings().preload_next);
     }
 
     #[test]

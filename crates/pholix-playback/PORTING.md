@@ -8,7 +8,7 @@
 | `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, start_position_with_result, resume_position}` | 完成 |
 | `playback/vod/VodPlayRequest.java` | `request::Request` | 完成（YouTube 画质字段留在 app） |
 | `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；`MediaMetadata` 与 YouTube 画质留在 app |
-| `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode}` | 计时与下一集筛选；下载/播放器调用在 app |
+| `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode, next_episode_at}` | 完成；app 已接「15 秒后解析/预解码下一集」与命中接管 |
 | `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；网络搜索与宿主 UI 未接 |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
 | `playback/vod/VodHistoryPolicy.java` | `history` | 完成（纯策略；落库/线程在 app） |
@@ -44,8 +44,16 @@
 - `skip::is_auto_skip` 认同 `TIME_UNSET`（`i64::MIN`）与 `AUTO_SKIP`（`-1`）；`active_for` 只在自动模式下启用片头/片尾，片中恒启用。
 - `start_position` 在自动模式下取站点片头，手写值（含 `0`）优先；app 在 `start_player` 缓存历史值，新记录写 `TIME_UNSET`。
 
+## 预取
+
+1. 点播起播后开始计时；播放中累计满 15 秒触发一次，暂停期间不计，换集/离开播放页/切直播清零。
+2. 下一集按详情页的光标计算（不移动光标），越界夹到首/末集；与当前集同地址、已选中地址、来源选择/种子地址不预取。
+3. 设置页「预取下一集」默认关；关闭时只清计时，不建播放器。
+4. type 4 站点先走 `catalog::player`，`parse=1`、`msg`、空地址或线路不匹配的结果直接丢弃；直链直接建播放器并 `Player::preload()` 解码首帧。
+5. 换集时缓存须同时匹配线路名与剧集地址；播放器已进入 `Failed` 时丢弃缓存并走正常请求，避免把失败状态带进新一集。
+
 ## 未移植
 
 - `Result.position` 只在非解析直链路径生效；解析（`parse`）返回后的真实地址仍不带位置。
-- YouTube 画质选择、`MediaMetadata` 构造与预取下载。
+- YouTube 画质选择与 `MediaMetadata` 构造。
 - 片头/片尾按钮与手动跳过 UI。
