@@ -1041,6 +1041,12 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
         paths.push(path.into());
     }
     paths.push(std::path::PathBuf::from("config.json"));
+    // iOS 沙盒：Home 目录在应用容器内，可写且随应用保留。
+    if let Ok(home) = std::env::var("HOME") {
+        let home = std::path::PathBuf::from(home);
+        paths.push(home.join("Documents/config.json"));
+        paths.push(home.join("Library/Application Support/config.json"));
+    }
     // Android 模拟器/真机冒烟：包内 cwd 不可写，允许从共享存储或临时目录读取。
     paths.push(std::path::PathBuf::from(
         "/data/user/0/dev.pholix.app/files/config.json",

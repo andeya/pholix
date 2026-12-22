@@ -249,14 +249,15 @@ pub fn player(
     })
 }
 
-/// 无 rquickjs 绑定（Android/iOS）时的占位：报明确的平台缺口而不是静默失败。
+/// 无 rquickjs 绑定的平台占位：报明确的平台缺口而不是静默失败。
 #[cfg(all(
     not(target_arch = "wasm32"),
     not(any(
         target_os = "macos",
         target_os = "linux",
         target_os = "windows",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     ))
 ))]
 mod js_spider {
@@ -304,7 +305,8 @@ mod js_spider {
         target_os = "macos",
         target_os = "linux",
         target_os = "windows",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )
 ))]
 mod js_spider {
@@ -640,7 +642,12 @@ fn spawn(
 #[cfg(all(
     test,
     not(target_arch = "wasm32"),
-    any(target_os = "macos", target_os = "linux", target_os = "windows")
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "ios"
+    )
 ))]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
