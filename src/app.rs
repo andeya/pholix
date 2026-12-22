@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use pholix_core::config::{ConfigDocument, parse_json};
+use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::model::{Category, Parse, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::DetailState;
@@ -395,11 +395,62 @@ impl fmt::Debug for Wake {
     }
 }
 
+/// Depot 配置列表：选中后下载并解析成 `VodConfig`。
+#[derive(Debug, Default)]
+struct DepotState {
+    entries: Vec<Depot>,
+    cursor: usize,
+    pending: Option<Receiver<Result<ConfigDocument, String>>>,
+    error: Option<String>,
+}
+
+impl DepotState {
+    fn new(entries: Vec<Depot>) -> Self {
+        Self {
+            entries,
+            ..Self::default()
+        }
+    }
+
+    fn move_down(&mut self) -> bool {
+        if self.cursor + 1 < self.entries.len() {
+            self.cursor += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn move_up(&mut self) -> bool {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn select(&mut self, index: usize) -> bool {
+        if index < self.entries.len() {
+            self.cursor = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn selected(&self) -> Option<&Depot> {
+        self.entries.get(self.cursor)
+    }
+}
+
 /// 根状态：路由、各 feature 状态与自检播放器。
 #[derive(Debug)]
 pub struct AppState {
     screen: Screen,
     home: HomeState,
+    depot: Option<DepotState>,
     parses: Vec<Parse>,
     browse: BrowseState,
     list: Option<ListState>,
@@ -445,12 +496,19 @@ pub struct AppState {
 impl Default for AppState {
     /// 启动时同步读取配置；读不到就显示空态，不阻塞首帧。
     fn default() -> Self {
-        let config = load_config();
-        #[cfg(not(target_arch = "wasm32"))]
-        catalog::configure(&config);
-        Self {
-            parses: config.parses,
-            ..Self::with_home(HomeState::new(config.sites))
+        match load_config() {
+            ConfigDocument::Vod(config) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                catalog::configure(&config);
+                Self {
+                    parses: config.parses,
+                    ..Self::with_home(HomeState::new(config.sites))
+                }
+            }
+            ConfigDocument::Depot(entries) => Self {
+                depot: Some(DepotState::new(entries)),
+                ..Self::with_home(HomeState::new(Vec::new()))
+            },
         }
     }
 }
@@ -460,6 +518,7 @@ impl AppState {
         Self {
             screen: Screen::Home,
             home,
+            depot: None,
             parses: Vec::new(),
             browse: BrowseState::default(),
             list: None,
@@ -500,6 +559,103 @@ impl AppState {
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
+        }
+    }
+
+    /// Depot 结果落地；`Vod` 直接进首页，`Depot` 则替换候选列表。
+    fn apply_config_document(&mut self, document: ConfigDocument) -> bool {
+        match document {
+            ConfigDocument::Vod(config) => {
+                self.adopt_config(*config);
+                true
+            }
+            ConfigDocument::Depot(entries) => {
+                let Some(depot) = self.depot.as_mut() else {
+                    return false;
+                };
+                depot.entries = entries;
+                depot.cursor = 0;
+                depot.error = None;
+                true
+            }
+        }
+    }
+
+    fn adopt_config(&mut self, config: VodConfig) {
+        #[cfg(not(target_arch = "wasm32"))]
+        catalog::configure(&config);
+        self.parses = config.parses;
+        self.home = HomeState::new(config.sites);
+        self.depot = None;
+        self.current_site = None;
+        self.current_category = None;
+        self.screen = Screen::Home;
+        self.error = None;
+    }
+
+    /// 下载并解析选中子配置；结果由 `poll` 收下。
+    fn open_depot(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wake = self.wake.0.clone();
+            let Some(depot) = self.depot.as_mut() else {
+                return false;
+            };
+            if depot.pending.is_some() {
+                return false;
+            }
+            let Some(entry) = depot.selected() else {
+                return false;
+            };
+            let url = entry.url.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<Result<ConfigDocument, String>>();
+            std::thread::Builder::new()
+                .name("pholix-config".to_owned())
+                .spawn(move || {
+                    let _ = tx.send(fetch_config(&url));
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                })
+                .ok();
+            depot.pending = Some(rx);
+            depot.error = None;
+            true
+        }
+    }
+
+    /// 收下 Depot 子配置结果；返回状态是否变化。
+    fn poll_depot(&mut self) -> bool {
+        let Some(depot) = self.depot.as_mut() else {
+            return false;
+        };
+        let Some(rx) = depot.pending.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(document)) => self.apply_config_document(document),
+            Ok(Err(message)) => {
+                if let Some(depot) = self.depot.as_mut() {
+                    depot.error = Some(message);
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if let Some(depot) = self.depot.as_mut() {
+                    depot.pending = Some(rx);
+                }
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if let Some(depot) = self.depot.as_mut() {
+                    depot.error = Some("配置加载线程已退出".to_owned());
+                }
+                true
+            }
         }
     }
 
@@ -771,6 +927,7 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     for tap in taps {
         dirty |= state.apply_tap(tap);
     }
+    dirty |= state.poll_depot();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -898,17 +1055,26 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn load_config() -> pholix_core::config::VodConfig {
+/// 下载/读取子配置并解析；支持 http(s) 与本地路径。
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
+    let text = if url.starts_with("http://") || url.starts_with("https://") {
+        catalog::fetch_text(url).ok_or_else(|| format!("下载配置失败：{url}"))?
+    } else {
+        let path = url.strip_prefix("file://").unwrap_or(url);
+        std::fs::read_to_string(path).map_err(|error| format!("读取配置失败：{error}"))?
+    };
+    parse_json(&text).map_err(|error| error.to_string())
+}
+
+fn load_config() -> ConfigDocument {
     let Some(text) = config_candidates()
         .into_iter()
         .find_map(|path| std::fs::read_to_string(path).ok())
     else {
-        return pholix_core::config::VodConfig::default();
+        return ConfigDocument::Vod(Box::default());
     };
-    match parse_json(&text) {
-        Ok(ConfigDocument::Vod(config)) => *config,
-        Ok(ConfigDocument::Depot(_)) | Err(_) => pholix_core::config::VodConfig::default(),
-    }
+    parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()))
 }
 
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
@@ -1020,6 +1186,9 @@ impl AppState {
     /// 消费一次点击：先移动光标，再执行与 Enter 相同的动作。
     fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
         match (self.screen, tap) {
+            (Screen::Home, pholix_ui::Tap::Depot(index)) => {
+                self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
+            }
             (Screen::Home, pholix_ui::Tap::Home(index)) => {
                 self.home.select(index) && self.activate()
             }
@@ -1677,7 +1846,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         return status_page(dark, "加载失败", error, "load-error");
     }
     let mut root = match state.screen {
-        Screen::Home => state.home.view(dark, &state.taps),
+        Screen::Home => match &state.depot {
+            Some(depot) => depot_view(depot, dark, &state.taps),
+            None => state.home.view(dark, &state.taps),
+        },
         Screen::Browse if state.pending.is_some() => loading(dark, "分类"),
         Screen::Browse => state.browse.view(dark, &state.taps),
         Screen::List => state.list.as_ref().map_or_else(
@@ -1739,6 +1911,40 @@ fn danmaku_text(entries: &[pholix_danmaku::Entry], now: f64) -> String {
         .filter(|text| !text.is_empty())
         .collect();
     texts[texts.len().saturating_sub(4)..].join(" · ")
+}
+
+fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
+    let t = tok::theme(dark);
+    if depot.pending.is_some() {
+        return loading(dark, "配置");
+    }
+    if depot.entries.is_empty() {
+        return status_page(dark, "配置", "配置列表为空", "depot-empty");
+    }
+    let mut rows = col().key("depot").w_full().gap(4.0);
+    for (index, entry) in depot.entries.iter().enumerate() {
+        let label = if entry.name.is_empty() {
+            &entry.url
+        } else {
+            &entry.name
+        };
+        rows = rows.child(pholix_ui::tap_row(
+            label,
+            index == depot.cursor,
+            format!("depot-{index}"),
+            dark,
+            taps,
+            pholix_ui::Tap::Depot(index),
+        ));
+    }
+    let message = depot.error.as_deref().unwrap_or("选择配置后按 Enter 载入");
+    let body = rows.child(
+        text(message.to_owned())
+            .key("depot-help")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    pholix_ui::page("选择点播配置", dark, body)
 }
 
 fn player_view(state: &AppState, dark: bool) -> El {
@@ -1820,6 +2026,14 @@ fn player_view(state: &AppState, dark: bool) -> El {
 }
 
 fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
+    if state.screen == Screen::Home && state.depot.is_some() {
+        match event.key {
+            Key::Down => return state.depot.as_mut().is_some_and(DepotState::move_down),
+            Key::Up => return state.depot.as_mut().is_some_and(DepotState::move_up),
+            Key::Enter => return state.open_depot(),
+            _ => return false,
+        }
+    }
     match event.key {
         Key::Down => match state.screen {
             Screen::Home => state.home.move_down(),
@@ -2055,6 +2269,52 @@ mod tests {
             "离开首页后，旧站点点击必须丢弃"
         );
         assert_eq!(state.screen, Screen::List);
+    }
+
+    #[test]
+    fn depot_lists_the_available_configs() {
+        let state = AppState {
+            depot: Some(DepotState::new(vec![Depot {
+                name: "配置 A".to_owned(),
+                url: "https://a.example/config".to_owned(),
+            }])),
+            ..AppState::default()
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("depot-0").is_some());
+    }
+
+    #[test]
+    fn depot_enter_loads_the_selected_config() {
+        let path = std::env::temp_dir().join(format!(
+            "pholix-depot-{}-{:?}.json",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"sites":[{"key":"a","name":"A","type":0,"api":"https://a.example"}]}"#,
+        )
+        .unwrap();
+        let mut state = AppState {
+            depot: Some(DepotState::new(vec![Depot {
+                name: "本地".to_owned(),
+                url: path.to_string_lossy().into_owned(),
+            }])),
+            ..AppState::default()
+        };
+        assert!(state.open_depot());
+        for _ in 0..200 {
+            if state.poll_depot() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.depot.is_none(), "载入成功后应退出配置列表");
+        assert_eq!(state.home.sites().len(), 1);
+        assert_eq!(state.home.sites()[0].name, "A");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

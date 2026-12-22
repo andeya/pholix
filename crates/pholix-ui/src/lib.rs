@@ -132,6 +132,7 @@ mod tests {
 /// 列表项点击产生的动作；`AppState` 在 `poll` 里统一消费。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tap {
+    Depot(usize),
     Home(usize),
     Category(usize),
     /// 分类筛选：第几个分类、第几个取值。
