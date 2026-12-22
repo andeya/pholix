@@ -80,6 +80,7 @@
 | 2.10a | 主题设置 | 完成 | 设置页第 21 行「主题」循环 跟随系统/深色/浅色（`Settings.theme` 0/1/2），全局 `view` 用 `theme_dark` 覆盖系统外观；旧 JSON 缺字段回跟随系统；1 个 settings 断言 + 1 个根测试；headless 双重验证：`theme=2` 配 `--theme dark` 取左上角 `(240,241,244)`，`theme=1` 配 `--theme light` 取 `(18,19,20)`；`setting-20` 位于 `[24,736.25,912,32]`（需滚动） |
 | 2.10b | 音量记忆 | 完成 | `Settings.volume`（0–100，默认 100）随偏好落盘；新起播的播放器按上次音量设置，`↑/↓`、竖滑松手与网页遥控 `/remote/volume` 都会写回；取消滑动只恢复本次起始值；1 个根测试 + settings 默认值断言 |
 | 2.10c | 遥控页字幕/弹幕/画面开关 | 完成 | `Command::{Subtitle,Danmaku,Scale}` 与 `/remote/subtitle?on=0|1`、`/remote/danmaku?on=0|1`、`/remote/scale?mode=0-2`（非法值 400）；页面底部三个按钮显示当前状态，点击提交后轮询刷新；状态 JSON 增加 `subtitle`/`danmaku`/`scale`；宿主只在值变化时写回偏好；1 个端点测试 + 页面 JS `bun build` 通过 |
+| 2.10d | 播放页静音按钮 | 完成 | 开关行新增 `player-mute`，文案随 `clip.muted()` 在「静音/取消静音」间切换，点击直接翻转播放器静音；与 `M` 键同一状态；1 个根测试扩展 + 首屏控件键表 |
 
 | 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
 | 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |

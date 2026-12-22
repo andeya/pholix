@@ -4180,6 +4180,12 @@ impl AppState {
                 true
             }
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
+            (Screen::Player, pholix_ui::Tap::PlayerMute) => {
+                self.media.as_ref().is_some_and(|clip| {
+                    clip.set_muted(!clip.muted());
+                    true
+                })
+            }
             (Screen::Player, pholix_ui::Tap::PlayerFaster) => self.change_rate(0.25),
             (Screen::Picker, pholix_ui::Tap::Flag(index)) => {
                 if let Some(detail) = self.detail.as_mut() {
@@ -6815,6 +6821,17 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerScale,
                 ))
                 .child(pholix_ui::tap_button(
+                    if state.media.as_ref().is_some_and(rune::Player::muted) {
+                        "取消静音"
+                    } else {
+                        "静音"
+                    },
+                    "player-mute".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerMute,
+                ))
+                .child(pholix_ui::tap_button(
                     "倍速 −",
                     "player-slower".to_owned(),
                     dark,
@@ -8196,6 +8213,11 @@ mod tests {
         assert!((state.play_rate - 1.25).abs() < f32::EPSILON);
         assert!(state.apply_tap(pholix_ui::Tap::PlayerSlower));
         assert!((state.play_rate - 1.0).abs() < f32::EPSILON);
+        let was_muted = state.media.as_ref().unwrap().muted();
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerMute));
+        assert_eq!(state.media.as_ref().unwrap().muted(), !was_muted);
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerMute));
+        assert_eq!(state.media.as_ref().unwrap().muted(), was_muted);
         let clip = state.media.as_ref().unwrap();
         assert!((clip.rate() - 1.0).abs() < f32::EPSILON);
     }
@@ -8737,6 +8759,7 @@ mod tests {
             "player-scale-toggle",
             "player-slower",
             "player-faster",
+            "player-mute",
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }

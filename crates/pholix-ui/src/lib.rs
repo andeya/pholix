@@ -215,6 +215,8 @@ pub enum Tap {
     PlayerScale,
     PlayerSlower,
     PlayerFaster,
+    /// 播放页的静音切换。
+    PlayerMute,
     /// 播放页的「选集」。
     PlayerEpisodes,
     /// 播放页的「线路」。
