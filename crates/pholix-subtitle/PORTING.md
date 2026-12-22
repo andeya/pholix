@@ -8,8 +8,9 @@
 | `utils/SubtitleArchive.java` | `archive::extract`（zip 条目上限、最大 srt/ass/vtt、BOM/UTF-8/GBK 解码） | 完成（只取一条） |
 | media3 `SubtitleParser`（SRT/VTT/ASS 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
-| `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（ASSRT 未移植） |
-| `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（仅免密的 Shooter/迅雷，无分页/多站偏好） |
+| `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
+| `api/AssrtMirrorSource.java` | `service::{assrt_mirror_search_requests,parse_assrt_mirror}` | 免密镜像搜索（HTML 正则；无详情/文件列表） |
+| `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（并发搜索 + SubtitleDB 分页；无多站偏好） |
 
 ## 行为清单
 
@@ -24,14 +25,14 @@
 9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。
 10. `SubtitleDB` 的 `next_offset = offset + rows`，仅当 `total > offset + rows` 时非 0；404 视为空页。
 11. `Gestdown` 要求剧集且片名 ≥3 字符；同名剧集有歧义时返回 `None`，带 `(年份)` 的名字作为二次匹配。
-12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」。
+12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像；任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」，SubtitleDB 有下一页时提示 `N`。
 13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract` 优先最大 `.srt`，其次 `.ass`、`.vtt`，`__MACOSX/` 忽略；解压上限 256 项 / 128 MiB。
 14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
 
 ## 未移植
 
-- ASSRT（`AssrtSource`/`AssrtMirrorSource`）及其 API key、详情/文件列表两步查询。
-- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 搜索免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，配置密钥后追加 SubDL/OpenSubtitles；SubSource 需要给下载请求带 `X-API-Key`，播放器取字幕走无头请求，暂未接入；ASSRT 未移植。
+- ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
+- 用户启用/排序偏好、OpenSubtitles 限流与 token 刷新。
 - zip 包内多条字幕的列表选择；当前只取最大一条文本轨。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。

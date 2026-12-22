@@ -1268,3 +1268,137 @@ mod tests {
         assert!(page.items[0].name.ends_with(".zip"));
     }
 }
+
+/// ASSRT 镜像站首页；按顺序尝试。
+const ASSRT_MIRRORS: [&str; 3] = [
+    "https://secure.assrt.net/",
+    "https://assrt.net/",
+    "https://2.assrt.net/",
+];
+
+/// ASSRT 镜像搜索请求；只有第一页可用。
+#[must_use]
+pub fn assrt_mirror_search_requests(keyword: &str) -> Vec<Request> {
+    ASSRT_MIRRORS
+        .iter()
+        .filter_map(|host| {
+            let mut base = Url::parse(host).ok()?;
+            base.set_path("sub/");
+            base.query_pairs_mut().append_pair("searchword", keyword);
+            Some(Request::get(base))
+        })
+        .collect()
+}
+
+/// 解析 ASSRT 镜像搜索页：`.subitem` 里的标题与 `/download/...` 链接。
+///
+/// # Errors
+/// HTTP 状态非 2xx。
+pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, String> {
+    check(status)?;
+    let origin = Url::parse(base).map_err(|error| error.to_string())?;
+    let title =
+        Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*introtitle[^"']*["'][^>]*>(.*?)</a>"#)
+            .expect("静态正则合法");
+    let download =
+        Regex::new(r#"(?is)location\s*\.\s*href\s*=\s*["']\s*(/download/[^"']+?)\s*["']"#)
+            .expect("静态正则合法");
+    let mut starts: Vec<(usize, String)> = title
+        .captures_iter(body)
+        .filter_map(|capture| {
+            Some((
+                capture.get(0)?.start(),
+                strip_tags(capture.get(1)?.as_str()),
+            ))
+        })
+        .collect();
+    starts.push((body.len(), String::new()));
+    let mut items = Vec::new();
+    for pair in starts.windows(2) {
+        let (start, name) = &pair[0];
+        let (end, _) = &pair[1];
+        if name.is_empty() {
+            continue;
+        }
+        let Some(path) = download
+            .captures(&body[*start..*end])
+            .and_then(|capture| capture.get(1))
+            .map(|capture| capture.as_str())
+        else {
+            continue;
+        };
+        let Some(url) = origin.join(path).ok() else {
+            continue;
+        };
+        if url.host_str() != origin.host_str() || !url.path().starts_with("/download/") {
+            continue;
+        }
+        if let Some(item) = Item::direct(Service::Assrt, name.clone(), Some(url), String::new()) {
+            items.push(item);
+        }
+    }
+    Ok(Page {
+        items,
+        next_offset: 0,
+    })
+}
+
+/// 去掉标签并还原常见实体。
+fn strip_tags(html: &str) -> String {
+    let tags = Regex::new(r"(?s)<[^>]+>").expect("静态正则合法");
+    let text = tags.replace_all(html, "");
+    let text = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod assrt_tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn mirror_search_keeps_titles_with_same_host_downloads() {
+        let body = r#"
+        <div class="subitem">
+          <a class="introtitle" href="/sub/1.html">Movie &amp; Cut</a>
+          <a id="downsubbtn" onclick="location.href = '/download/123/Movie.Cut.srt'">下载</a>
+        </div>
+        <div class="subitem">
+          <a class="introtitle"><b>Show</b> S01E02</a>
+          <a id="downsubbtn" onclick='location.href="/download/456/show.s01e02.ass"'>下载</a>
+        </div>
+        <div class="subitem">
+          <a class="introtitle">No Link</a>
+        </div>
+        "#;
+        let page = parse_assrt_mirror(200, body, "https://secure.assrt.net/").unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].name, "Movie & Cut");
+        assert_eq!(
+            page.items[0].url,
+            "https://secure.assrt.net/download/123/Movie.Cut.srt"
+        );
+        assert_eq!(page.items[1].name, "Show S01E02");
+        assert_eq!(page.next_offset, 0);
+        assert_eq!(
+            assrt_mirror_search_requests("片名")[0].url,
+            "https://secure.assrt.net/sub/?searchword=%E7%89%87%E5%90%8D"
+        );
+    }
+
+    #[test]
+    fn mirror_search_ignores_unsupported_files_and_http_errors() {
+        let body = r#"<a class="introtitle">Bad</a>
+            <a onclick="location.href='/download/1/evil.exe'"></a>"#;
+        let page = parse_assrt_mirror(200, body, "https://secure.assrt.net/").unwrap();
+        assert!(page.items.is_empty());
+        assert!(parse_assrt_mirror(503, body, "https://secure.assrt.net/").is_err());
+    }
+}
