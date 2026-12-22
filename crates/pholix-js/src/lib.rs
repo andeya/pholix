@@ -724,21 +724,19 @@ fn send(
 ) -> Result<String, String> {
     let options = pholix_net::options::RequestOptions::from_json(options_text)
         .map_err(|error| error.to_string())?;
+    let raw: serde_json::Value = serde_json::from_str(options_text).unwrap_or_default();
     let request = pholix_net::http::Request {
-        url: url.to_owned(),
+        url: with_params(url, raw.get("params")),
         options,
     };
-    let buffer = serde_json::from_str::<serde_json::Value>(options_text)
-        .ok()
-        .and_then(|value| value.get("buffer").cloned())
-        .map_or(0, |value| match value {
-            serde_json::Value::Bool(true) => 1,
-            serde_json::Value::Number(number) => number
-                .as_u64()
-                .filter(|value| (1..=3).contains(value))
-                .unwrap_or(0),
-            _ => 0,
-        });
+    let buffer = raw.get("buffer").cloned().map_or(0, |value| match value {
+        serde_json::Value::Bool(true) => 1,
+        serde_json::Value::Number(number) => number
+            .as_u64()
+            .filter(|value| (1..=3).contains(value))
+            .unwrap_or(0),
+        _ => 0,
+    });
     let response = client
         .execute(&request)
         .map_err(|error| error.to_string())?;
@@ -759,6 +757,47 @@ fn send(
         "error": "",
     })
     .to_string())
+}
+
+fn with_params(url: &str, params: Option<&serde_json::Value>) -> String {
+    let Some(serde_json::Value::Object(params)) = params else {
+        return url.to_owned();
+    };
+    let Ok(mut parsed) = ::url::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let mut query =
+        ::url::form_urlencoded::Serializer::new(parsed.query().unwrap_or_default().to_owned());
+    for (name, value) in params {
+        append_param(&mut query, name, value);
+    }
+    parsed.set_query(Some(&query.finish()));
+    parsed.to_string()
+}
+
+fn append_param(
+    query: &mut ::url::form_urlencoded::Serializer<'_, String>,
+    name: &str,
+    value: &serde_json::Value,
+) {
+    match value {
+        serde_json::Value::Null => {}
+        serde_json::Value::Array(values) => {
+            for value in values {
+                append_param(query, name, value);
+            }
+        }
+        serde_json::Value::String(text) => {
+            query.append_pair(name, text);
+        }
+        serde_json::Value::Number(number) => {
+            query.append_pair(name, &number.to_string());
+        }
+        serde_json::Value::Bool(flag) => {
+            query.append_pair(name, if *flag { "true" } else { "false" });
+        }
+        serde_json::Value::Object(_) => {}
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -877,6 +916,42 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], false);
+    }
+
+    #[test]
+    fn send_appends_params_to_the_query() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let client =
+            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()).unwrap();
+        send(
+            &client,
+            &format!("http://{address}/path?x=1"),
+            r#"{"params":{"a":"1","b":["x y","z"],"skip":null}}"#,
+        )
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /path?x=1&a=1&b=x+y&b=z HTTP/1.1"),
+            "{request}"
+        );
     }
 
     #[test]

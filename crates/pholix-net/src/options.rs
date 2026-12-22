@@ -83,22 +83,34 @@ impl RequestOptions {
         if let Some(cookie) = object.get("cookie") {
             options.cookie = cookie.as_bool().unwrap_or(false);
         }
-        options.body = match object.get("body") {
+        let raw = match object.get("body") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) => Some(text.clone()),
             Some(_) => return Err(OptionsError::InvalidBody),
         };
+        let data = object.get("data").filter(|value| !value.is_null());
+        if raw.is_some() && data.is_some() {
+            return Err(OptionsError::InvalidBody);
+        }
         options.headers = headers_field(object.get("headers"))?;
-        if options.method == "POST"
-            && !options
-                .headers
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case("content-type"))
-        {
-            options.headers.insert(
-                "Content-Type".to_owned(),
-                "application/json; charset=utf-8".to_owned(),
-            );
+        if let Some(data) = data {
+            let post_type = string_field(object, "postType")
+                .map(|value| value.to_ascii_lowercase())
+                .ok_or(OptionsError::Unsupported("postType is required with data"))?;
+            options.body = Some(encode_data(data, &post_type, &mut options.headers)?);
+        } else {
+            options.body = raw;
+            if options.method == "POST"
+                && !options
+                    .headers
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case("content-type"))
+            {
+                options.headers.insert(
+                    "Content-Type".to_owned(),
+                    "application/json; charset=utf-8".to_owned(),
+                );
+            }
         }
         Ok(options)
     }
@@ -120,6 +132,62 @@ impl RequestOptions {
         }
         "UTF-8"
     }
+}
+
+fn encode_data(
+    data: &Value,
+    post_type: &str,
+    headers: &mut BTreeMap<String, String>,
+) -> Result<String, OptionsError> {
+    match post_type {
+        "json" => Ok(data.to_string()),
+        "form" => {
+            let object = data.as_object().ok_or(OptionsError::InvalidBody)?;
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            for (name, value) in object {
+                query.append_pair(name, &text_value(value));
+            }
+            set_content_type(headers, "application/x-www-form-urlencoded");
+            Ok(query.finish())
+        }
+        "form-data" => {
+            let object = data.as_object().ok_or(OptionsError::InvalidBody)?;
+            let boundary = format!("----pholix{}", std::process::id());
+            let mut body = String::new();
+            for (name, value) in object {
+                body.push_str(&format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{}\r\n",
+                    text_value(value)
+                ));
+            }
+            body.push_str(&format!("--{boundary}--\r\n"));
+            set_content_type(
+                headers,
+                &format!("multipart/form-data; boundary={boundary}"),
+            );
+            Ok(body)
+        }
+        _ => Err(OptionsError::Unsupported("postType")),
+    }
+}
+
+fn text_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn set_content_type(headers: &mut BTreeMap<String, String>, value: &str) {
+    if headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("content-type"))
+    {
+        return;
+    }
+    headers.insert("Content-Type".to_owned(), value.to_owned());
 }
 
 fn string_field(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -226,6 +294,60 @@ mod tests {
         .unwrap();
         assert_eq!(options.charset(), "GBK");
         assert_eq!(RequestOptions::default().charset(), "UTF-8");
+    }
+
+    #[test]
+    fn encodes_json_form_and_multipart_data() {
+        let json = RequestOptions::from_json(
+            r#"{"method":"POST","data":{"a":1,"b":"x"},"postType":"json"}"#,
+        )
+        .unwrap();
+        assert_eq!(json.body.as_deref(), Some(r#"{"a":1,"b":"x"}"#));
+
+        let form = RequestOptions::from_json(
+            r#"{"method":"POST","data":{"q":"a b","n":2},"postType":"form"}"#,
+        )
+        .unwrap();
+        let mut pairs: Vec<_> = form.body.as_deref().unwrap().split('&').collect();
+        pairs.sort_unstable();
+        assert_eq!(pairs, ["n=2", "q=a+b"]);
+        assert_eq!(
+            form.headers.get("Content-Type").map(String::as_str),
+            Some("application/x-www-form-urlencoded")
+        );
+
+        let multipart = RequestOptions::from_json(
+            r#"{"method":"POST","data":{"field":"v"},"postType":"form-data"}"#,
+        )
+        .unwrap();
+        let body = multipart.body.unwrap();
+        assert!(body.contains("name=\"field\""));
+        assert!(body.contains("\r\n\r\nv\r\n"));
+        assert!(multipart
+            .headers
+            .get("Content-Type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary="));
+    }
+
+    #[test]
+    fn rejects_conflicting_or_unknown_data_shapes() {
+        assert_eq!(
+            RequestOptions::from_json(r#"{"body":"x","data":{},"postType":"json"}"#),
+            Err(OptionsError::InvalidBody)
+        );
+        assert_eq!(
+            RequestOptions::from_json(r#"{"data":{"a":1}}"#),
+            Err(OptionsError::Unsupported("postType is required with data"))
+        );
+        assert_eq!(
+            RequestOptions::from_json(r#"{"data":{"a":1},"postType":"xml"}"#),
+            Err(OptionsError::Unsupported("postType"))
+        );
+        assert_eq!(
+            RequestOptions::from_json(r#"{"data":[1],"postType":"form"}"#),
+            Err(OptionsError::InvalidBody)
+        );
     }
 
     #[test]

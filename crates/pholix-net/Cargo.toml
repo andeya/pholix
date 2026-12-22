@@ -9,6 +9,7 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # 原生宿主用阻塞客户端；wasm 走浏览器 fetch（后续里程碑）。

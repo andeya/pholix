@@ -25,6 +25,7 @@ sha1 = "0.10"
 pholix-net = { path = "../pholix-net" }
 pholix-spider = { path = "../pholix-spider" }
 serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
 sha2 = "0.10"
 
 # Android 没有预生成绑定：直接打开 rquickjs-sys 的 bindgen（脚本注入宿主 libclang 与 NDK sysroot）。
