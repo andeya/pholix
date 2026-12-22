@@ -90,6 +90,23 @@ impl DetailState {
         moved
     }
 
+    /// 当前选中项的元素键（剧集优先，其次线路）。
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        if let (Some(flag), Some(episode)) =
+            (self.flag_cursor.selected(), self.episode_cursor.selected())
+            && self
+                .flags
+                .get(flag)
+                .is_some_and(|flag| !flag.episodes.is_empty())
+        {
+            return Some(format!("episode-{episode}"));
+        }
+        self.flag_cursor
+            .selected()
+            .map(|index| format!("flag-{index}"))
+    }
+
     /// 上下换集；当前线路没有剧集时不移动。
     pub fn move_episode(&mut self, forward: bool) -> bool {
         if forward {

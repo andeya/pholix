@@ -66,6 +66,12 @@ impl ListState {
             .and_then(|index| self.items.get(index))
     }
 
+    /// 当前选中行的元素键；页面滚动到它保证遥控器选中项可见。
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor.selected().map(|index| format!("vod-{index}"))
+    }
+
     #[must_use]
     /// 点击选中；越界返回 `false`。
     pub fn select(&mut self, index: usize) -> bool {

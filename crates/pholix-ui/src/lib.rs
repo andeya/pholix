@@ -81,6 +81,7 @@ pub fn page(title: &str, dark: bool, body: El) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .scroll(rune::ScrollSpec::default())
         .gap(16.0)
         .px(24.0)
         .py(24.0)
@@ -112,6 +113,50 @@ pub fn menu_row(label: &str, selected: bool, key: String, dark: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_scrolls_when_content_exceeds_the_viewport() {
+        use rune::{Env, Runtime, TouchPhase};
+        struct Rows;
+        let mut rt = Runtime::new(
+            Rows,
+            |_: &Rows, _cx: &mut rune::Cx<Rows>| {
+                let mut rows = col().w_full().gap(4.0);
+                for index in 0..30 {
+                    rows = rows.child(
+                        col()
+                            .key(format!("row-{index}"))
+                            .w_full()
+                            .h(40.0)
+                            .child(text(format!("第 {index} 行"))),
+                    );
+                }
+                page("长页面", true, rows)
+            },
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let (_, before) = rt.find("row-0").expect("row-0 应存在");
+        rt.update(|_: &mut Rows, tx: &mut rune::Tx| tx.scroll_into_view("row-20"));
+        rt.frame(0.2);
+        let (_, revealed) = rt.find("row-20").expect("row-20 应存在");
+        assert!(
+            revealed < 600.0,
+            "scroll_into_view 后 row-20 应在视口内，实际 {revealed}"
+        );
+        rt.touch(1, TouchPhase::Started, 480.0, 520.0, 0.0);
+        rt.touch(1, TouchPhase::Moved, 480.0, 300.0, 0.05);
+        rt.touch(1, TouchPhase::Ended, 480.0, 220.0, 0.1);
+        for step in 0..20 {
+            rt.frame(0.1 + f64::from(step) * 0.05);
+        }
+        let (_, after) = rt.find("row-0").expect("row-0 应存在");
+        assert!(
+            after < before - 20.0,
+            "上滑必须滚动页面，row-0 从 {before} 移到 {after}"
+        );
+    }
 
     #[test]
     fn cursor_clamps_and_reports_moves() {

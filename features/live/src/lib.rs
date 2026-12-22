@@ -63,7 +63,14 @@ impl LiveState {
         self.live.groups.get(index)
     }
 
+    /// 当前频道行的元素键。
     #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.channel_cursor
+            .selected()
+            .map(|index| format!("channel-{index}"))
+    }
+
     pub fn selected_channel(&self) -> Option<&Channel> {
         self.selected_group().and_then(|group| {
             self.channel_cursor
