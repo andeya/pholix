@@ -3,6 +3,8 @@
 //! 表结构与一致，
 //! `PRAGMA user_version` 直接使用 36，便于读取导出的数据库。
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod backup;
 pub mod model;
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite;

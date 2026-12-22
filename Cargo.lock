@@ -1742,8 +1742,10 @@ dependencies = [
 name = "pholix-store"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "rusqlite",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
