@@ -4185,6 +4185,7 @@ impl AppState {
                 true
             }
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
+            (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
             (Screen::Player, pholix_ui::Tap::PlayerMute) => {
                 self.media.as_ref().is_some_and(|clip| {
                     clip.set_muted(!clip.muted());
@@ -4415,6 +4416,21 @@ impl AppState {
             .position(|sub| track_format(sub).is_some())
             .unwrap_or(0);
         self.fetch_subtitle();
+    }
+
+    /// 多条受支持字幕轨时给出「序号/总数」，供播放页按钮显示。
+    fn subtitle_track_label(&self) -> Option<String> {
+        let supported: Vec<usize> = self
+            .sub_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, sub)| track_format(sub).is_some())
+            .map(|(index, _)| index)
+            .collect();
+        let position = supported
+            .iter()
+            .position(|index| *index == self.sub_index)?;
+        (supported.len() > 1).then(|| format!("字幕轨 {}/{}", position + 1, supported.len()))
     }
 
     /// 切到下一条受支持的字幕轨；不足两条时返回 `false`。
@@ -6819,6 +6835,15 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerSubtitle,
                 ))
                 .child(pholix_ui::tap_button(
+                    &state
+                        .subtitle_track_label()
+                        .unwrap_or_else(|| "字幕轨".to_owned()),
+                    "player-subtitle-track".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitleTrack,
+                ))
+                .child(pholix_ui::tap_button(
                     &format!("弹幕{}", if state.danmaku_on { "开" } else { "关" }),
                     "player-danmaku-toggle".to_owned(),
                     dark,
@@ -8788,6 +8813,7 @@ mod tests {
             "player-next",
             "player-switch-controls",
             "player-subtitle-toggle",
+            "player-subtitle-track",
             "player-danmaku-toggle",
             "player-scale-toggle",
             "player-slower",
@@ -9126,6 +9152,32 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn subtitle_track_label_counts_only_supported_tracks() {
+        use pholix_core::model::Sub;
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.sub_tracks = vec![
+            Sub {
+                url: "https://s/a.srt".to_owned(),
+                ..Sub::default()
+            },
+            Sub {
+                url: "https://s/b.json".to_owned(),
+                ..Sub::default()
+            },
+            Sub {
+                url: "https://s/c.ass".to_owned(),
+                ..Sub::default()
+            },
+        ];
+        state.sub_index = 0;
+        assert_eq!(state.subtitle_track_label().as_deref(), Some("字幕轨 1/2"));
+        state.sub_index = 2;
+        assert_eq!(state.subtitle_track_label().as_deref(), Some("字幕轨 2/2"));
+        state.sub_tracks.truncate(1);
+        assert!(state.subtitle_track_label().is_none());
     }
 
     #[test]
