@@ -7412,7 +7412,7 @@ fn ensure_proxy_server() {
     use std::sync::{Arc, OnceLock};
 
     static SERVER: OnceLock<pholix_server::Server> = OnceLock::new();
-    if SERVER.get().is_some() || !pholix_js::proxy_base().is_empty() {
+    if SERVER.get().is_some() || !pholix_js::proxy_local_base().is_empty() {
         return;
     }
     let handler = Arc::new(
@@ -7420,8 +7420,13 @@ fn ensure_proxy_server() {
             catalog::handle_proxy(&request)
         },
     );
-    if let Ok(server) = pholix_server::serve(handler) {
-        pholix_js::set_proxy_base(format!("http://{}/", server.addr()));
+    if let Ok(server) = pholix_server::serve_on(("0.0.0.0", 0), handler) {
+        let port = server.addr().port();
+        let lan = pholix_dlna::host::local_ipv4();
+        pholix_js::set_proxy_bases(
+            format!("http://127.0.0.1:{port}/"),
+            format!("http://{lan}:{port}/"),
+        );
         let _ = SERVER.set(server);
     }
 }
