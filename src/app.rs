@@ -1397,6 +1397,12 @@ impl AppState {
                 let _ = self.browse.select(category);
                 self.browse.cycle_filter(filter)
             }
+            (Screen::Player, pholix_ui::Tap::PlayerToggle) => {
+                toggle_playback(self);
+                true
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerPrev) => self.step_episode(false),
+            (Screen::Player, pholix_ui::Tap::PlayerNext) => self.step_episode(true),
             (Screen::List, pholix_ui::Tap::ListMore) => self.load_more(),
             (Screen::List, pholix_ui::Tap::List(index)) => {
                 self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
@@ -2264,6 +2270,17 @@ fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
 }
 
 /// 播放页拖动：水平快进/快退（松手才 seek），垂直调音量。
+/// 暂停或继续播放。
+fn toggle_playback(state: &AppState) {
+    if let Some(clip) = state.media.as_ref() {
+        if clip.state() == rune::PlayerState::Playing {
+            clip.pause();
+        } else {
+            clip.play();
+        }
+    }
+}
+
 fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     match drag.phase {
         Phase::Down => {
@@ -2303,8 +2320,9 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         }
         Phase::Up => {
             let target = state.seek_preview.take();
+            let axis = state.drag_axis.take();
             if drag.cancelled() {
-                if state.drag_axis == Some(DragAxis::Volume)
+                if axis == Some(DragAxis::Volume)
                     && let Some(clip) = state.media.as_ref()
                 {
                     clip.set_volume(state.drag_start_volume);
@@ -2314,7 +2332,6 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             {
                 clip.seek(target);
             }
-            state.drag_axis = None;
         }
     }
 }
@@ -2376,6 +2393,34 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     el().key("player-danmaku-layer")
                 }),
         )
+        .child(pholix_ui::tap_row(
+            if clip.state() == rune::PlayerState::Playing {
+                "暂停"
+            } else {
+                "继续"
+            },
+            false,
+            "player-toggle".to_owned(),
+            dark,
+            &state.taps,
+            pholix_ui::Tap::PlayerToggle,
+        ))
+        .child(pholix_ui::tap_row(
+            "上一集",
+            false,
+            "player-prev".to_owned(),
+            dark,
+            &state.taps,
+            pholix_ui::Tap::PlayerPrev,
+        ))
+        .child(pholix_ui::tap_row(
+            "下一集",
+            false,
+            "player-next".to_owned(),
+            dark,
+            &state.taps,
+            pholix_ui::Tap::PlayerNext,
+        ))
         .child(
             text(subtitle)
                 .key("player-subtitle")
@@ -2395,7 +2440,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -3211,8 +3256,29 @@ mod tests {
         rt.touch(1, TouchPhase::Moved, 480.0, 420.0, 0.02);
         rt.touch(1, TouchPhase::Ended, 480.0, 420.0, 0.04);
         rt.frame(0.05);
-        let volume = rt.state.media.as_ref().unwrap().volume();
+        let clip = rt.state.media.as_ref().unwrap();
+        let volume = clip.volume();
         assert!(volume < 0.9, "向下拖动应降低音量，实际 {volume}");
+        assert_ne!(
+            clip.state(),
+            rune::PlayerState::Ready,
+            "拖动不应触发点击暂停"
+        );
+    }
+
+    #[test]
+    fn player_toggle_row_pauses_and_resumes() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerToggle));
+        let clip = state.media.as_ref().unwrap();
+        assert_ne!(clip.state(), rune::PlayerState::Playing, "暂停后不再播放");
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerToggle));
+        let clip = state.media.as_ref().unwrap();
+        assert_ne!(clip.state(), rune::PlayerState::Ready, "再次点击继续播放");
     }
 
     #[test]

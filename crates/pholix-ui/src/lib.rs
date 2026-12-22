@@ -141,6 +141,12 @@ pub enum Tap {
     List(usize),
     /// 列表底部的「加载下一页」。
     ListMore,
+    /// 播放页下方的「暂停 / 继续」。
+    PlayerToggle,
+    /// 播放页下方的「上一集」。
+    PlayerPrev,
+    /// 播放页下方的「下一集」。
+    PlayerNext,
     Flag(usize),
     Episode(usize),
     Live(usize),
