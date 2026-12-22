@@ -227,6 +227,28 @@ pub fn seek_body(seconds: u64) -> String {
     )
 }
 
+/// `GetPositionInfo` 的参数。
+#[must_use]
+pub const fn get_position_info_body() -> &'static str {
+    "<InstanceID>0</InstanceID>"
+}
+
+/// `GetPositionInfo`：返回 `(已播放秒, 总时长秒)`；缺字段或时长为 0 返回 `None`。
+#[must_use]
+pub fn parse_position_info(xml: &str) -> Option<(u64, u64)> {
+    let mut position = None;
+    let mut duration = None;
+    for (name, value) in fields(xml) {
+        match name.as_str() {
+            "RelTime" => position = renderer::parse_time(&value),
+            "TrackDuration" => duration = renderer::parse_time(&value),
+            _ => {}
+        }
+    }
+    let duration = duration.filter(|duration| *duration > 0)?;
+    Some((position.unwrap_or(0), duration))
+}
+
 /// `SetVolume` 的参数；音量限制在 0..=100。
 #[must_use]
 pub fn set_volume_body(volume: u8) -> String {
@@ -310,6 +332,16 @@ mod tests {
     </serviceList>
   </device>
 </root>"#;
+
+    #[test]
+    fn position_info_reads_rel_time_and_duration() {
+        let xml = "<u:GetPositionInfoResponse><TrackDuration>00:45:10</TrackDuration><RelTime>00:12:34</RelTime></u:GetPositionInfoResponse>";
+        assert_eq!(parse_position_info(xml), Some((754, 2710)));
+        assert_eq!(
+            parse_position_info("<TrackDuration>NOT_IMPLEMENTED</TrackDuration>"),
+            None
+        );
+    }
 
     #[test]
     fn reads_the_renderer_name_and_av_control_url() {

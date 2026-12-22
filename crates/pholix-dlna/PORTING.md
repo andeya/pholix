@@ -33,7 +33,7 @@
 - **媒体流代理**：TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 未移植；控制点直接拉原始地址。
 - **事件订阅**：已实现 GENA `SUBSCRIBE`/`UNSUBSCRIBE`、SID/SEQ 与 `NOTIFY` 推送；只推送传输状态、URI、时长、音量/静音，不同步推送播放位置（控制点应轮询 `GetPositionInfo`）。
 - 设备 UUID 固定为 `uuid:pholix-renderer`；同网多实例会冲突。
-- `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 未解析，跳转以本地播放器时间为基准。
+- `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 已解析，投屏页每 2s 轮询远端进度并以它作为跳转基准。
 - 设备筛选只看 SSDP 响应，不校验 `ST`/`deviceType`；非渲染器设备若响应也会列出。
 - Web（wasm32）无 UDP，投屏页显示「Web 宿主暂不支持投屏」。
 
