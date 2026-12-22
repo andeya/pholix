@@ -15,6 +15,11 @@ pub struct HomeState {
 impl HomeState {
     #[must_use]
     pub fn new(sites: Vec<Site>) -> Self {
+        // TV 首页同样跳过 `hide == 1` 的站点（`SiteAdapter`）。
+        let sites: Vec<Site> = sites
+            .into_iter()
+            .filter(|site| site.hide != Some(1))
+            .collect();
         let cursor = ListCursor::new(sites.len());
         Self { sites, cursor }
     }
@@ -137,6 +142,22 @@ mod tests {
         assert!(!state.move_down());
         assert!(state.move_up());
         assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn hidden_sites_stay_out_of_the_list() {
+        let mut hidden = site("b", "隐藏");
+        hidden.hide = Some(1);
+        let state = HomeState::new(vec![site("a", "A"), hidden, site("c", "C")]);
+        assert_eq!(
+            state
+                .sites()
+                .iter()
+                .map(|s| s.key.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        assert_eq!(state.cursor().len(), 2);
     }
 
     #[test]
