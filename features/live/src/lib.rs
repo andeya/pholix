@@ -15,6 +15,7 @@ pub struct LiveState {
     channel_cursor: ListCursor,
     favorites: BTreeSet<String>,
     now: std::collections::BTreeMap<String, String>,
+    covers: Vec<Option<rune::Image>>,
 }
 
 impl LiveState {
@@ -33,6 +34,12 @@ impl LiveState {
                 .first()
                 .map_or(0, |index| live.groups[*index].channel.len()),
         );
+        let covers = vec![
+            None;
+            groups
+                .first()
+                .map_or(0, |index| live.groups[*index].channel.len())
+        ];
         Self {
             live,
             groups,
@@ -40,6 +47,7 @@ impl LiveState {
             channel_cursor,
             favorites: BTreeSet::new(),
             now: std::collections::BTreeMap::new(),
+            covers,
         }
     }
 
@@ -79,6 +87,26 @@ impl LiveState {
         })
     }
 
+    /// 当前分组的频道，按页面行顺序。
+    #[must_use]
+    pub fn channels(&self) -> &[Channel] {
+        self.selected_group()
+            .map_or(&[], |group| group.channel.as_slice())
+    }
+
+    /// 放下载完成的台标；越界或换组后的旧结果返回 `false`。
+    pub fn set_cover(&mut self, index: usize, cover: rune::Image) -> bool {
+        let Some(slot) = self.covers.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(cover);
+        true
+    }
+
+    fn reset_covers(&mut self) {
+        self.covers = vec![None; self.channels().len()];
+    }
+
     /// 左右切分组；新分组的频道焦点回到第一个。
     pub fn move_group(&mut self, forward: bool) -> bool {
         let moved = if forward {
@@ -89,6 +117,7 @@ impl LiveState {
         if moved {
             self.channel_cursor =
                 ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
+            self.reset_covers();
         }
         moved
     }
@@ -103,6 +132,7 @@ impl LiveState {
         }
         self.channel_cursor =
             ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
+        self.reset_covers();
         true
     }
 
@@ -179,8 +209,9 @@ impl LiveState {
                 label.push_str("  ·  ");
                 label.push_str(program);
             }
-            body = body.child(pholix_ui::tap_row(
+            body = body.child(pholix_ui::tap_row_with_icon(
                 &label,
+                self.covers.get(index).and_then(Option::as_ref),
                 Some(index) == self.channel_cursor.selected(),
                 format!("channel-{index}"),
                 dark,
@@ -255,6 +286,36 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("channel-0").is_some());
+    }
+
+    #[test]
+    fn channel_logos_render_and_stale_group_updates_are_ignored() {
+        use std::sync::Arc;
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let logo = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
+        let mut state = LiveState::new(live());
+        assert!(!state.set_cover(2, logo.clone()), "本组只有两个频道");
+        assert!(state.set_cover(0, logo));
+        assert!(state.move_group(true));
+        assert!(state.set_cover(0, rune::ImageCache::new(Arc::new(|| {})).load(PNG)));
+        assert!(
+            !state.set_cover(1, rune::ImageCache::new(Arc::new(|| {})).load(PNG)),
+            "换组后旧下标越界"
+        );
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("channel-0-cover").is_some());
     }
 
     #[test]
