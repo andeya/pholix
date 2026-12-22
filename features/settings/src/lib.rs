@@ -38,6 +38,12 @@ pub struct Settings {
     pub danmaku_alpha: u8,
     /// 滚动弹幕在屏秒数（4/6/8/10/12）。
     pub danmaku_seconds: u8,
+    /// 显示滚动弹幕。
+    pub danmaku_show_scroll: bool,
+    /// 显示顶部固定弹幕。
+    pub danmaku_show_top: bool,
+    /// 显示底部固定弹幕。
+    pub danmaku_show_bottom: bool,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
     /// 上次播放音量百分比（0–100）。
@@ -69,6 +75,9 @@ impl Default for Settings {
             danmaku_scale: 100,
             danmaku_alpha: 100,
             danmaku_seconds: 8,
+            danmaku_show_scroll: true,
+            danmaku_show_top: true,
+            danmaku_show_bottom: true,
             theme: 0,
             volume: 100,
             remote_enabled: false,
@@ -99,7 +108,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 22;
+const ROWS: usize = 25;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -193,6 +202,21 @@ impl SettingsState {
     #[must_use]
     pub fn danmaku_alpha(&self) -> u8 {
         self.settings.danmaku_alpha.clamp(20, 100)
+    }
+
+    #[must_use]
+    pub const fn danmaku_show_scroll(&self) -> bool {
+        self.settings.danmaku_show_scroll
+    }
+
+    #[must_use]
+    pub const fn danmaku_show_top(&self) -> bool {
+        self.settings.danmaku_show_top
+    }
+
+    #[must_use]
+    pub const fn danmaku_show_bottom(&self) -> bool {
+        self.settings.danmaku_show_bottom
     }
 
     /// 滚动弹幕在屏秒数，越界夹到 3..=15。
@@ -354,7 +378,10 @@ impl SettingsState {
             18 => self.cycle_danmaku_scale(1),
             19 => self.cycle_danmaku_alpha(1),
             20 => self.cycle_danmaku_seconds(1),
-            21 => self.cycle_theme(1),
+            21 => self.toggle_danmaku_show_scroll(),
+            22 => self.toggle_danmaku_show_top(),
+            23 => self.toggle_danmaku_show_bottom(),
+            24 => self.cycle_theme(1),
             _ => false,
         }
     }
@@ -362,7 +389,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 => self.activate(),
+            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 => self.activate(),
             2 => self.cycle_speed(step),
             15 => self.cycle_scale(step),
             16 => self.cycle_subtitle_size(step),
@@ -370,9 +397,27 @@ impl SettingsState {
             18 => self.cycle_danmaku_scale(step),
             19 => self.cycle_danmaku_alpha(step),
             20 => self.cycle_danmaku_seconds(step),
-            21 => self.cycle_theme(step),
+            24 => self.cycle_theme(step),
             _ => false,
         }
+    }
+
+    fn toggle_danmaku_show_scroll(&mut self) -> bool {
+        self.settings.danmaku_show_scroll = !self.settings.danmaku_show_scroll;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn toggle_danmaku_show_top(&mut self) -> bool {
+        self.settings.danmaku_show_top = !self.settings.danmaku_show_top;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn toggle_danmaku_show_bottom(&mut self) -> bool {
+        self.settings.danmaku_show_bottom = !self.settings.danmaku_show_bottom;
+        self.action = Some(SettingsAction::Changed);
+        true
     }
 
     fn toggle_danmaku(&mut self) -> bool {
@@ -487,6 +532,9 @@ impl SettingsState {
                     nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds)
                 ),
             ),
+            ("滚动弹幕", on_off(self.settings.danmaku_show_scroll)),
+            ("顶部弹幕", on_off(self.settings.danmaku_show_top)),
+            ("底部弹幕", on_off(self.settings.danmaku_show_bottom)),
             ("主题", theme_label(self.theme()).to_owned()),
         ];
         let mut body = col().w_full().gap(2.0);
@@ -842,7 +890,7 @@ mod tests {
         assert_eq!(state.danmaku_seconds(), 8);
         state.set_danmaku_seconds(1);
         assert_eq!(state.danmaku_seconds(), 4);
-        assert!(state.select(21));
+        assert!(state.select(24));
         assert!(state.activate());
         assert_eq!(state.theme(), 1);
         assert!(state.cycle(1));
@@ -854,6 +902,27 @@ mod tests {
     }
 
     #[test]
+    fn danmaku_display_rows_toggle_each_kind() {
+        let mut state = SettingsState::new(Settings::default());
+        for (row, get) in [
+            (
+                21_usize,
+                SettingsState::danmaku_show_scroll as fn(&SettingsState) -> bool,
+            ),
+            (22, SettingsState::danmaku_show_top),
+            (23, SettingsState::danmaku_show_bottom),
+        ] {
+            assert!(state.select(row));
+            assert!(get(&state));
+            assert!(state.activate());
+            assert!(!get(&state));
+            assert!(state.cycle(1));
+            assert!(get(&state));
+        }
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+    }
+
+    #[test]
     fn old_settings_json_gets_the_new_subtitle_defaults() {
         let settings: Settings = serde_json::from_str(r#"{"speed":1.5,"danmaku":false}"#).unwrap();
         assert_eq!(settings.subtitle_size, 100);
@@ -861,6 +930,9 @@ mod tests {
         assert_eq!(settings.danmaku_scale, 100);
         assert_eq!(settings.danmaku_alpha, 100);
         assert_eq!(settings.danmaku_seconds, 8);
+        assert!(settings.danmaku_show_scroll);
+        assert!(settings.danmaku_show_top);
+        assert!(settings.danmaku_show_bottom);
         assert_eq!(settings.theme, 0);
         assert_eq!(settings.volume, 100);
         assert!(!settings.danmaku);
