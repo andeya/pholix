@@ -149,6 +149,60 @@ impl DetailState {
         }
     }
 
+    /// 播放页的线路/选集浮层；复用详情页的行与点击动作。
+    #[must_use]
+    pub fn picker_view(&self, kind: PickerKind, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = rune::tok::theme(dark);
+        let title = match kind {
+            PickerKind::Flag => "选择线路",
+            PickerKind::Episode => "选集",
+        };
+        let mut body = col().key("picker").w_full().gap(8.0);
+        match kind {
+            PickerKind::Flag => {
+                for (index, flag) in self.flags.iter().enumerate() {
+                    body = body.child(pholix_ui::tap_row(
+                        flag.show_or_flag(),
+                        Some(index) == self.flag_cursor.selected(),
+                        format!("flag-{index}"),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::Flag(index),
+                    ));
+                }
+            }
+            PickerKind::Episode => match self.selected_flag() {
+                Some(flag) if !flag.episodes.is_empty() => {
+                    for (index, episode) in flag.episodes.iter().enumerate() {
+                        body = body.child(pholix_ui::tap_row(
+                            &episode.name,
+                            Some(index) == self.episode_cursor.selected(),
+                            format!("episode-{index}"),
+                            dark,
+                            taps,
+                            pholix_ui::Tap::Episode(index),
+                        ));
+                    }
+                }
+                _ => {
+                    body = body.child(
+                        text("该线路没有剧集")
+                            .key("picker-empty")
+                            .font(type_::BODY)
+                            .color(t.text_secondary),
+                    );
+                }
+            },
+        }
+        body = body.child(
+            text("Enter 播放 · Esc 返回播放页")
+                .key("picker-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page(title, dark, body)
+    }
+
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
@@ -264,6 +318,13 @@ impl DetailState {
         }
         pholix_ui::page(&title, dark, body)
     }
+}
+
+/// 播放页弹出的选择器：线路或剧集。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    Flag,
+    Episode,
 }
 
 /// 简介压成一行并限长：长简介会把剧集挤出首屏，尽量一屏看到线路。
@@ -382,6 +443,31 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("detail-cover").is_some());
+    }
+
+    #[test]
+    fn picker_exposes_lines_and_episodes() {
+        let mut rt = rune::Runtime::new(
+            DetailState::new(vod()),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.picker_view(PickerKind::Flag, true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("flag-1").is_some());
+        let mut rt = rune::Runtime::new(
+            DetailState::new(vod()),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.picker_view(PickerKind::Episode, true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("episode-1").is_some());
+        assert!(rt.find("picker-help").is_some());
     }
 
     #[test]
