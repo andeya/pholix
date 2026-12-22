@@ -639,7 +639,6 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
     rx
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type SubtitleSearch = Box<
     dyn Fn(
             &pholix_subtitle::service::Query,
@@ -648,10 +647,6 @@ type SubtitleSearch = Box<
 >;
 
 /// 有分页的字幕站游标；`None` 表示没有更多。
-#[cfg_attr(
-    target_arch = "wasm32",
-    allow(dead_code, reason = "wasm 暂未接入在线字幕搜索")
-)]
 #[derive(Debug, Clone)]
 enum SubtitleCursor {
     SubtitleDb(pholix_subtitle::service::Query, u32),
@@ -664,7 +659,6 @@ type SubtitleMore = Option<SubtitleCursor>;
 type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String>;
 
 /// 其它站点只有一页；统一成「条目 + 下一页 offset」。
-#[cfg(not(target_arch = "wasm32"))]
 fn one_page(
     result: Result<Vec<pholix_subtitle::service::Item>, String>,
 ) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
@@ -682,9 +676,64 @@ fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::servic
         .unwrap_or_else(|_| query.clone())
 }
 
-/// 字幕站并行搜索：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
-/// 配置密钥后追加 SubDL/OpenSubtitles。单站失败不影响其他站；结果按 URL 去重。
-#[cfg(not(target_arch = "wasm32"))]
+/// 字幕站清单：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
+/// 配置密钥后追加 SubDL/OpenSubtitles。
+fn subtitle_searches(
+    subdl_key: &str,
+    opensubtitles_key: &str,
+    subsource_key: &str,
+    assrt_token: &str,
+) -> Vec<(&'static str, SubtitleSearch)> {
+    let mut searches: Vec<(&'static str, SubtitleSearch)> = vec![
+        ("Shooter", Box::new(|query| one_page(search_shooter(query)))),
+        ("迅雷", Box::new(|query| one_page(search_xunlei(query)))),
+        (
+            "SubtitleDB",
+            Box::new(|query| search_subtitle_db_page(query, 0)),
+        ),
+        (
+            "Gestdown",
+            Box::new(|query| one_page(search_gestdown(query))),
+        ),
+        ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
+    ];
+    if !assrt_token.trim().is_empty() {
+        let token = assrt_token.trim().to_owned();
+        searches.push((
+            "ASSRT",
+            Box::new(move |query| search_assrt_page(query, &token, 0)),
+        ));
+    } else {
+        searches.push((
+            "ASSRT",
+            Box::new(|query| one_page(search_assrt_mirror(query))),
+        ));
+    }
+    if !subdl_key.trim().is_empty() {
+        let key = subdl_key.trim().to_owned();
+        searches.push((
+            "SubDL",
+            Box::new(move |query| one_page(search_subdl(query, &key))),
+        ));
+    }
+    if !opensubtitles_key.trim().is_empty() {
+        let key = opensubtitles_key.trim().to_owned();
+        searches.push((
+            "OpenSubtitles",
+            Box::new(move |query| one_page(search_open_subtitles(query, &key))),
+        ));
+    }
+    if !subsource_key.trim().is_empty() {
+        let key = subsource_key.trim().to_owned();
+        searches.push((
+            "SubSource",
+            Box::new(move |query| one_page(search_sub_source(query, &key))),
+        ));
+    }
+    searches
+}
+
+/// 字幕站搜索：原生并行，浏览器单线程顺序执行。单站失败不影响其他站；结果按 URL 去重。
 fn fetch_online_subtitles(
     query: pholix_subtitle::service::Query,
     subdl_key: &str,
@@ -692,53 +741,9 @@ fn fetch_online_subtitles(
     subsource_key: &str,
     assrt_token: &str,
 ) -> SubtitleBatch {
+    let searches = subtitle_searches(subdl_key, opensubtitles_key, subsource_key, assrt_token);
+    #[cfg(not(target_arch = "wasm32"))]
     let outcomes = std::thread::scope(|scope| {
-        let mut searches: Vec<(&str, SubtitleSearch)> = vec![
-            ("Shooter", Box::new(|query| one_page(search_shooter(query)))),
-            ("迅雷", Box::new(|query| one_page(search_xunlei(query)))),
-            (
-                "SubtitleDB",
-                Box::new(|query| search_subtitle_db_page(query, 0)),
-            ),
-            (
-                "Gestdown",
-                Box::new(|query| one_page(search_gestdown(query))),
-            ),
-            ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
-        ];
-        if !assrt_token.trim().is_empty() {
-            let token = assrt_token.trim().to_owned();
-            searches.push((
-                "ASSRT",
-                Box::new(move |query| search_assrt_page(query, &token, 0)),
-            ));
-        } else {
-            searches.push((
-                "ASSRT",
-                Box::new(|query| one_page(search_assrt_mirror(query))),
-            ));
-        }
-        if !subdl_key.trim().is_empty() {
-            let key = subdl_key.trim().to_owned();
-            searches.push((
-                "SubDL",
-                Box::new(move |query| one_page(search_subdl(query, &key))),
-            ));
-        }
-        if !opensubtitles_key.trim().is_empty() {
-            let key = opensubtitles_key.trim().to_owned();
-            searches.push((
-                "OpenSubtitles",
-                Box::new(move |query| one_page(search_open_subtitles(query, &key))),
-            ));
-        }
-        if !subsource_key.trim().is_empty() {
-            let key = subsource_key.trim().to_owned();
-            searches.push((
-                "SubSource",
-                Box::new(move |query| one_page(search_sub_source(query, &key))),
-            ));
-        }
         searches
             .into_iter()
             .map(|(name, search)| {
@@ -753,6 +758,11 @@ fn fetch_online_subtitles(
             })
             .collect::<Vec<_>>()
     });
+    #[cfg(target_arch = "wasm32")]
+    let outcomes = searches
+        .into_iter()
+        .map(|(name, search)| (name, search(&query)))
+        .collect::<Vec<_>>();
 
     let mut found = Vec::new();
     let mut errors = Vec::new();
@@ -1044,13 +1054,11 @@ fn spawn_cover(
     Some(rx)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
     pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| format!("字幕搜索失败：{error}"))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_shooter(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1060,7 +1068,6 @@ fn search_shooter(
     Ok(service::parse_shooter(status, &text, &query.title)?.items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_xunlei(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1070,7 +1077,6 @@ fn search_xunlei(
     Ok(service::parse_xunlei(status, &text, &query.xunlei_keyword())?.items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_subtitle_db_page(
     query: &pholix_subtitle::service::Query,
     offset: u32,
@@ -1101,7 +1107,6 @@ fn subtitle_download_headers(
 }
 
 /// 下载字幕正文；SubSource 的下载端点需要 `X-API-Key`。
-#[cfg(not(target_arch = "wasm32"))]
 fn fetch_subtitle_bytes(url: &str, subsource_key: &str) -> Result<Vec<u8>, String> {
     let client = subtitle_client()?;
     let options = pholix_net::options::RequestOptions {
@@ -1117,7 +1122,6 @@ fn fetch_subtitle_bytes(url: &str, subsource_key: &str) -> Result<Vec<u8>, Strin
         .map_err(|error| error.to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_sub_source(
     query: &pholix_subtitle::service::Query,
     key: &str,
@@ -1135,7 +1139,6 @@ fn search_sub_source(
 }
 
 /// ASSRT 镜像站：按 host 顺序尝试，拿到第一条结果即停。
-#[cfg(not(target_arch = "wasm32"))]
 fn search_assrt_mirror(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1155,7 +1158,6 @@ fn search_assrt_mirror(
 }
 
 /// 有 token 时走 ASSRT API：搜索页缺文件地址的条目再查详情补齐。
-#[cfg(not(target_arch = "wasm32"))]
 fn search_assrt_page(
     query: &pholix_subtitle::service::Query,
     token: &str,
@@ -1201,7 +1203,6 @@ fn search_assrt_page(
         })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn fetch_assrt_detail(
     client: &pholix_net::http::HttpClient,
     token: &str,
@@ -1225,7 +1226,6 @@ fn fetch_assrt_detail(
     Err(last_error)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_gestdown(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1245,7 +1245,6 @@ fn search_gestdown(
     Ok(service::parse_gestdown(status, &text, query)?.items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_subdl(
     query: &pholix_subtitle::service::Query,
     key: &str,
@@ -1256,7 +1255,6 @@ fn search_subdl(
     Ok(service::parse_subdl(status, &text)?.items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_open_subtitles(
     query: &pholix_subtitle::service::Query,
     key: &str,
@@ -1279,7 +1277,6 @@ fn search_open_subtitles(
     Ok(items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn search_subtis(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1297,7 +1294,6 @@ fn search_subtis(
     Ok(service::parse_subtis(status, &text)?.items)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn send_subtitle_request(
     client: &pholix_net::http::HttpClient,
     request: &pholix_subtitle::service::Request,
@@ -1331,7 +1327,6 @@ fn send_subtitle_request(
     Ok((response.status, response.text()))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
     let format = pholix_subtitle::Format::detect(&item.name)
         .or_else(|| pholix_subtitle::Format::detect(&item.url))
@@ -4984,8 +4979,18 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn search_subtitles_async(&mut self, _query: pholix_subtitle::service::Query) {
-        self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
+    fn search_subtitles_async(&mut self, query: pholix_subtitle::service::Query) {
+        let settings = self.settings.settings();
+        let batch = fetch_online_subtitles(
+            query,
+            &settings.subdl_key,
+            &settings.opensubtitles_key,
+            &settings.subsource_key,
+            &settings.assrt_token,
+        );
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(batch);
+        self.subtitle_search = Some(rx);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -5009,7 +5014,18 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn fetch_subtitle_text(&mut self, _url: String, _format: pholix_subtitle::Format) {}
+    fn fetch_subtitle_text(&mut self, url: String, format: pholix_subtitle::Format) {
+        let key = self.settings.settings().subsource_key;
+        let cues = fetch_subtitle_bytes(&url, &key)
+            .and_then(|bytes| {
+                pholix_subtitle::parse(&String::from_utf8_lossy(&bytes), format)
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap_or_default();
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(cues);
+        self.subtitle_pending = Some(rx);
+    }
 
     /// 选中 zip 字幕时下载整包，取包内最大一条文本轨。
     #[cfg(not(target_arch = "wasm32"))]
@@ -5032,7 +5048,17 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn fetch_subtitle_zip(&mut self, _url: String) {}
+    fn fetch_subtitle_zip(&mut self, url: String) {
+        let key = self.settings.settings().subsource_key;
+        let cues = fetch_subtitle_bytes(&url, &key)
+            .ok()
+            .and_then(|bytes| pholix_subtitle::archive::extract(&bytes).ok())
+            .and_then(|item| pholix_subtitle::parse(&item.text, item.format).ok())
+            .unwrap_or_default();
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(cues);
+        self.subtitle_pending = Some(rx);
+    }
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(
