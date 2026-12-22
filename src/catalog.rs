@@ -292,7 +292,7 @@ mod js_spider {
     }
 }
 
-/// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。，按站点复用实例（`local` 持久化在应用数据目录）。
+/// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(target_os = "macos", target_os = "linux", target_os = "windows")
