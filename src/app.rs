@@ -52,6 +52,7 @@ enum Screen {
     List,
     Detail,
     Live,
+    Epg,
     History,
     Favorites,
     Search,
@@ -231,6 +232,137 @@ impl FavoritesState {
                 .color(tok::theme(dark).text_secondary),
         );
         pholix_ui::page("收藏", dark, body)
+    }
+}
+
+/// 直播节目单；`channel` 保留起播需要的地址/请求头，`catchup` 决定能否回看。
+#[derive(Debug, Default)]
+struct EpgState {
+    channel: pholix_live::model::Channel,
+    live_url: String,
+    catchup: Option<pholix_live::model::Catchup>,
+    rows: Vec<EpgRow>,
+    cursor: pholix_ui::ListCursor,
+    now_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EpgRow {
+    title: String,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+impl EpgState {
+    fn new(
+        channel: pholix_live::model::Channel,
+        catchup: Option<pholix_live::model::Catchup>,
+        epg: Option<&pholix_live::epg::EpgChannel>,
+        now_ms: i64,
+    ) -> Self {
+        let rows: Vec<EpgRow> = epg
+            .map(|epg| {
+                epg.programs
+                    .iter()
+                    .map(|program| EpgRow {
+                        title: program.title.clone(),
+                        start_ms: program.start_ms,
+                        end_ms: program.end_ms,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cursor = pholix_ui::ListCursor::new(rows.len());
+        let mut state = Self {
+            live_url: channel.urls.first().cloned().unwrap_or_default(),
+            channel,
+            catchup,
+            rows,
+            cursor,
+            now_ms,
+        };
+        if let Some(index) = state
+            .rows
+            .iter()
+            .position(|row| row.start_ms <= now_ms && now_ms < row.end_ms)
+        {
+            let _ = state.cursor.select(index);
+        }
+        state
+    }
+
+    fn selected(&self) -> Option<&EpgRow> {
+        self.cursor
+            .selected()
+            .and_then(|index| self.rows.get(index))
+    }
+
+    fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    /// 已结束的节目需要时移模板；未配置时返回 `None`。
+    fn catchup_url(&self, row: &EpgRow) -> Option<String> {
+        let catchup = self.catchup.as_ref()?;
+        if self.live_url.is_empty() {
+            return None;
+        }
+        Some(catchup.format(&self.live_url, row.start_ms, row.end_ms))
+    }
+
+    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let title = format!("节目单 · {}", self.channel.name);
+        if self.rows.is_empty() {
+            return status_page(dark, &title, "该频道暂无节目单", "epg-empty");
+        }
+        let mut body = col().key("epg").gap(6.0);
+        for (index, row) in self.rows.iter().enumerate() {
+            let status = if self.now_ms < row.start_ms {
+                "未开始"
+            } else if self.now_ms >= row.end_ms {
+                if self.catchup.is_some() {
+                    "回看"
+                } else {
+                    "已结束"
+                }
+            } else {
+                "直播中"
+            };
+            let label = format!(
+                "{}–{}  {}  {status}",
+                pholix_live::epg::format_clock(row.start_ms),
+                pholix_live::epg::format_clock(row.end_ms),
+                row.title
+            );
+            body = body.child(pholix_ui::tap_row(
+                &label,
+                self.cursor.selected() == Some(index),
+                format!("epg-{index}"),
+                dark,
+                taps,
+                pholix_ui::Tap::Epg(index),
+            ));
+        }
+        let help = if self.catchup.is_some() {
+            "Enter 播放/回看 · ↑↓ 选择 · Esc 返回"
+        } else {
+            "Enter 播放直播 · 已结束节目需频道配置时移 · Esc 返回"
+        };
+        let body = body.child(
+            text(help)
+                .key("epg-help")
+                .font(type_::LABEL)
+                .color(tok::theme(dark).text_secondary),
+        );
+        pholix_ui::page(&title, dark, body)
     }
 }
 
@@ -1027,6 +1159,7 @@ pub struct AppState {
     player_title: String,
     player_from_live: bool,
     epg: Vec<pholix_live::epg::EpgChannel>,
+    epg_state: Option<EpgState>,
     epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
     epg_tick: f64,
     player_back: Screen,
@@ -1692,6 +1825,7 @@ impl AppState {
             player_title: String::new(),
             player_from_live: false,
             epg: Vec::new(),
+            epg_state: None,
             epg_pending: None,
             epg_tick: 0.0,
             player_back: Screen::Detail,
@@ -2154,6 +2288,7 @@ impl AppState {
                 self.screen = Screen::Home;
             }
             Screen::Cast => self.screen = Screen::Settings,
+            Screen::Epg => self.screen = Screen::Live,
             Screen::Web => return self.close_web(),
             Screen::Keys => {
                 self.keys = None;
@@ -2739,6 +2874,7 @@ impl AppState {
             }
             Screen::Detail => self.play_selected(),
             Screen::Live => self.play_channel(),
+            Screen::Epg => self.play_epg_selected(),
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
@@ -2814,6 +2950,10 @@ impl AppState {
                     return self.handle_search_action(SearchAction::Open(index));
                 }
                 false
+            }
+            (Screen::Epg, pholix_ui::Tap::Epg(index)) => {
+                self.epg_state.as_mut().is_some_and(|epg| epg.select(index))
+                    && self.play_epg_selected()
             }
             (Screen::History, pholix_ui::Tap::HistoryDelete) => self.delete_selected(),
             (Screen::History, pholix_ui::Tap::History(index)) => {
@@ -3733,6 +3873,61 @@ impl AppState {
         true
     }
 
+    /// 打开当前频道的节目单；没有 EPG 时也进页面并提示为空。
+    fn open_epg(&mut self) -> bool {
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(channel) = live.selected_channel().cloned() else {
+            return false;
+        };
+        let catchup = pholix_live::model::Catchup::decide(
+            channel.catchup.clone().unwrap_or_default(),
+            live.live().catchup.clone().unwrap_or_default(),
+        );
+        let epg = pholix_live::epg::find_channel(
+            &self.epg,
+            &channel.tvg_id,
+            &channel.tvg_name,
+            &channel.name,
+        );
+        self.epg_state = Some(EpgState::new(channel, catchup, epg, now_millis()));
+        self.screen = Screen::Epg;
+        true
+    }
+
+    /// 播放节目单选中项：已结束走时移模板，正在播直接起播。
+    fn play_epg_selected(&mut self) -> bool {
+        let Some(epg) = self.epg_state.as_ref() else {
+            return false;
+        };
+        let Some(row) = epg.selected().cloned() else {
+            return false;
+        };
+        let now = now_millis();
+        if row.start_ms > now || epg.live_url.is_empty() {
+            return false;
+        }
+        let url = if let Some(url) = epg.catchup_url(&row) {
+            url
+        } else if now < row.end_ms {
+            epg.live_url.clone()
+        } else {
+            return false;
+        };
+        let mut header = epg.channel.header.clone();
+        if !epg.channel.ua.is_empty() {
+            header.insert("User-Agent".to_owned(), epg.channel.ua.clone());
+        }
+        self.error = None;
+        self.player_title = format!("{} · {}", epg.channel.name, row.title);
+        self.player_from_live = true;
+        self.player_back = Screen::Epg;
+        self.screen = Screen::Player;
+        self.start_player(&url, &header);
+        true
+    }
+
     /// 收藏/取消收藏当前直播频道；返回状态是否变化。
     fn toggle_live_favorite(&mut self) -> bool {
         let Some(live) = self.live.as_ref() else {
@@ -4103,6 +4298,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Live => state.live.as_ref().map_or_else(
             || LiveState::default().view(dark, &state.taps),
             |live| live.view(dark, &state.taps),
+        ),
+        Screen::Epg => state.epg_state.as_ref().map_or_else(
+            || status_page(dark, "节目单", "该频道暂无节目单", "epg-empty"),
+            |epg| epg.view(dark, &state.taps),
         ),
         Screen::History => state.history_state.as_ref().map_or_else(
             || HistoryState::default().view(dark, &state.taps),
@@ -4691,6 +4890,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(true)),
+            Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_down),
             Screen::History => state
                 .history_state
                 .as_mut()
@@ -4725,6 +4925,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_channel(false)),
+            Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_up),
             Screen::History => state
                 .history_state
                 .as_mut()
@@ -4892,6 +5093,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Live => {
             state.toggle_live_favorite()
         }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("e") && state.screen == Screen::Live => {
+            state.open_epg()
+        }
         _ => false,
     }
 }
@@ -4987,6 +5191,39 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("keys", |s: &mut AppState| {
                 s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
                 s.screen = Screen::Keys;
+            }),
+            ("epg", |s: &mut AppState| {
+                use pholix_live::model::{Channel, Group, Live};
+                let now = now_millis();
+                s.live = Some(LiveState::new(Live {
+                    groups: vec![Group {
+                        name: "央视".to_owned(),
+                        channel: vec![Channel {
+                            name: "CCTV1".to_owned(),
+                            urls: vec!["https://example.com/live.m3u8".to_owned()],
+                            ..Channel::default()
+                        }],
+                        ..Group::default()
+                    }],
+                    ..Live::default()
+                }));
+                s.epg = vec![pholix_live::epg::EpgChannel {
+                    display_names: vec!["CCTV1".to_owned()],
+                    programs: vec![
+                        pholix_live::epg::Program {
+                            title: "早间新闻".to_owned(),
+                            start_ms: now - 3_600_000,
+                            end_ms: now - 1_800_000,
+                        },
+                        pholix_live::epg::Program {
+                            title: "电视剧".to_owned(),
+                            start_ms: now - 60_000,
+                            end_ms: now + 60_000,
+                        },
+                    ],
+                    ..pholix_live::epg::EpgChannel::default()
+                }];
+                s.open_epg();
             }),
             ("cast", |s: &mut AppState| {
                 let device = CastDevice {
@@ -5250,6 +5487,105 @@ mod tests {
             state.live.as_ref().and_then(|live| live.now_label("CCTV1")),
             Some("新闻联播")
         );
+    }
+
+    #[test]
+    fn epg_lists_programs_and_rewinds_finished_ones() {
+        use pholix_live::model::{Catchup, Channel};
+        let now = now_millis();
+        let channel = Channel {
+            name: "CCTV1".to_owned(),
+            urls: vec!["https://example.com/live.m3u8".to_owned()],
+            ..Channel::default()
+        };
+        let catchup = Catchup {
+            kind: "default".to_owned(),
+            source: "http://back/{utc:1}".to_owned(),
+            ..Catchup::default()
+        };
+        let epg = pholix_live::epg::EpgChannel {
+            id: "cctv1".to_owned(),
+            programs: vec![
+                pholix_live::epg::Program {
+                    title: "早间新闻".to_owned(),
+                    start_ms: now - 3_600_000,
+                    end_ms: now - 1_800_000,
+                },
+                pholix_live::epg::Program {
+                    title: "正在播出".to_owned(),
+                    start_ms: now - 60_000,
+                    end_ms: now + 60_000,
+                },
+            ],
+            ..pholix_live::epg::EpgChannel::default()
+        };
+        let state = EpgState::new(channel, Some(catchup), Some(&epg), now);
+        assert_eq!(state.rows.len(), 2);
+        assert_eq!(
+            state.selected().map(|row| row.title.as_str()),
+            Some("正在播出")
+        );
+        let past = state.catchup_url(&state.rows[0]).unwrap();
+        assert!(past.starts_with("http://back/"));
+        assert!(past.ends_with(&(epg.programs[0].start_ms / 1000).to_string()));
+        let current = state.catchup_url(&state.rows[1]).unwrap();
+        assert!(current.ends_with(&(epg.programs[1].start_ms / 1000).to_string()));
+    }
+
+    #[test]
+    fn epg_refuses_a_finished_program_without_catchup() {
+        use pholix_live::model::{Channel, Group, Live};
+        let now = now_millis();
+        let mut state = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![Channel {
+                        name: "CCTV1".to_owned(),
+                        urls: vec!["https://example.com/live.m3u8".to_owned()],
+                        ..Channel::default()
+                    }],
+                    ..Group::default()
+                }],
+                ..Live::default()
+            })),
+            epg: vec![pholix_live::epg::EpgChannel {
+                id: String::new(),
+                display_names: vec!["CCTV1".to_owned()],
+                programs: vec![
+                    pholix_live::epg::Program {
+                        title: "已结束".to_owned(),
+                        start_ms: now - 7_200_000,
+                        end_ms: now - 3_600_000,
+                    },
+                    pholix_live::epg::Program {
+                        title: "直播中".to_owned(),
+                        start_ms: now - 60_000,
+                        end_ms: now + 60_000,
+                    },
+                ],
+                ..pholix_live::epg::EpgChannel::default()
+            }],
+            ..AppState::default()
+        };
+        assert!(state.open_epg());
+        assert_eq!(state.screen, Screen::Epg);
+        assert_eq!(
+            state
+                .epg_state
+                .as_ref()
+                .and_then(EpgState::selected)
+                .map(|row| row.title.as_str()),
+            Some("直播中")
+        );
+        let epg = state.epg_state.as_mut().unwrap();
+        assert!(epg.select(0));
+        assert!(!state.play_epg_selected(), "无时移的已结束节目不能播放");
+        assert_eq!(state.screen, Screen::Epg);
+        let epg = state.epg_state.as_mut().unwrap();
+        assert!(epg.select(1));
+        assert!(state.play_epg_selected());
+        assert_eq!(state.screen, Screen::Player);
     }
 
     #[test]

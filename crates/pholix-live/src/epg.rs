@@ -153,6 +153,23 @@ pub fn local_offset_minutes() -> i32 {
 ///
 /// 匹配顺序：`tvg_id` 等于频道 id；否则频道显示名包含 `tvg_name` 或 `name`。
 #[must_use]
+pub fn find_channel<'a>(
+    channels: &'a [EpgChannel],
+    tvg_id: &str,
+    tvg_name: &str,
+    name: &str,
+) -> Option<&'a EpgChannel> {
+    channels.iter().find(|channel| {
+        (!tvg_id.is_empty() && channel.id == tvg_id)
+            || channel
+                .display_names
+                .iter()
+                .any(|display| (!tvg_name.is_empty() && display == tvg_name) || display == name)
+    })
+}
+
+/// 当前节目；匹配规则见 [`find_channel`]。
+#[must_use]
 pub fn current_program<'a>(
     channels: &'a [EpgChannel],
     tvg_id: &str,
@@ -160,17 +177,21 @@ pub fn current_program<'a>(
     name: &str,
     now_ms: i64,
 ) -> Option<&'a Program> {
-    let channel = channels.iter().find(|channel| {
-        (!tvg_id.is_empty() && channel.id == tvg_id)
-            || channel
-                .display_names
-                .iter()
-                .any(|display| (!tvg_name.is_empty() && display == tvg_name) || display == name)
-    })?;
-    channel
+    find_channel(channels, tvg_id, tvg_name, name)?
         .programs
         .iter()
         .find(|program| program.start_ms <= now_ms && now_ms < program.end_ms)
+}
+
+/// 本地时区的 `HH:MM`。
+#[must_use]
+pub fn format_clock(millis: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(millis).map_or_else(String::new, |instant| {
+        instant
+            .with_timezone(&chrono::Local)
+            .format("%H:%M")
+            .to_string()
+    })
 }
 
 struct Pending {
