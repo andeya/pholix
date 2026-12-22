@@ -619,6 +619,29 @@ pub fn proxy(
     parse_proxy(&json)
 }
 
+/// `/proxy` 路由：查询串/请求头合并后交给站点插件。
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response {
+    if request.path != "/proxy" {
+        return pholix_server::Response::text(404, "text/plain", "not found");
+    }
+    let Some(site_key) = request.query.get("siteKey").cloned() else {
+        return pholix_server::Response::text(400, "text/plain", "missing siteKey");
+    };
+    let mut params = request.query.clone();
+    params.extend(request.headers.clone());
+    match proxy(&site_key, &params) {
+        Ok(response) => pholix_server::Response {
+            status: response.status,
+            content_type: response.content_type,
+            headers: response.headers,
+            body: response.body,
+        },
+        Err(error) => pholix_server::Response::text(502, "text/plain", error),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_proxy(json: &str) -> Result<ProxyResponse, String> {
     let value: serde_json::Value =
@@ -874,6 +897,40 @@ mod tests {
         assert_eq!(response.status, 200);
         assert_eq!(response.content_type, "text/plain");
         assert_eq!(response.body, b"p=x");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn proxy_route_calls_the_configured_plugin() {
+        let mut site = site(serve_plugin());
+        site.key = "js-proxy-route".to_owned();
+        let config = pholix_core::config::VodConfig {
+            sites: vec![site.clone()],
+            ..pholix_core::config::VodConfig::default()
+        };
+        configure(&config);
+        let request = pholix_server::Request {
+            method: "GET".to_owned(),
+            path: "/proxy".to_owned(),
+            query: std::collections::BTreeMap::from([
+                ("siteKey".to_owned(), site.key.clone()),
+                ("do".to_owned(), "js".to_owned()),
+                ("url".to_owned(), "abc".to_owned()),
+            ]),
+            headers: std::collections::BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let response = handle_proxy(&request);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"p=abc");
+        assert_eq!(
+            handle_proxy(&pholix_server::Request {
+                path: "/other".to_owned(),
+                ..request
+            })
+            .status,
+            404
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
