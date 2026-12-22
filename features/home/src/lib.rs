@@ -74,7 +74,7 @@ impl HomeState {
                     .gap(8.0)
                     .child(bar)
                     .child(
-                        text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
+                        text("未找到点播配置：在设置页填写「配置地址」，或设置 PHOLIX_CONFIG 指向 config.json")
                             .key("home-empty")
                             .font(type_::BODY)
                             .color(t.text_secondary),
