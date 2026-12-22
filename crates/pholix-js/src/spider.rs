@@ -6,13 +6,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use pholix_spider::{Spider, SpiderError};
 
 use crate::{JsEngine, JsError};
 
+/// 单次插件调用的默认上限。
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// 插件启动参数。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct JsSpiderOptions {
     /// 站点 key；存在时启用持久化 `local`。
     pub site_key: String,
@@ -20,6 +24,19 @@ pub struct JsSpiderOptions {
     pub local_dir: Option<PathBuf>,
     /// `init(extend)` 的参数；`None` 表示不调用，`Some` 时仅在插件定义了 `init` 后调用。
     pub init: Option<String>,
+    /// 单次调用/启动的上限；超时由 quickjs 中断处理器中止。
+    pub timeout: Duration,
+}
+
+impl Default for JsSpiderOptions {
+    fn default() -> Self {
+        Self {
+            site_key: String::new(),
+            local_dir: None,
+            init: None,
+            timeout: DEFAULT_TIMEOUT,
+        }
+    }
 }
 
 enum Job {
@@ -117,12 +134,24 @@ fn run(
     ready: mpsc::SyncSender<Result<(), JsError>>,
 ) {
     let engine = match open_engine(&options).and_then(|engine| {
-        engine.eval_json(&source)?;
-        if let Some(extend) = &options.init
-            && engine.eval_json("typeof init")? == "\"function\""
-        {
-            engine.call_json("init", &serde_json::json!([extend]).to_string())?;
+        engine.set_timeout(Some(options.timeout));
+        let loaded = engine.eval_json(&source).and_then(|_| {
+            if let Some(extend) = &options.init
+                && engine.eval_json("typeof init")? == "\"function\""
+            {
+                engine.call_json("init", &serde_json::json!([extend]).to_string())?;
+            }
+            Ok(())
+        });
+        let timed_out = engine.timed_out();
+        engine.set_timeout(None);
+        if timed_out {
+            return Err(JsError::new(format!(
+                "JS 插件启动超时（{}s）",
+                options.timeout.as_secs()
+            )));
         }
+        loaded?;
         Ok(engine)
     }) {
         Ok(engine) => engine,
@@ -134,10 +163,32 @@ fn run(
     if ready.send(Ok(())).is_err() {
         return;
     }
+    let mut poisoned = false;
     for job in jobs {
         match job {
             Job::Call { name, args, reply } => {
-                let _ = reply.send(engine.call_json(&name, &args));
+                if poisoned {
+                    let _ = reply.send(Err(JsError::new(
+                        "JS 插件已因超时中止，需重建实例".to_owned(),
+                    )));
+                    continue;
+                }
+                engine.set_timeout(Some(options.timeout));
+                let result = engine.call_json(&name, &args);
+                let timed_out = engine.timed_out();
+                engine.set_timeout(None);
+                let result = match (timed_out, result) {
+                    (true, Err(_)) => {
+                        poisoned = true;
+                        Err(JsError::new(format!(
+                            "JS 插件 {} 超时（{}s）",
+                            name,
+                            options.timeout.as_secs()
+                        )))
+                    }
+                    (_, result) => result,
+                };
+                let _ = reply.send(result);
             }
             Job::Stop => break,
         }
@@ -316,5 +367,42 @@ mod tests {
         let mut spider = JsSpider::spawn("var rule = {};", JsSpiderOptions::default()).unwrap();
         let error = spider.home_content(false).unwrap_err();
         assert!(!error.message.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn interrupts_a_runaway_plugin_call() {
+        let options = JsSpiderOptions {
+            timeout: Duration::from_millis(150),
+            ..JsSpiderOptions::default()
+        };
+        let mut spider =
+            JsSpider::spawn("function homeContent() { while (true) {} }", options).unwrap();
+        let started = Instant::now();
+        let error = spider.home_content(false).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
+        assert!(error.to_string().contains("超时"), "{error}");
+        let error = spider.search_content("片名", false, "1").unwrap_err();
+        assert!(error.to_string().contains("需重建实例"), "{error}");
+    }
+
+    #[test]
+    fn reports_startup_timeouts() {
+        let options = JsSpiderOptions {
+            timeout: Duration::from_millis(100),
+            ..JsSpiderOptions::default()
+        };
+        let error = JsSpider::spawn("while (true) {}", options).unwrap_err();
+        assert!(
+            error.to_string().contains("interrupted") || error.to_string().contains("超时"),
+            "{error}"
+        );
     }
 }
