@@ -113,6 +113,7 @@
 | 3.6h | 画面比例 | 完成 | 设置页新增「画面比例」：适应 / 拉伸 / 裁切，映射 Rune `SurfaceFit::{Fit,Stretch,Fill}`，落 `settings.json`；播放页 `A` 快速循环并立即重绘；1 个 settings 测试 + 1 个根映射测试；`setting-15` 在 960×600 首屏内 |
 | 3.6g | 播放页选集/线路浮层 | 完成 | `features/detail::PickerKind` + `picker_view`：复用详情页线路/剧集行与 `Tap::Flag`/`Tap::Episode`；播放页 `E` 选集、`L` 线路，或点「选集 / 线路」按钮，浮层打开时媒体继续播放；↑↓/←→ 移动，Enter 起播选中项，Esc 回播放页；只在从详情页起播时出现（直播/历史/收藏直链不显示，避免套用旧详情）；1 个 detail 测试 + 1 个根测试（打开/返回/线路列表） |
 | 3.6c | 播放页触屏手势 | 完成 | 播放页根节点 `on_drag`：水平拖动换算目标时间（满宽最多 180s，松手才 seek，状态行显示 `→ Ns`），垂直拖动按高度调音量（0–100%，取消时还原）；直播无总时长只支持音量；画面下方「暂停/继续」「上一集」「下一集」触屏按钮（视频原生表面吞掉画面内点按，按钮放在画面外）；2 个纯函数测试 + 2 个 Runtime 测试；Android 实测「暂停」→`Ready`、「继续」→`Playing`，垂直拖动音量 100%→94%，截图 `docs/evidence/android-player-buttons.png`、`docs/evidence/android-player-drag.png` |
+| 3.6h | 播放页开关按钮 | 完成 | 画面下方新增「字幕开/关」「弹幕开/关」「画面适应/拉伸/裁切」「倍速 −/+」五个触屏按钮（`player-switch-controls`），点按分别切换字幕、弹幕、画面比例与 ±0.25x 倍速并落盘；`Tap::PlayerSubtitle/Danmaku/Scale/Slower/Faster`，Runtime 断言控件可定位，1 个按钮行为测试 |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项，底部「删除当前项」也可点；写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；23 个根测试 |
 | 2.2c | 相对封面补全 | 完成 | `plain::resolve_pic` 复刻 `SiteApi.resolvePic`：type 0/1 按响应最终 URL 解析相对封面并保留 `@Referer=` 等后缀；`fetch_response` 暴露重定向后 URL；11 个 spider 测试 |

@@ -3948,6 +3948,24 @@ impl AppState {
                 self.open_picker(PickerKind::Episode)
             }
             (Screen::Player, pholix_ui::Tap::PlayerLines) => self.open_picker(PickerKind::Flag),
+            (Screen::Player, pholix_ui::Tap::PlayerSubtitle) => {
+                self.subtitle_on = !self.subtitle_on;
+                self.persist_play_prefs();
+                true
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerDanmaku) => {
+                self.danmaku_on = !self.danmaku_on;
+                self.persist_play_prefs();
+                true
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerScale) => {
+                let next = (self.settings.scale_mode() + 1) % 3;
+                self.settings.set_scale_mode(next);
+                save_settings(self.settings.settings());
+                true
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
+            (Screen::Player, pholix_ui::Tap::PlayerFaster) => self.change_rate(0.25),
             (Screen::Picker, pholix_ui::Tap::Flag(index)) => {
                 if let Some(detail) = self.detail.as_mut() {
                     let _ = detail.select_flag(index);
@@ -6225,6 +6243,14 @@ fn subtitle_style(size: u8) -> TextStyle {
     style
 }
 
+fn scale_name(mode: u8) -> &'static str {
+    match mode {
+        1 => "拉伸",
+        2 => "裁切",
+        _ => "适应",
+    }
+}
+
 /// TV `scale` 三种模式到 Rune 画面适配的映射。
 fn player_fit(mode: u8) -> SurfaceFit {
     match mode {
@@ -6421,6 +6447,47 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerNext,
+                )),
+        )
+        .child(
+            row()
+                .key("player-switch-controls")
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    &format!("字幕{}", if state.subtitle_on { "开" } else { "关" }),
+                    "player-subtitle-toggle".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitle,
+                ))
+                .child(pholix_ui::tap_button(
+                    &format!("弹幕{}", if state.danmaku_on { "开" } else { "关" }),
+                    "player-danmaku-toggle".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerDanmaku,
+                ))
+                .child(pholix_ui::tap_button(
+                    &format!("画面{}", scale_name(state.settings.scale_mode())),
+                    "player-scale-toggle".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerScale,
+                ))
+                .child(pholix_ui::tap_button(
+                    "倍速 −",
+                    "player-slower".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSlower,
+                ))
+                .child(pholix_ui::tap_button(
+                    "倍速 +",
+                    "player-faster".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerFaster,
                 )),
         )
         .child(
@@ -7661,6 +7728,29 @@ mod tests {
     }
 
     #[test]
+    fn player_switch_buttons_toggle_and_adjust() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            subtitle_on: true,
+            danmaku_on: true,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerSubtitle));
+        assert!(!state.subtitle_on);
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerDanmaku));
+        assert!(!state.danmaku_on);
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerScale));
+        assert_eq!(state.settings.scale_mode(), 1);
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerFaster));
+        assert!((state.play_rate - 1.25).abs() < f32::EPSILON);
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerSlower));
+        assert!((state.play_rate - 1.0).abs() < f32::EPSILON);
+        let clip = state.media.as_ref().unwrap();
+        assert!((clip.rate() - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
     fn scale_mode_maps_to_surface_fit() {
         assert_eq!(player_fit(0), SurfaceFit::Fit);
         assert_eq!(player_fit(1), SurfaceFit::Stretch);
@@ -8191,6 +8281,12 @@ mod tests {
             "player-prev",
             "player-toggle",
             "player-next",
+            "player-switch-controls",
+            "player-subtitle-toggle",
+            "player-danmaku-toggle",
+            "player-scale-toggle",
+            "player-slower",
+            "player-faster",
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }

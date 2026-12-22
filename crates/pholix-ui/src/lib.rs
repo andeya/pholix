@@ -194,6 +194,11 @@ pub enum Tap {
     PlayerNext,
     /// 播放页下方的逐帧步进（负数为后退）。
     PlayerStep(i32),
+    PlayerSubtitle,
+    PlayerDanmaku,
+    PlayerScale,
+    PlayerSlower,
+    PlayerFaster,
     /// 播放页的「选集」。
     PlayerEpisodes,
     /// 播放页的「线路」。
