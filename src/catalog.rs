@@ -34,6 +34,9 @@ pub enum Loaded {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
+        if pholix_spider::plain::is_spider(&site) {
+            return js_spider::home(&site).map(|result| Loaded::Page(Box::new(result)));
+        }
         let query = pholix_spider::plain::home_query(&site)?;
         let result = with_client(|client| {
             let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
@@ -53,6 +56,10 @@ pub fn category(
     wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
+        if pholix_spider::plain::is_spider(&site) {
+            return js_spider::category(&site, &tid, &page, &extend)
+                .map(|result| Loaded::Page(Box::new(result)));
+        }
         let query = pholix_spider::plain::category_query(&site, &tid, &page, &extend)?;
         let result =
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
@@ -64,9 +71,12 @@ pub fn category(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        let query = pholix_spider::plain::detail_query(&site, &id)?;
-        let result =
-            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
+        let result = if pholix_spider::plain::is_spider(&site) {
+            js_spider::detail(&site, &id)?
+        } else {
+            let query = pholix_spider::plain::detail_query(&site, &id)?;
+            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?
+        };
         let vod = result
             .list
             .into_iter()
@@ -93,7 +103,7 @@ pub fn search_all(
     spawn(wake, move || {
         let targets: Vec<Site> = sites
             .into_iter()
-            .filter(|site| site.searchable != Some(0) && !pholix_spider::plain::is_spider(site))
+            .filter(|site| site.searchable != Some(0))
             .collect();
         let mut hits: Vec<SearchHit> = Vec::new();
         std::thread::scope(|scope| {
@@ -102,13 +112,19 @@ pub fn search_all(
                 .map(|site| {
                     let keyword = keyword.clone();
                     scope.spawn(move || {
-                        let query =
-                            pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()?;
-                        let result = with_client(|client| {
-                            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
-                            pholix_spider::plain::fetch_pic(client, &site, result)
-                        })
-                        .ok()?;
+                        let result = if pholix_spider::plain::is_spider(&site) {
+                            js_spider::search(&site, &keyword).ok()?
+                        } else {
+                            let query =
+                                pholix_spider::plain::search_query(&site, &keyword, false, "1")
+                                    .ok()?;
+                            with_client(|client| {
+                                let result =
+                                    pholix_spider::plain::fetch_result(client, &query, &site)?;
+                                pholix_spider::plain::fetch_pic(client, &site, result)
+                            })
+                            .ok()?
+                        };
                         Some((site, result))
                     })
                 })
@@ -221,12 +237,199 @@ pub fn player(
     wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
+        if pholix_spider::plain::is_spider(&site) {
+            return js_spider::player(&site, &flag, &id)
+                .map(|result| Loaded::Play(Box::new(result)));
+        }
         let query = pholix_spider::plain::player_query(&site, &flag, &id)?
             .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
         let result =
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
         Ok(Loaded::Play(Box::new(result)))
     })
+}
+
+/// 无 rquickjs 绑定（Android/iOS）时的占位：报明确的平台缺口而不是静默失败。
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+))]
+mod js_spider {
+    use std::collections::BTreeMap;
+
+    use pholix_core::model::{Result as VodResult, Site};
+    use pholix_spider::SpiderError;
+
+    fn unavailable() -> Result<VodResult, SpiderError> {
+        Err(SpiderError::new(
+            "该平台暂无 JS 插件运行时（rquickjs 无 Android/iOS 绑定）",
+        ))
+    }
+
+    pub fn home(_site: &Site) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn category(
+        _site: &Site,
+        _tid: &str,
+        _page: &str,
+        _extend: &BTreeMap<String, String>,
+    ) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn detail(_site: &Site, _id: &str) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn search(_site: &Site, _keyword: &str) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn player(_site: &Site, _flag: &str, _id: &str) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+}
+
+/// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。，按站点复用实例（`local` 持久化在应用数据目录）。
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod js_spider {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use pholix_core::model::{Result as VodResult, Site};
+    use pholix_js::spider::{JsSpider, JsSpiderOptions};
+    use pholix_spider::Spider;
+    use pholix_spider::SpiderError;
+
+    type Shared = Arc<Mutex<JsSpider>>;
+
+    fn instances() -> &'static Mutex<BTreeMap<String, Shared>> {
+        static INSTANCES: OnceLock<Mutex<BTreeMap<String, Shared>>> = OnceLock::new();
+        INSTANCES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    fn sources() -> &'static Mutex<BTreeMap<String, String>> {
+        static SOURCES: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+        SOURCES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    fn storage_dir() -> Option<PathBuf> {
+        if let Ok(path) = std::env::var("PHOLIX_DATA_DIR")
+            && !path.trim().is_empty()
+        {
+            return Some(PathBuf::from(path));
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return Some(PathBuf::from(home).join(".local/share/pholix"));
+        }
+        Some(PathBuf::from("/data/user/0/dev.pholix.app/files"))
+    }
+
+    fn site_key(site: &Site) -> String {
+        if site.key.is_empty() {
+            site.api.clone()
+        } else {
+            site.key.clone()
+        }
+    }
+
+    fn instance(site: &Site) -> Result<Shared, SpiderError> {
+        let key = site_key(site);
+        if let Some(spider) = instances()
+            .lock()
+            .map_err(|_| SpiderError::new("JS 实例表已损坏"))?
+            .get(&key)
+        {
+            return Ok(Arc::clone(spider));
+        }
+        let cached = sources()
+            .lock()
+            .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
+            .get(&site.api)
+            .cloned();
+        let source = match cached {
+            Some(source) => source,
+            None => {
+                let source = super::with_client(|client| {
+                    client
+                        .get_text(&site.api)
+                        .map_err(|error| SpiderError::new(error.to_string()))
+                })?;
+                sources()
+                    .lock()
+                    .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
+                    .insert(site.api.clone(), source.clone());
+                source
+            }
+        };
+        let spider = JsSpider::spawn(
+            &source,
+            JsSpiderOptions {
+                site_key: key.clone(),
+                local_dir: storage_dir(),
+                init: Some(site.ext.clone()),
+            },
+        )
+        .map_err(|error| SpiderError::new(format!("JS 插件加载失败：{error}")))?;
+        let shared = Arc::new(Mutex::new(spider));
+        instances()
+            .lock()
+            .map_err(|_| SpiderError::new("JS 实例表已损坏"))?
+            .insert(key, Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    fn run<T>(
+        site: &Site,
+        call: impl FnOnce(&mut JsSpider) -> Result<T, SpiderError>,
+    ) -> Result<T, SpiderError> {
+        let spider = instance(site)?;
+        let mut spider = spider
+            .lock()
+            .map_err(|_| SpiderError::new("JS 实例已损坏"))?;
+        call(&mut spider)
+    }
+
+    fn parse(json: String) -> Result<VodResult, SpiderError> {
+        serde_json::from_str(&json)
+            .map_err(|error| SpiderError::new(format!("JS 结果解析失败：{error}")))
+    }
+
+    pub fn home(site: &Site) -> Result<VodResult, SpiderError> {
+        run(site, |spider| spider.home_content(true)).and_then(parse)
+    }
+
+    pub fn category(
+        site: &Site,
+        tid: &str,
+        page: &str,
+        extend: &BTreeMap<String, String>,
+    ) -> Result<VodResult, SpiderError> {
+        run(site, |spider| {
+            spider.category_content(tid, page, true, extend)
+        })
+        .and_then(parse)
+    }
+
+    pub fn detail(site: &Site, id: &str) -> Result<VodResult, SpiderError> {
+        run(site, |spider| spider.detail_content(&[id.to_owned()])).and_then(parse)
+    }
+
+    pub fn search(site: &Site, keyword: &str) -> Result<VodResult, SpiderError> {
+        run(site, |spider| spider.search_content(keyword, false, "1")).and_then(parse)
+    }
+
+    pub fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
+        run(site, |spider| spider.player_content(flag, id, &[])).and_then(parse)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -375,4 +578,129 @@ fn spawn(
     _job: impl FnOnce() -> Result<Loaded, pholix_spider::SpiderError> + Send + 'static,
 ) -> Option<Receiver<Loaded>> {
     None
+}
+
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    use super::*;
+
+    const PLUGIN: &str = r#"
+        function homeContent(filter) {
+            return { class: [{ type_id: "js", type_name: "JS电影" }], list: [{ vod_id: "200", vod_name: "JS首页" }] };
+        }
+        function homeVideoContent() { return { list: [] }; }
+        async function categoryContent(tid, pg, filter, extend) {
+            await Promise.resolve();
+            return { list: [{ vod_id: "200", vod_name: "JS分类-" + tid }] };
+        }
+        function detailContent(ids) {
+            return { list: [{ vod_id: ids[0], vod_name: "JS详情", vod_play_from: "线路A", vod_play_url: "第1集$http://127.0.0.1/a.mp4" }] };
+        }
+        function searchContent(key, quick, pg) { return { list: [{ vod_id: "200", vod_name: "搜索:" + key }] }; }
+        function playerContent(flag, id, vipFlags) { return { parse: 0, url: id }; }
+    "#;
+
+    fn serve_plugin() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0_u8; 2048];
+                let _ = socket.read(&mut buffer);
+                let body = PLUGIN.as_bytes();
+                let _ = socket.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = socket.write_all(body);
+            }
+        });
+        format!("http://{address}/spider.js")
+    }
+
+    fn site(api: String) -> Site {
+        Site {
+            key: "js-test".to_owned(),
+            name: "JS 测试站".to_owned(),
+            api,
+            kind: Some(3),
+            ..Site::default()
+        }
+    }
+
+    fn page(receiver: Receiver<Loaded>) -> VodResult {
+        match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Loaded::Page(result) => *result,
+            Loaded::Failed(error) => panic!("{error}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn type3_site_runs_the_js_plugin() {
+        let site = site(serve_plugin());
+        let home_page = page(home(site.clone(), None).unwrap());
+        assert_eq!(home_page.list[0].vod_name, "JS首页");
+        assert_eq!(home_page.categories[0].type_name, "JS电影");
+
+        let category_page = page(
+            category(
+                site.clone(),
+                "js".to_owned(),
+                std::collections::BTreeMap::new(),
+                "2".to_owned(),
+                None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(category_page.list[0].vod_name, "JS分类-js");
+
+        let hits = match search_all(vec![site.clone()], "关键词".to_owned(), None)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Loaded::Search(hits) => hits,
+            Loaded::Failed(error) => panic!("{error}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(hits[0].vod.vod_name, "搜索:关键词");
+
+        let detail = match detail(site.clone(), "200".to_owned(), None)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Loaded::Detail(vod) => *vod,
+            Loaded::Failed(error) => panic!("{error}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(detail.vod_name, "JS详情");
+
+        let play = match player(site, "线路A".to_owned(), "http://x/a.mp4".to_owned(), None)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Loaded::Play(result) => *result,
+            Loaded::Failed(error) => panic!("{error}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(play.url.unwrap().values[0].v, "http://x/a.mp4");
+    }
 }

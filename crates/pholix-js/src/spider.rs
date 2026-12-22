@@ -1,0 +1,320 @@
+//! 经典 CatVod JS 插件（全局函数）到 `pholix_spider::Spider` 的适配。
+//!
+//! ES 模块（`import` / `class extends Spider`）不在本适配范围：rquickjs 这里按脚本求值，
+//! 且 `catvod:host` 的 async 桥尚未移植。
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use pholix_spider::{Spider, SpiderError};
+
+use crate::{JsEngine, JsError};
+
+/// 插件启动参数。
+#[derive(Debug, Clone, Default)]
+pub struct JsSpiderOptions {
+    /// 站点 key；存在时启用持久化 `local`。
+    pub site_key: String,
+    /// 应用数据目录；配合 `site_key` 使用。
+    pub local_dir: Option<PathBuf>,
+    /// `init(extend)` 的参数；`None` 表示不调用，`Some` 时仅在插件定义了 `init` 后调用。
+    pub init: Option<String>,
+}
+
+enum Job {
+    Call {
+        name: String,
+        args: String,
+        reply: Sender<Result<String, JsError>>,
+    },
+    Stop,
+}
+
+/// 在独立线程里持有一个 `JsEngine` 的插件实例。
+///
+/// `JsEngine` 是 `!Send`，但 `Spider` 要求 `Send`，因此所有调用都经通道串行到工作线程。
+pub struct JsSpider {
+    sender: Sender<Job>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    site_key: String,
+}
+
+impl JsSpider {
+    /// 求值插件源码并等待工作线程就绪；`init` 失败时返回原始错误。
+    ///
+    /// # Errors
+    /// 源码语法/运行错误、`init` 抛错或线程创建失败。
+    pub fn spawn(source: &str, options: JsSpiderOptions) -> Result<Self, JsError> {
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (sender, jobs) = mpsc::channel::<Job>();
+        let site_key = options.site_key.clone();
+        let source = source.to_owned();
+        let worker = std::thread::Builder::new()
+            .name("pholix-js-spider".to_owned())
+            .spawn(move || run(source, options, jobs, ready_tx))
+            .map_err(|error| JsError::new(format!("启动 JS 工作线程失败：{error}")))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                sender,
+                worker: Some(worker),
+                site_key,
+            }),
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err(JsError::new("JS 工作线程未报告启动结果"))
+            }
+        }
+    }
+
+    /// 插件对应的站点 key；未配置时为空串。
+    #[must_use]
+    pub fn site_key(&self) -> &str {
+        &self.site_key
+    }
+
+    fn call(&self, name: &str, args: String) -> Result<String, SpiderError> {
+        let (reply, answer) = mpsc::channel();
+        self.sender
+            .send(Job::Call {
+                name: name.to_owned(),
+                args,
+                reply,
+            })
+            .map_err(|_| SpiderError::new("JS 工作线程已退出"))?;
+        answer
+            .recv()
+            .map_err(|_| SpiderError::new("JS 工作线程未返回结果"))?
+            .map_err(|error| SpiderError::new(error.to_string()))
+    }
+}
+
+impl std::fmt::Debug for JsSpider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsSpider")
+            .field("site_key", &self.site_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for JsSpider {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Job::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run(
+    source: String,
+    options: JsSpiderOptions,
+    jobs: Receiver<Job>,
+    ready: mpsc::SyncSender<Result<(), JsError>>,
+) {
+    let engine = match open_engine(&options).and_then(|engine| {
+        engine.eval_json(&source)?;
+        if let Some(extend) = &options.init
+            && engine.eval_json("typeof init")? == "\"function\""
+        {
+            engine.call_json("init", &serde_json::json!([extend]).to_string())?;
+        }
+        Ok(engine)
+    }) {
+        Ok(engine) => engine,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    for job in jobs {
+        match job {
+            Job::Call { name, args, reply } => {
+                let _ = reply.send(engine.call_json(&name, &args));
+            }
+            Job::Stop => break,
+        }
+    }
+}
+
+fn open_engine(options: &JsSpiderOptions) -> Result<JsEngine, JsError> {
+    match (&options.local_dir, options.site_key.as_str()) {
+        (Some(dir), site_key) if !site_key.is_empty() => JsEngine::open(site_key, dir),
+        _ => JsEngine::new(),
+    }
+}
+
+fn args(value: serde_json::Value) -> String {
+    value.to_string()
+}
+
+/// 把 `call_json` 的 JSON 文本还原成字符串；插件返回非字符串时原样保留 JSON。
+fn text(result: String) -> String {
+    match serde_json::from_str::<serde_json::Value>(&result) {
+        Ok(serde_json::Value::String(text)) => text,
+        _ => result,
+    }
+}
+
+impl Spider for JsSpider {
+    fn home_content(&mut self, filter: bool) -> Result<String, SpiderError> {
+        self.call("homeContent", args(serde_json::json!([filter])))
+    }
+
+    fn home_video_content(&mut self) -> Result<String, SpiderError> {
+        self.call("homeVideoContent", "[]".to_owned())
+    }
+
+    fn category_content(
+        &mut self,
+        tid: &str,
+        page: &str,
+        filter: bool,
+        extend: &BTreeMap<String, String>,
+    ) -> Result<String, SpiderError> {
+        self.call(
+            "categoryContent",
+            args(serde_json::json!([tid, page, filter, extend])),
+        )
+    }
+
+    fn detail_content(&mut self, ids: &[String]) -> Result<String, SpiderError> {
+        self.call("detailContent", args(serde_json::json!([ids])))
+    }
+
+    fn search_content(
+        &mut self,
+        key: &str,
+        quick: bool,
+        page: &str,
+    ) -> Result<String, SpiderError> {
+        self.call("searchContent", args(serde_json::json!([key, quick, page])))
+    }
+
+    fn player_content(
+        &mut self,
+        flag: &str,
+        id: &str,
+        vip_flags: &[String],
+    ) -> Result<String, SpiderError> {
+        self.call(
+            "playerContent",
+            args(serde_json::json!([flag, id, vip_flags])),
+        )
+    }
+
+    fn live_content(&mut self, url: &str) -> Result<String, SpiderError> {
+        self.call("liveContent", args(serde_json::json!([url])))
+            .map(text)
+    }
+
+    fn action(&mut self, action: &str) -> Result<String, SpiderError> {
+        self.call("action", args(serde_json::json!([action])))
+            .map(text)
+    }
+
+    fn proxy(&mut self, params: &BTreeMap<String, String>) -> Result<String, SpiderError> {
+        self.call("proxy", args(serde_json::json!([params])))
+    }
+
+    fn manual_video_check(&mut self) -> Result<bool, SpiderError> {
+        self.call("manualVideoCheck", "[]".to_owned())
+            .map(|result| result == "true")
+    }
+
+    fn is_video_format(&mut self, url: &str) -> Result<bool, SpiderError> {
+        self.call("isVideoFormat", args(serde_json::json!([url])))
+            .map(|result| result == "true")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    const SOURCE: &str = r#"
+        function homeContent(filter) {
+            return { class: [{ type_id: "1", type_name: filter ? "电影" : "全部" }] };
+        }
+        function homeVideoContent() { return { list: [] }; }
+        async function categoryContent(tid, pg, filter, extend) {
+            await Promise.resolve();
+            return { list: [{ vod_id: tid + "-" + pg, vod_name: Object.keys(extend).join() }] };
+        }
+        function searchContent(key, quick, pg) { return { list: [{ vod_name: key + pg }] }; }
+        function playerContent(flag, id, vipFlags) { return { parse: 0, url: id, flag }; }
+        function liveContent(url) { return url; }
+        function manualVideoCheck() { return true; }
+        function isVideoFormat(url) { return url.endsWith(".m3u8"); }
+        function init(extend) { globalThis.ext = extend; }
+    "#;
+
+    #[test]
+    fn adapts_classic_global_functions_to_the_spider_trait() {
+        let mut spider = JsSpider::spawn(
+            SOURCE,
+            JsSpiderOptions {
+                init: Some("extend-value".to_owned()),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            spider.home_content(true).unwrap(),
+            r#"{"class":[{"type_id":"1","type_name":"电影"}]}"#
+        );
+        assert_eq!(spider.home_video_content().unwrap(), r#"{"list":[]}"#);
+        let mut extend = BTreeMap::new();
+        extend.insert("area".to_owned(), "hk".to_owned());
+        assert_eq!(
+            spider.category_content("1", "2", true, &extend).unwrap(),
+            r#"{"list":[{"vod_id":"1-2","vod_name":"area"}]}"#
+        );
+        assert_eq!(
+            spider.search_content("key", false, "3").unwrap(),
+            r#"{"list":[{"vod_name":"key3"}]}"#
+        );
+        assert_eq!(
+            spider.player_content("f", "id", &[]).unwrap(),
+            r#"{"parse":0,"url":"id","flag":"f"}"#
+        );
+        assert_eq!(
+            spider.live_content("http://x/live").unwrap(),
+            "http://x/live"
+        );
+        assert!(spider.manual_video_check().unwrap());
+        assert!(spider.is_video_format("a.m3u8").unwrap());
+        assert!(!spider.is_video_format("a.mp4").unwrap());
+    }
+
+    #[test]
+    fn reports_startup_errors() {
+        let error = JsSpider::spawn("function broken( {", JsSpiderOptions::default()).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        let error = JsSpider::spawn(
+            "function init() { throw new Error('init failed'); }",
+            JsSpiderOptions {
+                init: Some(String::new()),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("init failed"), "{error}");
+    }
+
+    #[test]
+    fn exposes_missing_methods_as_js_errors() {
+        let mut spider = JsSpider::spawn("var rule = {};", JsSpiderOptions::default()).unwrap();
+        let error = spider.home_content(false).unwrap_err();
+        assert!(!error.message.is_empty());
+    }
+}

@@ -5,7 +5,7 @@
 | TV / catvod | Rust | 状态 |
 | --- | --- | --- |
 | `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + base64/md5/sha256 + local 完成，其余宿主 API 未移植 |
-| `Spider` ABI 的 JS 实现 | — | 未开始 |
+| `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件完成；ES 模块插件未支持 |
 
 ## 已完成
 
@@ -17,6 +17,9 @@
 6. wasm32 不编译 quickjs 依赖；浏览器侧按计划改用 Web Worker。
 7. `base64`/`base64Encode`（标准字母表编码）、`base64Decode`（容忍首尾空白，非法输入返回空串）、`md5`/`sha256`（UTF-8 输入、小写十六进制）与 TV 宿主同名同义；测试覆盖 `abc` 的已知向量与中文解码。
 8. `local`（catvod `Local` + `Cache.local`）：`get(key, fallback)`/`set(key, value)`/`delete(key)`，值按 JSON 存储；`JsEngine::open(site_key, dir)` 写到 `spider-local-<sha256(site_key)>.json`（先写 `.tmp` 再 rename），重启后可读；`JsEngine::new()` 只保留在内存。测试覆盖跨实例持久化、站点隔离、删除与 fallback。
+
+9. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。仅支持经典全局函数插件，`import` / `class extends Spider` / `catvod:host` 桥不在范围。
+10. `catalog` 的 type 3 分支：下载 `.js` 源码（按 `api` 缓存）、按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 仅桌面三平台有绑定，Android/iOS 走占位报错。
 
 ## 未移植（按优先级）
 

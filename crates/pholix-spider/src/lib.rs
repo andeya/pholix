@@ -106,6 +106,14 @@ pub trait Spider: Send {
         Ok(String::new())
     }
 
+    /// `action(action)`；默认空串。
+    ///
+    /// # Errors
+    /// 运行时或站点错误。
+    fn action(&mut self, _action: &str) -> Result<String, SpiderError> {
+        Ok(String::new())
+    }
+
     /// 代理请求；参数键值保持 TV 原样。
     ///
     /// # Errors

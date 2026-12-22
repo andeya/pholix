@@ -90,4 +90,5 @@
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| 4.1a | JS 引擎内核（`pholix-js`） | 完成（宿主 API 部分） | `JsEngine`：quickjs 运行时、`eval_json`、`call_json`（JSON 数组参数、标识符校验）、`console.log` 环形捕获、`async` 方法等待（抽干微任务队列）；宿主 `req`（复用 `RequestOptions`，失败写日志）、`base64`/`base64Decode`/`md5`/`sha256`、`local`（按站点 sha256 命名、原子写盘、重启可读，无目录时仅内存）；wasm32 不编译；7 个 crate 测试；其余 Host API 与 Spider ABI 待移植，见 `crates/pholix-js/PORTING.md` |
+| 4.1a | JS 引擎内核（`pholix-js`） | 完成（宿主 API 部分） | `JsEngine`：quickjs 运行时、`eval_json`、`call_json`（JSON 数组参数、标识符校验）、`console.log` 环形捕获、`async` 方法等待（抽干微任务队列）；宿主 `req`（复用 `RequestOptions`，失败写日志）、`base64`/`base64Decode`/`md5`/`sha256`、`local`（按站点 sha256 命名、原子写盘、重启可读，无目录时仅内存）；wasm32 不编译；11 个 crate 测试；其余 Host API 待移植，见 `crates/pholix-js/PORTING.md` |
+| 4.1b | Spider ABI（经典 JS 插件） | 完成（桌面；Android/iOS 占位） | `JsSpider`：插件源码求值、可选 `init(extend)`、工作线程串行调用（`JsEngine` 非 `Send`）；`Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat 全量映射；`catalog` 对 type 3 站点下载 `.js`、按 `site.key` 复用实例、`local` 写入应用数据目录（`PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录）；根测试 `type3_site_runs_the_js_plugin` 覆盖首页/分类/搜索/详情/播放；Android 无 rquickjs 绑定，UI 显示「该平台暂无 JS 插件运行时」（已用模拟器实测）；ES 模块插件（`import`/`class extends Spider`）与 `catvod:host` async 桥未支持 |
