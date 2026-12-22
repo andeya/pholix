@@ -134,6 +134,7 @@ mod tests {
 pub enum Tap {
     Depot(usize),
     Home(usize),
+    HomeMenu(usize),
     Category(usize),
     /// 分类筛选：第几个分类、第几个取值。
     Filter(usize, usize),

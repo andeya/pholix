@@ -475,6 +475,7 @@ impl DepotState {
 pub struct AppState {
     screen: Screen,
     home: HomeState,
+    home_menu: Option<usize>,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     browse: BrowseState,
@@ -545,6 +546,7 @@ impl AppState {
         Self {
             screen: Screen::Home,
             home,
+            home_menu: None,
             depot: None,
             parses: Vec::new(),
             browse: BrowseState::default(),
@@ -614,6 +616,7 @@ impl AppState {
         catalog::configure(&config);
         self.parses = config.parses;
         self.home = HomeState::new(config.sites);
+        self.home_menu = None;
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
@@ -687,7 +690,29 @@ impl AppState {
         }
     }
 
+    /// 首页动作条：`0` 直播、`1` 历史、`2` 搜索、`3` 收藏、`4` 设置。
+    fn open_home_menu(&mut self, index: usize) -> bool {
+        self.home_menu = None;
+        match index {
+            0 => self.open_live(),
+            1 => self.open_history(),
+            2 => self.open_search(),
+            3 => self.open_favorites(),
+            4 => self.open_settings(),
+            _ => false,
+        }
+    }
+
+    fn move_home_menu(&mut self, step: i32) -> bool {
+        let Some(index) = self.home_menu else {
+            return false;
+        };
+        self.home_menu = Some((index as i32 + step).rem_euclid(5) as usize);
+        true
+    }
+
     fn open_selected_site(&mut self) -> bool {
+        self.home_menu = None;
         let Some(site) = self.home.selected().cloned() else {
             return false;
         };
@@ -777,6 +802,9 @@ impl AppState {
 
     fn back(&mut self) -> bool {
         self.error = None;
+        if self.screen == Screen::Home && self.home_menu.take().is_some() {
+            return true;
+        }
         match self.screen {
             Screen::Home => return false,
             Screen::Browse => self.screen = Screen::Home,
@@ -1270,7 +1298,10 @@ impl AppState {
     /// 当前页选中项的默认动作（Enter 或点击）。
     fn activate(&mut self) -> bool {
         match self.screen {
-            Screen::Home => self.open_selected_site(),
+            Screen::Home => match self.home_menu {
+                Some(index) => self.open_home_menu(index),
+                None => self.open_selected_site(),
+            },
             Screen::Browse => {
                 self.selected_category();
                 self.open_selected_category()
@@ -1305,6 +1336,7 @@ impl AppState {
             (Screen::Home, pholix_ui::Tap::Home(index)) => {
                 self.home.select(index) && self.activate()
             }
+            (Screen::Home, pholix_ui::Tap::HomeMenu(index)) => self.open_home_menu(index),
             (Screen::Browse, pholix_ui::Tap::Category(index)) => {
                 let _ = self.browse.select(index);
                 self.activate()
@@ -2014,7 +2046,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut root = match state.screen {
         Screen::Home => match &state.depot {
             Some(depot) => depot_view(depot, dark, &state.taps),
-            None => state.home.view(dark, &state.taps),
+            None => state.home.view(dark, &state.taps, state.home_menu),
         },
         Screen::Browse if state.pending.is_some() => loading(dark, "分类"),
         Screen::Browse => state.browse.view(dark, &state.taps),
@@ -2239,7 +2271,13 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     match event.key {
         Key::Down => match state.screen {
-            Screen::Home => state.home.move_down(),
+            Screen::Home => {
+                if state.home_menu.take().is_some() {
+                    true
+                } else {
+                    state.home.move_down()
+                }
+            }
             Screen::Browse => state.browse.move_down(),
             Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
             Screen::Detail => state
@@ -2266,7 +2304,16 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             }),
         },
         Key::Up => match state.screen {
-            Screen::Home => state.home.move_up(),
+            Screen::Home => {
+                if state.home_menu.is_some() {
+                    state.home.move_up()
+                } else if state.home.cursor().index() == 0 {
+                    state.home_menu = Some(0);
+                    true
+                } else {
+                    state.home.move_up()
+                }
+            }
             Screen::Browse => state.browse.move_up(),
             Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
             Screen::Detail => state
@@ -2293,6 +2340,8 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             }),
         },
         Key::Right => match state.screen {
+            Screen::Home if state.home_menu.is_some() => state.move_home_menu(1),
+            Screen::Home => false,
             Screen::Detail => state
                 .detail
                 .as_mut()
@@ -2309,6 +2358,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             _ => false,
         },
         Key::Left => match state.screen {
+            Screen::Home if state.home_menu.is_some() => state.move_home_menu(-1),
             Screen::Browse => state.browse.move_value(false),
             Screen::Detail => state
                 .detail
@@ -2696,6 +2746,20 @@ mod tests {
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.history_key, "site@@@100@@@0");
         assert!(state.media.is_some());
+    }
+
+    #[test]
+    fn home_menu_opens_features_and_escape_returns_to_sites() {
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        state.home_menu = Some(2);
+        assert!(state.open_home_menu(2));
+        assert_eq!(state.screen, Screen::Search);
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::Home);
+        assert!(!state.move_home_menu(1), "无菜单焦点时不响应左右");
+        state.home_menu = Some(4);
+        assert!(state.move_home_menu(-1));
+        assert_eq!(state.home_menu, Some(3));
     }
 
     #[test]
