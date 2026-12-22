@@ -47,3 +47,36 @@
 - 七平台（Android TV、Android 手机、iOS、macOS、Windows、Linux、Web）都是一等目标；任一平台缺失必须写进矩阵并给出替代路径。
 - 平台专属实现放在 `pholix-platform` 的 Rust 模块（按 `cfg` 编译），不作为独立语言工程。
 - 打包契约服从 `rune-pkg`：根包、根 `rune.toml`、`dist/<platform>/`、根 `packaging/`；工具缺口先升级 `rune-pkg`（零第三方依赖）。
+
+## 6. rust-anything 使用边界
+
+`rust-anything`（本机 6.3.0）只作为 Java→Rust 的**证据工具**，不是默认门禁，也不改变“手写 Rust + `PORTING.md`”的交付方式。
+
+### 6.1 可直接使用
+
+- `rust-anything analyze <TV> --whole-app`：静态扫描，不编译、不改 TV；用于核对 unit 清单与 `docs/tv-rust-rewrite-plan.md` §7.3。结论手工同步，不直接提交生成文件。
+- `rust-anything next <crate>` / `brief` / `coverage` / `confidence` / `map --check`：只读诊断已有 bridge 目录或录制漂移。
+- `rust-anything doctor`：检查 JVM/语言运行时与 agent 配置。
+
+### 6.2 有条件使用
+
+只有同时满足以下条件，才走 `bridge → record → diff → fuzz → gate`：
+
+1. unit 是纯逻辑，或 `oracle/` 能在主机 JVM 编译运行（Gradle/Robolectric 均可），不依赖 Android 设备；
+2. `bridge --end-state replace` 生成的 `java/`、JNI 胶水在合并前删除，最终只保留 Rust；
+3. `.rust-anything/` 录制与 `PORTING.md` 一起提交，写明种子、输入语料与允许差异。
+
+不满足时按 `rust-port` 手写：行为清单 → characterization 测试 → 实现 → `PORTING.md` 写明“未录制，原因”。
+
+### 6.3 禁止
+
+- 对 TV 执行 `enable`/`disable`/`shadow`/`app` 等会改原仓库或需启动原应用的动作（TV 只读）。
+- 在默认 CI 跑 `record`/`gate`（需要 JVM/Android；放可选 job）。
+- 没有 `.rust-anything/` 录制就声称 `gate` 通过；必须写“`diff`/`gate` 未运行”。
+- 把 `bridge` 生成的 JNI/Java 包装或 `rust/` 目录当生产代码提交。
+
+### 6.4 当前状态
+
+`crates/units/json` 已尝试 `bridge`，但 `record` 因 Android `TextUtils`/Gson 无法在主机 JVM 编译而阻塞，`diff`/`gate` 未运行；该 unit 以 Rust 测试替代。后续 unit 默认先按 §6.2 判断，不预设可用。
+
+`crates/units/*` 仍须是 workspace 成员并通过 `scripts/arch-check.sh`；进入根包依赖前，必须有 `PORTING.md` 与行为测试。
