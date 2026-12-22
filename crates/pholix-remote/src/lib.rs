@@ -25,6 +25,8 @@ pub enum Command {
     Rewind,
     /// 跳转到绝对毫秒位置。
     Seek(i64),
+    /// 设置绝对音量百分比。
+    Volume(u8),
 }
 
 impl Command {
@@ -58,6 +60,8 @@ pub struct Status {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
+    /// 0–100。
+    pub volume: f64,
 }
 
 /// 遥控服务句柄。
@@ -153,19 +157,32 @@ fn handle(
             },
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/volume") => match request
+            .query
+            .get("v")
+            .and_then(|value| value.parse::<u8>().ok())
+            .filter(|value| *value <= 100)
+        {
+            Some(volume) => match commands.send(Command::Volume(volume)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{}}}"#,
+                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{}}}"#,
                 json(&status.title),
                 json(&status.screen),
                 json(&status.artwork),
                 status.playing,
                 status.position,
-                status.duration
+                status.duration,
+                status.volume
             );
             Response::text(200, "application/json", body)
         }
@@ -223,12 +240,14 @@ button:active{background:#333}
 .play{background:#345;font-weight:600}
 #bar{height:6px;background:#262626;border-radius:3px;overflow:hidden;margin:0 16px 8px}
 #bar i{display:block;height:100%;width:0;background:#5a8}
-#seek{width:calc(100% - 32px);margin:0 16px 10px;accent-color:#5a8}
+#seek,#volume{width:calc(100% - 32px);margin:0 16px 10px;accent-color:#5a8}
+#volume{margin-bottom:4px}
 #seek:disabled{opacity:.35}
 </style></head>
 <body>
 <header><img id="art" alt="" hidden><div><h1>Pholix 遥控</h1><div id="meta">未连接</div></div></header>
 <div id="bar"><i></i></div>
+<input id="volume" type="range" min="0" max="100" value="100" step="1" aria-label="音量">
 <input id="seek" type="range" min="0" max="1" value="0" step="1" aria-label="播放进度" disabled>
 <main>
 <button onclick="k('back')">返回</button>
@@ -245,11 +264,13 @@ button:active{background:#333}
 </main>
 <script>
 const K="__TOKEN__";
-const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek");
-let dragging=false;
+const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume");
+let dragging=false,draggingVolume=false;
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
 seek.onchange=()=>{dragging=false;fetch("/remote/seek?k="+encodeURIComponent(K)+"&t="+Math.floor(Number(seek.value)*1000),{cache:"no-store"}).then(poll)};
+volume.oninput=()=>{draggingVolume=true};
+volume.onchange=()=>{draggingVolume=false;fetch("/remote/volume?k="+encodeURIComponent(K)+"&v="+Math.round(Number(volume.value)),{cache:"no-store"}).then(poll)};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
 function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
 async function poll(){try{
@@ -262,6 +283,7 @@ async function poll(){try{
   const total=Math.max(1,Math.floor(s.duration||0));
   if(!dragging){if(seek.max!==String(total))seek.max=String(total);seek.value=String(Math.min(total,Math.max(0,Math.floor(s.position||0))));}
   seek.disabled=!(s.duration>0);
+  if(!draggingVolume)volume.value=String(Math.min(100,Math.max(0,Math.round(s.volume||0))));
 }catch(e){meta.textContent="连接失败"}}
 poll();setInterval(poll,2000);
 </script>
@@ -393,6 +415,7 @@ mod tests {
             playing: true,
             position: 61.0,
             duration: 120.0,
+            volume: 80.0,
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
@@ -406,7 +429,7 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120}"#
+            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80}"#
         );
     }
 
@@ -435,11 +458,15 @@ mod tests {
         assert!(page.contains("Pholix 遥控"));
         assert!(page.contains(r#"<img id="art" alt="" hidden>"#));
         assert!(page.contains(r#"<input id="seek" type="range""#));
+        assert!(page.contains(r#"<input id="volume" type="range""#));
         assert!(get("/remote/status?k=tok").contains(r#""title":"片名""#));
         assert!(get("/remote/key?k=tok&code=down").contains(r#"{"ok":true}"#));
         assert_eq!(rx.try_recv().unwrap(), Command::Down);
         assert!(get("/remote/seek?k=tok&t=1500").contains(r#"{"ok":true}"#));
         assert_eq!(rx.try_recv().unwrap(), Command::Seek(1500));
+        assert!(get("/remote/volume?k=tok&v=35").contains(r#"{"ok":true}"#));
+        assert_eq!(rx.try_recv().unwrap(), Command::Volume(35));
+        assert!(get("/remote/volume?k=tok&v=101").contains("400"));
         assert!(get("/remote/key?k=bad&code=down").contains("forbidden"));
         remote.set_enabled(false);
         assert!(get("/remote/key?k=tok&code=down").contains("disabled"));
