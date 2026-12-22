@@ -29,8 +29,19 @@
 
 1. 不加 Room 的 `insertOrUpdate` 两段式事务；SQLite `ON CONFLICT` 一条语句完成。
 2. `history(key)` 只按主键查；需要 `cid` 过滤的调用点应使用 `histories` 或在后续增加 `history_in(cid,key)`。
-3. 备份已实现 JSON/gzip 编解码与整库 `snapshot`/`restore`（`backup` 模块，记录字段名对齐 TV、`Config.id` 恢复时重置）；备份文件选择、7 份轮转与 UI 尚未实现。
+3. 备份已实现 JSON/gzip 编解码、整库 `snapshot`/`restore` 与 `backup_file` 文件层：`yyyy-MM-dd.tv` 命名、原子写入、保留 7 份、旧 `tv-<date>.bk.gz` 迁移；文件选择与 UI 尚未实现。
 4. Web 目标只有 `model`，`IndexedDB` 与 wasm 备份实现在 M6 补。
+
+## 备份文件（`backup_file`）
+
+| TV | Rust | 行为 |
+| --- | --- | --- |
+| `BackupManager.save` | `save(db, dir, date, prefers)` | 快照无 `config` 不写；gzip 写入同目录临时文件后 rename |
+| `Formatters.DATE` + `BACKUP_EXTENSION` | `file_name` | 只接受 `yyyy-MM-dd`，拒绝路径分隔符 |
+| `getFiles` | `files` | 只认 `.tv` 普通文件，按 mtime 倒序 |
+| `trim` | `trim` | 保留最新 7 份，删除其余并返回数量 |
+| `restore` | `restore` | 解压校验后 `Database::restore`，返回已应用备份 |
+| `migrate` | `migrate_legacy` | 只迁移 `tv-<yyyy-MM-dd>.bk.gz`；目标已存在时保留源文件 |
 
 ## 验证
 
