@@ -224,6 +224,24 @@ fn handle(
             },
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/artwork") => {
+            let artwork = status
+                .lock()
+                .map(|status| status.artwork.clone())
+                .unwrap_or_default();
+            if artwork.is_empty() {
+                Response::text(404, "text/plain; charset=utf-8", "no artwork")
+            } else {
+                match artwork_response(&artwork) {
+                    Ok(response) => response,
+                    Err(error) => Response::text(
+                        502,
+                        "text/plain; charset=utf-8",
+                        format!("artwork failed: {error}"),
+                    ),
+                }
+            }
+        }
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
@@ -247,6 +265,42 @@ fn handle(
         }
         _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
     }
+}
+
+/// 海报字节代理：浏览器直连图床常被 Referer/CORS 挡住，改由局域网服务取回。
+#[cfg(not(target_arch = "wasm32"))]
+fn artwork_response(url: &str) -> Result<Response, String> {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .execute(&pholix_net::http::Request::new(url))
+        .map_err(|error| error.to_string())?;
+    if !response.is_success() {
+        return Err(format!("HTTP {}", response.status));
+    }
+    if response.body.len() > LIMIT {
+        return Err("artwork too large".to_owned());
+    }
+    let content_type = response
+        .header("content-type")
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .filter(|value| value.starts_with("image/"))
+        .unwrap_or("image/jpeg");
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("Cache-Control".to_owned(), "no-store".to_owned());
+    Ok(Response {
+        status: 200,
+        content_type: content_type.to_owned(),
+        headers,
+        body: response.body,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn artwork_response(_url: &str) -> Result<Response, String> {
+    Err("not supported".to_owned())
 }
 
 fn bool_param(value: Option<&String>) -> Option<bool> {
@@ -358,7 +412,7 @@ async function poll(){try{
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
   const s=await r.json();
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
-  if(s.artwork){if(art.getAttribute("src")!==s.artwork){art.src=s.artwork}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
+  if(s.artwork){const src="/remote/artwork?k="+encodeURIComponent(K)+"&u="+encodeURIComponent(s.artwork);if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
   const total=Math.max(1,Math.floor(s.duration||0));
   if(!dragging){if(seek.max!==String(total))seek.max=String(total);seek.value=String(Math.min(total,Math.max(0,Math.floor(s.position||0))));}
@@ -393,6 +447,50 @@ mod tests {
             headers: BTreeMap::new(),
             body: Vec::new(),
         }
+    }
+
+    #[test]
+    fn artwork_is_proxied_with_the_upstream_content_type() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 1024];
+            let _ = stream.read(&mut buffer);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/png; charset=binary\r\nContent-Length: 3\r\n\r\nabc",
+                )
+                .unwrap();
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status {
+            artwork: format!("http://{addr}/poster.png"),
+            ..Status::default()
+        });
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/artwork", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        server.join().unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "image/png");
+        assert_eq!(response.body, b"abc");
+
+        status.lock().unwrap().artwork.clear();
+        let response = handle(
+            &request("/remote/artwork", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 404);
     }
 
     #[test]

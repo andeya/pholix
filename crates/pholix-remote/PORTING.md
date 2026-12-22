@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/subtitle`、`/remote/danmaku`、`/remote/scale`、`/remote/status` | 部分（按键、进度、音量、倍速、字幕/弹幕开关、画面比例、播放状态与海报） |
 | `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询） | 简化重写 |
-| `server/process/Remote.java` 的 `/remote/artwork`、`/log/info` | `Status.artwork` + 页面 `<img>` | 部分（直接引用海报地址，没有本机代理） |
+| `server/process/Remote.java` 的 `/remote/artwork`、`/log/info` | `/remote/artwork` + 页面 `<img>` | 部分（海报由局域网服务代理字节，日志未做） |
 
 ## 行为清单
 
@@ -21,9 +21,10 @@
 9. `/remote/scale?mode=<0-2>` 发送 `Command::Scale`，宿主写回画面比例并保存；越界返回 400。
 10. 进度条在直播（`duration == 0`）时禁用；音量条与倍速条始终可用。
 11. 关闭开关只停用命令端点，服务与地址保留，重新开启无需换网址。
+12. `/remote/artwork?k=<token>` 取当前 `Status.artwork`，由宿主侧网络层下载（上限 8 MiB），透传上游 `Content-Type`（非 `image/*` 回退 `image/jpeg`）；地址为空 404，下载/状态失败 502；响应 `Cache-Control: no-store`，页面用海报地址做 cache-bust 查询。
 
 ## 未移植
 
-- 字幕/弹幕的**轨道选择**与日志接口；两个开关已支持。海报只展示站点直链，不做 `/remote/artwork` 字节代理。
+- 字幕/弹幕的**轨道选择**与日志接口；两个开关已支持。
 - 配对码/多用户鉴权；当前局域网内拿到完整 URL 即可操作。
 - WebSocket 推送；页面用 2s 轮询。

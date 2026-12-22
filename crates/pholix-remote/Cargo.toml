@@ -8,5 +8,8 @@ publish = false
 [dependencies]
 pholix-server = { path = "../pholix-server" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pholix-net = { path = "../pholix-net" }
+
 [lints]
 workspace = true
