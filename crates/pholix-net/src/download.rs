@@ -21,6 +21,8 @@ pub struct DownloadSpec {
     /// 期望的 SHA-256（32 字节）；`None` 表示不校验。
     pub sha256: Option<[u8; 32]>,
     pub retries: u32,
+    /// 请求头/方法等；`Range` 由续传逻辑覆盖。
+    pub options: RequestOptions,
 }
 
 impl DownloadSpec {
@@ -33,6 +35,7 @@ impl DownloadSpec {
             expected_size: None,
             sha256: None,
             retries: 3,
+            options: RequestOptions::default(),
         }
     }
 }
@@ -140,7 +143,7 @@ fn attempt_once(
         });
     }
 
-    let mut options = RequestOptions::default();
+    let mut options = spec.options.clone();
     if offset > 0 {
         options
             .headers
