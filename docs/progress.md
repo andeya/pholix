@@ -79,6 +79,7 @@
 | 2.12 | 整库备份 JSON/gzip | 完成（文件层） | `pholix-store::backup`：`Backup` 六字段对齐 TV `bean/Backup.java`，`Database::snapshot` 导出 site/live/keep/config/history，`restore` 清空七表后回写并把 `Config.id` 重置为自增；`.tv` gzip 编解码；4 个新测试（JSON 字段名/往返、gzip、空配置无效、恢复替换并重置 id）+ 6 个既有 store 测试；`backup_file` 追加 `yyyy-MM-dd.tv` 命名、原子写入、7 份轮转与旧 `tv-*.bk.gz` 迁移（4 个测试）；文件选择与设置页 UI 未接 |
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；首页按 TV `SiteAdapter` 过滤 `hide == 1` 的站点；32 个根测试 + 3 个首页测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 
+| 3.0a | 播放回退/验证重试状态机 | 完成（纯策略） | `pholix-playback::fallback`：`FallbackState` 的线路顺序/互斥选中、搜索源过滤（当前片、失败片、自动全等 vs 手动包含）、`take_next_source`、`reset`；`VerificationRetry` 同站点+剧集只放行一次；6 个新测试；网络搜索与宿主回调仍在 app |
 ## M3 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |

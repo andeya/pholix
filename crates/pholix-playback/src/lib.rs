@@ -1,6 +1,7 @@
-//! 播放内核的纯逻辑：片头/广告/片尾跳过区间。
+//! 播放内核的纯逻辑：跳过区间、线路/源回退与验证重试。
 //!
-//! 对应 TV `playback/vod/VodSkipPolicy` 与 `bean/SkipSegment` 的校验部分；
+//! 对应 TV `playback/vod/{VodSkipPolicy,VodFallbackPolicy,VerificationRetryPolicy}`；
 //! 媒体引擎与界面状态留在 `pholix-app`。
 
+pub mod fallback;
 pub mod skip;
