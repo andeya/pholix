@@ -5,7 +5,9 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::model::{Category, Parse, Site};
@@ -51,6 +53,7 @@ enum Screen {
     Favorites,
     Search,
     Settings,
+    Cast,
     Player,
 }
 
@@ -223,6 +226,129 @@ impl FavoritesState {
         );
         pholix_ui::page("收藏", dark, body)
     }
+}
+
+/// 后台发现 DLNA 渲染器：SSDP 搜索后逐个抓取设备描述。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast_search(wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut devices = Vec::new();
+        if let Ok(found) = pholix_dlna::search(Duration::from_secs(2))
+            && let Ok(client) =
+                pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        {
+            for entry in found {
+                let Ok(xml) = client.get_text(&entry.location) else {
+                    continue;
+                };
+                let Some(control) = pholix_dlna::control_url(&xml, &entry.location) else {
+                    continue;
+                };
+                let name =
+                    pholix_dlna::friendly_name(&xml).unwrap_or_else(|| entry.location.clone());
+                devices.push(CastDevice { name, control });
+            }
+        }
+        let _ = tx.send(CastMsg::Devices(devices));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    rx
+}
+
+/// 后台发送 `SetAVTransportURI` 与 `Play`。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast(
+    control: String,
+    uri: String,
+    title: String,
+    wake: Option<Waker>,
+) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let status =
+            match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
+                Ok(client) => {
+                    let body = pholix_dlna::set_uri_body(&uri);
+                    match soap_call(&client, &control, "SetAVTransportURI", &body).and_then(|()| {
+                        soap_call(&client, &control, "Play", pholix_dlna::play_body())
+                    }) {
+                        Ok(()) => format!("已投屏：{title}"),
+                        Err(error) => format!("投屏失败：{error}"),
+                    }
+                }
+                Err(error) => format!("投屏失败：{error}"),
+            };
+        let _ = tx.send(CastMsg::Status(status));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn soap_call(
+    client: &pholix_net::http::HttpClient,
+    control: &str,
+    action: &str,
+    body: &str,
+) -> Result<(), String> {
+    use pholix_net::http::Request;
+    use pholix_net::options::RequestOptions;
+
+    let mut options = RequestOptions {
+        method: "POST".to_owned(),
+        redirect: false,
+        timeout_ms: 10_000,
+        ..RequestOptions::default()
+    };
+    options.headers.insert(
+        "Content-Type".to_owned(),
+        "text/xml; charset=\"utf-8\"".to_owned(),
+    );
+    options
+        .headers
+        .insert("SOAPAction".to_owned(), pholix_dlna::soap_action(action));
+    options.body = Some(pholix_dlna::envelope(action, body));
+    let request = Request {
+        url: control.to_owned(),
+        options,
+    };
+    let response = client
+        .execute(&request)
+        .map_err(|error| error.to_string())?;
+    let text = response.text();
+    if let Some(reason) = pholix_dlna::fault(&text) {
+        return Err(reason);
+    }
+    if !response.is_success() {
+        return Err(format!("HTTP {}", response.status));
+    }
+    Ok(())
+}
+
+/// Web 宿主暂时没有 UDP/局域网投屏。
+#[cfg(target_arch = "wasm32")]
+fn spawn_cast(
+    _control: String,
+    _uri: String,
+    _title: String,
+    _wake: Option<Waker>,
+) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(CastMsg::Devices(Vec::new()));
+    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_cast_search(_wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    rx
 }
 
 fn format_seconds(seconds: i64) -> String {
@@ -538,6 +664,98 @@ pub struct AppState {
     drag_start_time: f64,
     drag_start_volume: f32,
     seek_preview: Option<f64>,
+    cast: CastState,
+    cast_rx: Option<Receiver<CastMsg>>,
+}
+
+/// 投屏候选设备。
+#[derive(Debug, Clone)]
+struct CastDevice {
+    name: String,
+    control: String,
+}
+
+/// 投屏页后台线程的消息。
+#[derive(Debug)]
+enum CastMsg {
+    Devices(Vec<CastDevice>),
+    Status(String),
+}
+
+/// 投屏页状态。
+#[derive(Debug, Default)]
+struct CastState {
+    devices: Vec<CastDevice>,
+    cursor: pholix_ui::ListCursor,
+    status: String,
+    searching: bool,
+}
+
+impl CastState {
+    fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    fn apply(&mut self, msg: CastMsg) {
+        match msg {
+            CastMsg::Devices(devices) => {
+                self.searching = false;
+                self.status = if devices.is_empty() {
+                    "没有找到可投屏的设备".to_owned()
+                } else {
+                    format!("找到 {} 个设备", devices.len())
+                };
+                self.cursor.reset(devices.len());
+                self.devices = devices;
+            }
+            CastMsg::Status(status) => {
+                self.searching = false;
+                self.status = status;
+            }
+        }
+    }
+
+    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = tok::theme(dark);
+        let mut body = col().key("cast").gap(6.0);
+        for (index, device) in self.devices.iter().enumerate() {
+            body = body.child(pholix_ui::tap_row(
+                &device.name,
+                self.cursor.selected() == Some(index),
+                format!("cast-{index}"),
+                dark,
+                taps,
+                pholix_ui::Tap::Cast(index),
+            ));
+        }
+        if !self.status.is_empty() {
+            body = body.child(
+                text(self.status.clone())
+                    .key("cast-status")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        body = body.child(
+            text(if self.searching {
+                "正在搜索局域网内的 DLNA 渲染器…"
+            } else {
+                "Enter/点击 投屏当前剧集 · Esc 返回"
+            })
+            .key("cast-help")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        );
+        pholix_ui::page("投屏", dark, body)
+    }
 }
 
 /// 播放页拖动方向：一次手势只认一个轴。
@@ -620,6 +838,8 @@ impl AppState {
             drag_start_time: 0.0,
             drag_start_volume: 1.0,
             seek_preview: None,
+            cast: CastState::default(),
+            cast_rx: None,
         }
     }
 
@@ -869,6 +1089,7 @@ impl AppState {
             | Screen::Settings => {
                 self.screen = Screen::Home;
             }
+            Screen::Cast => self.screen = Screen::Settings,
             Screen::Player => {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
@@ -1042,6 +1263,19 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
     dirty |= state.poll_depot();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
+    }
+    if let Some(rx) = state.cast_rx.take() {
+        match rx.try_recv() {
+            Ok(msg) => {
+                state.cast.apply(msg);
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.cast_rx = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.cast.searching = false;
+                dirty = true;
+            }
+        }
     }
     if let Some(rx) = state.epg_pending.take() {
         match rx.try_recv() {
@@ -1375,6 +1609,7 @@ impl AppState {
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
+            Screen::Cast => self.cast_selected(),
             Screen::Search => false,
         }
     }
@@ -1443,6 +1678,9 @@ impl AppState {
                     .as_mut()
                     .is_some_and(|history| history.select(index))
                     && self.activate()
+            }
+            (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
+                self.cast.select(index) && self.cast_selected()
             }
             (Screen::Settings, pholix_ui::Tap::Settings(index)) => {
                 self.settings.select(index) && self.activate()
@@ -1751,7 +1989,39 @@ impl AppState {
                 self.history_db.clear_favorites();
                 self.favorites_state = None;
             }
+            SettingsAction::Cast => {
+                self.screen = Screen::Cast;
+                self.cast.searching = true;
+                self.cast.status.clear();
+                self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
+            }
         }
+        true
+    }
+
+    /// 投屏页选中设备并发送当前剧集。
+    fn cast_selected(&mut self) -> bool {
+        let Some(device) = self
+            .cast
+            .cursor
+            .selected()
+            .and_then(|index| self.cast.devices.get(index))
+            .cloned()
+        else {
+            return false;
+        };
+        let uri = self.episode_url.clone();
+        if uri.is_empty() {
+            self.cast.status = "当前没有正在播放的剧集".to_owned();
+            return true;
+        }
+        if self.cast.searching {
+            return false;
+        }
+        self.cast.searching = true;
+        self.cast.status = format!("正在投屏到 {}…", device.name);
+        let title = self.player_title.clone();
+        self.cast_rx = Some(spawn_cast(device.control, uri, title, self.wake.0.clone()));
         true
     }
 
@@ -2140,6 +2410,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             |search| search.view(dark, &state.taps),
         ),
         Screen::Settings => state.settings.view(dark, &state.taps),
+        Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Player => return player_view(state, dark),
     };
     if let Some(clip) = &state.media {
@@ -2480,6 +2751,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_down),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Settings => state.settings.move_down(),
+            Screen::Cast => state.cast.move_down(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
                 true
@@ -2507,6 +2779,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_up),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Settings => state.settings.move_up(),
+            Screen::Cast => state.cast.move_up(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
                 true
@@ -2960,6 +3233,32 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn cast_page_lists_devices_and_queues_a_tap() {
+        fn view(
+            state: &(CastState, pholix_ui::Taps),
+            _cx: &mut Cx<(CastState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(true, &state.1)
+        }
+        let mut cast = CastState::default();
+        cast.apply(CastMsg::Devices(vec![CastDevice {
+            name: "客厅电视".to_owned(),
+            control: "http://10.0.0.8/avt".to_owned(),
+        }]));
+        assert_eq!(cast.status, "找到 1 个设备");
+        let mut rt = Runtime::new(
+            (cast, pholix_ui::Taps::new()),
+            view,
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("cast-0").is_some());
+        rt.click("cast-0");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::Cast(0)]);
     }
 
     #[test]
