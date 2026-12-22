@@ -217,6 +217,8 @@ pub enum Tap {
     PlayerFaster,
     /// 播放页的静音切换。
     PlayerMute,
+    /// 在多条可用字幕轨之间循环。
+    PlayerSubtitleTrack,
     /// 播放页的「选集」。
     PlayerEpisodes,
     /// 播放页的「线路」。
