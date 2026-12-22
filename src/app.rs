@@ -21,7 +21,7 @@ use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaStream, Phase, Player, SurfaceFit,
-    TextStyle, Tx, Waker, col, el, text,
+    TextEdit, TextStyle, Tx, Waker, col, el, text, text_input,
 };
 
 use crate::catalog::{self, Loaded};
@@ -54,6 +54,7 @@ enum Screen {
     Search,
     Settings,
     Cast,
+    Dialog,
     Player,
 }
 
@@ -666,6 +667,11 @@ pub struct AppState {
     seek_preview: Option<f64>,
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
+    dialog: Option<DialogState>,
+    dialog_queue: std::collections::VecDeque<DialogRequest>,
+    dialog_rx: Receiver<DialogRequest>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dialog_tx: mpsc::Sender<DialogRequest>,
 }
 
 /// 投屏候选设备。
@@ -758,6 +764,368 @@ impl CastState {
     }
 }
 
+/// 插件对话框的输入类型；`multiselect` 暂按单值下拉处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogKind {
+    Text,
+    TextArea,
+    Password,
+    Number,
+    Select,
+}
+
+/// 对话框里的一个输入项。
+#[derive(Debug)]
+struct DialogField {
+    name: String,
+    label: String,
+    kind: DialogKind,
+    edit: TextEdit,
+    options: Vec<(String, String)>,
+    selected: usize,
+}
+
+impl DialogField {
+    fn value(&self) -> String {
+        if self.kind == DialogKind::Select {
+            self.options
+                .get(self.selected)
+                .map_or_else(String::new, |(value, _)| value.clone())
+        } else {
+            self.edit.text.clone()
+        }
+    }
+
+    fn cycle(&mut self, delta: isize) -> bool {
+        if self.kind != DialogKind::Select || self.options.is_empty() {
+            return false;
+        }
+        let len = self.options.len();
+        self.selected = (self.selected + len).wrapping_add_signed(delta) % len;
+        true
+    }
+}
+
+/// 对话框按钮。
+#[derive(Debug, Clone)]
+struct DialogButton {
+    id: String,
+    label: String,
+}
+
+/// 插件 `host.dialog` 的界面状态；按钮提交后把 JSON 送回插件线程。
+struct DialogState {
+    title: String,
+    message: String,
+    fields: Vec<DialogField>,
+    buttons: Vec<DialogButton>,
+    cursor: usize,
+    previous: Screen,
+    reply: Option<std::sync::mpsc::Sender<Option<String>>>,
+}
+
+impl fmt::Debug for DialogState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DialogState")
+            .field("title", &self.title)
+            .field("fields", &self.fields.len())
+            .field("buttons", &self.buttons.len())
+            .field("cursor", &self.cursor)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DialogState {
+    /// 解析 CatVod dialog 选项；字段名必须非空且唯一。
+    fn parse(
+        options: &str,
+        previous: Screen,
+        reply: std::sync::mpsc::Sender<Option<String>>,
+    ) -> Result<Self, String> {
+        let value: serde_json::Value = serde_json::from_str(options)
+            .map_err(|error| format!("对话框参数不是 JSON：{error}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "对话框参数必须是对象".to_owned())?;
+        let mut fields = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        if let Some(inputs) = object.get("inputs").and_then(serde_json::Value::as_array) {
+            for input in inputs {
+                let item = input
+                    .as_object()
+                    .ok_or_else(|| "对话框输入项必须是对象".to_owned())?;
+                let name = item
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if name.is_empty() || !names.insert(name.clone()) {
+                    return Err("对话框输入项 name 必须非空且唯一".to_owned());
+                }
+                let label = item
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&name)
+                    .to_owned();
+                let kind = match item
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("text")
+                {
+                    "textarea" => DialogKind::TextArea,
+                    "password" => DialogKind::Password,
+                    "number" | "phone" => DialogKind::Number,
+                    "select" | "multiselect" => DialogKind::Select,
+                    _ => DialogKind::Text,
+                };
+                let mut options = Vec::new();
+                if kind == DialogKind::Select {
+                    for option in item
+                        .get("options")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let Some(value) = option.get("value").and_then(serde_json::Value::as_str)
+                        else {
+                            return Err("对话框选项缺少 value".to_owned());
+                        };
+                        let label = option
+                            .get("label")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(value);
+                        options.push((value.to_owned(), label.to_owned()));
+                    }
+                }
+                let initial = item
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let selected = options
+                    .iter()
+                    .position(|(value, _)| *value == initial)
+                    .unwrap_or(0);
+                let mut edit = TextEdit::new(&initial);
+                if kind == DialogKind::Password {
+                    edit = TextEdit::new(&initial).secure();
+                }
+                fields.push(DialogField {
+                    name,
+                    label,
+                    kind,
+                    edit,
+                    options,
+                    selected,
+                });
+            }
+        }
+        let buttons = match object.get("buttons").and_then(serde_json::Value::as_array) {
+            Some(items) if !items.is_empty() => {
+                let mut buttons = Vec::new();
+                let mut ids = std::collections::BTreeSet::new();
+                for item in items {
+                    let id = item
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let label = item
+                        .get("label")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
+                        return Err("对话框按钮 id/label 必须非空且 id 唯一".to_owned());
+                    }
+                    buttons.push(DialogButton { id, label });
+                }
+                buttons
+            }
+            _ => vec![
+                DialogButton {
+                    id: "ok".to_owned(),
+                    label: "确定".to_owned(),
+                },
+                DialogButton {
+                    id: "cancel".to_owned(),
+                    label: "取消".to_owned(),
+                },
+            ],
+        };
+        Ok(Self {
+            title: object
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("插件对话框")
+                .to_owned(),
+            message: object
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            fields,
+            buttons,
+            cursor: 0,
+            previous,
+            reply: Some(reply),
+        })
+    }
+
+    fn total(&self) -> usize {
+        self.fields.len() + self.buttons.len()
+    }
+
+    fn move_focus(&mut self, delta: isize) -> bool {
+        let total = self.total();
+        if total == 0 {
+            return false;
+        }
+        let next = (self.cursor as isize + delta).rem_euclid(total as isize) as usize;
+        self.cursor = next;
+        true
+    }
+
+    fn select(&mut self, index: usize) -> bool {
+        if index >= self.total() {
+            return false;
+        }
+        self.cursor = index;
+        if let Some(field) = self.fields.get_mut(index)
+            && field.kind == DialogKind::Select
+        {
+            return field.cycle(1);
+        }
+        true
+    }
+
+    /// Enter 在输入项上前进，在按钮上提交。
+    fn activate(&mut self) -> bool {
+        if self.cursor < self.fields.len() {
+            self.move_focus(1)
+        } else {
+            self.submit()
+        }
+    }
+
+    fn submit(&mut self) -> bool {
+        let Some(button) = self
+            .buttons
+            .get(self.cursor.saturating_sub(self.fields.len()))
+        else {
+            return false;
+        };
+        let result = if button.id == "cancel" {
+            None
+        } else {
+            Some(self.result_json(button.id.clone()))
+        };
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(result);
+        }
+        true
+    }
+
+    fn cancel(&mut self) -> bool {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(None);
+        }
+        true
+    }
+
+    fn result_json(&self, button: String) -> String {
+        let mut values = serde_json::Map::new();
+        for field in &self.fields {
+            values.insert(field.name.clone(), serde_json::Value::String(field.value()));
+        }
+        let mut result = serde_json::Map::new();
+        result.insert("button".to_owned(), serde_json::Value::String(button));
+        result.insert("values".to_owned(), serde_json::Value::Object(values));
+        serde_json::Value::Object(result).to_string()
+    }
+
+    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = tok::theme(dark);
+        let mut body = col().key("dialog").gap(8.0);
+        if !self.message.is_empty() {
+            body = body.child(
+                text(self.message.clone())
+                    .key("dialog-message")
+                    .font(type_::BODY)
+                    .color(t.text),
+            );
+        }
+        for (index, field) in self.fields.iter().enumerate() {
+            if field.kind == DialogKind::Select {
+                let label = format!(
+                    "{}：{}",
+                    field.label,
+                    field
+                        .options
+                        .get(field.selected)
+                        .map_or("", |(_, label)| label)
+                );
+                body = body.child(pholix_ui::tap_row(
+                    &label,
+                    self.cursor == index,
+                    format!("dialog-field-{index}"),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::DialogField(index),
+                ));
+                continue;
+            }
+            body = body.child(
+                text(field.label.clone())
+                    .key(format!("dialog-label-{index}"))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+            let input = text_input(&field.edit, type_::BODY.lh(24.0))
+                .key(format!("dialog-field-{index}"))
+                .w_full()
+                .color(t.text)
+                .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
+                .on_input_key(
+                    |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
+                        Key::Down => state.move_focus(1),
+                        Key::Up => state.move_focus(-1),
+                        Key::Enter => state.activate(),
+                        _ => false,
+                    },
+                )
+                .on_submit(|state: &mut Self, _tx: &mut Tx| {
+                    state.activate();
+                });
+            body = body.child(input);
+        }
+        for (index, button) in self.buttons.iter().enumerate() {
+            body = body.child(pholix_ui::tap_row(
+                &button.label,
+                self.cursor == self.fields.len() + index,
+                format!("dialog-button-{index}"),
+                dark,
+                taps,
+                pholix_ui::Tap::DialogButton(index),
+            ));
+        }
+        body = body.child(
+            text("Enter 确定 · ↑↓ 切换 · Esc 取消")
+                .key("dialog-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page(&self.title, dark, body)
+    }
+}
+
+/// 插件线程发来的对话框请求；`reply` 回传结果 JSON 或取消。
+#[derive(Debug)]
+struct DialogRequest {
+    options: String,
+    reply: std::sync::mpsc::Sender<Option<String>>,
+}
+
 /// 播放页拖动方向：一次手势只认一个轴。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragAxis {
@@ -788,6 +1156,10 @@ impl Default for AppState {
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (dialog_tx, dialog_rx) = mpsc::channel();
+        #[cfg(target_arch = "wasm32")]
+        let (_, dialog_rx) = mpsc::channel();
         Self {
             screen: Screen::Home,
             home,
@@ -840,7 +1212,91 @@ impl AppState {
             seek_preview: None,
             cast: CastState::default(),
             cast_rx: None,
+            dialog: None,
+            dialog_queue: std::collections::VecDeque::new(),
+            dialog_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            dialog_tx,
         }
+    }
+
+    /// 收下插件线程的对话框请求；同一时间只显示一个，其余排队。
+    fn poll_dialog(&mut self) -> bool {
+        let mut dirty = false;
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.reply.is_none())
+        {
+            dirty |= self.finish_dialog();
+        }
+        while let Ok(request) = self.dialog_rx.try_recv() {
+            self.dialog_queue.push_back(request);
+        }
+        dirty | self.open_next_dialog()
+    }
+
+    fn open_next_dialog(&mut self) -> bool {
+        if self.dialog.is_some() {
+            return false;
+        }
+        while let Some(request) = self.dialog_queue.pop_front() {
+            match DialogState::parse(&request.options, self.screen, request.reply) {
+                Ok(dialog) => {
+                    self.dialog = Some(dialog);
+                    self.screen = Screen::Dialog;
+                    return true;
+                }
+                Err(_) => {
+                    // 解析失败等价于用户取消；插件收到 null。
+                }
+            }
+        }
+        false
+    }
+
+    /// 关闭当前对话框并恢复来源页面。
+    fn finish_dialog(&mut self) -> bool {
+        let Some(dialog) = self.dialog.take() else {
+            return false;
+        };
+        self.screen = dialog.previous;
+        self.open_next_dialog();
+        true
+    }
+
+    /// 对话框里的 Enter：提交按钮后立即关闭。
+    fn dialog_activate(&mut self) -> bool {
+        if !self.dialog.as_mut().is_some_and(DialogState::activate) {
+            return false;
+        }
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.reply.is_none())
+        {
+            return self.finish_dialog();
+        }
+        true
+    }
+
+    fn dialog_select(&mut self, index: usize) -> bool {
+        if !self
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.select(index))
+        {
+            return false;
+        }
+        if index >= self.dialog.as_ref().map_or(0, |dialog| dialog.fields.len())
+            && self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.reply.is_none())
+        {
+            return self.finish_dialog();
+        }
+        true
     }
 
     /// Depot 结果落地；`Vod` 直接进首页，`Depot` 则替换候选列表。
@@ -1090,6 +1546,12 @@ impl AppState {
                 self.screen = Screen::Home;
             }
             Screen::Cast => self.screen = Screen::Settings,
+            Screen::Dialog => {
+                if let Some(dialog) = self.dialog.as_mut() {
+                    dialog.cancel();
+                }
+                self.finish_dialog();
+            }
             Screen::Player => {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
@@ -1261,6 +1723,7 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         dirty |= state.apply_tap(tap);
     }
     dirty |= state.poll_depot();
+    dirty |= state.poll_dialog();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -1610,6 +2073,7 @@ impl AppState {
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
             Screen::Cast => self.cast_selected(),
+            Screen::Dialog => self.dialog_activate(),
             Screen::Search => false,
         }
     }
@@ -1681,6 +2145,15 @@ impl AppState {
             }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
+            }
+            (Screen::Dialog, pholix_ui::Tap::DialogField(index)) => self.dialog_select(index),
+            (Screen::Dialog, pholix_ui::Tap::DialogButton(index)) => {
+                self.dialog_select(
+                    self.dialog
+                        .as_ref()
+                        .map_or(index, |dialog| dialog.fields.len())
+                        + index,
+                ) && self.dialog_activate()
             }
             (Screen::Settings, pholix_ui::Tap::Settings(index)) => {
                 self.settings.select(index) && self.activate()
@@ -2375,6 +2848,9 @@ fn loading(dark: bool, title: &str) -> El {
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
+    if let Some(dialog) = &state.dialog {
+        return dialog.view(dark, &state.taps);
+    }
     if let Some(error) = &state.error {
         return status_page(dark, "加载失败", error, "load-error");
     }
@@ -2411,6 +2887,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ),
         Screen::Settings => state.settings.view(dark, &state.taps),
         Screen::Cast => state.cast.view(dark, &state.taps),
+        Screen::Dialog => state.dialog.as_ref().map_or_else(
+            || status_page(dark, "插件对话框", "", "dialog-empty"),
+            |dialog| dialog.view(dark, &state.taps),
+        ),
         Screen::Player => return player_view(state, dark),
     };
     if let Some(clip) = &state.media {
@@ -2752,6 +3232,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Settings => state.settings.move_down(),
             Screen::Cast => state.cast.move_down(),
+            Screen::Dialog => state
+                .dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.move_focus(1)),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
                 true
@@ -2780,6 +3264,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Settings => state.settings.move_up(),
             Screen::Cast => state.cast.move_up(),
+            Screen::Dialog => state
+                .dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.move_focus(-1)),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
                 true
@@ -2796,6 +3284,13 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(|live| live.move_group(true)),
             Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
+            Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
+                let index = dialog.cursor;
+                dialog
+                    .fields
+                    .get_mut(index)
+                    .is_some_and(|field| field.cycle(1))
+            }),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.seek((clip.time() + 60.0).max(0.0));
                 true
@@ -2813,6 +3308,13 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(|live| live.move_group(false)),
             Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
+            Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
+                let index = dialog.cursor;
+                dialog
+                    .fields
+                    .get_mut(index)
+                    .is_some_and(|field| field.cycle(-1))
+            }),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.seek((clip.time() - 60.0).max(0.0));
                 true
@@ -2892,8 +3394,34 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 
 fn setup(state: &mut AppState, waker: Waker) {
     #[cfg(not(target_arch = "wasm32"))]
-    ensure_proxy_server();
+    {
+        ensure_proxy_server();
+        install_dialog_handler(state.dialog_tx.clone(), waker.clone());
+    }
     state.wake = Wake(Some(waker));
+}
+
+/// 把插件线程的 `host.dialog` 接到 UI：请求进队列，线程阻塞等待用户结果。
+#[cfg(not(target_arch = "wasm32"))]
+fn install_dialog_handler(tx: mpsc::Sender<DialogRequest>, waker: Waker) {
+    let tx = Arc::new(std::sync::Mutex::new(tx));
+    pholix_js::set_dialog_handler(Some(Arc::new(move |options: &str| {
+        let (reply, response) = mpsc::channel();
+        {
+            let tx = tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tx
+                .send(DialogRequest {
+                    options: options.to_owned(),
+                    reply,
+                })
+                .is_err()
+            {
+                return None;
+            }
+        }
+        waker();
+        response.recv().ok().flatten()
+    })));
 }
 
 /// 启动 `/proxy` 服务并把基址交给 JS 宿主；进程内只启动一次。
@@ -2969,6 +3497,57 @@ mod tests {
             type_name: name.to_owned(),
             ..Category::default()
         }
+    }
+
+    #[test]
+    fn dialog_collects_field_values_into_the_button_result() {
+        let (tx, rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(
+            r#"{"title":"登录","message":"输入账号","inputs":[{"name":"user","label":"账号","value":"a"},{"name":"quality","type":"select","value":"720p","options":[{"value":"720p","label":"高清"},{"value":"1080p","label":"超清"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        dialog.fields[0].edit = TextEdit::new("bob");
+        assert_eq!(dialog.fields[1].value(), "720p");
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+        assert_eq!(result["button"], "ok");
+        assert_eq!(result["values"]["user"], "bob");
+        assert_eq!(result["values"]["quality"], "720p");
+    }
+
+    #[test]
+    fn dialog_cancel_button_returns_null() {
+        let (tx, rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(r#"{"title":"确认"}"#, Screen::Home, tx).unwrap();
+        assert!(dialog.move_focus(1));
+        assert!(dialog.submit());
+        assert!(rx.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn clicking_a_dialog_button_closes_it_and_restores_the_previous_screen() {
+        let (tx, _rx) = mpsc::channel();
+        let dialog = DialogState::parse(
+            r#"{"title":"确认","message":"继续吗","buttons":[{"id":"ok","label":"继续"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        state.dialog = Some(dialog);
+        state.screen = Screen::Dialog;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert!(rt.find("dialog-button-0").is_some());
+        rt.click("dialog-button-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Home);
+        assert!(rt.state.dialog.is_none());
     }
 
     #[test]

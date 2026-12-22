@@ -107,6 +107,7 @@ impl JsEngine {
         );
         let deadline = Arc::new(AtomicU64::new(0));
         let watch = Arc::clone(&deadline);
+        let dialog_deadline = Arc::clone(&deadline);
         runtime.set_interrupt_handler(Some(Box::new(move || {
             let deadline = watch.load(Ordering::Relaxed);
             deadline != 0 && now_millis() >= deadline
@@ -139,6 +140,14 @@ impl JsEngine {
                     lines.push(line);
                 })?;
                 ctx.globals().set("__pholix_log", log)?;
+                let dialog = Function::new(ctx.clone(), move |options: String| -> String {
+                    // 对话框等待用户输入，可能远超脚本超时；期间暂停中断处理器。
+                    let previous = dialog_deadline.swap(0, Ordering::Relaxed);
+                    let answer = dialog_handler().and_then(|handler| handler(&options));
+                    dialog_deadline.store(previous, Ordering::Relaxed);
+                    answer.unwrap_or_else(|| "null".to_owned())
+                })?;
+                ctx.globals().set("__pholix_dialog", dialog)?;
                 let stream_client = client.clone();
                 let download_client = client.clone();
                 let cookie_client = client.clone();
@@ -656,7 +665,10 @@ impl JsEngine {
                         },
                         proxyUrl: (params, local) => __pholix_proxy_url(JSON.stringify(params || {}), !!local),
                         wasm: {},
-                        dialog: () => "{}",
+                        dialog: (options, id) => {
+                            const text = __pholix_dialog(JSON.stringify(options || {}));
+                            return text === "null" ? null : JSON.parse(text);
+                        },
                         toast: (message) => console.log("[toast] " + String(message)),
                         eval: (source) => globalThis.eval(String(source)),
                         cached: (key, settings, id, loader, complete, background) =>
@@ -841,6 +853,26 @@ impl JsEngine {
     pub fn context(&self) -> &Context {
         &self.context
     }
+}
+
+/// CatVod `host.dialog` 的宿主实现：输入 options JSON，返回结果 JSON；`None` 表示取消。
+pub type DialogHandler = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+static DIALOG_HANDLER: std::sync::RwLock<Option<Arc<DialogHandler>>> = std::sync::RwLock::new(None);
+
+/// 安装（或清除）插件对话框处理器；由 UI 宿主在启动时调用一次。
+pub fn set_dialog_handler(handler: Option<Arc<DialogHandler>>) {
+    let mut slot = DIALOG_HANDLER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = handler;
+}
+
+fn dialog_handler() -> Option<Arc<DialogHandler>> {
+    DIALOG_HANDLER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 static PROXY_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -2035,6 +2067,29 @@ mod tests {
             r#""\"v\"""#
         );
         assert!(!std::path::Path::new("spider-local").exists());
+    }
+
+    #[test]
+    fn dialog_round_trips_through_the_host_handler() {
+        set_dialog_handler(Some(Arc::new(|options: &str| {
+            Some(format!(
+                r#"{{"button":"ok","values":{{"options":{}}}}}"#,
+                options
+            ))
+        })));
+        let engine = JsEngine::new().unwrap();
+        let answer = engine
+            .eval_json(r#"JSON.stringify(__pholix_host.dialog({title:"t", inputs:[]}, null))"#)
+            .unwrap();
+        assert!(answer.contains(r#"\"button\":\"ok\""#), "{answer}");
+        set_dialog_handler(Some(Arc::new(|_: &str| None)));
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.dialog({}, null)"#)
+                .unwrap(),
+            "null"
+        );
+        set_dialog_handler(None);
     }
 
     #[test]
