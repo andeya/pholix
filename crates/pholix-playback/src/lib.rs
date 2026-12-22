@@ -5,7 +5,10 @@
 
 pub mod fallback;
 pub mod history;
+pub mod preload;
+pub mod request;
 pub mod skip;
+pub mod state;
 
 /// 插件「来源选择」地址：`source://episode?id=…&target=…`。
 #[derive(Debug, Clone, PartialEq, Eq)]
