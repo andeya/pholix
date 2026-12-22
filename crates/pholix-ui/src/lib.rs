@@ -235,9 +235,25 @@ pub fn tap_button(label: &str, key: String, dark: bool, taps: &Taps, tap: Tap) -
 /// 可点击的菜单行：点击只入队，不直接改状态。
 #[must_use]
 pub fn tap_row(label: &str, selected: bool, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
+    tap_row_h(label, selected, key, dark, taps, tap, 40.0)
+}
+
+/// 指定行高的可点菜单行；设置页行数多时压缩到 `height`。
+#[must_use]
+pub fn tap_row_h(
+    label: &str,
+    selected: bool,
+    key: String,
+    dark: bool,
+    taps: &Taps,
+    tap: Tap,
+    height: f32,
+) -> El {
     let taps = taps.clone();
-    menu_row(label, selected, key, dark).on_press(TxHandler::any(move |tx| {
-        taps.push(tap);
-        tx.request_poll();
-    }))
+    menu_row(label, selected, key, dark)
+        .h(height)
+        .on_press(TxHandler::any(move |tx| {
+            taps.push(tap);
+            tx.request_poll();
+        }))
 }
