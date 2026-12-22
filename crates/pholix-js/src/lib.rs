@@ -118,7 +118,13 @@ impl JsEngine {
                                     lines.remove(0);
                                 }
                                 lines.push(format!("req {url}: {error}"));
-                                String::new()
+                                serde_json::json!({
+                                    "code": "",
+                                    "headers": {},
+                                    "content": "",
+                                    "error": error,
+                                })
+                                .to_string()
                             }
                         }
                     },
@@ -160,7 +166,7 @@ impl JsEngine {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
                     };
                     globalThis.req = (url, options) =>
-                        __pholix_req(url, options == null ? "" : JSON.stringify(options));
+                        JSON.parse(__pholix_req(url, options == null ? "" : JSON.stringify(options)));
                     globalThis.base64 = globalThis.base64Encode = (input) => __pholix_base64(String(input));
                     globalThis.base64Decode = (input) => __pholix_base64_decode(String(input));
                     globalThis.md5 = (input) => __pholix_md5(String(input));
@@ -394,7 +400,8 @@ impl LocalStore {
     }
 }
 
-/// CatVod `req(url, options)`：同步 HTTP，失败返回空串并把原因写进日志。
+/// CatVod `req(url, options)`：同步 HTTP，返回 `{code, headers, content, error}`；
+/// 网络失败按 CatVod 契约给 `code: ""`、空 `content` 与非空 `error`。
 fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Result<String, String> {
     let options = pholix_net::options::RequestOptions::from_json(options)
         .map_err(|error| error.to_string())?;
@@ -402,10 +409,21 @@ fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Resu
         url: url.to_owned(),
         options,
     };
-    client
+    let response = client
         .execute(&request)
-        .map(|response| response.text())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let headers = response
+        .headers
+        .iter()
+        .map(|(name, values)| (name.clone(), values.join(", ")))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    Ok(serde_json::json!({
+        "code": response.status,
+        "headers": headers,
+        "content": response.text(),
+        "error": "",
+    })
+    .to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -503,13 +521,20 @@ mod tests {
         });
         let engine = JsEngine::new().unwrap();
         let url = format!("http://{address}/x");
-        assert_eq!(
-            engine.eval_json(&format!("req(\"{url}\")")).unwrap(),
-            r#""ok""#
-        );
-        assert_eq!(
-            engine.eval_json("req(\"http://127.0.0.1:1/x\")").unwrap(),
-            r#""""#
+        let response: serde_json::Value =
+            serde_json::from_str(&engine.eval_json(&format!("req(\"{url}\")")).unwrap()).unwrap();
+        assert_eq!(response["code"], 200);
+        assert_eq!(response["content"], "ok");
+        assert_eq!(response["error"], "");
+        let failed: serde_json::Value =
+            serde_json::from_str(&engine.eval_json("req(\"http://127.0.0.1:1/x\")").unwrap())
+                .unwrap();
+        assert_eq!(failed["code"], "");
+        assert_eq!(failed["content"], "");
+        assert!(
+            failed["error"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
         );
         assert!(
             engine
