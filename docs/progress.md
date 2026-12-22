@@ -95,6 +95,7 @@
 | 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；15 个根测试 + 6 个 store 测试 |
 | 2.5 | XMLTV / HTTP 直播源 | 完成（每分钟刷新） | `pholix-live::epg` 解析 channel/display-name/icon/programme，按 `tvgId` 或显示名找当前节目；直播页后台拉 EPG 并在频道行显示节目名；`PHOLIX_LIVE` 支持 http(s) URL；13 个 live 测试；直播页停留时每 60s 重算“正在播”，跨零点自动换节目名 |
+| 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
 | 2.6a | 列表分页 | 完成 | 列表页 `PageDown` 追加下一页并保留光标；标题显示 `当前页/总页数`（`pagecount` 未知时不显示，追加空页即视为结束）；列表底部「加载下一页」可点（`Tap::ListMore`），最后一页自动隐藏；19 个根测试 + 4 个 list 测试 |
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |

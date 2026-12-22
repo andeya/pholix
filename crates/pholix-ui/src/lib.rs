@@ -183,6 +183,8 @@ pub enum Tap {
     Favorite(usize),
     /// 收藏页底部的「删除当前项」。
     FavoriteDelete,
+    /// 节目单行。
+    Epg(usize),
     Settings(usize),
 }
 

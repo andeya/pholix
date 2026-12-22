@@ -182,7 +182,7 @@ impl LiveState {
             ));
         }
         body = body.child(
-            text("←→/点击分组标题切换 · ↑↓ 频道 · Enter 播放 · F 收藏 · Esc 返回")
+            text("←→/点击分组标题切换 · ↑↓ 频道 · Enter 播放 · E 节目单 · F 收藏 · Esc 返回")
                 .key("live-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
