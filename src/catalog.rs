@@ -248,6 +248,58 @@ fn spawn(
     Some(rx)
 }
 
+/// 拉取 B 站弹幕：页面 HTML → `cid` → 评论 XML → 解析。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_danmaku::Entry>>> {
+    if !url.to_ascii_lowercase().contains("bilibili.com") {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-danmaku".to_owned())
+        .spawn(move || {
+            let headers = pholix_danmaku::headers();
+            let entries = with_client(|client| {
+                let page = get_with_headers(client, &url, &headers)?;
+                let cid = pholix_danmaku::cid_from_html(&page)
+                    .ok_or_else(|| pholix_spider::SpiderError::new("B 站页面没有 cid"))?;
+                let xml = get_with_headers(client, &pholix_danmaku::comment_url(&cid), &headers)?;
+                pholix_danmaku::parse_bili(&xml)
+                    .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+            })
+            .unwrap_or_default();
+            let _ = tx.send(entries);
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn get_with_headers(
+    client: &pholix_net::http::HttpClient,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<String, pholix_spider::SpiderError> {
+    let mut request = pholix_net::http::Request::new(url);
+    for (name, value) in headers {
+        request
+            .options
+            .headers
+            .insert((*name).to_owned(), (*value).to_owned());
+    }
+    let response = client
+        .execute(&request)
+        .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
+    let text = response.text();
+    if text.len() > pholix_danmaku::MAX_RESPONSE_BYTES {
+        return Err(pholix_spider::SpiderError::new("弹幕响应超过 8 MiB"));
+    }
+    Ok(text)
+}
+
 /// 原生目标的通用 GET；wasm 暂无 `fetch`。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_text(url: &str) -> Option<String> {

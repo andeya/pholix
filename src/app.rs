@@ -425,6 +425,9 @@ pub struct AppState {
     sub_index: usize,
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_on: bool,
+    danmaku: Vec<pholix_danmaku::Entry>,
+    danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
+    danmaku_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
     playback_failed: bool,
     tick: f64,
@@ -480,6 +483,9 @@ impl AppState {
             sub_index: 0,
             subtitle_pending: None,
             subtitle_on: true,
+            danmaku: Vec::new(),
+            danmaku_pending: None,
+            danmaku_on: true,
             skip_segments: Vec::new(),
             playback_failed: false,
             tick: 0.0,
@@ -784,6 +790,16 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
                 dirty = true;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_pending = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
+    if let Some(rx) = state.danmaku_pending.take() {
+        match rx.try_recv() {
+            Ok(entries) => {
+                state.danmaku = entries;
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.danmaku_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
@@ -1230,8 +1246,23 @@ impl AppState {
                 clip.seek(start as f64 / 1000.0);
             }
         }
+        if !self.player_from_live {
+            self.load_danmaku(source);
+        }
         self.media = Some(clip);
         self.error = None;
+    }
+
+    /// 起播时拉弹幕；非 B 站或 wasm 清空。
+    fn load_danmaku(&mut self, source: &str) {
+        self.danmaku.clear();
+        self.danmaku_pending = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.danmaku_pending = catalog::danmaku(source.to_owned(), self.wake.0.clone());
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = source;
     }
 
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
@@ -1688,6 +1719,22 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
+/// 当前时间前 3 秒内的最后几条弹幕；行内展示，无弹幕时为空格避免跳动。
+fn danmaku_text(entries: &[pholix_danmaku::Entry], now: f64) -> String {
+    let end = entries.partition_point(|entry| entry.time <= now);
+    let start = entries[..end].partition_point(|entry| entry.time < now - 3.0);
+    let recent = &entries[start..end];
+    if recent.is_empty() {
+        return String::new();
+    }
+    let texts: Vec<&str> = recent
+        .iter()
+        .map(|entry| entry.text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    texts[texts.len().saturating_sub(4)..].join(" · ")
+}
+
 fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
@@ -1736,6 +1783,16 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text),
         )
         .child(
+            text(if state.danmaku_on {
+                danmaku_text(&state.danmaku, clip.time())
+            } else {
+                String::new()
+            })
+            .key("player-danmaku")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        )
+        .child(
             text(title)
                 .key("player-title")
                 .font(type_::TITLE)
@@ -1748,7 +1805,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · C 换轨 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1872,6 +1929,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
             state.subtitle_on = !state.subtitle_on;
+            true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("d") => {
+            state.danmaku_on = !state.danmaku_on;
             true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
@@ -2377,6 +2438,30 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn danmaku_text_keeps_the_last_four_recent_entries() {
+        let entry = |time: f64, text: &str| pholix_danmaku::Entry {
+            time,
+            mode: 1,
+            size: 25.0,
+            color: 0xFFFFFF,
+            text: text.to_owned(),
+        };
+        let entries = [
+            entry(1.0, "旧"),
+            entry(9.0, "一"),
+            entry(9.5, "二"),
+            entry(9.8, ""),
+            entry(10.0, "三"),
+            entry(10.4, "四"),
+            entry(10.5, "五"),
+            entry(11.0, "未来"),
+        ];
+        assert_eq!(danmaku_text(&entries, 10.5), "二 · 三 · 四 · 五");
+        assert_eq!(danmaku_text(&entries, 0.5), "");
+        assert_eq!(danmaku_text(&[], 1.0), "");
     }
 
     #[test]

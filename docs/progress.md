@@ -83,7 +83,7 @@
 | 2.8 | 触屏/鼠标点击 | 完成（无 E2E） | `pholix_ui::{Taps,Tap,tap_row}`：列表行安装 `TxHandler::any` 点击处理器，只把 `Tap` 入队；`AppState::poll` 统一消费并复用 `activate()`（与 Enter 同一路径），筛选行点击循环取值；首页/分类/列表/详情/直播/历史/收藏/搜索全部可点；23 个根测试 + 15 个 feature 测试 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy` 命中规则；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；3 个 crate 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
-| 3.7a | 弹幕（B 站） | 完成（无渲染） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；3 个测试；渲染与其它站点 fetcher 未移植 |
+| 3.7a | 弹幕（B 站） | 完成（无弹幕层） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；起播按 bilibili.com 自动拉取，播放页 `player-danmaku` 行显示最近 3 秒最后 4 条，`D` 开关；3 个 crate 测试 + 24 个根测试；无滚动弹幕层，其它站点 fetcher 未移植 |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
 
 ## M4 任务表

@@ -24,6 +24,7 @@ exclude = ["oracle"]
 [dependencies]
 rune = { workspace = true }
 pholix-core = { path = "crates/pholix-core" }
+pholix-danmaku = { path = "crates/pholix-danmaku" }
 pholix-ui = { path = "crates/pholix-ui" }
 pholix-feature-browse = { path = "features/browse" }
 pholix-feature-home = { path = "features/home" }
