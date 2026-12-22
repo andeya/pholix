@@ -18,6 +18,8 @@ pub struct Settings {
     pub subdl_key: String,
     /// OpenSubtitles API key；空串表示不启用该站。
     pub opensubtitles_key: String,
+    /// 无痕播放：不写观看历史。
+    pub incognito: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             cast_receive: false,
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
+            incognito: false,
         }
     }
 }
@@ -52,7 +55,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 11;
+const ROWS: usize = 12;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -160,6 +163,11 @@ impl SettingsState {
                 self.action = Some(SettingsAction::SubtitleKeys);
                 true
             }
+            11 => {
+                self.settings.incognito = !self.settings.incognito;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             _ => false,
         }
     }
@@ -167,7 +175,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 => self.activate(),
+            0 | 1 | 11 => self.activate(),
             2 => self.cycle_speed(step),
             _ => false,
         }
@@ -212,6 +220,7 @@ impl SettingsState {
             ("导出备份", String::new()),
             ("从最新备份恢复", String::new()),
             ("字幕站点密钥", key_summary(&self.settings)),
+            ("无痕播放", on_off(self.settings.incognito)),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -444,6 +453,17 @@ mod tests {
         assert_eq!(key_count(&state.settings()), 0);
         state.set_subtitle_keys("subdl".to_owned(), "os".to_owned());
         assert_eq!(key_count(&state.settings()), 2);
+    }
+
+    #[test]
+    fn incognito_row_toggles_and_reports_a_change() {
+        let mut state = SettingsState::new(Settings::default());
+        for _ in 0..11 {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().incognito);
     }
 
     #[test]
