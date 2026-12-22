@@ -3911,13 +3911,19 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
 }
 
 /// 下载/读取子配置并解析；支持 http(s) 与本地路径。
-#[cfg(not(target_arch = "wasm32"))]
 fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
     let text = if url.starts_with("http://") || url.starts_with("https://") {
         catalog::fetch_text(url).ok_or_else(|| format!("下载配置失败：{url}"))?
     } else {
-        let path = url.strip_prefix("file://").unwrap_or(url);
-        std::fs::read_to_string(path).map_err(|error| format!("读取配置失败：{error}"))?
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = url.strip_prefix("file://").unwrap_or(url);
+            std::fs::read_to_string(path).map_err(|error| format!("读取配置失败：{error}"))?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("Web 宿主无法读取本地配置，请使用 http(s) 地址".to_owned());
+        }
     };
     parse_json(&text).map_err(|error| error.to_string())
 }
@@ -3969,6 +3975,15 @@ fn load_config() -> ConfigDocument {
 
 /// 按给定地址优先加载配置；`PHOLIX_CONFIG` 仍然最优先。
 fn load_config_preferring(config_url: &str) -> ConfigDocument {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(url) = web_config_url() {
+        return fetch_config(&url).unwrap_or_else(|_| {
+            ConfigDocument::Depot(vec![Depot {
+                name: "URL 配置".to_owned(),
+                url,
+            }])
+        });
+    }
     if let Ok(value) = std::env::var("PHOLIX_CONFIG")
         && let Some(depot) = remote_depot(&value)
     {
@@ -4030,11 +4045,39 @@ fn backup_prefs(settings: Settings) -> std::collections::BTreeMap<String, serde_
     prefs
 }
 
+/// Web 启动时从 `?config=<URL>` 读配置地址；其它平台没有浏览器地址栏。
+#[cfg(target_arch = "wasm32")]
+fn web_config_url() -> Option<String> {
+    let href = web_sys::window()?.location().href().ok()?;
+    let url = web_sys::Url::new(&href).ok()?;
+    url.search_params()
+        .get("config")
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// 浏览器 `localStorage` 键；Web 宿主没有文件系统。
+#[cfg(target_arch = "wasm32")]
+const WEB_SETTINGS_KEY: &str = "pholix.settings";
+
+#[cfg(target_arch = "wasm32")]
+fn web_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
 /// 读取偏好；缺失、损坏或倍速越界时回落默认值。
 fn load_settings() -> Settings {
     #[cfg(target_arch = "wasm32")]
     {
-        Settings::default()
+        let Some(text) =
+            web_storage().and_then(|storage| storage.get_item(WEB_SETTINGS_KEY).ok().flatten())
+        else {
+            return Settings::default();
+        };
+        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+            settings.speed = 1.0;
+        }
+        settings
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -4064,7 +4107,14 @@ fn save_settings(settings: Settings) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_settings(_settings: Settings) {}
+fn save_settings(settings: Settings) {
+    let Some(storage) = web_storage() else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string(&settings) {
+        let _ = storage.set_item(WEB_SETTINGS_KEY, &text);
+    }
+}
 
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
 fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {

@@ -59,6 +59,7 @@ rune = { workspace = true, features = ["metal-backend"] }
 rune = { workspace = true, features = ["web-browser", "web-video"] }
 wasm-bindgen = "0.2"
 console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = ["Location", "Storage", "Url", "UrlSearchParams", "Window"] }
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "json", "media", "png", "jpeg", "webp", "headless", "devtools", "desktop-shell", "cpu-boot", "retained-paint", "partial-damage", "layer-effects"] }
