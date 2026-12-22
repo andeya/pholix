@@ -446,6 +446,8 @@ impl Default for AppState {
     /// 启动时同步读取配置；读不到就显示空态，不阻塞首帧。
     fn default() -> Self {
         let config = load_config();
+        #[cfg(not(target_arch = "wasm32"))]
+        catalog::configure(&config);
         Self {
             parses: config.parses,
             ..Self::with_home(HomeState::new(config.sites))

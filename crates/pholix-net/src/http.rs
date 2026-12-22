@@ -8,6 +8,7 @@ use reqwest::blocking::{Client, ClientBuilder, RequestBuilder};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 
+use crate::doh::{DohConfig, HostResolver};
 use crate::options::RequestOptions;
 
 /// 客户端配置。
@@ -17,8 +18,10 @@ pub struct ClientConfig {
     pub read_timeout: Duration,
     pub user_agent: String,
     pub cookie_store: bool,
-    /// `host=ip`，对应 TV `hosts`（不参与 DoH）。
+    /// `host=ip`，对应 TV `hosts`；支持包含/正则匹配。
     pub hosts: BTreeMap<String, String>,
+    /// 可选 DoH；`hosts` 未命中时使用。
+    pub doh: Option<DohConfig>,
 }
 
 impl Default for ClientConfig {
@@ -29,6 +32,7 @@ impl Default for ClientConfig {
             user_agent: String::new(),
             cookie_store: true,
             hosts: BTreeMap::new(),
+            doh: None,
         }
     }
 }
@@ -144,6 +148,7 @@ impl HttpClient {
     /// # Errors
     /// DNS/IP、TLS 或头配置非法时返回错误。
     pub fn new(config: &ClientConfig) -> Result<Self, NetError> {
+        validate_hosts(config)?;
         let redirect = builder(config, true)?.build().map_err(NetError::request)?;
         let no_redirect = builder(config, false)?.build().map_err(NetError::request)?;
         Ok(Self {
@@ -200,13 +205,25 @@ fn builder(config: &ClientConfig, redirect: bool) -> Result<ClientBuilder, NetEr
     if !config.user_agent.trim().is_empty() {
         builder = builder.user_agent(config.user_agent.trim());
     }
-    for (host, target) in &config.hosts {
-        let address: SocketAddr = target
-            .parse()
-            .map_err(|_| NetError::new(format!("invalid host mapping: {host}={target}")))?;
-        builder = builder.resolve(host, address);
+    if !config.hosts.is_empty() || config.doh.is_some() {
+        builder = builder.dns_resolver(std::sync::Arc::new(HostResolver::new(
+            config.hosts.clone(),
+            config.doh.clone(),
+        )));
     }
     Ok(builder)
+}
+
+fn validate_hosts(config: &ClientConfig) -> Result<(), NetError> {
+    for (host, target) in &config.hosts {
+        let target = target.trim();
+        if target.parse::<std::net::IpAddr>().is_err() && target.parse::<SocketAddr>().is_err() {
+            return Err(NetError::new(format!(
+                "invalid host mapping: {host}={target}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn headers(options: &RequestOptions) -> Result<HeaderMap, NetError> {
@@ -281,5 +298,53 @@ mod tests {
         };
         assert_eq!(response.text(), "中文");
         assert!(response.is_success());
+    }
+
+    #[test]
+    fn resolves_hosts_through_doh() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let port = address.port();
+        let dns = {
+            let mut message = vec![
+                0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, 1, b'd', 3, b'd', b'o', b'h', 4, b't',
+                b'e', b's', b't', 0, 0, 1, 0, 1,
+            ];
+            message.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+            message
+        };
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buffer = [0_u8; 2048];
+                let read = socket.read(&mut buffer).unwrap();
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let (content_type, body) = if request.contains("/dns-query") {
+                    ("application/dns-message", dns.clone())
+                } else {
+                    ("text/plain", b"ok".to_vec())
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(head.as_bytes()).unwrap();
+                socket.write_all(&body).unwrap();
+            }
+        });
+        let config = ClientConfig {
+            doh: Some(DohConfig {
+                url: format!("http://{address}/dns-query"),
+                ips: Vec::new(),
+            }),
+            ..ClientConfig::default()
+        };
+        let client = HttpClient::new(&config).unwrap();
+        let body = client
+            .get_text(&format!("http://only.doh.test:{port}/ok"))
+            .unwrap();
+        assert_eq!(body, "ok");
     }
 }

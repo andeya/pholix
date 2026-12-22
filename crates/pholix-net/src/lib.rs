@@ -4,6 +4,8 @@
 
 pub mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod doh;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;

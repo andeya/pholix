@@ -529,6 +529,43 @@ pub fn fetch_text(_url: &str) -> Option<String> {
     None
 }
 
+/// 网络配置（TV `initList` 的 `hosts`/`doh`）；需在首次请求前调用。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn configure(config: &pholix_core::config::VodConfig) {
+    let hosts = config
+        .hosts
+        .iter()
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(host, ip)| (host.trim().to_owned(), ip.trim().to_owned()))
+        .collect();
+    let doh = config.doh.iter().find_map(|value| {
+        let url = value.get("url")?.as_str()?;
+        let ips: Vec<String> = value
+            .get("ips")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|ip| ip.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        pholix_net::doh::DohConfig::new(url, &ips).ok()
+    });
+    let _ = network_config().set(pholix_net::http::ClientConfig {
+        hosts,
+        doh,
+        ..pholix_net::http::ClientConfig::default()
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn network_config() -> &'static std::sync::OnceLock<pholix_net::http::ClientConfig> {
+    static NETWORK: std::sync::OnceLock<pholix_net::http::ClientConfig> =
+        std::sync::OnceLock::new();
+    &NETWORK
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn with_client<T>(
     run: impl FnOnce(&pholix_net::http::HttpClient) -> Result<T, pholix_spider::SpiderError>,
@@ -537,8 +574,8 @@ fn with_client<T>(
 
     static CLIENT: OnceLock<Result<pholix_net::http::HttpClient, String>> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
-        pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-            .map_err(|error| error.to_string())
+        let config = network_config().get().cloned().unwrap_or_default();
+        pholix_net::http::HttpClient::new(&config).map_err(|error| error.to_string())
     });
     match client {
         Ok(client) => run(client),
