@@ -17,7 +17,8 @@
   `host::start`，每帧读取 `Renderer`：`SetAVTransportURI` 起播、Play/Pause/Stop 控制本地播放器、
   Seek 跳转、音量/静音双向同步，并把真实进度、时长、音量回填给控制点；关闭时停止 SSDP 并通告 byebye。
 - 接收端宿主（`host`）：`handle` 按路径分派 `description.xml`、三份 SCPD、三个控制端点与
-  `SUBSCRIBE`/`UNSUBSCRIBE`；SOAP Fault 返回 500、缺 `SOAPACTION` 返回 400；`start` 绑定 HTTP、
+  `SUBSCRIBE`/`UNSUBSCRIBE`（`CALLBACK` 必需、未知 SID 返回 412）；`Eventing` 维护订阅并在
+  `Host::notify_events` 去重后发 `NOTIFY`；SOAP Fault 返回 500、缺 `SOAPACTION` 返回 400；`start` 绑定 HTTP、
   `local_ipv4` 选局域网地址、SSDP 线程响应 M-SEARCH 并发送 `alive`/退出 `byebye`；`Host::renderer`
   供宿主回填进度与读取命令。
 - 接收端协议层（`renderer`）：MediaRenderer 设备描述（AVTransport/RenderingControl/ConnectionManager，
@@ -30,7 +31,7 @@
 ## 缺口
 
 - **媒体流代理**：TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 未移植；控制点直接拉原始地址。
-- **事件订阅**：`SUBSCRIBE` 返回固定 SID，但没有 GENA `NOTIFY` 推送；控制点只能轮询。
+- **事件订阅**：已实现 GENA `SUBSCRIBE`/`UNSUBSCRIBE`、SID/SEQ 与 `NOTIFY` 推送；只推送传输状态、URI、时长、音量/静音，不同步推送播放位置（控制点应轮询 `GetPositionInfo`）。
 - 设备 UUID 固定为 `uuid:pholix-renderer`；同网多实例会冲突。
 - `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 未解析，跳转以本地播放器时间为基准。
 - 设备筛选只看 SSDP 响应，不校验 `ST`/`deviceType`；非渲染器设备若响应也会列出。
@@ -38,6 +39,7 @@
 
 ## 测试
 
-`cargo test -p pholix-dlna`（20 个）：发送端描述解析、相对 URL、SSDP 头、SOAP 转义、Fault；
+`cargo test -p pholix-dlna`（23 个）：发送端描述解析、相对 URL、SSDP 头、SOAP 转义、Fault；
 接收端描述/SCPD、SSDP 报文过滤、动作→命令映射、状态机、时间格式、查询响应与错误服务分派；
-宿主描述/SCPD 路由、SOAP 状态变更与查询、404/400/500、SUBSCRIBE、真实 TCP 描述请求。
+宿主描述/SCPD 路由、SOAP 状态变更与查询、404/400/500、SUBSCRIBE/UNSUBSCRIBE、真实 TCP 描述请求与
+回环 `NOTIFY` 推送。

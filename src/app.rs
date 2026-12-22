@@ -3445,6 +3445,9 @@ impl AppState {
                 let _ = renderer.apply(&command);
             }
         }
+        if let Some(receive) = self.dlna_receive.as_ref() {
+            receive.host.notify_events();
+        }
         dirty
     }
 
