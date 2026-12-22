@@ -660,7 +660,6 @@ impl JsEngine {
                         aesX: (...args) => globalThis.aes(...args),
                         desX: (...args) => globalThis.des(...args),
                         rsaX: (...args) => globalThis.rsa(...args),
-                        openWeb: () => false,
                         openWeb: (options) => __pholix_open_web(
                             typeof options === "string" ? options : JSON.stringify(options || {}),
                         ),
