@@ -4,24 +4,26 @@
 
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
-| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/status` | 部分（按键、进度跳转、音量、倍速、播放状态与海报） |
+| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/subtitle`、`/remote/danmaku`、`/remote/scale`、`/remote/status` | 部分（按键、进度、音量、倍速、字幕/弹幕开关、画面比例、播放状态与海报） |
 | `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询） | 简化重写 |
-| `server/process/Remote.java` 的 `/remote/artwork`、`/remote/subtitle`、`/remote/danmaku`、`/log/info` | `Status.artwork` + 页面 `<img>` | 部分（直接引用海报地址，没有本机代理） |
+| `server/process/Remote.java` 的 `/remote/artwork`、`/log/info` | `Status.artwork` + 页面 `<img>` | 部分（直接引用海报地址，没有本机代理） |
 
 ## 行为清单
 
 1. `Remote::start` 在 `0.0.0.0:0` 起 HTTP 服务，返回带随机 token 的地址；token 只防误触，不代替局域网访问控制。
 2. 所有命令与状态端点都要求 `?k=<token>`；token 不符返回 403，开关关闭也返回 403。
 3. 页面按键映射：`up/down/left/right/enter/back/play/next/prev/fwd/rew`；宿主转成 `KeyEvent` 走与物理按键相同的 `on_key` 路径。
-4. 状态 JSON 字段 `title`、`screen`、`artwork`、`playing`、`position`、`duration`、`volume`、`speed`；宿主每次 `poll` 写一次快照；海报地址为空时页面隐藏图。
+4. 状态 JSON 字段 `title`、`screen`、`artwork`、`playing`、`position`、`duration`、`volume`、`speed`、`subtitle`、`danmaku`、`scale`；宿主每次 `poll` 写一次快照；海报地址为空时页面隐藏图。
 5. `/remote/seek?t=<毫秒>` 发送 `Command::Seek`，宿主按媒体时长夹取后 `seek`；页面进度条拖动期间不被轮询覆盖，松手才提交。`t` 缺失、负数或非数字返回 400。
 6. `/remote/volume?v=<0-100>` 发送 `Command::Volume`，宿主直接 `set_volume(v/100)`；页面音量条同样在拖动期间不被轮询覆盖；越界或非数字返回 400。
 7. `/remote/speed?r=<0.25-4>` 发送 `Command::Speed(0.01x)`，宿主 `set_rate` 并写回默认倍速；越界或非数字返回 400。
-8. 进度条在直播（`duration == 0`）时禁用；音量条与倍速条始终可用。
-9. 关闭开关只停用命令端点，服务与地址保留，重新开启无需换网址。
+8. `/remote/subtitle?on=<0|1>`、`/remote/danmaku?on=<0|1>` 发送 `Command::Subtitle/Danmaku`，宿主只在目标值变化时翻转并写回偏好；其它值返回 400。
+9. `/remote/scale?mode=<0-2>` 发送 `Command::Scale`，宿主写回画面比例并保存；越界返回 400。
+10. 进度条在直播（`duration == 0`）时禁用；音量条与倍速条始终可用。
+11. 关闭开关只停用命令端点，服务与地址保留，重新开启无需换网址。
 
 ## 未移植
 
-- 字幕、弹幕选择与日志接口；海报只展示站点直链，不做 `/remote/artwork` 字节代理。
+- 字幕/弹幕的**轨道选择**与日志接口；两个开关已支持。海报只展示站点直链，不做 `/remote/artwork` 字节代理。
 - 配对码/多用户鉴权；当前局域网内拿到完整 URL 即可操作。
 - WebSocket 推送；页面用 2s 轮询。

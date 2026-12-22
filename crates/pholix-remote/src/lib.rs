@@ -29,6 +29,12 @@ pub enum Command {
     Volume(u8),
     /// 设置倍速，单位 0.01x（25..=400）。
     Speed(u16),
+    /// 字幕开关。
+    Subtitle(bool),
+    /// 弹幕开关。
+    Danmaku(bool),
+    /// 画面比例：0 适应、1 拉伸、2 裁切。
+    Scale(u8),
 }
 
 impl Command {
@@ -66,6 +72,10 @@ pub struct Status {
     pub volume: f64,
     /// 播放倍速。
     pub speed: f64,
+    pub subtitle: bool,
+    pub danmaku: bool,
+    /// 0 适应、1 拉伸、2 裁切。
+    pub scale: u8,
 }
 
 /// 遥控服务句柄。
@@ -188,13 +198,39 @@ fn handle(
             }
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/subtitle") => match bool_param(request.query.get("on")) {
+            Some(on) => match commands.send(Command::Subtitle(on)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
+        ("GET", "/remote/danmaku") => match bool_param(request.query.get("on")) {
+            Some(on) => match commands.send(Command::Danmaku(on)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
+        ("GET", "/remote/scale") => match request
+            .query
+            .get("mode")
+            .and_then(|value| value.parse::<u8>().ok())
+            .filter(|value| *value <= 2)
+        {
+            Some(mode) => match commands.send(Command::Scale(mode)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{}}}"#,
+                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{}}}"#,
                 json(&status.title),
                 json(&status.screen),
                 json(&status.artwork),
@@ -202,11 +238,22 @@ fn handle(
                 status.position,
                 status.duration,
                 status.volume,
-                status.speed
+                status.speed,
+                status.subtitle,
+                status.danmaku,
+                status.scale
             );
             Response::text(200, "application/json", body)
         }
         _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
+    }
+}
+
+fn bool_param(value: Option<&String>) -> Option<bool> {
+    match value.map(String::as_str) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
     }
 }
 
@@ -280,13 +327,17 @@ button:active{background:#333}
 <button onclick="k('prev')">上一集</button>
 <button onclick="k('down')">↓</button>
 <button onclick="k('next')">下一集</button>
-<button onclick="k('rew')" class="wide">后退 10 秒</button>
-<button onclick="k('fwd')" class="wide">前进 10 秒</button>
+<button onclick="k('rew')">后退 10 秒</button>
+<button onclick="k('fwd')">前进 10 秒</button>
+<button id="subtitle" onclick="toggle('subtitle')">字幕</button>
+<button id="danmaku" onclick="toggle('danmaku')">弹幕</button>
+<button id="scale" onclick="toggle('scale')">画面</button>
 </main>
 <script>
 const K="__TOKEN__";
 const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume"),speed=document.getElementById("speed");
-let dragging=false,draggingVolume=false,draggingSpeed=false;
+const subtitle=document.getElementById("subtitle"),danmaku=document.getElementById("danmaku"),scale=document.getElementById("scale");
+let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0};
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
 seek.onchange=()=>{dragging=false;fetch("/remote/seek?k="+encodeURIComponent(K)+"&t="+Math.floor(Number(seek.value)*1000),{cache:"no-store"}).then(poll)};
@@ -296,6 +347,12 @@ speed.oninput=()=>{draggingSpeed=true};
 speed.onchange=()=>{draggingSpeed=false;fetch("/remote/speed?k="+encodeURIComponent(K)+"&r="+Number(speed.value),{cache:"no-store"}).then(poll)};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
 function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
+function toggle(what){
+  let q;
+  if(what==="scale")q="mode="+((last.scale+1)%3);
+  else q="on="+(last[what]?0:1);
+  fetch("/remote/"+what+"?k="+encodeURIComponent(K)+"&"+q,{cache:"no-store"}).then(poll)
+}
 async function poll(){try{
   const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
@@ -308,6 +365,10 @@ async function poll(){try{
   seek.disabled=!(s.duration>0);
   if(!draggingVolume)volume.value=String(Math.min(100,Math.max(0,Math.round(s.volume||0))));
   if(!draggingSpeed)speed.value=String(Math.min(4,Math.max(0.25,s.speed||1)));
+  last={subtitle:!!s.subtitle,danmaku:!!s.danmaku,scale:Number(s.scale)||0};
+  subtitle.textContent="字幕："+(last.subtitle?"开":"关");
+  danmaku.textContent="弹幕："+(last.danmaku?"开":"关");
+  scale.textContent="画面："+["适应","拉伸","裁切"][last.scale];
 }catch(e){meta.textContent="连接失败"}}
 poll();setInterval(poll,2000);
 </script>
@@ -441,6 +502,9 @@ mod tests {
             duration: 120.0,
             volume: 80.0,
             speed: 1.5,
+            subtitle: true,
+            danmaku: true,
+            scale: 2,
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
@@ -454,8 +518,53 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5}"#
+            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2}"#
         );
+    }
+
+    #[test]
+    fn toggle_endpoints_validate_their_values() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        for (path, value, expected) in [
+            ("subtitle", "1", Command::Subtitle(true)),
+            ("subtitle", "0", Command::Subtitle(false)),
+            ("danmaku", "1", Command::Danmaku(true)),
+            ("scale", "2", Command::Scale(2)),
+        ] {
+            let key = if path == "scale" { "mode" } else { "on" };
+            assert_eq!(
+                handle(
+                    &request(&format!("/remote/{path}"), &[("k", "t"), (key, value)]),
+                    "t",
+                    &enabled,
+                    &tx,
+                    &status
+                )
+                .status,
+                200
+            );
+            assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        for (path, key, value) in [
+            ("subtitle", "on", "yes"),
+            ("danmaku", "on", "2"),
+            ("scale", "mode", "3"),
+        ] {
+            assert_eq!(
+                handle(
+                    &request(&format!("/remote/{path}"), &[("k", "t"), (key, value)]),
+                    "t",
+                    &enabled,
+                    &tx,
+                    &status
+                )
+                .status,
+                400,
+                "{path}={value} 必须拒绝"
+            );
+        }
     }
 
     #[test]
