@@ -18,6 +18,8 @@ pub struct Settings {
     pub subdl_key: String,
     /// OpenSubtitles API key；空串表示不启用该站。
     pub opensubtitles_key: String,
+    /// SubSource API key；空串表示不启用该站。
+    pub subsource_key: String,
     /// 无痕播放：不写观看历史。
     pub incognito: bool,
     /// DLNA 渲染器 UDN；空串表示首次启动时生成。
@@ -33,6 +35,7 @@ impl Default for Settings {
             cast_receive: false,
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
+            subsource_key: String::new(),
             incognito: false,
             dlna_uuid: String::new(),
         }
@@ -86,9 +89,10 @@ impl SettingsState {
     }
 
     /// 保存字幕站密钥；空串表示停用该站。
-    pub fn set_subtitle_keys(&mut self, subdl: String, opensubtitles: String) {
+    pub fn set_subtitle_keys(&mut self, subdl: String, opensubtitles: String, subsource: String) {
         self.settings.subdl_key = subdl;
         self.settings.opensubtitles_key = opensubtitles;
+        self.settings.subsource_key = subsource;
     }
 
     pub fn set_playing(&mut self, danmaku: bool, subtitle: bool) {
@@ -275,6 +279,7 @@ impl SettingsState {
 pub fn key_count(settings: &Settings) -> usize {
     usize::from(!settings.subdl_key.trim().is_empty())
         + usize::from(!settings.opensubtitles_key.trim().is_empty())
+        + usize::from(!settings.subsource_key.trim().is_empty())
 }
 
 fn key_summary(settings: &Settings) -> String {
@@ -284,10 +289,10 @@ fn key_summary(settings: &Settings) -> String {
     }
 }
 
-/// 字幕站密钥编辑页：两个文本输入，Enter 下一项/保存。
+/// 字幕站密钥编辑页：三个文本输入，Enter 下一项/保存。
 #[derive(Debug)]
 pub struct SubtitleKeysState {
-    edits: [TextEdit; 2],
+    edits: [TextEdit; 3],
     focus: usize,
     saved: bool,
 }
@@ -299,18 +304,20 @@ impl SubtitleKeysState {
             edits: [
                 TextEdit::new(settings.subdl_key.trim()),
                 TextEdit::new(settings.opensubtitles_key.trim()),
+                TextEdit::new(settings.subsource_key.trim()),
             ],
             focus: 0,
             saved: false,
         }
     }
 
-    /// 保存后的两个密钥（SubDL、OpenSubtitles）。
+    /// 保存后的三个密钥（SubDL、OpenSubtitles、SubSource）。
     #[must_use]
-    pub fn values(&self) -> (String, String) {
+    pub fn values(&self) -> (String, String, String) {
         (
             self.edits[0].text.trim().to_owned(),
             self.edits[1].text.trim().to_owned(),
+            self.edits[2].text.trim().to_owned(),
         )
     }
 
@@ -321,7 +328,7 @@ impl SubtitleKeysState {
     }
 
     fn move_focus(&mut self, delta: isize) -> bool {
-        let next = (self.focus as isize + delta).rem_euclid(2) as usize;
+        let next = (self.focus as isize + delta).rem_euclid(3) as usize;
         if next == self.focus {
             return false;
         }
@@ -341,7 +348,11 @@ impl SubtitleKeysState {
     #[must_use]
     pub fn view(&self, dark: bool) -> El {
         let t = rune::tok::theme(dark);
-        let labels = ["SubDL API key", "OpenSubtitles API key"];
+        let labels = [
+            "SubDL API key",
+            "OpenSubtitles API key",
+            "SubSource API key",
+        ];
         let mut body = col().w_full().gap(8.0);
         body = body.child(
             text("密钥只保存在本机 settings.json；留空表示停用该站。")
@@ -465,8 +476,10 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleKeys));
         assert_eq!(key_count(&state.settings()), 0);
-        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned());
+        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned(), String::new());
         assert_eq!(key_count(&state.settings()), 2);
+        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned(), "ss".to_owned());
+        assert_eq!(key_count(&state.settings()), 3);
     }
 
     #[test]
@@ -494,10 +507,16 @@ mod tests {
         let settings = Settings {
             subdl_key: " a ".to_owned(),
             opensubtitles_key: "b".to_owned(),
+            subsource_key: "c".to_owned(),
             ..Settings::default()
         };
         let mut keys = SubtitleKeysState::new(&settings);
-        assert_eq!(keys.values(), ("a".to_owned(), "b".to_owned()));
+        assert_eq!(
+            keys.values(),
+            ("a".to_owned(), "b".to_owned(), "c".to_owned())
+        );
+        assert!(!keys.saved());
+        assert!(keys.activate());
         assert!(!keys.saved());
         assert!(keys.activate());
         assert!(!keys.saved());

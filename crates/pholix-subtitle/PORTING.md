@@ -4,7 +4,7 @@
 
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
-| `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 `catalog::fetch_text`/`fetch_bytes` 取内容） | 部分 |
+| `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 app 的 `fetch_subtitle_bytes` 取内容） | 部分 |
 | `utils/SubtitleArchive.java` | `archive::extract`（zip 条目上限、最大 srt/ass/vtt、BOM/UTF-8/GBK 解码） | 完成（只取一条） |
 | media3 `SubtitleParser`（SRT/VTT/ASS 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
