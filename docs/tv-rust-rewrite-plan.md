@@ -210,7 +210,7 @@ console_error_panic_hook = "0.1"
 | App 生命周期 | `AppSpec`/`App` 提供 `view/poll/on_key/on_open_url/on_share/on_rest` | `crates/rune-host/src/app.rs:143-203` | 根包实现一个 `App`，路由与副作用集中在 app 层 |
 | 后台服务钩子 | `on_services` 是 macOS NSServices，不是 Android Service | `crates/rune-host/src/app/service.rs` | Android 后台播放必须由 Rune 上游宿主或 Rust JNI 适配提供，项目不写 Kotlin |
 | 播放器控制 | play/pause/seek/step/rate/loop/mute/volume/time/duration/state/set_waker | `crates/rune-media-av/src/video/player.rs` | RuneEngine 覆盖基础播放 |
-| 播放器缺口 | 无多音轨选择、无 DRM/DASH、字幕仅 WebVTT 文本轨；PiP 仅 macOS+web | 同上；`video/text_track/mod.rs` | Media3/Av/Mf/Web 引擎补齐 |
+| 播放器缺口 | 无多音轨选择、无 DRM/DASH、字幕仅 WebVTT 文本轨；PiP 仅 macOS/iOS/web（Windows/Linux/Android/headless 恒不支持） | 同上；`video/text_track/mod.rs` | Media3/Av/Mf/Web 引擎补齐；PiP 已接播放页按钮与 `P` 键，不支持平台不显示按钮 |
 | 系统媒体会话 | 无 `MediaSession`/`MediaMetadata`/通知栏/锁屏/耳机按键 API；`Player` 只有播放时钟 | `crates/rune-media-av/src/video/player.rs` | 元数据只进应用标题、投屏与字幕搜索；系统会话由 Rune 上游或 `pholix-platform` 的 Rust FFI 提供，替代路径是 Android 前台服务/MediaSession、iOS MPNowPlayingInfoCenter、桌面 MPRIS |
 | HLS | Android `RuneHlsEngine.kt`；Windows 拒绝 HLS；Linux dlopen GStreamer `playbin3` | `video/android`、`video/windows/target.rs`、`video/linux/mod.rs` | Windows/Linux 必须有 FfmpegEngine 兜底 |
 | 媒体后端 | `rune-media-av` 有 android/ios/macos/windows/linux/web 六套后端，默认开启 `ios-media/macos-media/windows-media/web-video` | `crates/rune-media-av/Cargo.toml:9` | RuneEngine 可作为全平台基线 |

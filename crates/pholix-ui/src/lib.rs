@@ -217,6 +217,8 @@ pub enum Tap {
     PlayerFaster,
     /// 播放页的静音切换。
     PlayerMute,
+    /// 进入或退出系统画中画（仅 macOS/iOS/Web 支持）。
+    PlayerPip,
     /// 在多条可用字幕轨之间循环。
     PlayerSubtitleTrack,
     /// 从本地文件载入字幕。

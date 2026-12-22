@@ -123,6 +123,7 @@
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
+| 3.6e | 画中画 | 完成（平台受限） | 播放页「画中画」按钮与 `P` 键调用 Rune `Player::request/exit_picture_in_picture`，状态经 `is_picture_in_picture` 切换文案；`can_enter_picture_in_picture` 为假的平台（Windows/Linux/Android/headless）不渲染按钮，键按下只提示「当前平台不支持画中画」；矩阵同步 | 
 | 3.6d | 播放页首屏控件 | 完成 | 视频区改为 300pt 黑底（不再用白底原生表面占满 420pt），「⏮ 上一集 / ⏸ 暂停 / 下一集 ⏭」合并为一排 36pt 紧凑按钮，默认 960×600 首屏可见；新增 `player` 场景与 `player_controls_sit_inside_the_first_viewport` Runtime 断言（控件可定位且 y<600）。Rune `Player` 是真实媒体组件，但 Rune 不提供播放器 UI 组件，控制层需自建 |
 | 3.6e | 播放进度条与媒体键 | 完成 | 播放页新增 `player-scrub`：`mm:ss ━━━●━━━ mm:ss` 文本进度（直播显示 `LIVE`），拖动按横向位置 `seek_fast` 预览、松手精确 seek，取消回到原时间；手势监听从页面根节点移到 `player-stage`，进度条拖动不再触发画面手势；键盘/蓝牙媒体键 `PlayPause`/`Play`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind` 映射到暂停、归零与 ±10s；2 个纯函数测试 + 首屏可定位断言；headless 媒体后端在本机 macOS 12 不可用，布局由 Runtime 断言覆盖 |
 | 3.6f | 逐帧步进与进度条键盘/无障碍 | 完成 | 熄灭暂停时左/右方向键步进一帧（播放中仍 ±60s），`,`/`.` 全局逐帧，`0` 回到片头；暂停/播放页新增「⏴ 上一帧 / 下一帧 ⏵」按钮；进度条补 `range_step`、`on_step`、`on_set_value`、`a11y_value`，读屏可调；无媒体后端时仅编译与布局断言 |

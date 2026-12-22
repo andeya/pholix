@@ -4295,6 +4295,7 @@ impl AppState {
                 self.adjust_subtitle_delay(0.5);
                 true
             }
+            (Screen::Player, pholix_ui::Tap::PlayerPip) => self.toggle_picture_in_picture(),
             (Screen::Player, pholix_ui::Tap::PlayerMute) => {
                 self.media.as_ref().is_some_and(|clip| {
                     clip.set_muted(!clip.muted());
@@ -5917,6 +5918,23 @@ impl AppState {
     }
 
     /// 收藏/取消收藏当前直播频道；返回状态是否变化。
+    /// 进入或退出系统画中画；平台不支持时只提示，不改变播放状态。
+    fn toggle_picture_in_picture(&mut self) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        if clip.is_picture_in_picture() {
+            clip.exit_picture_in_picture();
+            self.subtitle_note = "已退出画中画".to_owned();
+        } else if clip.can_enter_picture_in_picture() {
+            clip.request_picture_in_picture();
+            self.subtitle_note = "正在进入画中画".to_owned();
+        } else {
+            self.subtitle_note = "当前平台不支持画中画".to_owned();
+        }
+        true
+    }
+
     fn toggle_live_favorite(&mut self) -> bool {
         let Some(live) = self.live.as_ref() else {
             return false;
@@ -7126,7 +7144,24 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerStep(1),
-                )),
+                ))
+                .child(
+                    if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
+                        pholix_ui::tap_button(
+                            if clip.is_picture_in_picture() {
+                                "退出画中画"
+                            } else {
+                                "画中画"
+                            },
+                            "player-pip".to_owned(),
+                            dark,
+                            &state.taps,
+                            pholix_ui::Tap::PlayerPip,
+                        )
+                    } else {
+                        el()
+                    },
+                ),
         )
         .child(
             text(title)
@@ -7144,7 +7179,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         body = body.child(controls);
     }
     body = body.child(
-        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · Esc 返回")
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
             .key("player-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
@@ -7503,6 +7538,9 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             state.settings.set_scale_mode(next);
             save_settings(state.settings.settings());
             true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("p") => {
+            state.toggle_picture_in_picture()
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
             let Some(clip) = state.media.as_ref() else {
