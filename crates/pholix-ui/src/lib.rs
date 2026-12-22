@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, type_};
-use rune::{El, TxHandler, col, el, text};
+use rune::{El, SurfaceFit, TxHandler, col, el, row, text};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -281,6 +281,44 @@ pub fn tap_button(label: &str, key: String, dark: bool, taps: &Taps, tap: Tap) -
 #[must_use]
 pub fn tap_row(label: &str, selected: bool, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
     tap_row_h(label, selected, key, dark, taps, tap, 40.0)
+}
+
+/// 带 32×48 封面的可点行；没有封面时与原菜单行一致。
+#[must_use]
+pub fn tap_row_with_cover(
+    label: &str,
+    cover: Option<&rune::Image>,
+    selected: bool,
+    key: String,
+    dark: bool,
+    taps: &Taps,
+    tap: Tap,
+) -> El {
+    let t = tok::theme(dark);
+    let fill = if selected { t.indicator } else { t.bg };
+    let color = if selected { t.bg } else { t.text };
+    let mut content = row().w_full().h_full().px(8.0).gap(8.0).items_center();
+    if let Some(cover) = cover {
+        content = content.child(
+            el().key(format!("{key}-cover"))
+                .w(32.0)
+                .h(48.0)
+                .radius(4.0)
+                .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+        );
+    }
+    content = content.child(text(label.to_owned()).font(type_::BODY).color(color));
+    let taps = taps.clone();
+    el().key(key)
+        .w_full()
+        .h(56.0)
+        .radius(6.0)
+        .fill(fill)
+        .child(content)
+        .on_press(TxHandler::any(move |tx| {
+            taps.push(tap);
+            tx.request_poll();
+        }))
 }
 
 /// 指定行高的可点菜单行；设置页行数多时压缩到 `height`。

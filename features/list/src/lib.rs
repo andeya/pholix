@@ -11,6 +11,7 @@ pub struct ListState {
     title: String,
     items: Vec<Vod>,
     cursor: ListCursor,
+    covers: Vec<Option<rune::Image>>,
     page: u32,
     pages: i64,
 }
@@ -19,10 +20,12 @@ impl ListState {
     #[must_use]
     pub fn new(title: impl Into<String>, items: Vec<Vod>) -> Self {
         let cursor = ListCursor::new(items.len());
+        let covers = vec![None; items.len()];
         Self {
             title: title.into(),
             items,
             cursor,
+            covers,
             page: 1,
             pages: 0,
         }
@@ -36,7 +39,17 @@ impl ListState {
     /// 追加下一页并保留光标位置。
     pub fn append(&mut self, items: Vec<Vod>) {
         self.items.extend(items);
+        self.covers.resize(self.items.len(), None);
         self.cursor.reset(self.items.len());
+    }
+
+    /// 收下第 `index` 部影片的封面；越界或已换批时忽略。
+    pub fn set_cover(&mut self, index: usize, cover: rune::Image) -> bool {
+        let Some(slot) = self.covers.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(cover);
+        true
     }
 
     /// 记录已加载页与站点声明的总页数；`pages <= 0` 表示未知。
@@ -110,8 +123,9 @@ impl ListState {
             } else {
                 format!("{label}  {}", vod.vod_remarks)
             };
-            rows = rows.child(pholix_ui::tap_row(
+            rows = rows.child(pholix_ui::tap_row_with_cover(
                 &label,
+                self.covers.get(index).and_then(Option::as_ref),
                 Some(index) == self.cursor.selected(),
                 format!("vod-{index}"),
                 dark,
@@ -195,6 +209,33 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("list-more").is_none(), "最后一页不再显示加载行");
+    }
+
+    #[test]
+    fn covers_render_and_out_of_range_updates_are_ignored() {
+        use std::sync::Arc;
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let cover = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
+        let mut state = ListState::new("电影", vec![vod("A")]);
+        assert!(!state.set_cover(2, cover.clone()));
+        assert!(state.set_cover(0, cover));
+        state.append(vec![vod("B")]);
+        assert_eq!(state.items().len(), 2);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &ListState, _cx: &mut rune::Cx<ListState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("vod-0-cover").is_some());
+        assert!(rt.find("vod-1-cover").is_none());
     }
 
     #[test]
