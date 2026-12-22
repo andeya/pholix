@@ -19,7 +19,7 @@ use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
 use pholix_feature_search::{SearchAction, SearchState};
-use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
+use pholix_feature_settings::{Settings, SettingsAction, SettingsState, SubtitleKeysState};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
@@ -56,6 +56,7 @@ enum Screen {
     Favorites,
     Search,
     Settings,
+    Keys,
     Cast,
     Dialog,
     Web,
@@ -402,24 +403,41 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type SubtitleSearch =
-    fn(&pholix_subtitle::service::Query) -> Result<Vec<pholix_subtitle::service::Item>, String>;
+type SubtitleSearch = Box<
+    dyn Fn(&pholix_subtitle::service::Query) -> Result<Vec<pholix_subtitle::service::Item>, String>
+        + Send,
+>;
 
-/// 免密字幕站并行搜索：Shooter、迅雷、SubtitleDB、Gestdown、Subtis。
-/// 单站失败不影响其他站；结果按 URL 去重。
+/// 字幕站并行搜索：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
+/// 配置密钥后追加 SubDL/OpenSubtitles。单站失败不影响其他站；结果按 URL 去重。
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_online_subtitles(keyword: &str) -> Result<Vec<pholix_core::model::Sub>, String> {
+fn fetch_online_subtitles(
+    keyword: &str,
+    subdl_key: &str,
+    opensubtitles_key: &str,
+) -> Result<Vec<pholix_core::model::Sub>, String> {
     use pholix_subtitle::service;
 
     let query = service::Query::from_keyword(keyword);
     let outcomes = std::thread::scope(|scope| {
-        let searches: [(&str, SubtitleSearch); 5] = [
-            ("Shooter", search_shooter),
-            ("迅雷", search_xunlei),
-            ("SubtitleDB", search_subtitle_db),
-            ("Gestdown", search_gestdown),
-            ("Subtis", search_subtis),
+        let mut searches: Vec<(&str, SubtitleSearch)> = vec![
+            ("Shooter", Box::new(search_shooter)),
+            ("迅雷", Box::new(search_xunlei)),
+            ("SubtitleDB", Box::new(search_subtitle_db)),
+            ("Gestdown", Box::new(search_gestdown)),
+            ("Subtis", Box::new(search_subtis)),
         ];
+        if !subdl_key.trim().is_empty() {
+            let key = subdl_key.trim().to_owned();
+            searches.push(("SubDL", Box::new(move |query| search_subdl(query, &key))));
+        }
+        if !opensubtitles_key.trim().is_empty() {
+            let key = opensubtitles_key.trim().to_owned();
+            searches.push((
+                "OpenSubtitles",
+                Box::new(move |query| search_open_subtitles(query, &key)),
+            ));
+        }
         searches
             .into_iter()
             .map(|(name, search)| {
@@ -516,6 +534,40 @@ fn search_gestdown(
         &service::gestdown_subtitle_request(&show_id, query),
     )?;
     Ok(service::parse_gestdown(status, &text, query)?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_subdl(
+    query: &pholix_subtitle::service::Query,
+    key: &str,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) = send_subtitle_request(&client, &service::subdl_request(key, query))?;
+    Ok(service::parse_subdl(status, &text)?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_open_subtitles(
+    query: &pholix_subtitle::service::Query,
+    key: &str,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) =
+        send_subtitle_request(&client, &service::open_subtitles_request(key, query))?;
+    let page = service::parse_open_subtitles(status, &text, query)?;
+    let mut items = Vec::new();
+    for item in page.items.into_iter().take(10) {
+        let (status, text) = send_subtitle_request(
+            &client,
+            &service::open_subtitles_download_request(key, item.id),
+        )?;
+        if let Ok(item) = service::parse_open_subtitles_file(status, &text, &item) {
+            items.push(item);
+        }
+    }
+    Ok(items)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1011,6 +1063,7 @@ pub struct AppState {
     favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
     settings: SettingsState,
+    keys: Option<SubtitleKeysState>,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -1670,6 +1723,7 @@ impl AppState {
             favorites_state: None,
             search: None,
             settings: SettingsState::new(prefs),
+            keys: None,
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -1707,6 +1761,26 @@ impl AppState {
             dirty = true;
         }
         dirty
+    }
+
+    /// 密钥页按 Enter 保存后回到设置页。
+    fn poll_keys(&mut self) -> bool {
+        let Some(keys) = self.keys.as_ref() else {
+            return false;
+        };
+        if !keys.saved() {
+            return false;
+        }
+        let (subdl, opensubtitles) = keys.values();
+        self.keys = None;
+        self.settings.set_subtitle_keys(subdl, opensubtitles);
+        save_settings(self.settings.settings());
+        self.settings.set_note(format!(
+            "已保存字幕站点密钥：{} 个",
+            pholix_feature_settings::key_count(&self.settings.settings())
+        ));
+        self.screen = Screen::Settings;
+        true
     }
 
     /// 关闭网页登录页并回到来源页面。
@@ -2081,6 +2155,10 @@ impl AppState {
             }
             Screen::Cast => self.screen = Screen::Settings,
             Screen::Web => return self.close_web(),
+            Screen::Keys => {
+                self.keys = None;
+                self.screen = Screen::Settings;
+            }
             Screen::Dialog => {
                 if let Some(dialog) = self.dialog.as_mut() {
                     dialog.cancel();
@@ -2269,6 +2347,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
     dirty |= state.poll_depot();
+    dirty |= state.poll_keys();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
     dirty |= state.poll_dialog();
@@ -2663,6 +2742,7 @@ impl AppState {
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
+            Screen::Keys => false,
             Screen::Cast => self.cast_selected(),
             Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
@@ -3036,8 +3116,13 @@ impl AppState {
     fn search_subtitles_async(&mut self, keyword: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
+        let settings = self.settings.settings();
         std::thread::spawn(move || {
-            let _ = tx.send(fetch_online_subtitles(&keyword));
+            let _ = tx.send(fetch_online_subtitles(
+                &keyword,
+                &settings.subdl_key,
+                &settings.opensubtitles_key,
+            ));
             if let Some(waker) = waker {
                 waker();
             }
@@ -3487,6 +3572,10 @@ impl AppState {
             }
             SettingsAction::ImportBackup => {
                 self.import_backup();
+            }
+            SettingsAction::SubtitleKeys => {
+                self.keys = Some(SubtitleKeysState::new(&self.settings.settings()));
+                self.screen = Screen::Keys;
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -4025,6 +4114,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             |search| search.view(dark, &state.taps),
         ),
         Screen::Settings => state.settings.view(dark, &state.taps),
+        Screen::Keys => state.keys.as_ref().map_or_else(
+            || status_page(dark, "字幕站点密钥", "", "keys-empty"),
+            |keys| keys.view(dark),
+        ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
             || status_page(dark, "网页登录", "", "web-empty"),
@@ -4607,6 +4700,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Settings => state.settings.move_down(),
             Screen::Cast => state.cast.move_down(),
             Screen::Web => false,
+            Screen::Keys => false,
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -4640,6 +4734,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Settings => state.settings.move_up(),
             Screen::Cast => state.cast.move_up(),
             Screen::Web => false,
+            Screen::Keys => false,
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -4885,6 +4980,10 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("settings", |s: &mut AppState| {
                 s.open_settings();
+            }),
+            ("keys", |s: &mut AppState| {
+                s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
+                s.screen = Screen::Keys;
             }),
             ("cast", |s: &mut AppState| {
                 let device = CastDevice {

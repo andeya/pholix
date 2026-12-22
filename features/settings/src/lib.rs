@@ -2,11 +2,11 @@
 
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
 use serde::{Deserialize, Serialize};
 
 /// 跨会话保留的播放偏好。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub danmaku: bool,
@@ -14,6 +14,10 @@ pub struct Settings {
     pub speed: f32,
     /// 局域网内接受 DLNA 投屏；只影响桌面宿主。
     pub cast_receive: bool,
+    /// SubDL API key；空串表示不启用该站。
+    pub subdl_key: String,
+    /// OpenSubtitles API key；空串表示不启用该站。
+    pub opensubtitles_key: String,
 }
 
 impl Default for Settings {
@@ -23,6 +27,8 @@ impl Default for Settings {
             subtitle: true,
             speed: 1.0,
             cast_receive: false,
+            subdl_key: String::new(),
+            opensubtitles_key: String::new(),
         }
     }
 }
@@ -41,10 +47,12 @@ pub enum SettingsAction {
     ExportBackup,
     /// 从最新备份恢复。
     ImportBackup,
+    /// 编辑需 Token 的字幕站密钥。
+    SubtitleKeys,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 10;
+const ROWS: usize = 11;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -68,7 +76,13 @@ impl SettingsState {
 
     #[must_use]
     pub fn settings(&self) -> Settings {
-        self.settings
+        self.settings.clone()
+    }
+
+    /// 保存字幕站密钥；空串表示停用该站。
+    pub fn set_subtitle_keys(&mut self, subdl: String, opensubtitles: String) {
+        self.settings.subdl_key = subdl;
+        self.settings.opensubtitles_key = opensubtitles;
     }
 
     pub fn set_playing(&mut self, danmaku: bool, subtitle: bool) {
@@ -142,6 +156,10 @@ impl SettingsState {
                 self.action = Some(SettingsAction::ImportBackup);
                 true
             }
+            10 => {
+                self.action = Some(SettingsAction::SubtitleKeys);
+                true
+            }
             _ => false,
         }
     }
@@ -193,6 +211,7 @@ impl SettingsState {
             ("接收投屏", on_off(self.settings.cast_receive)),
             ("导出备份", String::new()),
             ("从最新备份恢复", String::new()),
+            ("字幕站点密钥", key_summary(&self.settings)),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -225,6 +244,119 @@ impl SettingsState {
             );
         }
         pholix_ui::page("设置", dark, body)
+    }
+}
+
+/// 已配置的付费字幕站数量。
+#[must_use]
+pub fn key_count(settings: &Settings) -> usize {
+    usize::from(!settings.subdl_key.trim().is_empty())
+        + usize::from(!settings.opensubtitles_key.trim().is_empty())
+}
+
+fn key_summary(settings: &Settings) -> String {
+    match key_count(settings) {
+        0 => "未配置".to_owned(),
+        count => format!("已配置 {count} 个"),
+    }
+}
+
+/// 字幕站密钥编辑页：两个文本输入，Enter 下一项/保存。
+#[derive(Debug)]
+pub struct SubtitleKeysState {
+    edits: [TextEdit; 2],
+    focus: usize,
+    saved: bool,
+}
+
+impl SubtitleKeysState {
+    #[must_use]
+    pub fn new(settings: &Settings) -> Self {
+        Self {
+            edits: [
+                TextEdit::new(settings.subdl_key.trim()),
+                TextEdit::new(settings.opensubtitles_key.trim()),
+            ],
+            focus: 0,
+            saved: false,
+        }
+    }
+
+    /// 保存后的两个密钥（SubDL、OpenSubtitles）。
+    #[must_use]
+    pub fn values(&self) -> (String, String) {
+        (
+            self.edits[0].text.trim().to_owned(),
+            self.edits[1].text.trim().to_owned(),
+        )
+    }
+
+    /// 用户已按 Enter 提交；宿主读取 `values` 后丢弃本页。
+    #[must_use]
+    pub const fn saved(&self) -> bool {
+        self.saved
+    }
+
+    fn move_focus(&mut self, delta: isize) -> bool {
+        let next = (self.focus as isize + delta).rem_euclid(2) as usize;
+        if next == self.focus {
+            return false;
+        }
+        self.focus = next;
+        true
+    }
+
+    fn activate(&mut self) -> bool {
+        if self.focus + 1 < self.edits.len() {
+            self.focus += 1;
+        } else {
+            self.saved = true;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let labels = ["SubDL API key", "OpenSubtitles API key"];
+        let mut body = col().w_full().gap(8.0);
+        body = body.child(
+            text("密钥只保存在本机 settings.json；留空表示停用该站。")
+                .key("keys-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        for (index, label) in labels.into_iter().enumerate() {
+            let marker = if index == self.focus { "▶ " } else { "  " };
+            body = body.child(
+                text(format!("{marker}{label}"))
+                    .key(format!("keys-label-{index}"))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+            body = body.child(
+                text_input(&self.edits[index], type_::BODY.lh(24.0))
+                    .key(format!("keys-field-{index}"))
+                    .w_full()
+                    .color(t.text)
+                    .on_edit(move |state: &mut Self| &mut state.edits[index])
+                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                        match event.key {
+                            Key::Down => state.move_focus(1),
+                            Key::Up => state.move_focus(-1),
+                            Key::Enter => state.activate(),
+                            _ => false,
+                        }
+                    }),
+            );
+        }
+        body = body.child(
+            text("Enter 下一项/保存 · ↑↓ 切换 · Esc 返回")
+                .key("keys-footer")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page("字幕站点密钥", dark, body)
     }
 }
 
@@ -299,6 +431,35 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().cast_receive);
+    }
+
+    #[test]
+    fn key_row_opens_editor_and_counts_configured_sites() {
+        let mut state = SettingsState::new(Settings::default());
+        for _ in 0..10 {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::SubtitleKeys));
+        assert_eq!(key_count(&state.settings()), 0);
+        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned());
+        assert_eq!(key_count(&state.settings()), 2);
+    }
+
+    #[test]
+    fn keys_editor_saves_after_the_second_field() {
+        let settings = Settings {
+            subdl_key: " a ".to_owned(),
+            opensubtitles_key: "b".to_owned(),
+            ..Settings::default()
+        };
+        let mut keys = SubtitleKeysState::new(&settings);
+        assert_eq!(keys.values(), ("a".to_owned(), "b".to_owned()));
+        assert!(!keys.saved());
+        assert!(keys.activate());
+        assert!(!keys.saved());
+        assert!(keys.activate());
+        assert!(keys.saved());
     }
 
     #[test]
