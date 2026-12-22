@@ -5,7 +5,7 @@
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
 | `bean/SkipSegment.java` | `skip::Segment::from_model` | 完成 |
-| `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, resume_position}` | 完成（不含 `Result.position`） |
+| `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, start_position_with_result, resume_position}` | 完成 |
 | `playback/vod/VodPlayRequest.java` | `request::Request` | 完成（YouTube 画质字段留在 app） |
 | `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；`MediaMetadata` 与 YouTube 画质留在 app |
 | `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode}` | 计时与下一集筛选；下载/播放器调用在 app |
@@ -46,6 +46,6 @@
 
 ## 未移植
 
-- `Result.position`：站点载荷的位置尚未进 `pholix-core::model::Result`，`start_position` 不能与它取较大值。
+- `Result.position` 只在非解析直链路径生效；解析（`parse`）返回后的真实地址仍不带位置。
 - YouTube 画质选择、`MediaMetadata` 构造与预取下载。
 - 片头/片尾按钮与手动跳过 UI。
