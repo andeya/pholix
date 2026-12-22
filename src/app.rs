@@ -1250,6 +1250,11 @@ pub struct AppState {
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
     cast_poll: Option<Receiver<CastMsg>>,
+    /// 投屏媒体代理；首次投屏时启动，注入 Referer/Cookie 等请求头。
+    #[cfg(not(target_arch = "wasm32"))]
+    cast_proxy: Option<pholix_dlna::media::MediaProxy>,
+    /// 当前起播请求头，投屏代理需要原样带上。
+    media_headers: std::collections::BTreeMap<String, String>,
     #[cfg(not(target_arch = "wasm32"))]
     dlna_receive: Option<DlnaReceive>,
     web: Option<WebState>,
@@ -1933,6 +1938,9 @@ impl AppState {
             cast: CastState::default(),
             cast_rx: None,
             cast_poll: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            cast_proxy: None,
+            media_headers: std::collections::BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dlna_receive: None,
             web: None,
@@ -3406,6 +3414,7 @@ impl AppState {
         self.playback_failed = false;
         self.subtitle_note.clear();
         self.subtitle_delay = 0.0;
+        self.media_headers.clone_from(header);
         if let Some(old) = self.media.take() {
             old.pause();
         }
@@ -3833,19 +3842,41 @@ impl AppState {
         else {
             return false;
         };
-        let uri = self.episode_url.clone();
-        if uri.is_empty() {
+        if self.episode_url.is_empty() {
             self.cast.status = "当前没有正在播放的剧集".to_owned();
             return true;
         }
         if self.cast.searching {
             return false;
         }
+        let uri = self.cast_url();
         self.cast.searching = true;
         self.cast.status = format!("正在投屏到 {}…", device.name);
         let title = self.player_title.clone();
         self.cast_rx = Some(spawn_cast(device, uri, title, self.wake.0.clone()));
         true
+    }
+
+    /// 投屏地址：优先走本地媒体代理，让渲染器继承请求头。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cast_url(&mut self) -> String {
+        if self.cast_proxy.is_none() {
+            match pholix_dlna::media::MediaProxy::start() {
+                Ok(proxy) => self.cast_proxy = Some(proxy),
+                Err(error) => {
+                    self.cast.status = format!("媒体代理启动失败，直接投屏：{error}");
+                }
+            }
+        }
+        match &self.cast_proxy {
+            Some(proxy) => proxy.publish(&self.episode_url, &self.media_headers),
+            None => self.episode_url.clone(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn cast_url(&mut self) -> String {
+        self.episode_url.clone()
     }
 
     /// 起一个远端进度轮询；重复调用会替换旧线程。
