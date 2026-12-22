@@ -61,7 +61,9 @@ cargo test -p pholix-core
 | TV | Rust | 行为 |
 | --- | --- | --- |
 | `VodConfig.checkJson` | `config::parse` | `msg` 报错；含 `urls` 判为 depot；空 depot 报错 |
-| `initList` | `VodConfig::{flags,ads,hosts,headers,proxy,rules,doh}` | 字符串数组与单对象都接受；HTTP 子配置展开留到平台层 |
+| `initList` | `VodConfig::{flags,ads,hosts,headers,proxy,rules,doh}` | 字符串数组与单对象都接受；`Header`/`Proxy`/`Rule`/`Doh` 强类型；HTTP 子配置展开留到平台层 |
+| `Rule.getHosts/getRegexPatterns` | `Rule::compile` + `CompiledRule` | 先子串包含、再整串正则；无效正则忽略；`exclude`/`regex` 用搜索匹配 |
+| `Doh.equals` / `Rule.equals` | 同字段名比较 | `Doh` 只看 `url`，`Rule` 只看 `name`，与 TV 一致 |
 | `initSite` | `VodConfig::from_object` + `sync_site_flags` | 空 `jar` 回填 `spider`；按 `key` 去重；`searchable`/`changeable` 只允许从 0 变 1 |
 | `initParse` | `from_object` + `select_parse` | 按 `name` 去重；非空时首位插入 `超级解析`（type 4）；默认选中首个 |
 | `setHome` | `select_site` | key 命中优先，否则首个；选中项唯一 |

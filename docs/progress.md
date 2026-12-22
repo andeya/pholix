@@ -56,7 +56,7 @@
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | 1.1 | `pholix-core::model`（bean JSON 契约） | 完成 | 19 个类型；`cargo test -p pholix-core` 5 passed；映射与差异见 `crates/pholix-core/PORTING.md` |
-| 1.2 | `pholix-core::config`（点播配置解析） | 完成 | `parse_json`/`parse`：msg、depot、sites 去重与 jar 回填、超级解析、选中规则、保存开关同步；6 个测试 |
+| 1.2 | `pholix-core::config`（点播配置解析） | 完成 | `parse_json`/`parse`：msg、depot、sites 去重与 jar 回填、超级解析、选中规则、保存开关同步；`headers`/`proxy`/`rules`/`doh` 改为强类型；`Rule::compile` 预编译 host/正则/排除；7 个原有测试 + 3 个新测试 |
 | 1.3 | `pholix-net`（请求/缓存/下载） | 完成 | reqwest blocking + rustls + cookie_store；DiskCache 512MB LRU；`.part` 续传 + SHA-256；`hosts` 匹配 + DoH（A/AAAA、bootstrap IP）；见 `crates/pholix-net/PORTING.md` |
 | 1.4 | `pholix-store`（SQLite，对齐 Room v36） | 完成 | 七表逐列复刻、user_version=36、Config/History/Site/Keep/Live/Device/Track 读写；5 个测试；见 `crates/pholix-store/PORTING.md` |
 | 1.5 | 第一个 `crates/units/json` | 完成（diff/gate 受阻） | `isObj`/`isArray` 纯 Rust 移植 + 2 测试；rust-anything `record` 因 Android/Gson 依赖无法在主机 JVM 编译，已记入 `crates/units/json/PORTING.md`；根 workspace 接入 `crates/units/*` |
@@ -74,6 +74,8 @@
 
 | 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；3 个 feature 测试 + 31 个根测试 |
 
+| 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
+| 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |
 | 2.12 | 整库备份 JSON/gzip | 完成（编解码层） | `pholix-store::backup`：`Backup` 六字段对齐 TV `bean/Backup.java`，`Database::snapshot` 导出 site/live/keep/config/history，`restore` 清空七表后回写并把 `Config.id` 重置为自增；`.tv` gzip 编解码；4 个新测试（JSON 字段名/往返、gzip、空配置无效、恢复替换并重置 id）+ 6 个既有 store 测试；备份文件轮转与 UI 未接 |
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；首页按 TV `SiteAdapter` 过滤 `hide == 1` 的站点；32 个根测试 + 3 个首页测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 

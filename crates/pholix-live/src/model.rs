@@ -250,19 +250,84 @@ impl Group {
     }
 }
 
-/// 直播源；`groups` 顺序即播放列表顺序。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 直播源；字段与 TV `bean/Live` 对齐，`groups` 顺序即播放列表顺序。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Live {
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ext: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub click: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logo: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub epg: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ua: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub referer: String,
+    #[serde(rename = "timeZone", skip_serializing_if = "String::is_empty")]
+    pub time_zone: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keep: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<i32>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub header: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catchup: Option<Catchup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub boot: bool,
     #[serde(skip)]
     pub pass: bool,
 }
 
 impl Live {
+    /// TV `Live.isEmpty`：只看名字。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// TV `Live.getHeaders`：`ua`/`origin`/`referer` 覆盖同名的 `header` 项。
+    #[must_use]
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        let mut headers = self.header.clone();
+        if !self.ua.is_empty() {
+            headers.insert("User-Agent".to_owned(), self.ua.clone());
+        }
+        if !self.origin.is_empty() {
+            headers.insert("Origin".to_owned(), self.origin.clone());
+        }
+        if !self.referer.is_empty() {
+            headers.insert("Referer".to_owned(), self.referer.clone());
+        }
+        headers
+    }
+
+    /// TV `Live.sync`：数据库里的开关与追看位置覆盖配置默认值。
+    pub fn sync_from(&mut self, saved: &Self) {
+        self.boot = saved.boot;
+        self.pass = saved.pass;
+        if !saved.keep.is_empty() {
+            self.keep.clone_from(&saved.keep);
+        }
+    }
+
     /// 按名字找分组，找不到就追加；与 TV `Live.find` 相同。
     pub fn find_group(&mut self, group: Group) -> &mut Group {
         if let Some(index) = self.groups.iter().position(|item| item.name == group.name) {

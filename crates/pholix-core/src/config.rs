@@ -1,12 +1,14 @@
 //! 点播配置的纯解析层。
 //!
 //! 对应 TV `api/config/VodConfig` 中不依赖网络、数据库和 Android 全局状态的部分：
-//! 校验 `msg`/`urls`，解析 sites/parses/flags/ads/hosts/rules，并按 key/name 去重。
+//! 校验 `msg`/`urls`，解析 sites/parses/flags/ads/hosts/rules/headers/proxy/doh，
+//! 并按 key/name 去重；`Rule` 可预编译为正则匹配器供嗅探复用。
 //! `assets:`/`proxy:`/`file:` 的地址改写与远程子配置展开属于平台宿主阶段。
 
 use std::collections::HashSet;
 use std::fmt;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -47,13 +49,13 @@ pub struct VodConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub headers: Vec<Value>,
+    pub headers: Vec<Header>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub proxy: Vec<Value>,
+    pub proxy: Vec<Proxy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<Value>,
+    pub rules: Vec<Rule>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub doh: Vec<Value>,
+    pub doh: Vec<Doh>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub spider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -64,6 +66,156 @@ pub struct VodConfig {
     pub notice: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub danmaku: String,
+}
+
+/// TV `catvod/bean/Header`：按 host 注入的请求头。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Header {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<Value>,
+}
+
+/// TV `catvod/bean/Proxy`：按 host 选择的代理。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Proxy {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
+}
+
+/// TV `catvod/bean/Doh`：指定 DoH 端点与可选固定 IP。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Doh {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ips: Vec<String>,
+}
+
+impl PartialEq for Doh {
+    /// TV `Doh.equals`：只看 `url`。
+    fn eq(&self, other: &Self) -> bool {
+        self.url == other.url
+    }
+}
+
+impl Eq for Doh {}
+
+/// TV `bean/Rule`：按 host 选择的嗅探规则。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rule {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub regex: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub script: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub click: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+impl PartialEq for Rule {
+    /// TV `Rule.equals`：只看名字。
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for Rule {}
+
+impl Rule {
+    /// 编译一次正则，供按 URL 反复匹配的嗅探使用。
+    #[must_use]
+    pub fn compile(&self) -> CompiledRule {
+        CompiledRule {
+            hosts: self
+                .hosts
+                .iter()
+                .map(|item| Matcher::new(item, true))
+                .collect(),
+            regex: self
+                .regex
+                .iter()
+                .map(|item| Matcher::new(item, false))
+                .collect(),
+            exclude: self
+                .exclude
+                .iter()
+                .map(|item| Matcher::new(item, false))
+                .collect(),
+        }
+    }
+}
+
+/// 预编译的 [`Rule`]；无效正则被忽略，与 TV 只打日志的行为一致。
+#[derive(Debug, Clone, Default)]
+pub struct CompiledRule {
+    hosts: Vec<Matcher>,
+    regex: Vec<Matcher>,
+    exclude: Vec<Matcher>,
+}
+
+impl CompiledRule {
+    /// TV `Util.containOrMatch`：先做子串包含，再做整串正则匹配。
+    #[must_use]
+    pub fn matches_host(&self, text: &str) -> bool {
+        self.hosts.iter().any(|matcher| matcher.is_match(text))
+    }
+
+    /// 是否命中排除项。
+    #[must_use]
+    pub fn excludes(&self, url: &str) -> bool {
+        self.exclude.iter().any(|matcher| matcher.is_match(url))
+    }
+
+    /// 是否命中嗅探规则。
+    #[must_use]
+    pub fn matches(&self, url: &str) -> bool {
+        self.regex.iter().any(|matcher| matcher.is_match(url))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Matcher {
+    literal: String,
+    pattern: Option<Regex>,
+}
+
+impl Matcher {
+    fn new(expression: &str, anchored: bool) -> Self {
+        let source = if anchored {
+            format!("^(?:{expression})$")
+        } else {
+            expression.to_owned()
+        };
+        Self {
+            literal: expression.to_owned(),
+            pattern: Regex::new(&source).ok(),
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        text.contains(&self.literal)
+            || self
+                .pattern
+                .as_ref()
+                .is_some_and(|pattern| pattern.is_match(text))
+    }
 }
 
 /// 配置解析失败。
@@ -178,10 +330,10 @@ impl VodConfig {
             flags: string_list(object, "flags"),
             ads: string_list(object, "ads"),
             hosts: string_list(object, "hosts"),
-            headers: raw_list(object, "headers"),
-            proxy: raw_list(object, "proxy"),
-            rules: raw_list(object, "rules"),
-            doh: raw_list(object, "doh"),
+            headers: typed_list(object, "headers"),
+            proxy: typed_list(object, "proxy"),
+            rules: typed_list(object, "rules"),
+            doh: typed_list(object, "doh"),
             spider: spider.clone(),
             wallpaper: safe_string(object, "wallpaper"),
             logo: safe_string(object, "logo"),
@@ -258,10 +410,19 @@ fn string_list(object: &serde_json::Map<String, Value>, key: &str) -> Vec<String
     }
 }
 
-fn raw_list(object: &serde_json::Map<String, Value>, key: &str) -> Vec<Value> {
+fn typed_list<T: serde::de::DeserializeOwned>(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Vec<T> {
     match object.get(key) {
-        Some(Value::Array(items)) => items.clone(),
-        Some(Value::Object(_)) | Some(Value::String(_)) => vec![object[key].clone()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect(),
+        Some(Value::Object(_)) => serde_json::from_value(object[key].clone())
+            .ok()
+            .into_iter()
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -392,6 +553,93 @@ mod tests {
         assert_eq!(
             config.parses.iter().filter(|parse| parse.selected).count(),
             1
+        );
+    }
+
+    #[test]
+    fn typed_network_lists_round_trip_and_tolerate_single_objects() {
+        let ConfigDocument::Vod(config) = parse(&json!({
+            "headers": [{"host": "a.example", "header": {"Referer": "https://a"}}],
+            "proxy": {"name": "p", "hosts": ["b.example"], "urls": ["http://127.0.0.1:7890"]},
+            "rules": [{"name": "sniff", "hosts": ["c.example"], "regex": ["m3u8"], "exclude": ["ads"], "script": ["//x"], "click": ["//y"]}],
+            "doh": [{"name": "cloudflare", "url": "https://cloudflare-dns.com/dns-query", "ips": ["1.1.1.1"]}]
+        }))
+        .unwrap() else {
+            panic!("expected vod config");
+        };
+        assert_eq!(config.headers.len(), 1);
+        assert_eq!(config.headers[0].host, "a.example");
+        assert_eq!(config.proxy[0].hosts, ["b.example"]);
+        assert_eq!(config.rules[0].name, "sniff");
+        assert_eq!(config.doh[0].ips, ["1.1.1.1"]);
+        let encoded = serde_json::to_string(&config).unwrap();
+        let decoded: VodConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, *config);
+    }
+
+    #[test]
+    fn compiled_rule_matches_hosts_with_contains_or_full_regex() {
+        let rule = Rule {
+            name: "r".into(),
+            hosts: vec![
+                "video.example".into(),
+                r".*cdn\d+\.example.*".into(),
+                "(".into(),
+            ],
+            regex: vec![r"\.m3u8(\?|$)".into()],
+            exclude: vec!["/ad/".into()],
+            ..Rule::default()
+        };
+        let compiled = rule.compile();
+        assert!(compiled.matches_host("https://video.example/a"));
+        assert!(compiled.matches_host("https://cdn12.example/a"));
+        // TV `containOrMatch` 先做子串包含，后缀伪装也会命中。
+        assert!(compiled.matches_host("https://video.example.evil/a"));
+        assert!(compiled.matches_host("https://x/(/a"));
+        assert!(compiled.matches("https://x/a.m3u8?token=1"));
+        assert!(!compiled.matches("https://x/a.m3u8.bak"));
+        assert!(compiled.excludes("https://x/ad/a.m3u8"));
+    }
+
+    #[test]
+    fn rule_and_doh_equality_follow_tv_fields() {
+        let rule = Rule {
+            name: "same".into(),
+            ..Rule::default()
+        };
+        assert_eq!(
+            rule,
+            Rule {
+                name: "same".into(),
+                hosts: vec!["x".into()],
+                ..Rule::default()
+            }
+        );
+        assert_ne!(
+            rule,
+            Rule {
+                name: "other".into(),
+                ..Rule::default()
+            }
+        );
+        let doh = Doh {
+            url: "u".into(),
+            ips: vec!["1".into()],
+            ..Doh::default()
+        };
+        assert_eq!(
+            doh,
+            Doh {
+                url: "u".into(),
+                ..Doh::default()
+            }
+        );
+        assert_ne!(
+            doh,
+            Doh {
+                url: "v".into(),
+                ..Doh::default()
+            }
         );
     }
 

@@ -5,7 +5,8 @@
 | TV | pholix-live | 说明 |
 | --- | --- | --- |
 | `api/parser/LiveParser.java` | `parser::{parse, is_m3u}` | M3U/TXT 解析、属性、`#genre#` 分组、`Setting` 状态机 |
-| `bean/Live.java` | `model::Live` | `groups`/`epg`；`pass` 只影响解析，不序列化 |
+| `bean/Live.java` | `model::Live` | `name/url/api/ext/jar/click/logo/epg/ua/origin/referer/timeZone/keep/timeout/header/catchup/core/groups/boot/pass`；`headers()`、`sync_from()`、`is_empty()` |
+| `api/config/LiveConfig.java` | `config::LiveConfig` | `lives` 单对象/数组、空 `jar` 回填 `spider`、按名字去重、`setHome` 选中；`ads/hosts/headers/proxy/rules/doh` 复用 `pholix-core` 类型；文本源用 `from_text` |
 | `bean/Group.java` | `model::Group` | `name_pass` 拆隐藏分组、按名字合并 |
 | `bean/Channel.java` | `model::Channel` | JSON 字段名保持 `tvgId`/`tvgName` 等；`same_as` 复刻 `equals` |
 | `bean/Catchup.java` | `model::Catchup` | token 展开、`default`/`append`、`replace` |
@@ -36,7 +37,8 @@
   `yyyy/yy/MM/dd/HH/mm/ss` 映射到 chrono，未覆盖的字母原样输出。
 - **replace**：TV 用正则 `replaceAll`；这里按字面量替换。TV 默认/央视模板都是
   字面量，正则替换留给时移播放层。
-- **网络**：`LiveParser.getText` 不移植；调用方用 `pholix-net` 取文本后调 `parse`。
+- **网络**：`LiveParser.getText` 不移植；调用方用 `pholix-net` 取文本后调 `parse`，或用 `LiveConfig::from_text`。
+- **配置加载**：`LiveConfig.load` 的 `Decoder`/`Depot`/`Config.find`/`RuleConfig` 合并与 `LiveApi.parse` 不入本 crate；`from_object` 只处理已解码 JSON。
 - **拦截中断**：没有 `Thread.interrupted()` 轮询。
 
 ## 行为 ↔ 测试
