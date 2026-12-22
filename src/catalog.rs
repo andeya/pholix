@@ -549,6 +549,21 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
     Some(rx)
 }
 
+/// 原生目标的通用 GET 二进制；wasm 暂无 `fetch`。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    with_client(|client| {
+        let response = client
+            .execute(&pholix_net::http::Request {
+                url: url.to_owned(),
+                options: pholix_net::options::RequestOptions::default(),
+            })
+            .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
+        Ok(response.body)
+    })
+    .ok()
+}
+
 /// 原生目标的通用 GET；wasm 暂无 `fetch`。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_text(url: &str) -> Option<String> {

@@ -4,7 +4,8 @@
 
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
-| `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 `catalog::fetch_text` 取内容） | 部分 |
+| `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 `catalog::fetch_text`/`fetch_bytes` 取内容） | 部分 |
+| `utils/SubtitleArchive.java` | `archive::extract`（zip 条目上限、最大 srt/ass/vtt、BOM/UTF-8/GBK 解码） | 完成（只取一条） |
 | media3 `SubtitleParser`（SRT/VTT/ASS 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（ASSRT 未移植） |
@@ -23,12 +24,15 @@
 9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。
 10. `SubtitleDB` 的 `next_offset = offset + rows`，仅当 `total > offset + rows` 时非 0；404 视为空页。
 11. `Gestdown` 要求剧集且片名 ≥3 字符；同名剧集有歧义时返回 `None`，带 `(年份)` 的名字作为二次匹配。
-12. 播放页 `S`：按 `player_title` 并发请求 Shooter 与迅雷，任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」。
+12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」。
+13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract` 优先最大 `.srt`，其次 `.ass`、`.vtt`，`__MACOSX/` 忽略；解压上限 256 项 / 128 MiB。
+14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
 
 ## 未移植
 
 - ASSRT（`AssrtSource`/`AssrtMirrorSource`）及其 API key、详情/文件列表两步查询。
-- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 只接免密的 Shooter/迅雷。
+- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 只接免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，需 Token 的 SubDL/OpenSubtitles/SubSource/ASSRT 尚无配置入口。
+- zip 包内多条字幕的列表选择；当前只取最大一条文本轨。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。

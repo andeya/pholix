@@ -847,6 +847,12 @@ impl LocalDb {
     fn save(&self, _record: &pholix_store::model::HistoryRecord) {}
 }
 
+/// 压缩包字幕：站点给的是 zip（SubDL/SubSource），需下载后解压。
+fn is_zip_track(sub: &pholix_core::model::Sub) -> bool {
+    sub.name.to_ascii_lowercase().ends_with(".zip")
+        || sub.url.to_ascii_lowercase().ends_with(".zip")
+}
+
 /// 只有同一集且进度为正时才续播；换集从 0 开始。
 fn resume_seconds(record: &pholix_store::model::HistoryRecord, episode_url: &str) -> Option<f64> {
     (record.episode_url.as_deref() == Some(episode_url) && record.position > 0)
@@ -2895,6 +2901,10 @@ impl AppState {
         let Some(sub) = self.sub_tracks.get(self.sub_index) else {
             return;
         };
+        if is_zip_track(sub) {
+            self.fetch_subtitle_zip(sub.url.clone());
+            return;
+        }
         let Some(format) = track_format(sub) else {
             return;
         };
@@ -3058,6 +3068,27 @@ impl AppState {
 
     #[cfg(target_arch = "wasm32")]
     fn fetch_subtitle_text(&mut self, _url: String, _format: pholix_subtitle::Format) {}
+
+    /// 选中 zip 字幕时下载整包，取包内最大一条文本轨。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_subtitle_zip(&mut self, url: String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let cues = crate::catalog::fetch_bytes(&url)
+                .and_then(|bytes| pholix_subtitle::archive::extract(&bytes).ok())
+                .and_then(|item| pholix_subtitle::parse(&item.text, item.format).ok())
+                .unwrap_or_default();
+            let _ = tx.send(cues);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_pending = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn fetch_subtitle_zip(&mut self, _url: String) {}
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
@@ -5849,6 +5880,23 @@ mod tests {
         assert_eq!(track_format(&sub), None);
         sub.url = "https://s/a.bin".to_owned();
         assert_eq!(track_format(&sub), None);
+    }
+
+    #[test]
+    fn zip_tracks_are_detected_from_name_or_url() {
+        use pholix_core::model::Sub;
+        assert!(is_zip_track(&Sub {
+            name: "release.zip".to_owned(),
+            ..Sub::default()
+        }));
+        assert!(is_zip_track(&Sub {
+            url: "https://dl.example/a.ZIP".to_owned(),
+            ..Sub::default()
+        }));
+        assert!(!is_zip_track(&Sub {
+            url: "https://example/a.srt".to_owned(),
+            ..Sub::default()
+        }));
     }
 
     #[test]
