@@ -190,6 +190,7 @@ console_error_panic_hook = "0.1"
 | 弹幕 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 |
 | DLNA 发送/接收 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 | 不支持（无 UDP/入站） |
 | 网页遥控/上传 | axum | axum | axum | axum | axum | axum | 不支持（无入站监听） |
+| 广告 Host 规则 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
 | 迅雷 P2P | 原生 .so | 原生 .so | 不支持 | rqbit | rqbit | rqbit | 不支持 |
 | TVBus | 原生 .so | 原生 .so | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 | YouTube/NewPipe | NewPipe/yt-dlp | NewPipe/yt-dlp | yt-dlp(CPython) | yt-dlp | yt-dlp | yt-dlp | 外链/浏览器播放 |
@@ -202,6 +203,9 @@ console_error_panic_hook = "0.1"
 - **Jar**：ART 专属；非 Android 平台在插件页标注“仅 Android”，并引导作者改用 JS/Python/Node。
 - **DLNA/网页遥控**：浏览器不能发 UDP、不能监听入站端口；Web 端改为“投到本机原生 Pholix”提示，或由局域网内的原生实例承担服务端。
 - **Linux DRM**：GStreamer 不随包分发 Widevine CDM；需要 Widevine 的站点在 Linux 上走“外部播放器/浏览器打开”，其余走 FfmpegEngine。
+- **广告 Host 规则**：TV 的 `ads` 只服务于 `WebViewRules.isAd(host)`，决定网页解析时是否放行某个
+  WebView；Rune 无 WebView（见 3.4b），规则没有生效面。Pholix 仍解析并保留 `ads` 配置以兼容 JSON，
+  不实现拦截，也不假装拦截；见 `crates/pholix-core/PORTING.md` 有意差异第 6 条。
 
 ### 3.3 Rune 调研结论（本会话读源码所得）
 

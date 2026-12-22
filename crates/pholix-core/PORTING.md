@@ -47,6 +47,9 @@ Android 专属成员不移植：`Parcelable`、Room 注解与 DAO、`App.gson()`
    推迟到 `pholix-core::config`；本模块只保证 JSON 契约。
 5. TV 的 transient（`selected` 之外的 UI 缓存、播放器句柄、`File`、认证上下文）不进入模型。
    `Flag.selected`/`Episode.selected` 在 TV 中参与 JSON，因此保留。
+6. 配置里的 `ads`（`VodConfig.ads` + `LiveConfig.ads`）照常解析并保留在模型中，但 Pholix 不做
+   广告拦截：TV 仅在 `ui/custom/WebViewRules.isAd(host)` 判断是否允许加载网页解析用 WebView，
+   而 Rune 没有 WebView 能力（见重写计划 §3.2），该规则没有生效面；记录为平台不适用，而不是缺失实现。
 
 ## 验证命令
 
