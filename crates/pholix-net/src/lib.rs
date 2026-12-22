@@ -5,11 +5,16 @@
 pub mod cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod doh;
+pub mod doh_config;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
+#[cfg(target_arch = "wasm32")]
+#[path = "http_wasm.rs"]
+pub mod http;
 pub mod options;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod socket;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ws;

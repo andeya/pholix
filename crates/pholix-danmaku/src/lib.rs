@@ -7,7 +7,6 @@
 pub mod parser;
 pub mod source;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
 
 pub use parser::{parse_iqiyi, parse_mgtv, parse_qq, parse_youku};
