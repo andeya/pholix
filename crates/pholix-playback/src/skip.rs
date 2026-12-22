@@ -79,6 +79,25 @@ pub fn resume_position(segments: &[Segment], resume: i64) -> i64 {
     opening.map_or(resume, |end| end.max(resume))
 }
 
+/// 起播位置：片头与续播取较大值。
+///
+/// `opening_ms > 0` 是用户在历史里设置的固定片头时长（TV `History.getOpening`），
+/// 否则（0 表示自动）从站点载荷里找 `start == 0` 的片头区间。
+#[must_use]
+pub fn start_position(segments: &[Segment], opening_ms: i64, resume_ms: i64) -> i64 {
+    let opening = if opening_ms > 0 {
+        opening_ms
+    } else {
+        segments
+            .iter()
+            .filter(|segment| segment.kind == Kind::Opening && segment.start == 0)
+            .map(|segment| segment.end_or(0))
+            .max()
+            .unwrap_or(0)
+    };
+    opening.max(resume_ms).max(0)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -111,6 +130,19 @@ mod tests {
         assert!(segment.contains(1_999));
         assert!(!segment.contains(2_000));
         assert_eq!(segment.end_or(9_999), 2_000);
+    }
+
+    #[test]
+    fn start_position_merges_opening_and_resume() {
+        let segments = [
+            Segment::from_model(&raw("opening", Some(0), Some(90_000))).unwrap(),
+            Segment::from_model(&raw("ending", Some(1_300_000), None)).unwrap(),
+        ];
+        assert_eq!(start_position(&segments, 0, 0), 90_000);
+        assert_eq!(start_position(&segments, 0, 120_000), 120_000);
+        assert_eq!(start_position(&segments, 15_000, 5_000), 15_000);
+        assert_eq!(start_position(&[], 0, 5_000), 5_000);
+        assert_eq!(start_position(&segments, 0, -1), 90_000);
     }
 
     #[test]
