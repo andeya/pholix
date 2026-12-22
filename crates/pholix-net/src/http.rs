@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,15 @@ pub struct ClientConfig {
     pub hosts: BTreeMap<String, String>,
     /// 可选 DoH；`hosts` 未命中时使用。
     pub doh: Option<DohConfig>,
+    /// 配置级代理规则；按 host 匹配后轮流使用其中的代理地址。
+    pub proxies: Vec<ProxyRule>,
+}
+
+/// TV `bean/Proxy`：命中 `hosts` 的请求走 `urls`（`http`/`https`/`socks`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProxyRule {
+    pub hosts: Vec<String>,
+    pub urls: Vec<String>,
 }
 
 impl Default for ClientConfig {
@@ -35,6 +45,7 @@ impl Default for ClientConfig {
             cookie_store: true,
             hosts: BTreeMap::new(),
             doh: None,
+            proxies: Vec::new(),
         }
     }
 }
@@ -191,6 +202,21 @@ pub struct HttpClient {
     redirect: Client,
     no_redirect: Client,
     jar: Option<Arc<reqwest::cookie::Jar>>,
+    proxies: Vec<ProxyRoute>,
+}
+
+/// 一条代理规则的落地客户端；多个 `urls` 轮询使用。
+#[derive(Debug, Clone)]
+struct ProxyRoute {
+    hosts: Vec<String>,
+    clients: Vec<ProxyClients>,
+    cursor: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Clone)]
+struct ProxyClients {
+    redirect: Client,
+    no_redirect: Client,
 }
 
 impl HttpClient {
@@ -201,16 +227,57 @@ impl HttpClient {
         let jar = config
             .cookie_store
             .then(|| Arc::new(reqwest::cookie::Jar::default()));
-        let redirect = builder(config, true, jar.clone())?
+        let redirect = builder(config, true, jar.clone(), None)?
             .build()
             .map_err(NetError::request)?;
-        let no_redirect = builder(config, false, jar.clone())?
+        let no_redirect = builder(config, false, jar.clone(), None)?
             .build()
             .map_err(NetError::request)?;
+        let mut proxies = Vec::new();
+        for rule in &config.proxies {
+            let clients = proxy_clients(config, rule, jar.clone())?;
+            if clients.is_empty() {
+                continue;
+            }
+            proxies.push(ProxyRoute {
+                hosts: rule.hosts.clone(),
+                clients,
+                cursor: Arc::new(AtomicUsize::new(0)),
+            });
+        }
+        // CatVod 把含通配符的规则排在后面，让精确 host 先命中。
+        proxies.sort_by_key(|route| route.hosts.iter().any(|host| host.contains('*')));
         Ok(Self {
             redirect,
             no_redirect,
             jar,
+            proxies,
+        })
+    }
+
+    /// 该 URL 命中的代理客户端；本地回环与未命中规则直接走直连。
+    fn clients(&self, url: &str) -> (&Client, &Client) {
+        let Some(route) = self.route(url) else {
+            return (&self.redirect, &self.no_redirect);
+        };
+        let index = route.cursor.fetch_add(1, Ordering::Relaxed) % route.clients.len();
+        let clients = &route.clients[index];
+        (&clients.redirect, &clients.no_redirect)
+    }
+
+    fn route(&self, url: &str) -> Option<&ProxyRoute> {
+        let url = reqwest::Url::parse(url).ok()?;
+        let host = url.host_str()?;
+        if host == "127.0.0.1" || host == "localhost" {
+            return None;
+        }
+        self.proxies.iter().find(|route| {
+            route.hosts.iter().any(|pattern| {
+                let pattern = pattern.trim();
+                !pattern.is_empty()
+                    && (host.contains(pattern)
+                        || regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(host)))
+            })
         })
     }
 
@@ -262,10 +329,11 @@ impl HttpClient {
     }
 
     fn builder(&self, request: &Request) -> Result<RequestBuilder, NetError> {
+        let (redirect, no_redirect) = self.clients(&request.url);
         let client = if request.options.redirect {
-            &self.redirect
+            redirect
         } else {
-            &self.no_redirect
+            no_redirect
         };
         let method = Method::from_bytes(request.options.method.as_bytes()).map_err(|_| {
             NetError::new(format!("invalid HTTP method: {}", request.options.method))
@@ -290,10 +358,49 @@ impl HttpClient {
     }
 }
 
+/// 一条规则的全部代理客户端；非法地址与未知 scheme 按 CatVod 语义跳过。
+fn proxy_clients(
+    config: &ClientConfig,
+    rule: &ProxyRule,
+    jar: Option<Arc<reqwest::cookie::Jar>>,
+) -> Result<Vec<ProxyClients>, NetError> {
+    let mut clients = Vec::new();
+    for url in &rule.urls {
+        let url = url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        // TV 用 `socks://` 表示 SOCKS 代理，reqwest 要求具体的 SOCKS 版本。
+        let normalized = url
+            .strip_prefix("socks://")
+            .map_or_else(|| url.to_owned(), |rest| format!("socks5h://{rest}"));
+        if !["http://", "https://", "socks5://", "socks5h://"]
+            .iter()
+            .any(|scheme| normalized.starts_with(scheme))
+        {
+            continue;
+        }
+        let proxy = reqwest::Proxy::all(&normalized);
+        let Ok(proxy) = proxy else {
+            continue;
+        };
+        clients.push(ProxyClients {
+            redirect: builder(config, true, jar.clone(), Some(proxy.clone()))?
+                .build()
+                .map_err(NetError::request)?,
+            no_redirect: builder(config, false, jar.clone(), Some(proxy))?
+                .build()
+                .map_err(NetError::request)?,
+        });
+    }
+    Ok(clients)
+}
+
 fn builder(
     config: &ClientConfig,
     redirect: bool,
     jar: Option<Arc<reqwest::cookie::Jar>>,
+    proxy: Option<reqwest::Proxy>,
 ) -> Result<ClientBuilder, NetError> {
     let mut builder = Client::builder()
         .connect_timeout(config.connect_timeout)
@@ -307,6 +414,9 @@ fn builder(
         });
     if let Some(jar) = jar {
         builder = builder.cookie_provider(jar);
+    }
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
     }
     if !config.user_agent.trim().is_empty() {
         builder = builder.user_agent(config.user_agent.trim());
@@ -380,6 +490,78 @@ mod tests {
         assert!(!client.add_cookie("https://a.example/", " "));
         let clone = client.clone();
         assert_eq!(clone.cookies("https://a.example/"), "sid=1");
+    }
+
+    #[test]
+    fn proxy_rules_match_hosts_and_skip_local_addresses() {
+        let config = ClientConfig {
+            proxies: vec![
+                ProxyRule {
+                    hosts: vec!["a.test".to_owned()],
+                    urls: vec!["http://127.0.0.1:9".to_owned()],
+                },
+                ProxyRule {
+                    hosts: vec!["exact.test".to_owned()],
+                    urls: vec!["socks://127.0.0.1:9".to_owned(), "bad url".to_owned()],
+                },
+            ],
+            ..ClientConfig::default()
+        };
+        let client = HttpClient::new(&config).unwrap();
+        assert_eq!(client.proxies.len(), 2);
+        assert!(client.route("http://a.test/x").is_some());
+        assert!(client.route("http://exact.test/x").is_some());
+        assert!(client.route("http://127.0.0.1:9/x").is_none());
+        assert!(client.route("http://elsewhere.test/x").is_none());
+        let clients = client.clients("http://exact.test/x");
+        assert!(!std::ptr::eq(clients.0, &client.redirect));
+        assert!(proxy_clients(
+            &config,
+            &ProxyRule {
+                hosts: vec!["x.test".to_owned()],
+                urls: vec!["ftp://127.0.0.1:9".to_owned()],
+            },
+            None
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn routes_matching_hosts_through_the_http_proxy() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 2048];
+            let read = socket.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let body = b"proxied";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(body).unwrap();
+            request
+        });
+        let config = ClientConfig {
+            proxies: vec![ProxyRule {
+                hosts: vec!["proxied.test".to_owned()],
+                urls: vec![format!("http://{address}")],
+            }],
+            ..ClientConfig::default()
+        };
+        let client = HttpClient::new(&config).unwrap();
+        let body = client.get_text("http://proxied.test/path").unwrap();
+        assert_eq!(body, "proxied");
+        let request = seen.join().unwrap();
+        assert!(
+            request.starts_with("GET http://proxied.test/path "),
+            "请求必须发给代理而不是目标站：{request}"
+        );
     }
 
     #[test]
