@@ -612,7 +612,6 @@ impl JsEngine {
                         setCookie: (url, cookie, id) => __pholix_set_cookie(String(url), String(cookie), id ?? null),
                         getUserAgent: () => "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
                         sleep: (millis) => {
-                            __pholix_sleep(Math.floor(Math.max(0, Number(millis) || 0)));
                             const ms = Math.min(60000, Math.floor(Math.max(0, Number(millis) || 0)));
                             if (socketCallbacks.size === 0) {
                                 __pholix_sleep(ms);
@@ -685,9 +684,6 @@ impl JsEngine {
                             delete reply.binary;
                             return reply;
                         },
-                        connect: () => { throw new Error("socket is not supported on this platform yet"); },
-                        socketSend: () => false,
-                        socketClose: () => {},
                         connect: (url, options, callback) => {
                             if (typeof callback !== "function") throw new TypeError("Socket listener must be a function");
                             const id = __pholix_socket_open(String(url), JSON.stringify(options || {}));
