@@ -559,7 +559,6 @@ impl JsEngine {
                         },
                         session: () => __pholix_session_open(),
                         closeSession: (id) => __pholix_session_close(id),
-                        closeSession: () => {},
                         reqUrl: hostReq,
                         s2t: (text) => __pholix_s2t(String(text)),
                         t2s: (text) => __pholix_t2s(String(text)),
@@ -571,7 +570,7 @@ impl JsEngine {
                         aesX: (...args) => globalThis.aes(...args),
                         desX: (...args) => globalThis.des(...args),
                         rsaX: (...args) => globalThis.rsa(...args),
-                        openWeb: () => {},
+                        openWeb: () => false,
                         danmakuUrl: (id) => {
                             const siteKey = globalThis.__pholix_site_key || "";
                             const value = String(id ?? "");
