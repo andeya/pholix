@@ -59,7 +59,7 @@
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
 | 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；设备点击链路截图 `docs/evidence/android-tap-{home,browse,detail,player}.png`（播放器状态 `Playing 1s / 1s`）；旧页面入队的点击由 `apply_tap` 按当前 `Screen` 丢弃；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
 
-| 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.5–3x 八档）、重新加载配置、清空历史、清空收藏；↑↓ 选择、←→/Enter 切换、行可点击；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；3 个 feature 测试 + 31 个根测试 |
+| 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏；↑↓ 选择、←→/Enter 切换、行可点击；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；3 个 feature 测试 + 31 个根测试 |
 
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」横向按钮：首项向上进入功能条、左右切换、Enter 进入、向下回站点列表，触屏可直接点；键盘 `L/H/S/F/G` 保留；32 个根测试；golden `packaging/golden/home.png` 重铸 |
 
