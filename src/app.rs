@@ -1073,7 +1073,24 @@ fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
     parse_json(&text).map_err(|error| error.to_string())
 }
 
+/// `PHOLIX_CONFIG` 直接给 http(s) 地址时，当成只有一个候选的 Depot，交给选择页下载。
+fn remote_depot(value: &str) -> Option<Depot> {
+    let url = value.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    Some(Depot {
+        name: "远程配置".to_owned(),
+        url: url.to_owned(),
+    })
+}
+
 fn load_config() -> ConfigDocument {
+    if let Ok(value) = std::env::var("PHOLIX_CONFIG")
+        && let Some(depot) = remote_depot(&value)
+    {
+        return ConfigDocument::Depot(vec![depot]);
+    }
     let Some(text) = config_candidates()
         .into_iter()
         .find_map(|path| std::fs::read_to_string(path).ok())
@@ -2275,6 +2292,19 @@ mod tests {
             "离开首页后，旧站点点击必须丢弃"
         );
         assert_eq!(state.screen, Screen::List);
+    }
+
+    #[test]
+    fn remote_config_urls_become_a_depot_entry() {
+        assert_eq!(
+            remote_depot(" https://a.example/config "),
+            Some(Depot {
+                name: "远程配置".to_owned(),
+                url: "https://a.example/config".to_owned(),
+            })
+        );
+        assert!(remote_depot("/tmp/config.json").is_none());
+        assert!(remote_depot("").is_none());
     }
 
     #[test]
