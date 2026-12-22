@@ -1904,6 +1904,11 @@ pub struct AppState {
     /// 与 `danmaku` 对应的滚动轨道；加载时一次算好，逐帧稳定。
     danmaku_lanes: Vec<usize>,
     danmaku_sources: Vec<Danmaku>,
+    /// 插件下发且能识别的弹幕源；遥控页可在其中切换。
+    danmaku_tracks: Vec<String>,
+    danmaku_index: usize,
+    /// 起播地址：没有插件弹幕源时按它识别平台。
+    danmaku_fallback: String,
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
@@ -2885,6 +2890,9 @@ impl AppState {
             danmaku: Vec::new(),
             danmaku_lanes: Vec::new(),
             danmaku_sources: Vec::new(),
+            danmaku_tracks: Vec::new(),
+            danmaku_index: 0,
+            danmaku_fallback: String::new(),
             danmaku_pending: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
@@ -3177,6 +3185,14 @@ impl AppState {
                 }
                 continue;
             }
+            if matches!(command, pholix_remote::Command::NextSubtitle) {
+                dirty |= self.cycle_subtitle();
+                continue;
+            }
+            if matches!(command, pholix_remote::Command::NextDanmaku) {
+                dirty |= self.cycle_danmaku();
+                continue;
+            }
             if let pholix_remote::Command::Scale(mode) = command {
                 if self.settings.scale_mode() != mode {
                     self.settings.set_scale_mode(mode);
@@ -3210,7 +3226,9 @@ impl AppState {
                 pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
                 pholix_remote::Command::Subtitle(_)
                 | pholix_remote::Command::Danmaku(_)
-                | pholix_remote::Command::Scale(_) => continue,
+                | pholix_remote::Command::Scale(_)
+                | pholix_remote::Command::NextSubtitle
+                | pholix_remote::Command::NextDanmaku => continue,
                 pholix_remote::Command::Seek(_)
                 | pholix_remote::Command::Volume(_)
                 | pholix_remote::Command::Speed(_) => continue,
@@ -3265,6 +3283,16 @@ impl AppState {
             subtitle: self.subtitle_on,
             danmaku: self.danmaku_on,
             scale: self.settings.scale_mode(),
+            subtitle_track: self.subtitle_track_label().unwrap_or_default(),
+            danmaku_track: if self.danmaku_tracks.len() > 1 {
+                format!(
+                    "弹幕源 {}/{}",
+                    self.danmaku_index + 1,
+                    self.danmaku_tracks.len()
+                )
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -5553,9 +5581,14 @@ impl AppState {
             .iter()
             .filter_map(pholix_playback::skip::Segment::from_model)
             .collect();
-        if !play.danmaku.is_empty() {
-            self.danmaku_sources.clone_from(&play.danmaku);
-        }
+        self.danmaku_sources.clone_from(&play.danmaku);
+        self.danmaku_tracks = play
+            .danmaku
+            .iter()
+            .map(|item| item.url.clone())
+            .filter(|url| pholix_danmaku::Source::for_url(url).is_some())
+            .collect();
+        self.danmaku_index = 0;
         self.result_position_ms = play.position.unwrap_or(0).max(0);
         self.apply_playback_metadata(Some(play));
     }
@@ -5565,8 +5598,25 @@ impl AppState {
         self.danmaku.clear();
         self.danmaku_lanes.clear();
         self.danmaku_pending = None;
-        let target = danmaku_target(&self.danmaku_sources, source);
-        self.danmaku_pending = catalog::danmaku(target.to_owned(), self.wake.0.clone());
+        self.danmaku_fallback = source.to_owned();
+        let target = self
+            .danmaku_tracks
+            .get(self.danmaku_index)
+            .cloned()
+            .unwrap_or_else(|| danmaku_target(&self.danmaku_sources, source).to_owned());
+        self.danmaku_pending = catalog::danmaku(target, self.wake.0.clone());
+    }
+
+    /// 切到下一个插件弹幕源；不足两个时返回 `false`。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cycle_danmaku(&mut self) -> bool {
+        if self.danmaku_tracks.len() < 2 {
+            return false;
+        }
+        self.danmaku_index = (self.danmaku_index + 1) % self.danmaku_tracks.len();
+        let source = self.danmaku_fallback.clone();
+        self.load_danmaku(&source);
+        true
     }
 
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
@@ -6204,6 +6254,13 @@ impl AppState {
         self.player_artwork.clear();
         self.player_from_live = true;
         self.player_back = Screen::Live;
+        // 直播不复用上一部影片的字幕轨与插件弹幕源。
+        self.sub_tracks.clear();
+        self.subtitles.clear();
+        self.sub_index = 0;
+        self.danmaku_sources.clear();
+        self.danmaku_tracks.clear();
+        self.danmaku_index = 0;
         self.screen = Screen::Player;
         self.start_player(&url, &header, false);
         true
@@ -10056,6 +10113,52 @@ mod tests {
             danmaku_target(&sources[..1], "https://v.qq.com/x"),
             "https://v.qq.com/x"
         );
+    }
+
+    #[test]
+    fn remote_tracks_cycle_plugin_danmaku_sources() {
+        let mut state = AppState {
+            danmaku_tracks: vec![
+                "https://unknown.test/a".to_owned(),
+                "https://unknown.test/b".to_owned(),
+            ],
+            ..AppState::default()
+        };
+        assert_eq!(state.remote_snapshot().danmaku_track, "弹幕源 1/2");
+        assert!(state.cycle_danmaku());
+        assert_eq!(state.danmaku_index, 1);
+        assert_eq!(state.remote_snapshot().danmaku_track, "弹幕源 2/2");
+        assert!(state.cycle_danmaku());
+        assert_eq!(state.danmaku_index, 0);
+        state.danmaku_tracks.truncate(1);
+        assert!(!state.cycle_danmaku(), "单源不应切换");
+        assert_eq!(state.remote_snapshot().danmaku_track, "");
+    }
+
+    #[test]
+    fn remote_snapshot_reports_the_selected_subtitle_track() {
+        use pholix_core::model::Sub;
+        let mut state = AppState {
+            sub_tracks: vec![
+                Sub {
+                    url: "https://s/a.srt".to_owned(),
+                    name: "中".to_owned(),
+                    ..Sub::default()
+                },
+                Sub {
+                    url: "https://s/b.ass".to_owned(),
+                    name: "英".to_owned(),
+                    format: "ass".to_owned(),
+                    ..Sub::default()
+                },
+            ],
+            ..AppState::default()
+        };
+        assert_eq!(state.remote_snapshot().subtitle_track, "字幕轨 1/2");
+        assert!(state.cycle_subtitle());
+        assert_eq!(state.remote_snapshot().subtitle_track, "字幕轨 2/2");
+        state.sub_tracks.clear();
+        assert_eq!(state.remote_snapshot().subtitle_track, "");
     }
 
     #[test]

@@ -35,6 +35,10 @@ pub enum Command {
     Danmaku(bool),
     /// 画面比例：0 适应、1 拉伸、2 裁切。
     Scale(u8),
+    /// 切到下一条字幕轨。
+    NextSubtitle,
+    /// 切到下一个弹幕源。
+    NextDanmaku,
 }
 
 impl Command {
@@ -76,6 +80,10 @@ pub struct Status {
     pub danmaku: bool,
     /// 0 适应、1 拉伸、2 裁切。
     pub scale: u8,
+    /// 例如「字幕轨 2/3」；空表示只有一条或没有字幕。
+    pub subtitle_track: String,
+    /// 例如「弹幕源 2/3」；空表示只有一条或没有插件弹幕源。
+    pub danmaku_track: String,
 }
 
 /// 遥控服务句柄。
@@ -212,6 +220,14 @@ fn handle(
             },
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/subtitle-track") => match commands.send(Command::NextSubtitle) {
+            Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+            Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+        },
+        ("GET", "/remote/danmaku-track") => match commands.send(Command::NextDanmaku) {
+            Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+            Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+        },
         ("GET", "/remote/scale") => match request
             .query
             .get("mode")
@@ -248,7 +264,7 @@ fn handle(
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{}}}"#,
+                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{}}}"#,
                 json(&status.title),
                 json(&status.screen),
                 json(&status.artwork),
@@ -259,7 +275,9 @@ fn handle(
                 status.speed,
                 status.subtitle,
                 status.danmaku,
-                status.scale
+                status.scale,
+                json(&status.subtitle_track),
+                json(&status.danmaku_track)
             );
             Response::text(200, "application/json", body)
         }
@@ -386,11 +404,14 @@ button:active{background:#333}
 <button id="subtitle" onclick="toggle('subtitle')">字幕</button>
 <button id="danmaku" onclick="toggle('danmaku')">弹幕</button>
 <button id="scale" onclick="toggle('scale')">画面</button>
+<button id="subtitles" onclick="track('subtitle')">字幕轨</button>
+<button id="danmakus" onclick="track('danmaku')">弹幕源</button>
 </main>
 <script>
 const K="__TOKEN__";
 const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume"),speed=document.getElementById("speed");
 const subtitle=document.getElementById("subtitle"),danmaku=document.getElementById("danmaku"),scale=document.getElementById("scale");
+const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus");
 let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0};
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
@@ -401,6 +422,7 @@ speed.oninput=()=>{draggingSpeed=true};
 speed.onchange=()=>{draggingSpeed=false;fetch("/remote/speed?k="+encodeURIComponent(K)+"&r="+Number(speed.value),{cache:"no-store"}).then(poll)};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
 function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
+function track(what){fetch("/remote/"+what+"-track?k="+encodeURIComponent(K),{cache:"no-store"}).then(poll)}
 function toggle(what){
   let q;
   if(what==="scale")q="mode="+((last.scale+1)%3);
@@ -423,6 +445,8 @@ async function poll(){try{
   subtitle.textContent="字幕："+(last.subtitle?"开":"关");
   danmaku.textContent="弹幕："+(last.danmaku?"开":"关");
   scale.textContent="画面："+["适应","拉伸","裁切"][last.scale];
+  subtitles.textContent=s.subtitleTrack||"字幕轨";
+  danmakus.textContent=s.danmakuTrack||"弹幕源";
 }catch(e){meta.textContent="连接失败"}}
 poll();setInterval(poll,2000);
 </script>
@@ -603,6 +627,8 @@ mod tests {
             subtitle: true,
             danmaku: true,
             scale: 2,
+            subtitle_track: "字幕轨 1/2".to_owned(),
+            danmaku_track: String::new(),
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
@@ -616,7 +642,7 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2}"#
+            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":""}"#
         );
     }
 
@@ -703,6 +729,10 @@ mod tests {
         assert!(get("/remote/speed?k=tok&r=1.25").contains(r#"{"ok":true}"#));
         assert_eq!(rx.try_recv().unwrap(), Command::Speed(125));
         assert!(get("/remote/speed?k=tok&r=5").contains("400"));
+        assert!(get("/remote/subtitle-track?k=tok").contains(r#"{"ok":true}"#));
+        assert_eq!(rx.try_recv().unwrap(), Command::NextSubtitle);
+        assert!(get("/remote/danmaku-track?k=tok").contains(r#"{"ok":true}"#));
+        assert_eq!(rx.try_recv().unwrap(), Command::NextDanmaku);
         assert!(get("/remote/key?k=bad&code=down").contains("forbidden"));
         remote.set_enabled(false);
         assert!(get("/remote/key?k=tok&code=down").contains("disabled"));
