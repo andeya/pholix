@@ -19,10 +19,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 mod crypto;
 mod html;
+mod module;
 mod trans;
 mod url;
 use md5::{Digest as _, Md5};
-use rquickjs::{Context, Function, Runtime, Value};
+use rquickjs::{Context, Function, Module, Runtime, Value};
 use sha2::Sha256;
 
 pub mod spider;
@@ -52,6 +53,8 @@ pub struct JsEngine {
     logs: Rc<RefCell<Vec<String>>>,
     /// 0 表示不限时；否则为 Unix 毫秒截止时间。
     deadline: Arc<AtomicU64>,
+    /// ES 模块源码表；插件源码注册后模板无需二次下载。
+    modules: module::ModuleRegistry,
 }
 
 impl std::fmt::Debug for JsEngine {
@@ -89,6 +92,11 @@ impl JsEngine {
     fn build(local_path: Option<PathBuf>) -> Result<Self, JsError> {
         let local = Rc::new(RefCell::new(LocalStore::open(local_path)?));
         let runtime = Runtime::new().map_err(|error| JsError::new(format!("{error:?}")))?;
+        let modules = module::ModuleRegistry::default();
+        runtime.set_loader(
+            module::ModuleResolver,
+            module::ModuleLoader::new(modules.clone()),
+        );
         let deadline = Arc::new(AtomicU64::new(0));
         let watch = Arc::clone(&deadline);
         runtime.set_interrupt_handler(Some(Box::new(move || {
@@ -294,6 +302,58 @@ impl JsEngine {
                             const result = JSON.parse(__pholix_local("delete", String(key), ""));
                             if (result.error) throw new Error(result.error);
                         },
+                    };
+                    const hostReq = (url, options) =>
+                        JSON.parse(__pholix_req(String(url), options == null ? "" : JSON.stringify(options)));
+                    const hostHtml = (html, plan) => {
+                        const text = plan == null ? "" : (typeof plan === "string" ? plan : JSON.stringify(plan));
+                        const result = JSON.parse(__pholix_html_query(String(html), text));
+                        if (result.err !== undefined) throw new Error(result.err);
+                        return result.ok;
+                    };
+                    globalThis.__pholix_host = {
+                        get siteKey() { return globalThis.__pholix_site_key ?? ""; },
+                        attach(spider) { globalThis.__pholix_attached = spider; },
+                        emitDanmaku() {},
+                        req: hostReq,
+                        local: (operation, key, value) => __pholix_local(String(operation), String(key), value == null ? "" : String(value)),
+                        getCookie: () => "",
+                        setCookie: () => {},
+                        getUserAgent: () => "okhttp/3.15",
+                        sleep: () => Promise.resolve(),
+                        session: () => 0,
+                        closeSession: () => {},
+                        reqUrl: hostReq,
+                        s2t: (text) => __pholix_s2t(String(text)),
+                        t2s: (text) => __pholix_t2s(String(text)),
+                        joinUrl: (parent, child) => __pholix_join_url(parent == null ? "" : String(parent), child == null ? "" : String(child)),
+                        htmlQuery: hostHtml,
+                        md5X: (text) => __pholix_md5(String(text)),
+                        sha256X: (text) => __pholix_sha256(String(text)),
+                        randomX: (size) => __pholix_random(Number(size) || 0),
+                        aesX: (...args) => globalThis.aes(...args),
+                        desX: (...args) => globalThis.des(...args),
+                        rsaX: (...args) => globalThis.rsa(...args),
+                        openWeb: () => {},
+                        danmakuUrl: "",
+                        proxyUrl: () => "",
+                        wasm: {},
+                        dialog: () => "{}",
+                        toast: () => {},
+                        eval: (source) => globalThis.eval(String(source)),
+                        cacheResolve: (ticket, json) => globalThis.__pholix_cache && globalThis.__pholix_cache(ticket, json),
+                        peek: () => JSON.stringify({found: false}),
+                        clearCache: () => "",
+                        stream: () => { throw new Error("stream is not supported on this platform yet"); },
+                        openStream: () => { throw new Error("stream is not supported on this platform yet"); },
+                        streamBody: () => { throw new Error("stream is not supported on this platform yet"); },
+                        streamRead: () => { throw new Error("stream is not supported on this platform yet"); },
+                        streamClose: () => {},
+                        ws: () => { throw new Error("websocket is not supported on this platform yet"); },
+                        connect: () => { throw new Error("socket is not supported on this platform yet"); },
+                        socketSend: () => false,
+                        socketClose: () => {},
+                        download: (_url, _path, _options, callback) => callback && callback("download is not supported on this platform yet"),
                     };"#,
                 )?;
                 Ok::<_, rquickjs::Error>(())
@@ -304,7 +364,38 @@ impl JsEngine {
             context,
             logs,
             deadline,
+            modules,
         })
+    }
+
+    /// 登记 ES 模块源码；同名模块由加载器直接返回，不再走网络。
+    pub fn register_module(&self, name: &str, source: &str) {
+        self.modules.register(name, source);
+    }
+
+    /// 设置 `catvod:host.siteKey`；模块插件用它在 `local` 中隔离数据。
+    ///
+    /// # Errors
+    /// quickjs 全局变量写入失败。
+    pub fn set_site_key(&self, site_key: &str) -> Result<(), JsError> {
+        self.context
+            .with(|ctx| ctx.globals().set("__pholix_site_key", site_key.to_owned()))
+            .map_err(|error| JsError::new(format!("{error:?}")))
+    }
+
+    /// 以 ES 模块求值并等待顶层 `await`；imports 由内嵌资产/http 加载器解析。
+    ///
+    /// # Errors
+    /// 语法错误、模块加载失败、顶层 Promise 拒绝或结果无法序列化。
+    pub fn eval_module(&self, source: &str, name: &str) -> Result<(), JsError> {
+        self.context
+            .with(|ctx| {
+                let module = Module::declare(ctx.clone(), name, source)?;
+                let (_module, promise) = module.eval()?;
+                settle(&ctx, promise.into_value())?;
+                Ok::<_, rquickjs::Error>(())
+            })
+            .map_err(|error| JsError::new(format!("{error:?}")))
     }
 
     /// 设置执行截止时间；`None` 取消。超时由 quickjs 中断处理器中止当前脚本。
@@ -356,7 +447,7 @@ impl JsEngine {
                     .and_then(|value| settle(&ctx, value))
                     .and_then(|value| ctx.json_stringify(&value))
                 {
-                    Ok(text) => Ok(json(text)),
+                    Ok(text) => Ok(unquote_json(text)),
                     Err(error) => {
                         let caught = ctx.catch();
                         let detail = caught
@@ -542,6 +633,16 @@ fn hex(bytes: &[u8]) -> String {
         out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
     out
+}
+
+/// 调用结果是 JS 字符串时，JSON 文本带一层引号；拆掉它才是插件返回的 JSON/纯文本。
+fn unquote_json(value: Option<rquickjs::String<'_>>) -> String {
+    let text = json(value);
+    if text.starts_with('"') {
+        serde_json::from_str::<String>(&text).unwrap_or(text)
+    } else {
+        text
+    }
 }
 
 fn json(value: Option<rquickjs::String<'_>>) -> String {

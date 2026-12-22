@@ -5,7 +5,7 @@
 | TV / catvod | Rust | 状态 |
 | --- | --- | --- |
 | `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + base64/md5/sha256 + local 完成，其余宿主 API 未移植 |
-| `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件完成；ES 模块插件未支持 |
+| `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`）均支持 |
 
 ## 已完成
 
@@ -28,4 +28,4 @@
 
 1. CatVod Host API：`assets`（TV 新版走 `assets://` 模块解析，本项目尚无资产目录）、`dialog`/`toast`、`cache`、`proxy`、`socket`、`openWeb`。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
-3. ES 模块插件与 `catvod:host` async 桥。
+3. `catvod:host` 的 stream/socket/dialog/download 仍为显式“暂不支持”错误；`net.req`、`local`、文本/加密工具已可用。

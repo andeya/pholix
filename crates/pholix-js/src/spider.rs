@@ -1,7 +1,9 @@
-//! 经典 CatVod JS 插件（全局函数）到 `pholix_spider::Spider` 的适配。
+//! CatVod JS 插件到 `pholix_spider::Spider` 的适配。
 //!
-//! ES 模块（`import` / `class extends Spider`）不在本适配范围：rquickjs 这里按脚本求值，
-//! 且 `catvod:host` 的 async 桥尚未移植。
+//! 同时支持经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`
+//! + `export default class extends Spider`）。
+//!
+//! 模块插件走 TV 的 `assets://js/lib/spider.js` 包装层，`catvod:host` 由内嵌宿主对象提供。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ pub struct JsSpiderOptions {
     pub local_dir: Option<PathBuf>,
     /// `init(extend)` 的参数；`None` 表示不调用，`Some` 时仅在插件定义了 `init` 后调用。
     pub init: Option<String>,
+    /// 插件源码的模块名（通常是站点 `api` URL）；ES 模块的相对导入以它为基准。
+    pub url: String,
     /// 单次调用/启动的上限；超时由 quickjs 中断处理器中止。
     pub timeout: Duration,
 }
@@ -34,6 +38,7 @@ impl Default for JsSpiderOptions {
             site_key: String::new(),
             local_dir: None,
             init: None,
+            url: String::new(),
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -135,7 +140,8 @@ fn run(
 ) {
     let engine = match open_engine(&options).and_then(|engine| {
         engine.set_timeout(Some(options.timeout));
-        let loaded = engine.eval_json(&source).and_then(|_| {
+        engine.set_site_key(&options.site_key)?;
+        let loaded = load(&engine, &source, &options).and_then(|()| {
             if let Some(extend) = &options.init
                 && engine.eval_json("typeof init")? == "\"function\""
             {
@@ -194,6 +200,43 @@ fn run(
         }
     }
 }
+
+/// 加载插件：模块语法走 ES 模块 + `spider.js` 包装，否则按经典脚本求值。
+fn load(engine: &JsEngine, source: &str, options: &JsSpiderOptions) -> Result<(), JsError> {
+    if !is_module(source) {
+        engine.eval_json(source)?;
+        return Ok(());
+    }
+    let name = if options.url.is_empty() {
+        "pholix://plugin.js"
+    } else {
+        &options.url
+    };
+    engine.register_module(name, source);
+    engine.eval_module(source, name)?;
+    let quoted = serde_json::to_string(name).unwrap_or_else(|_| "\"plugin.js\"".to_owned());
+    let bootstrap = include_str!("../assets/js/lib/spider.js").replacen("%s", &quoted, 1);
+    engine.eval_module(&bootstrap, &format!("{name}#spider"))?;
+    engine.eval_json(METHOD_WRAPPERS)?;
+    Ok(())
+}
+
+fn is_module(source: &str) -> bool {
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("import ") || line.starts_with("export ")
+    })
+}
+
+const METHOD_WRAPPERS: &str = r#"
+const attached = globalThis.__pholix_attached;
+if (attached == null) throw new TypeError("Spider module did not call host.attach");
+for (const name of ["homeContent", "homeVideoContent", "categoryContent", "detailContent",
+    "searchContent", "playerContent", "liveContent", "action", "init", "proxy",
+    "manualVideoCheck", "isVideoFormat", "destroy"]) {
+    globalThis[name] = (...args) => attached[name](...args);
+}
+"#;
 
 fn open_engine(options: &JsSpiderOptions) -> Result<JsEngine, JsError> {
     match (&options.local_dir, options.site_key.as_str()) {
@@ -292,6 +335,15 @@ mod tests {
 
     use super::*;
 
+    const MODULE: &str = r#"
+        import {Spider} from "catvod";
+        class Demo extends Spider {
+            homeContent() { return {class: [{type_id: "m", type_name: "模块"}]}; }
+            async categoryContent(tid, pg) { return {list: [{vod_id: tid, vod_name: pg}]}; }
+        }
+        export default Demo;
+    "#;
+
     const SOURCE: &str = r#"
         function homeContent(filter) {
             return { class: [{ type_id: "1", type_name: filter ? "电影" : "全部" }] };
@@ -308,6 +360,24 @@ mod tests {
         function isVideoFormat(url) { return url.endsWith(".m3u8"); }
         function init(extend) { globalThis.ext = extend; }
     "#;
+
+    #[test]
+    fn module_plugin_extends_the_catvod_spider() {
+        let mut spider = JsSpider::spawn(
+            MODULE,
+            JsSpiderOptions {
+                url: "test://demo.js".to_owned(),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        let home = spider.home_content(true).unwrap();
+        assert!(home.contains("模块"));
+        let category = spider
+            .category_content("tid", "2", true, &BTreeMap::new())
+            .unwrap();
+        assert_eq!(category, r#"{"list":[{"vod_id":"tid","vod_name":"2"}]}"#);
+    }
 
     #[test]
     fn adapts_classic_global_functions_to_the_spider_trait() {
