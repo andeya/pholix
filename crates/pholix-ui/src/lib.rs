@@ -149,6 +149,18 @@ pub enum Tap {
     PlayerNext,
     /// 投屏页的设备行。
     Cast(usize),
+    /// 投屏控制：音量 -10。
+    CastVolumeDown,
+    /// 投屏控制：音量 +10。
+    CastVolumeUp,
+    /// 投屏控制：静音/恢复。
+    CastMute,
+    /// 投屏控制：后退 10 秒。
+    CastSeekBack,
+    /// 投屏控制：前进 10 秒。
+    CastSeekForward,
+    /// 投屏控制：停止播放。
+    CastStop,
     /// 插件对话框里第几个输入项（文本聚焦或下拉切值）。
     DialogField(usize),
     /// 插件对话框里第几个按钮。

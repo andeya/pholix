@@ -63,7 +63,7 @@ Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成 `--target=…
 
 ## 已核对的本地结果
 
-- `headless --list`：`home`、`live`、`media`、`player`、`settings`、`web`。
+- `headless --list`：`home`、`live`、`media`、`player`、`settings`、`cast`、`web`。
 - `headless --scene home`：产出 `target/dev/headless/home-dark.png`（2.3MB）与
   `home-dark.json`（47 个实例、首帧 26.76ms）。
 - `verify`：`cargo test --workspace` + `home` 场景 `960x600` 截图，与

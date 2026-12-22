@@ -244,12 +244,21 @@ fn spawn_cast_search(wake: Option<Waker>) -> Receiver<CastMsg> {
                 let Ok(xml) = client.get_text(&entry.location) else {
                     continue;
                 };
-                let Some(control) = pholix_dlna::control_url(&xml, &entry.location) else {
+                let Some(av_control) = pholix_dlna::control_url(&xml, &entry.location) else {
                     continue;
                 };
+                let rendering_control = pholix_dlna::service_control_url(
+                    &xml,
+                    &entry.location,
+                    pholix_dlna::RENDERING_CONTROL,
+                );
                 let name =
                     pholix_dlna::friendly_name(&xml).unwrap_or_else(|| entry.location.clone());
-                devices.push(CastDevice { name, control });
+                devices.push(CastDevice {
+                    name,
+                    av_control,
+                    rendering_control,
+                });
             }
         }
         let _ = tx.send(CastMsg::Devices(devices));
@@ -263,7 +272,7 @@ fn spawn_cast_search(wake: Option<Waker>) -> Receiver<CastMsg> {
 /// 后台发送 `SetAVTransportURI` 与 `Play`。
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_cast(
-    control: String,
+    device: CastDevice,
     uri: String,
     title: String,
     wake: Option<Waker>,
@@ -274,14 +283,112 @@ fn spawn_cast(
             match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
                 Ok(client) => {
                     let body = pholix_dlna::set_uri_body(&uri);
-                    match soap_call(&client, &control, "SetAVTransportURI", &body).and_then(|()| {
-                        soap_call(&client, &control, "Play", pholix_dlna::play_body())
-                    }) {
-                        Ok(()) => format!("已投屏：{title}"),
+                    match soap_call(&client, &device.av_control, "SetAVTransportURI", &body)
+                        .and_then(|()| {
+                            soap_call(
+                                &client,
+                                &device.av_control,
+                                "Play",
+                                pholix_dlna::play_body(),
+                            )
+                        }) {
+                        Ok(()) => {
+                            let _ = tx.send(CastMsg::Started(device.clone()));
+                            if let Some(control) = &device.rendering_control
+                                && let Ok(text) = soap_call_text(
+                                    &client,
+                                    control,
+                                    pholix_dlna::RENDERING_CONTROL,
+                                    "GetVolume",
+                                    pholix_dlna::get_volume_body(),
+                                )
+                                && let Some(volume) = pholix_dlna::parse_volume(&text)
+                            {
+                                let _ = tx.send(CastMsg::Volume(volume));
+                            }
+                            format!("已投屏：{title}")
+                        }
                         Err(error) => format!("投屏失败：{error}"),
                     }
                 }
                 Err(error) => format!("投屏失败：{error}"),
+            };
+        let _ = tx.send(CastMsg::Status(status));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast_volume(control: String, volume: u8, wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let status =
+            match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
+                Ok(client) => match soap_call_text(
+                    &client,
+                    &control,
+                    pholix_dlna::RENDERING_CONTROL,
+                    "SetVolume",
+                    &pholix_dlna::set_volume_body(volume),
+                ) {
+                    Ok(_) => {
+                        let _ = tx.send(CastMsg::Volume(volume));
+                        if volume == 0 {
+                            "已静音".to_owned()
+                        } else {
+                            format!("音量已设为 {volume}%")
+                        }
+                    }
+                    Err(error) => format!("设置音量失败：{error}"),
+                },
+                Err(error) => format!("设置音量失败：{error}"),
+            };
+        let _ = tx.send(CastMsg::Status(status));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast_seek(control: String, seconds: u64, wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let status =
+            match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
+                Ok(client) => {
+                    match soap_call(&client, &control, "Seek", &pholix_dlna::seek_body(seconds)) {
+                        Ok(()) => format!("已跳转到 {}", format_seconds(seconds as i64)),
+                        Err(error) => format!("跳转失败：{error}"),
+                    }
+                }
+                Err(error) => format!("跳转失败：{error}"),
+            };
+        let _ = tx.send(CastMsg::Status(status));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let status =
+            match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
+                Ok(client) => {
+                    match soap_call(&client, &control, "Stop", pholix_dlna::stop_body()) {
+                        Ok(()) => "已停止投屏".to_owned(),
+                        Err(error) => format!("停止投屏失败：{error}"),
+                    }
+                }
+                Err(error) => format!("停止投屏失败：{error}"),
             };
         let _ = tx.send(CastMsg::Status(status));
         if let Some(wake) = wake {
@@ -298,6 +405,17 @@ fn soap_call(
     action: &str,
     body: &str,
 ) -> Result<(), String> {
+    soap_call_text(client, control, pholix_dlna::AV_TRANSPORT, action, body).map(|_| ())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn soap_call_text(
+    client: &pholix_net::http::HttpClient,
+    control: &str,
+    service: &str,
+    action: &str,
+    body: &str,
+) -> Result<String, String> {
     use pholix_net::http::Request;
     use pholix_net::options::RequestOptions;
 
@@ -311,10 +429,11 @@ fn soap_call(
         "Content-Type".to_owned(),
         "text/xml; charset=\"utf-8\"".to_owned(),
     );
-    options
-        .headers
-        .insert("SOAPAction".to_owned(), pholix_dlna::soap_action(action));
-    options.body = Some(pholix_dlna::envelope(action, body));
+    options.headers.insert(
+        "SOAPAction".to_owned(),
+        pholix_dlna::soap_action_for(service, action),
+    );
+    options.body = Some(pholix_dlna::envelope_for(service, action, body));
     let request = Request {
         url: control.to_owned(),
         options,
@@ -329,13 +448,34 @@ fn soap_call(
     if !response.is_success() {
         return Err(format!("HTTP {}", response.status));
     }
-    Ok(())
+    Ok(text)
 }
 
 /// Web 宿主暂时没有 UDP/局域网投屏。
 #[cfg(target_arch = "wasm32")]
+fn spawn_cast_volume(_control: String, _volume: u8, _wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_cast_seek(_control: String, _seconds: u64, _wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_cast_stop(_control: String, _wake: Option<Waker>) -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    rx
+}
+
+#[cfg(target_arch = "wasm32")]
 fn spawn_cast(
-    _control: String,
+    _device: CastDevice,
     _uri: String,
     _title: String,
     _wake: Option<Waker>,
@@ -684,13 +824,17 @@ pub struct AppState {
 #[derive(Debug, Clone)]
 struct CastDevice {
     name: String,
-    control: String,
+    av_control: String,
+    rendering_control: Option<String>,
 }
 
 /// 投屏页后台线程的消息。
 #[derive(Debug)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum CastMsg {
     Devices(Vec<CastDevice>),
+    Started(CastDevice),
+    Volume(u8),
     Status(String),
 }
 
@@ -707,6 +851,10 @@ struct CastState {
     cursor: pholix_ui::ListCursor,
     status: String,
     searching: bool,
+    active: Option<CastDevice>,
+    volume: u8,
+    muted: bool,
+    volume_before_mute: u8,
 }
 
 impl CastState {
@@ -734,6 +882,14 @@ impl CastState {
                 self.cursor.reset(devices.len());
                 self.devices = devices;
             }
+            CastMsg::Started(device) => {
+                self.searching = false;
+                self.status = format!("已投屏到 {}", device.name);
+                self.active = Some(device);
+            }
+            CastMsg::Volume(volume) => {
+                self.volume = volume;
+            }
             CastMsg::Status(status) => {
                 self.searching = false;
                 self.status = status;
@@ -753,6 +909,66 @@ impl CastState {
                 taps,
                 pholix_ui::Tap::Cast(index),
             ));
+        }
+        if let Some(active) = &self.active {
+            body = body.child(
+                text(format!(
+                    "当前设备：{} · 音量 {}%{}",
+                    active.name,
+                    self.volume,
+                    if self.muted { " · 静音" } else { "" }
+                ))
+                .key("cast-active")
+                .font(type_::LABEL)
+                .color(t.text),
+            );
+            body = body.child(
+                row()
+                    .key("cast-controls")
+                    .gap(6.0)
+                    .child(pholix_ui::tap_button(
+                        "音量 −",
+                        "cast-volume-down".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastVolumeDown,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "音量 +",
+                        "cast-volume-up".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastVolumeUp,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        if self.muted { "取消静音" } else { "静音" },
+                        "cast-mute".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastMute,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "−10s",
+                        "cast-seek-back".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastSeekBack,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "+10s",
+                        "cast-seek-forward".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastSeekForward,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "停止",
+                        "cast-stop".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::CastStop,
+                    )),
+            );
         }
         if !self.status.is_empty() {
             body = body.child(
@@ -2209,6 +2425,12 @@ impl AppState {
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
             }
+            (Screen::Cast, pholix_ui::Tap::CastVolumeDown) => self.cast_volume(-10),
+            (Screen::Cast, pholix_ui::Tap::CastVolumeUp) => self.cast_volume(10),
+            (Screen::Cast, pholix_ui::Tap::CastMute) => self.cast_mute(),
+            (Screen::Cast, pholix_ui::Tap::CastSeekBack) => self.cast_seek(-10),
+            (Screen::Cast, pholix_ui::Tap::CastSeekForward) => self.cast_seek(10),
+            (Screen::Cast, pholix_ui::Tap::CastStop) => self.cast_stop(),
             (Screen::Dialog, pholix_ui::Tap::DialogField(index)) => self.dialog_select(index),
             (Screen::Web, pholix_ui::Tap::WebClose) => self.close_web(),
             (Screen::Dialog, pholix_ui::Tap::DialogButton(index)) => {
@@ -2558,7 +2780,80 @@ impl AppState {
         self.cast.searching = true;
         self.cast.status = format!("正在投屏到 {}…", device.name);
         let title = self.player_title.clone();
-        self.cast_rx = Some(spawn_cast(device.control, uri, title, self.wake.0.clone()));
+        self.cast_rx = Some(spawn_cast(device, uri, title, self.wake.0.clone()));
+        true
+    }
+
+    /// 调整投屏音量；设备没有 RenderingControl 时只提示。
+    fn cast_volume(&mut self, delta: i16) -> bool {
+        let Some(device) = self.cast.active.clone() else {
+            return false;
+        };
+        let Some(control) = device.rendering_control.clone() else {
+            self.cast.status = "当前设备不支持音量控制".to_owned();
+            return true;
+        };
+        let target = (i16::from(self.cast.volume) + delta).clamp(0, 100) as u8;
+        self.cast.volume = target;
+        self.cast.muted = target == 0;
+        self.cast.searching = true;
+        self.cast.status = format!("正在设置音量为 {target}%…");
+        self.cast_rx = Some(spawn_cast_volume(control, target, self.wake.0.clone()));
+        true
+    }
+
+    /// 投屏静音开关；恢复时回到静音前的音量。
+    fn cast_mute(&mut self) -> bool {
+        let Some(device) = self.cast.active.clone() else {
+            return false;
+        };
+        let Some(control) = device.rendering_control.clone() else {
+            self.cast.status = "当前设备不支持音量控制".to_owned();
+            return true;
+        };
+        let target = if self.cast.muted || self.cast.volume == 0 {
+            self.cast.volume_before_mute.max(10)
+        } else {
+            self.cast.volume_before_mute = self.cast.volume;
+            0
+        };
+        self.cast.volume = target;
+        self.cast.muted = target == 0;
+        self.cast.searching = true;
+        self.cast.status = if target == 0 {
+            "正在静音…".to_owned()
+        } else {
+            format!("正在恢复音量为 {target}%…")
+        };
+        self.cast_rx = Some(spawn_cast_volume(control, target, self.wake.0.clone()));
+        true
+    }
+
+    /// 按本地播放位置相对跳转投屏进度。
+    fn cast_seek(&mut self, delta: i64) -> bool {
+        let Some(device) = self.cast.active.clone() else {
+            return false;
+        };
+        let current = self.media.as_ref().map_or(0.0, |clip| clip.time());
+        let target = (current + delta as f64).max(0.0) as u64;
+        self.cast.searching = true;
+        self.cast.status = format!("正在跳转到 {}…", format_seconds(target as i64));
+        self.cast_rx = Some(spawn_cast_seek(
+            device.av_control,
+            target,
+            self.wake.0.clone(),
+        ));
+        true
+    }
+
+    /// 停止投屏。
+    fn cast_stop(&mut self) -> bool {
+        let Some(device) = self.cast.active.clone() else {
+            return false;
+        };
+        self.cast.searching = true;
+        self.cast.status = "正在停止投屏…".to_owned();
+        self.cast_rx = Some(spawn_cast_stop(device.av_control, self.wake.0.clone()));
         true
     }
 
@@ -3594,6 +3889,17 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("settings", |s: &mut AppState| {
                 s.open_settings();
             }),
+            ("cast", |s: &mut AppState| {
+                let device = CastDevice {
+                    name: "客厅电视".to_owned(),
+                    av_control: "http://10.0.0.8/avt".to_owned(),
+                    rendering_control: Some("http://10.0.0.8/rc".to_owned()),
+                };
+                s.cast.devices = vec![device.clone()];
+                s.cast.active = Some(device);
+                s.cast.volume = 35;
+                s.screen = Screen::Cast;
+            }),
             ("web", |s: &mut AppState| {
                 s.web = Some(WebState {
                     url: "https://example.com/login".to_owned(),
@@ -3966,12 +4272,19 @@ mod tests {
         ) -> El {
             state.0.view(true, &state.1)
         }
-        let mut cast = CastState::default();
-        cast.apply(CastMsg::Devices(vec![CastDevice {
+        let device = CastDevice {
             name: "客厅电视".to_owned(),
-            control: "http://10.0.0.8/avt".to_owned(),
-        }]));
+            av_control: "http://10.0.0.8/avt".to_owned(),
+            rendering_control: Some("http://10.0.0.8/rc".to_owned()),
+        };
+        let mut cast = CastState::default();
+        cast.apply(CastMsg::Devices(vec![device.clone()]));
         assert_eq!(cast.status, "找到 1 个设备");
+        cast.apply(CastMsg::Started(device));
+        assert_eq!(
+            cast.active.as_ref().map(|device| device.name.as_str()),
+            Some("客厅电视")
+        );
         let mut rt = Runtime::new(
             (cast, pholix_ui::Taps::new()),
             view,
@@ -3980,8 +4293,26 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("cast-0").is_some());
+        assert!(rt.find("cast-volume-up").is_some());
+        assert!(rt.find("cast-seek-forward").is_some());
         rt.click("cast-0");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::Cast(0)]);
+        rt.click("cast-volume-up");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::CastVolumeUp]);
+    }
+
+    #[test]
+    fn cast_volume_without_rendering_control_stays_local() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(!state.cast_volume(10));
+        state.cast.active = Some(CastDevice {
+            name: "哑设备".to_owned(),
+            av_control: "http://10.0.0.8/avt".to_owned(),
+            rendering_control: None,
+        });
+        assert!(state.cast_volume(10));
+        assert_eq!(state.cast.status, "当前设备不支持音量控制");
+        assert_eq!(state.cast.volume, 0);
     }
 
     #[test]
