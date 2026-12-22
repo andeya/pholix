@@ -18,8 +18,8 @@ use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Color, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, TextStyle, Tx,
-    Waker, col, el, text,
+    App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaStream, Phase, Player, SurfaceFit,
+    TextStyle, Tx, Waker, col, el, text,
 };
 
 use crate::catalog::{self, Loaded};
@@ -518,6 +518,17 @@ pub struct AppState {
     history_key: String,
     episode_url: String,
     history_at: f64,
+    drag_axis: Option<DragAxis>,
+    drag_start_time: f64,
+    drag_start_volume: f32,
+    seek_preview: Option<f64>,
+}
+
+/// 播放页拖动方向：一次手势只认一个轴。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragAxis {
+    Seek,
+    Volume,
 }
 
 impl Default for AppState {
@@ -589,6 +600,10 @@ impl AppState {
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
+            drag_axis: None,
+            drag_start_time: 0.0,
+            drag_start_volume: 1.0,
+            seek_preview: None,
         }
     }
 
@@ -2203,6 +2218,84 @@ fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
     pholix_ui::page("选择点播配置", dark, body)
 }
 
+/// 水平拖动满宽对应多少秒（短视频按总时长，长视频最多 180 秒）。
+const DRAG_SEEK_SPAN: f64 = 180.0;
+
+/// 水平拖动换算的目标时间；直播（无总时长）或零宽返回 `None`。
+fn drag_seek_target(start: f64, dx: f32, width: f32, duration: Option<f64>) -> Option<f64> {
+    let duration = duration.filter(|duration| *duration > 0.0)?;
+    if width <= 0.0 {
+        return None;
+    }
+    let span = duration.min(DRAG_SEEK_SPAN);
+    let target = start + f64::from(dx) / f64::from(width) * span;
+    Some(target.clamp(0.0, duration))
+}
+
+/// 垂直拖动换算的音量：满高为 0..1。
+fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
+    if height <= 0.0 {
+        return start;
+    }
+    (start - dy / height).clamp(0.0, 1.0)
+}
+
+/// 播放页拖动：水平快进/快退（松手才 seek），垂直调音量。
+fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
+    match drag.phase {
+        Phase::Down => {
+            state.drag_axis = None;
+            state.seek_preview = None;
+            let (time, volume) = state
+                .media
+                .as_ref()
+                .map_or((0.0, 1.0), |clip| (clip.time(), clip.volume()));
+            state.drag_start_time = time;
+            state.drag_start_volume = volume;
+        }
+        Phase::Move => {
+            if state.drag_axis.is_none() {
+                if drag.dx.abs().max(drag.dy.abs()) < 8.0 {
+                    return;
+                }
+                state.drag_axis = Some(if drag.dx.abs() >= drag.dy.abs() {
+                    DragAxis::Seek
+                } else {
+                    DragAxis::Volume
+                });
+            }
+            let Some(clip) = state.media.as_ref() else {
+                return;
+            };
+            match state.drag_axis {
+                Some(DragAxis::Seek) => {
+                    state.seek_preview =
+                        drag_seek_target(state.drag_start_time, drag.dx, drag.w, clip.duration());
+                }
+                Some(DragAxis::Volume) => {
+                    clip.set_volume(drag_volume_target(state.drag_start_volume, drag.dy, drag.h));
+                }
+                None => {}
+            }
+        }
+        Phase::Up => {
+            let target = state.seek_preview.take();
+            if drag.cancelled() {
+                if state.drag_axis == Some(DragAxis::Volume)
+                    && let Some(clip) = state.media.as_ref()
+                {
+                    clip.set_volume(state.drag_start_volume);
+                }
+            } else if let Some(target) = target
+                && let Some(clip) = state.media.as_ref()
+            {
+                clip.seek(target);
+            }
+            state.drag_axis = None;
+        }
+    }
+}
+
 fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
@@ -2233,10 +2326,16 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
         .map(|sub| format!(" · 字幕 {}", sub.name));
     let status = format!("{status}{}", subtitle_track.unwrap_or_default());
+    let status = if let Some(preview) = state.seek_preview {
+        format!("{status}  → {preview:.0}s")
+    } else {
+        status
+    };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
     let body = col()
         .key("player")
         .gap(8.0)
+        .on_drag(player_drag)
         .child(
             el().key("player-stage")
                 .w_full()
@@ -2273,7 +2372,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter 播放/暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -3006,6 +3105,24 @@ mod tests {
     }
 
     #[test]
+    fn vertical_drag_changes_the_player_volume() {
+        use rune::TouchPhase;
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.0);
+        rt.touch(1, TouchPhase::Moved, 480.0, 420.0, 0.02);
+        rt.touch(1, TouchPhase::Ended, 480.0, 420.0, 0.04);
+        rt.frame(0.05);
+        let volume = rt.state.media.as_ref().unwrap().volume();
+        assert!(volume < 0.9, "向下拖动应降低音量，实际 {volume}");
+    }
+
+    #[test]
     fn media_scene_mounts_the_video_surface() {
         let mut state = AppState::default();
         state.ensure_media();
@@ -3060,6 +3177,31 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
         assert!(state.browse.move_down());
         assert_eq!(state.browse.extend()["area"], "大陆");
+    }
+
+    #[test]
+    fn drag_seek_maps_width_to_at_most_three_minutes() {
+        assert_eq!(drag_seek_target(10.0, 0.0, 400.0, Some(60.0)), Some(10.0));
+        assert_eq!(drag_seek_target(10.0, 200.0, 400.0, Some(60.0)), Some(40.0));
+        assert_eq!(
+            drag_seek_target(10.0, 400.0, 400.0, Some(3600.0)),
+            Some(190.0)
+        );
+        assert_eq!(
+            drag_seek_target(10.0, -400.0, 400.0, Some(3600.0)),
+            Some(0.0)
+        );
+        assert_eq!(drag_seek_target(10.0, 100.0, 400.0, None), None);
+        assert_eq!(drag_seek_target(10.0, 100.0, 0.0, Some(60.0)), None);
+    }
+
+    #[test]
+    fn drag_volume_maps_height_to_zero_through_one() {
+        assert!((drag_volume_target(0.5, 0.0, 400.0) - 0.5).abs() < f32::EPSILON);
+        assert!((drag_volume_target(0.5, 100.0, 400.0) - 0.25).abs() < f32::EPSILON);
+        assert!((drag_volume_target(0.5, -400.0, 400.0) - 1.0).abs() < f32::EPSILON);
+        assert!((drag_volume_target(0.5, 400.0, 400.0) - 0.0).abs() < f32::EPSILON);
+        assert!((drag_volume_target(0.5, 10.0, 0.0) - 0.5).abs() < f32::EPSILON);
     }
 
     #[test]

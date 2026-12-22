@@ -82,6 +82,7 @@
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
+| 3.6c | 播放页触屏手势 | 完成 | 播放页根节点 `on_drag`：水平拖动换算目标时间（满宽最多 180s，松手才 seek，状态行显示 `→ Ns`），垂直拖动按高度调音量（0–100%，取消时还原）；直播无总时长只支持音量；2 个纯函数测试 + 1 个 Runtime 触摸测试；Android 模拟器 `input swipe` 实测音量 100%→78%，截图 `docs/evidence/android-player-drag.png` |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项：写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；22 个根测试 |
 | 2.2c | 相对封面补全 | 完成 | `plain::resolve_pic` 复刻 `SiteApi.resolvePic`：type 0/1 按响应最终 URL 解析相对封面并保留 `@Referer=` 等后缀；`fetch_response` 暴露重定向后 URL；11 个 spider 测试 |
