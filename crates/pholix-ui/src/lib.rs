@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, type_};
-use rune::{El, TxHandler, col, text};
+use rune::{El, TxHandler, col, el, text};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -192,6 +192,24 @@ impl Taps {
             .map(|mut taps| std::mem::take(&mut *taps))
             .unwrap_or_default()
     }
+}
+
+/// 紧凑按钮：一行放得下多个，用于播放控制等需要首屏可见的操作。
+#[must_use]
+pub fn tap_button(label: &str, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
+    let t = tok::theme(dark);
+    let taps = taps.clone();
+    el().key(key)
+        .h(36.0)
+        .px(16.0)
+        .radius(6.0)
+        .fill(t.indicator)
+        .center()
+        .child(text(label.to_owned()).font(type_::BODY).color(t.bg))
+        .on_press(TxHandler::any(move |tx| {
+            taps.push(tap);
+            tx.request_poll();
+        }))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。

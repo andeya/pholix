@@ -30,6 +30,8 @@ bash scripts/rune-pkg.sh doctor --strict
 | `icons` | 由 `assets/icon-1024.png` 重建平台图标 | 需要 macOS |
 
 `all/mac/windows/linux/android/ios/wasm` 默认 release，`--debug` 切换；`dev`、
+`android run`/`ios run` 支持 `--screenshot PNG [--settle 秒]` 在每次启动后抓取渲染结果（Android 用 `adb exec-out screencap -p`，iOS 用 `simctl io … screenshot`）。
+`Cargo.lock` 含 `bindgen` 时，Android/iOS 构建自动补 `LIBCLANG_PATH` 与目标 sysroot 的 `BINDGEN_EXTRA_CLANG_ARGS`；已导出的环境变量优先。
 `android run`、`ios run`、`headless` 默认 debug。所有会写盘或编译的命令都支持
 `--dry-run`；编译类命令支持 `-F/--features` 与 `--no-default-features`。
 
