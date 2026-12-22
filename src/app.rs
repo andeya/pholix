@@ -1616,6 +1616,8 @@ pub struct AppState {
     taps: pholix_ui::Taps,
     error: Option<String>,
     player_title: String,
+    /// Episode name when it differs from the film title.
+    player_artist: String,
     player_from_live: bool,
     epg: Vec<pholix_live::epg::EpgChannel>,
     epg_state: Option<EpgState>,
@@ -2346,6 +2348,7 @@ impl AppState {
             taps: pholix_ui::Taps::new(),
             error: None,
             player_title: String::new(),
+            player_artist: String::new(),
             player_from_live: false,
             epg: Vec::new(),
             epg_state: None,
@@ -3839,7 +3842,7 @@ impl AppState {
             old.pause();
         }
         self.error = None;
-        self.player_title = episode.name.clone();
+        self.apply_playback_metadata(None);
         self.player_from_live = false;
         self.result_position_ms = 0;
         self.player_back = Screen::Detail;
@@ -4477,6 +4480,31 @@ impl AppState {
         true
     }
 
+    /// Refresh film/episode names from the current detail and optional payload.
+    fn apply_playback_metadata(&mut self, result: Option<&VodResult>) {
+        let Some((title, artist)) = self.detail.as_ref().and_then(|detail| {
+            let episode = detail.selected_episode()?;
+            let metadata = pholix_playback::metadata::MediaMetadata::from_vod(
+                detail.vod(),
+                detail.selected_flag(),
+                episode,
+                result,
+            );
+            Some((
+                if metadata.title.is_empty() {
+                    episode.name.clone()
+                } else {
+                    metadata.title
+                },
+                metadata.artist,
+            ))
+        }) else {
+            return;
+        };
+        self.player_title = title;
+        self.player_artist = artist;
+    }
+
     /// 播放载荷里与当前会话有关的字段。
     fn apply_play_metadata(&mut self, play: &VodResult) {
         self.finish_playback_report();
@@ -4492,6 +4520,7 @@ impl AppState {
             self.danmaku_sources.clone_from(&play.danmaku);
         }
         self.result_position_ms = play.position.unwrap_or(0).max(0);
+        self.apply_playback_metadata(Some(play));
     }
 
     /// 起播时拉弹幕；优先用插件下发的弹幕源，其次按播放地址识别平台。
@@ -4656,6 +4685,7 @@ impl AppState {
                 }
             } else {
                 self.player_title = "DLNA 投屏".to_owned();
+                self.player_artist.clear();
                 self.player_from_live = false;
                 if self.screen != Screen::Player {
                     self.player_back = self.screen;
@@ -4938,7 +4968,11 @@ impl AppState {
         let uri = self.cast_url();
         self.cast.searching = true;
         self.cast.status = format!("正在投屏到 {}…", device.name);
-        let title = self.player_title.clone();
+        let title = if self.player_artist.is_empty() {
+            self.player_title.clone()
+        } else {
+            format!("{} {}", self.player_title, self.player_artist)
+        };
         self.cast_rx = Some(spawn_cast(device, uri, title, self.wake.0.clone()));
         true
     }
@@ -5096,6 +5130,7 @@ impl AppState {
         }
         self.error = None;
         self.player_title = channel.name;
+        self.player_artist.clear();
         self.player_from_live = true;
         self.player_back = Screen::Live;
         self.screen = Screen::Player;
@@ -5151,6 +5186,7 @@ impl AppState {
         }
         self.error = None;
         self.player_title = format!("{} · {}", epg.channel.name, row.title);
+        self.player_artist.clear();
         self.player_from_live = true;
         self.player_back = Screen::Epg;
         self.screen = Screen::Player;
@@ -5257,6 +5293,7 @@ impl AppState {
         self.history_key = record.key.clone();
         self.episode_url = url.clone();
         self.player_title = record.vod_name.unwrap_or_else(|| "播放".to_owned());
+        self.player_artist = record.vod_remarks.unwrap_or_default();
         self.player_from_live = false;
         self.player_back = Screen::History;
         self.error = None;
@@ -5899,8 +5936,10 @@ fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
         "播放".to_owned()
-    } else {
+    } else if state.player_artist.is_empty() || state.player_artist == state.player_title {
         state.player_title.clone()
+    } else {
+        format!("{} · {}", state.player_title, state.player_artist)
     };
     if state.pending.is_some() {
         return loading(dark, "播放");
@@ -6833,6 +6872,8 @@ mod tests {
         assert!(state.play_selected(), "详情页 Enter 应起播当前剧集");
         assert_eq!(state.screen, Screen::Player);
         assert!(state.media.is_some(), "起播后必须挂载播放器");
+        assert_eq!(state.player_title, "测试电影");
+        assert_eq!(state.player_artist, "第1集");
     }
 
     #[test]

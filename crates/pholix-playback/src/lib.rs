@@ -5,6 +5,7 @@
 
 pub mod fallback;
 pub mod history;
+pub mod metadata;
 pub mod preload;
 pub mod request;
 pub mod skip;
