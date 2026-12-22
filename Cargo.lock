@@ -1697,6 +1697,7 @@ dependencies = [
  "pholix-net",
  "pholix-spider",
  "rand 0.8.8",
+ "regex",
  "rquickjs",
  "rquickjs-sys",
  "rsa",
