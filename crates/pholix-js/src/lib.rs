@@ -610,7 +610,12 @@ impl JsEngine {
                             bodies.set(token, { pull, cancel });
                             return { token };
                         },
-                        ws: (url, options) => JSON.parse(__pholix_ws(String(url), JSON.stringify(options || {}))),
+                        ws: (url, options) => {
+                            const reply = JSON.parse(__pholix_ws(String(url), JSON.stringify(options || {})));
+                            if (reply.binary) reply.content = __pholix_bytes(reply.content);
+                            delete reply.binary;
+                            return reply;
+                        },
                         connect: () => { throw new Error("socket is not supported on this platform yet"); },
                         socketSend: () => false,
                         socketClose: () => {},
@@ -952,12 +957,22 @@ fn websocket(url: &str, options_text: &str) -> String {
                 .iter()
                 .map(|(name, values)| (name.clone(), values.join(", ")))
                 .collect::<BTreeMap<_, _>>();
-            serde_json::json!({
-                "code": response.status,
-                "headers": headers,
-                "content": String::from_utf8_lossy(&response.body),
-                "error": "",
-            })
+            match String::from_utf8(response.body) {
+                Ok(content) => serde_json::json!({
+                    "code": response.status,
+                    "headers": headers,
+                    "content": content,
+                    "error": "",
+                    "binary": false,
+                }),
+                Err(error) => serde_json::json!({
+                    "code": response.status,
+                    "headers": headers,
+                    "content": BASE64.encode(error.as_bytes()),
+                    "error": "",
+                    "binary": true,
+                }),
+            }
             .to_string()
         }
         Err(error) => serde_json::json!({
@@ -1259,6 +1274,37 @@ mod tests {
             engine.call_json("danmaku", "[]").unwrap(),
             "spider://demo/a%20b"
         );
+    }
+
+    #[test]
+    fn returns_binary_websocket_messages_as_bytes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = pholix_net::ws::tungstenite::accept(stream).unwrap();
+            socket
+                .send(pholix_net::ws::tungstenite::Message::Binary(vec![
+                    0xFF, 0x00,
+                ]))
+                .unwrap();
+            let _ = socket.read();
+        });
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.wsBytes = async () => {{
+                        const reply = await net.ws("ws://{address}/bytes");
+                        return new Uint8Array(reply.content).join(",");
+                    }}"#
+                ),
+                "ws-bytes-test",
+            )
+            .unwrap();
+        assert_eq!(engine.call_json("wsBytes", "[]").unwrap(), "255,0");
+        server.join().unwrap();
     }
 
     #[test]
