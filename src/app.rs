@@ -3887,20 +3887,62 @@ fn load_live() -> Option<pholix_live::model::Live> {
     }
     sources.extend([
         "live.m3u".to_owned(),
+        "live.json".to_owned(),
         "/sdcard/Android/data/dev.pholix.app/files/live.m3u".to_owned(),
+        "/sdcard/Android/data/dev.pholix.app/files/live.json".to_owned(),
         "/sdcard/pholix-live.m3u".to_owned(),
+        "/sdcard/pholix-live.json".to_owned(),
         "/data/local/tmp/pholix-live.m3u".to_owned(),
+        "/data/local/tmp/pholix-live.json".to_owned(),
     ]);
-    let text = sources.into_iter().find_map(|source| {
-        if source.starts_with("http://") || source.starts_with("https://") {
-            catalog::fetch_text(&source)
+    let (source, text) = sources.into_iter().find_map(|source| {
+        let text = if source.starts_with("http://") || source.starts_with("https://") {
+            catalog::fetch_text(&source)?
         } else {
-            std::fs::read_to_string(&source).ok()
-        }
+            std::fs::read_to_string(&source).ok()?
+        };
+        Some((source, text))
     })?;
-    let mut live = pholix_live::model::Live::default();
-    pholix_live::parser::parse(&mut live, &text);
+    let mut live = live_from_text(&source, &text)?;
+    if live.groups.is_empty()
+        && (live.url.starts_with("http://") || live.url.starts_with("https://"))
+        && let Some(inner) = catalog::fetch_text(&live.url)
+    {
+        pholix_live::parser::parse(&mut live, &inner);
+    }
+    if live.epg.is_empty() {
+        // 部分直播配置只在顶层给 `epg`，选中源里没有。
+        if let Ok(object) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(epg) = object.get("epg").and_then(serde_json::Value::as_str)
+        {
+            live.epg = epg.to_owned();
+        }
+    }
     (!live.groups.is_empty()).then_some(live)
+}
+
+/// 直播配置文本：`lives` JSON 取选中源，其余按 M3U/TXT 解析。
+fn live_from_text(source: &str, text: &str) -> Option<pholix_live::model::Live> {
+    if let Ok(object) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(object) = object.as_object()
+        && object.contains_key("lives")
+    {
+        let config = pholix_live::config::LiveConfig::from_object(
+            object,
+            object
+                .get("spider")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        );
+        return config.selected().cloned();
+    }
+    let mut live = pholix_live::model::Live {
+        name: source.to_owned(),
+        url: source.to_owned(),
+        ..pholix_live::model::Live::default()
+    };
+    pholix_live::parser::parse(&mut live, text);
+    Some(live)
 }
 
 /// EPG 地址：`PHOLIX_EPG` 优先，其次 M3U 的 `tvg-url`；逗号分隔。
@@ -7480,6 +7522,19 @@ mod tests {
         );
         let query = subtitle_query("测试电影", "完整版");
         assert!(!query.is_episode(), "无法识别的标签退回电影查询");
+    }
+
+    #[test]
+    fn live_config_json_selects_the_home_source_and_m3u_still_parses() {
+        let json = r#"{"home":"B","lives":[{"name":"A","url":"https://a.example/live.m3u"},{"name":"B","url":"https://b.example/live.m3u"}]}"#;
+        let live = live_from_text("https://cfg.example/live.json", json).unwrap();
+        assert_eq!(live.name, "B");
+        assert_eq!(live.url, "https://b.example/live.m3u");
+        let playlist = "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\nhttp://x.example/1.m3u8\n";
+        let live = live_from_text("live.m3u", playlist).unwrap();
+        assert_eq!(live.groups.len(), 1);
+        assert_eq!(live.groups[0].channel.len(), 1);
+        assert_eq!(live.groups[0].channel[0].name, "CCTV-1");
     }
 
     #[test]
