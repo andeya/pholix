@@ -1077,12 +1077,6 @@ fn is_zip_track(sub: &pholix_core::model::Sub) -> bool {
         || sub.url.to_ascii_lowercase().ends_with(".zip")
 }
 
-/// 只有同一集且进度为正时才续播；换集从 0 开始。
-fn resume_seconds(record: &pholix_store::model::HistoryRecord, episode_url: &str) -> Option<f64> {
-    (record.episode_url.as_deref() == Some(episode_url) && record.position > 0)
-        .then_some(record.position as f64)
-}
-
 /// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -3429,7 +3423,7 @@ impl AppState {
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
         {
-            let resume = resume_seconds(&record, &self.episode_url)
+            let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
                 .map_or(0, |seconds| (seconds * 1000.0) as i64);
             let start =
                 pholix_playback::skip::start_position(&self.skip_segments, record.opening, resume);
@@ -3480,18 +3474,16 @@ impl AppState {
         let vod = detail.vod();
         let position = if ended { 0 } else { time as i64 };
         let duration = duration.map_or(0, |value| value as i64);
-        let record = pholix_store::model::HistoryRecord {
-            key: self.history_key.clone(),
-            vod_pic: Some(vod.vod_pic.clone()),
-            vod_name: Some(vod.vod_name.clone()),
-            vod_flag: detail.selected_flag().map(|flag| flag.flag.clone()),
-            vod_remarks: Some(vod.vod_remarks.clone()),
-            episode_url: Some(self.episode_url.clone()),
-            create_time: now_millis(),
-            position,
-            duration,
-            ..pholix_store::model::HistoryRecord::default()
-        };
+        let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
+        record.key.clone_from(&self.history_key);
+        record.vod_pic = Some(vod.vod_pic.clone());
+        record.vod_name = Some(vod.vod_name.clone());
+        record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
+        record.vod_remarks = Some(vod.vod_remarks.clone());
+        record.episode_url = Some(self.episode_url.clone());
+        record.create_time = now_millis();
+        record.position = position;
+        record.duration = duration;
         self.history_db.save(&record);
     }
 
@@ -6087,24 +6079,6 @@ mod tests {
                 .len(),
             0
         );
-    }
-
-    #[test]
-    fn resume_only_for_the_same_episode() {
-        use pholix_store::model::HistoryRecord;
-        let record = HistoryRecord {
-            episode_url: Some("https://a/1.m3u8".to_owned()),
-            position: 125,
-            ..HistoryRecord::default()
-        };
-        assert_eq!(resume_seconds(&record, "https://a/1.m3u8"), Some(125.0));
-        assert_eq!(resume_seconds(&record, "https://a/2.m3u8"), None);
-        let fresh = HistoryRecord {
-            episode_url: Some("https://a/1.m3u8".to_owned()),
-            position: 0,
-            ..HistoryRecord::default()
-        };
-        assert_eq!(resume_seconds(&fresh, "https://a/1.m3u8"), None);
     }
 
     #[test]

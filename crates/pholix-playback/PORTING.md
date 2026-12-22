@@ -8,6 +8,9 @@
 | `playback/vod/VodSkipPolicy.java` | `skip::{active, resume_position, Segment::contains}` | 部分（不含开关设置） |
 | `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；网络搜索与宿主 UI 未接 |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
+| `playback/vod/VodHistoryPolicy.java` | `history` | 完成（纯策略；落库/线程在 app） |
+| `utils/SourceUrl.java` | `SourceUrl` | 完成（不含 `TorrentUrl.fromLegacy`） |
+| `utils/TorrentUrl.java` | `TorrentUrl` | 完成（不含旧版路径嗅探） |
 
 ## 行为清单
 
@@ -24,6 +27,14 @@
 3. `set_search`/`set_search_items`：过滤当前片、失败片；自动回退要求片名完全相等，手动回退只要求包含关键字。
 4. `take_next_source` 取走首个源、关闭「自动选首源」并把当前片记入失败集合。
 5. `VerificationRetry` 对同一站点+剧集只放行一次，切换后重新放行。
+
+## 历史策略
+
+1. 未解析地址按剧集名忽略大小写匹配；两端都解析后要求线路 flag 相同且 `SourceUrl::same`。
+2. `update_episode` 不匹配时把 `position/duration` 置 `-1`，再写入新剧集名/地址/线路。
+3. `apply_progress` 只接受 `position >= 0 && duration > 0`；保存门禁同样要求该条件。
+4. `can_schedule_save` 是距上次保存超过 5 秒；调度在 app 的 2 秒节流里。
+5. 续播要求同一集或同源地址，且进度为正、时长有效；应用层保存时先读旧记录，保留 `opening/ending/speed/scale/cid`。
 
 ## 未移植
 

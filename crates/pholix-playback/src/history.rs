@@ -1,0 +1,198 @@
+//! 观看历史策略（TV `VodHistoryPolicy` + `SourceUrl` + `TorrentUrl`）。
+//!
+//! 只处理记录与剧集的匹配、进度写回和保存节流；落库与线程调度留在应用层。
+
+use pholix_store::model::HistoryRecord;
+
+use crate::SourceUrl;
+
+/// 同一集的判定：URL 未解析时按剧集名，已解析时要求线路相同且来源地址等价。
+#[must_use]
+pub fn matches_episode(record: &HistoryRecord, flag: &str, name: &str, url: &str) -> bool {
+    let previous = record.episode_url.as_deref().unwrap_or_default();
+    let current_resolved = SourceUrl::is_resolved(url);
+    let previous_resolved = SourceUrl::is_resolved(previous);
+    if !previous_resolved && !current_resolved {
+        let recorded = record.vod_remarks.as_deref().unwrap_or_default();
+        return recorded.eq_ignore_ascii_case(name);
+    }
+    previous_resolved
+        && current_resolved
+        && record.vod_flag.as_deref() == Some(flag)
+        && SourceUrl::same(previous, url)
+}
+
+/// 切换剧集：不匹配时把进度置为 `-1`（与 TV 的 `C.TIME_UNSET` 对齐）。
+pub fn update_episode(
+    record: &mut HistoryRecord,
+    flag: &str,
+    name: &str,
+    url: &str,
+    match_id: bool,
+) {
+    let same = if match_id {
+        record.episode_url.as_deref() == Some(url)
+    } else {
+        matches_episode(record, flag, name, url)
+    };
+    if !same {
+        record.position = -1;
+        record.duration = -1;
+    }
+    record.vod_flag = Some(flag.to_owned());
+    record.vod_remarks = Some(name.to_owned());
+    record.episode_url = Some(url.to_owned());
+}
+
+/// 进度写回；位置为负或时长非正时忽略（TV `applyProgress`）。
+pub fn apply_progress(record: &mut HistoryRecord, time: i64, position: i64, duration: i64) {
+    if position < 0 || duration <= 0 {
+        return;
+    }
+    record.create_time = time;
+    record.position = position;
+    record.duration = duration;
+}
+
+/// 记录是否具备保存条件。
+#[must_use]
+pub fn can_save(record: &HistoryRecord) -> bool {
+    record.position >= 0 && record.duration > 0
+}
+
+/// 距离上次保存是否已超过 5 秒；`last_save` 为 Unix 毫秒。
+#[must_use]
+pub fn can_schedule_save(last_save: i64, now: i64) -> bool {
+    now - last_save > 5_000
+}
+
+/// 续播秒数：同一集且进度有效才返回。
+#[must_use]
+pub fn resume_seconds(record: &HistoryRecord, episode_url: &str) -> Option<f64> {
+    let same = record
+        .episode_url
+        .as_deref()
+        .is_some_and(|previous| previous == episode_url || SourceUrl::same(previous, episode_url));
+    (same && record.position > 0 && record.duration > 0).then_some(record.position as f64)
+}
+
+/// 观看记录（未起播）：清进度并刷新时间。
+pub fn save_visit(record: &mut HistoryRecord, time: i64) {
+    record.create_time = time;
+    record.position = -1;
+    record.duration = -1;
+}
+
+/// 豆瓣式「看过」记录：只刷新时间，保留已抓取的片头片尾。
+pub fn save_disc_visit(record: &mut HistoryRecord, time: i64) {
+    record.create_time = time;
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    fn record(url: &str, name: &str, flag: &str) -> HistoryRecord {
+        HistoryRecord {
+            vod_flag: Some(flag.to_owned()),
+            vod_remarks: Some(name.to_owned()),
+            episode_url: Some(url.to_owned()),
+            position: 70_000,
+            duration: 1_800_000,
+            ..HistoryRecord::default()
+        }
+    }
+
+    #[test]
+    fn plain_urls_match_by_episode_name() {
+        let previous = record("https://a/1.m3u8", "第 1 集", "线路一");
+        assert!(matches_episode(
+            &previous,
+            "线路一",
+            "第 1 集",
+            "https://cdn/1.m3u8"
+        ));
+        assert!(!matches_episode(
+            &previous,
+            "线路一",
+            "第 2 集",
+            "https://cdn/2.m3u8"
+        ));
+    }
+
+    #[test]
+    fn resolved_urls_require_the_same_source() {
+        let source = |id: &str, target: &str| format!("source://episode?id={id}&target={target}");
+        let previous = record(&source("a", "http%3A%2F%2Fx%2F1"), "第 1 集", "线路一");
+        let same = source("a", "http%3A%2F%2Fx%2F1");
+        assert!(matches_episode(&previous, "线路一", "第 1 集", &same));
+        assert!(!matches_episode(
+            &previous,
+            "线路一",
+            "第 1 集",
+            &source("b", "http%3A%2F%2Fx%2F1")
+        ));
+        assert!(!matches_episode(&previous, "线路二", "第 1 集", &same));
+    }
+
+    #[test]
+    fn switching_episodes_resets_progress() {
+        let mut previous = record("https://a/1.m3u8", "第 1 集", "线路一");
+        update_episode(
+            &mut previous,
+            "线路一",
+            "第 2 集",
+            "https://a/2.m3u8",
+            false,
+        );
+        assert_eq!((previous.position, previous.duration), (-1, -1));
+        assert_eq!(previous.vod_remarks.as_deref(), Some("第 2 集"));
+    }
+
+    #[test]
+    fn progress_is_ignored_when_invalid() {
+        let mut item = record("https://a/1.m3u8", "第 1 集", "线路一");
+        apply_progress(&mut item, 10, -1, 1_000);
+        apply_progress(&mut item, 10, 10, 0);
+        assert_eq!(item.position, 70_000);
+        apply_progress(&mut item, 10, 80_000, 1_800_000);
+        assert_eq!((item.position, item.duration), (80_000, 1_800_000));
+    }
+
+    #[test]
+    fn saving_requires_a_positive_duration_and_more_than_five_seconds() {
+        let item = record("https://a/1.m3u8", "第 1 集", "线路一");
+        assert!(can_save(&item));
+        assert!(can_schedule_save(1_000, 6_500));
+        assert!(!can_schedule_save(1_000, 6_000));
+        let mut invalid = item;
+        invalid.duration = 0;
+        assert!(!can_save(&invalid));
+    }
+
+    #[test]
+    fn resume_only_for_the_same_episode() {
+        let item = record("https://a/1.m3u8", "第 1 集", "线路一");
+        assert_eq!(resume_seconds(&item, "https://a/1.m3u8"), Some(70_000.0));
+        assert_eq!(resume_seconds(&item, "https://a/2.m3u8"), None);
+        let source = "source://episode?id=a&target=http%3A%2F%2Fx%2F1";
+        let mut resolved = record(source, "第 1 集", "线路一");
+        resolved.episode_url = Some(source.to_owned());
+        assert_eq!(resume_seconds(&resolved, source), Some(70_000.0));
+    }
+
+    #[test]
+    fn visits_clear_progress() {
+        let mut item = record("https://a/1.m3u8", "第 1 集", "线路一");
+        save_visit(&mut item, 99);
+        assert_eq!(
+            (item.create_time, item.position, item.duration),
+            (99, -1, -1)
+        );
+        let mut disc = record("https://a/1.m3u8", "第 1 集", "线路一");
+        save_disc_visit(&mut disc, 99);
+        assert_eq!((disc.create_time, disc.position), (99, 70_000));
+    }
+}
