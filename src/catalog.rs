@@ -631,7 +631,7 @@ pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response
     };
     let mut params = request.query.clone();
     params.extend(request.headers.clone());
-    match proxy(&site_key, &params) {
+    let mut response = match proxy(&site_key, &params) {
         Ok(response) => pholix_server::Response {
             status: response.status,
             content_type: response.content_type,
@@ -639,7 +639,13 @@ pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response
             body: response.body,
         },
         Err(error) => pholix_server::Response::text(502, "text/plain", error),
+    };
+    if response.status >= 400 {
+        response
+            .headers
+            .insert("X-TV-Proxy-Error".to_owned(), "1".to_owned());
     }
+    response
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -926,10 +932,22 @@ mod tests {
         assert_eq!(
             handle_proxy(&pholix_server::Request {
                 path: "/other".to_owned(),
-                ..request
+                ..request.clone()
             })
             .status,
             404
+        );
+        let missing = handle_proxy(&pholix_server::Request {
+            query: std::collections::BTreeMap::from([(
+                "siteKey".to_owned(),
+                "js-missing-site".to_owned(),
+            )]),
+            ..request
+        });
+        assert_eq!(missing.status, 502);
+        assert_eq!(
+            missing.headers.get("X-TV-Proxy-Error").map(String::as_str),
+            Some("1")
         );
     }
 
