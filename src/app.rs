@@ -1170,6 +1170,8 @@ pub struct AppState {
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_search: Option<Receiver<Result<Vec<pholix_core::model::Sub>, String>>>,
     subtitle_note: String,
+    /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
+    subtitle_delay: f64,
     subtitle_on: bool,
     playback_report: Option<report::Reporter>,
     report_item: Option<serde_json::Value>,
@@ -1836,6 +1838,7 @@ impl AppState {
             subtitle_pending: None,
             subtitle_search: None,
             subtitle_note: String::new(),
+            subtitle_delay: 0.0,
             subtitle_on: prefs.subtitle,
             playback_report: None,
             report_item: None,
@@ -3074,12 +3077,18 @@ impl AppState {
         }
     }
 
+    /// 字幕延迟 ±0.5s；夹在 ±30s，避免误按键后字幕彻底消失。
+    fn adjust_subtitle_delay(&mut self, delta: f64) {
+        self.subtitle_delay = (self.subtitle_delay + delta).clamp(-30.0, 30.0);
+        self.subtitle_note.clear();
+    }
+
     /// 当前时间应显示的字幕；关闭字幕时为空。
     fn subtitle_at(&self, time: f64) -> &str {
         if !self.subtitle_on {
             return "";
         }
-        pholix_subtitle::active(&self.subtitles, time).unwrap_or_default()
+        pholix_subtitle::active(&self.subtitles, time - self.subtitle_delay).unwrap_or_default()
     }
 
     /// 记录播放载荷里的字幕轨，并拉取第一条受支持的；失败静默。
@@ -3319,6 +3328,7 @@ impl AppState {
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
         self.playback_failed = false;
         self.subtitle_note.clear();
+        self.subtitle_delay = 0.0;
         if let Some(old) = self.media.take() {
             old.pause();
         }
@@ -4670,7 +4680,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .sub_tracks
         .get(state.sub_index)
         .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
-        .map(|sub| format!(" · 字幕 {}", sub.name));
+        .map(|sub| {
+            if state.subtitle_delay.abs() < f64::EPSILON {
+                format!(" · 字幕 {}", sub.name)
+            } else {
+                format!(" · 字幕 {}（延迟 {:+.1}s）", sub.name, state.subtitle_delay)
+            }
+        });
     let status = format!("{status}{}", subtitle_track.unwrap_or_default());
     let status = if state.subtitle_note.is_empty() {
         status
@@ -4825,7 +4841,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
+            text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
                 .key("player-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -5054,6 +5070,14 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("c") => {
             state.cycle_subtitle()
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("z") => {
+            state.adjust_subtitle_delay(-0.5);
+            true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("x") => {
+            state.adjust_subtitle_delay(0.5);
+            true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
             state.subtitle_on = !state.subtitle_on;
@@ -6382,6 +6406,13 @@ mod tests {
         assert_eq!(state.subtitle_at(2.0), "");
         state.subtitle_on = false;
         assert_eq!(state.subtitle_at(1.5), "");
+        state.subtitle_on = true;
+        state.adjust_subtitle_delay(0.5);
+        assert_eq!(state.subtitle_at(2.2), "你好");
+        assert_eq!(state.subtitle_at(1.2), "");
+        state.adjust_subtitle_delay(-1.0);
+        assert_eq!(state.subtitle_at(0.6), "你好");
+        assert_eq!(state.subtitle_at(2.2), "");
     }
 
     #[test]
