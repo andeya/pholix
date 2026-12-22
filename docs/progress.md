@@ -87,6 +87,7 @@
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项：写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；22 个根测试 |
 | 2.2c | 相对封面补全 | 完成 | `plain::resolve_pic` 复刻 `SiteApi.resolvePic`：type 0/1 按响应最终 URL 解析相对封面并保留 `@Referer=` 等后缀；`fetch_response` 暴露重定向后 URL；11 个 spider 测试 |
 | 2.9 | Depot 多配置选择 | 完成 | 配置为 `{"urls":[...]}` 时首页显示配置列表（名称/地址、方向键+Enter、可点击）；选中后后台下载并解析 http(s) 或本地子配置，`Vod` 直接换成站点列表，嵌套 `Depot` 替换候选；失败在列表底部显示原因；2 个根测试 |
+| 2.7b | 直播分组触屏切换 | 完成 | 分组标题显示 `分组 i/n · 名称`，点击标题循环切组（最后一组回到第一组），频道焦点重置；键盘 ←→ 不变；1 个 app 测试 + 1 个 feature Runtime 点击测试；无真机截图（模拟器当前无直播源） |
 | 2.8 | 触屏/鼠标点击 | 完成（无 E2E） | `pholix_ui::{Taps,Tap,tap_row}`：列表行安装 `TxHandler::any` 点击处理器，只把 `Tap` 入队；`AppState::poll` 统一消费并复用 `activate()`（与 Enter 同一路径），筛选行点击循环取值；首页/分类/列表/详情/直播/历史/收藏/搜索全部可点；23 个根测试 + 15 个 feature 测试 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy` 命中规则；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；3 个 crate 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
