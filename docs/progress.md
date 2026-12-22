@@ -61,7 +61,6 @@
 
 | 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；3 个 feature 测试 + 31 个根测试 |
 
-| 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；32 个根测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；首页按 TV `SiteAdapter` 过滤 `hide == 1` 的站点；32 个根测试 + 3 个首页测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 
 ## M3 任务表
