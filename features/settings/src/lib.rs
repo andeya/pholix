@@ -34,7 +34,7 @@ pub enum SettingsAction {
     ClearFavorites,
 }
 
-const SPEEDS: [f32; 8] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
+const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
 const ROWS: usize = 6;
 
 /// 设置页状态。
