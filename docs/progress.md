@@ -90,4 +90,4 @@
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| 4.1a | JS 引擎内核（`pholix-js`） | 完成（仅 `req` 宿主） | `JsEngine`：quickjs 运行时、`eval_json`、`call_json`（JSON 数组参数、标识符校验）、`console.log` 环形捕获、同步 `req`（复用 `RequestOptions`，失败写日志）；wasm32 不编译；4 个 crate 测试；其余 Host API 与 Spider ABI 待移植，见 `crates/pholix-js/PORTING.md` |
+| 4.1a | JS 引擎内核（`pholix-js`） | 完成（宿主 API 部分） | `JsEngine`：quickjs 运行时、`eval_json`、`call_json`（JSON 数组参数、标识符校验）、`console.log` 环形捕获；宿主 `req`（复用 `RequestOptions`，失败写日志）、`base64`/`base64Decode`/`md5`/`sha256`、`local`（按站点 sha256 命名、原子写盘、重启可读，无目录时仅内存）；wasm32 不编译；7 个 crate 测试；其余 Host API 与 Spider ABI 待移植，见 `crates/pholix-js/PORTING.md` |

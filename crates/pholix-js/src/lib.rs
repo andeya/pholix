@@ -7,6 +7,8 @@
 //! wasm 目标不编译本 crate（浏览器侧应使用 Web Worker，见 `PORTING.md`）。
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use base64::Engine as _;
@@ -52,6 +54,28 @@ impl JsEngine {
     /// # Errors
     /// quickjs 运行时或上下文创建失败。
     pub fn new() -> Result<Self, JsError> {
+        Self::build(None)
+    }
+
+    /// 打开带持久化 `local` 的引擎；`site_key` 决定存储文件，`dir` 是应用数据目录。
+    ///
+    /// 文件名为 `spider-local-<sha256(site_key)>.json`，对应 catvod
+    /// `spider_local_<sha256(siteKey)>` 的 SharedPreferences。
+    ///
+    /// # Errors
+    /// 目录不可创建、已有文件损坏或 quickjs 初始化失败。
+    pub fn open(site_key: &str, dir: &Path) -> Result<Self, JsError> {
+        if site_key.is_empty() {
+            return Err(JsError::new("local 存储需要站点 key"));
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(site_key.as_bytes());
+        let path = dir.join(format!("spider-local-{}.json", hex(&hasher.finalize())));
+        Self::build(Some(path))
+    }
+
+    fn build(local_path: Option<PathBuf>) -> Result<Self, JsError> {
+        let local = Rc::new(RefCell::new(LocalStore::open(local_path)?));
         let runtime = Runtime::new().map_err(|error| JsError::new(format!("{error:?}")))?;
         let context =
             Context::full(&runtime).map_err(|error| JsError::new(format!("{error:?}")))?;
@@ -110,6 +134,14 @@ impl JsEngine {
                     hex(&hasher.finalize())
                 })?;
                 ctx.globals().set("__pholix_sha256", sha256)?;
+                let local_sink = Rc::clone(&local);
+                let local = Function::new(
+                    ctx.clone(),
+                    move |operation: String, key: String, value: String| -> String {
+                        local_sink.borrow_mut().call(&operation, &key, &value)
+                    },
+                )?;
+                ctx.globals().set("__pholix_local", local)?;
                 ctx.eval::<(), _>(
                     r#"globalThis.console = {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
@@ -119,7 +151,23 @@ impl JsEngine {
                     globalThis.base64 = globalThis.base64Encode = (input) => __pholix_base64(String(input));
                     globalThis.base64Decode = (input) => __pholix_base64_decode(String(input));
                     globalThis.md5 = (input) => __pholix_md5(String(input));
-                    globalThis.sha256 = (input) => __pholix_sha256(String(input));"#,
+                    globalThis.sha256 = (input) => __pholix_sha256(String(input));
+                    globalThis.local = {
+                        get(key, fallback = null) {
+                            const result = JSON.parse(__pholix_local("get", String(key), ""));
+                            if (result.error) throw new Error(result.error);
+                            return result.found ? result.value : fallback;
+                        },
+                        set(key, value) {
+                            const text = value === undefined ? "null" : JSON.stringify(value);
+                            const result = JSON.parse(__pholix_local("set", String(key), text));
+                            if (result.error) throw new Error(result.error);
+                        },
+                        delete(key) {
+                            const result = JSON.parse(__pholix_local("delete", String(key), ""));
+                            if (result.error) throw new Error(result.error);
+                        },
+                    };"#,
                 )?;
                 Ok::<_, rquickjs::Error>(())
             })
@@ -196,6 +244,84 @@ impl JsEngine {
     #[must_use]
     pub fn context(&self) -> &Context {
         &self.context
+    }
+}
+
+/// CatVod `Local`：按站点隔离的 JSON 值存储，写盘后下次启动仍可读。
+#[derive(Debug)]
+struct LocalStore {
+    path: Option<PathBuf>,
+    values: BTreeMap<String, serde_json::Value>,
+}
+
+impl LocalStore {
+    fn open(path: Option<PathBuf>) -> Result<Self, JsError> {
+        let mut values = BTreeMap::new();
+        if let Some(path) = &path {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => {
+                    return Err(JsError::new(format!(
+                        "读取 {} 失败：{error}",
+                        path.display()
+                    )));
+                }
+            };
+            if !bytes.is_empty() {
+                values = serde_json::from_slice(&bytes).map_err(|error| {
+                    JsError::new(format!("解析 {} 失败：{error}", path.display()))
+                })?;
+            }
+        }
+        Ok(Self { path, values })
+    }
+
+    /// 返回 catvod `Cache.local` 的 JSON 协议；错误放在 `error` 字段里由 JS 抛出。
+    fn call(&mut self, operation: &str, key: &str, value: &str) -> String {
+        let result = match operation {
+            "get" => match self.values.get(key) {
+                Some(value) => serde_json::json!({ "found": true, "value": value }),
+                None => serde_json::json!({ "found": false }),
+            },
+            "set" => match serde_json::from_str::<serde_json::Value>(value) {
+                Ok(parsed) => {
+                    self.values.insert(key.to_owned(), parsed);
+                    match self.save() {
+                        Ok(()) => serde_json::json!({}),
+                        Err(error) => serde_json::json!({ "error": error }),
+                    }
+                }
+                Err(error) => serde_json::json!({ "error": error.to_string() }),
+            },
+            "delete" => {
+                self.values.remove(key);
+                match self.save() {
+                    Ok(()) => serde_json::json!({}),
+                    Err(error) => serde_json::json!({ "error": error }),
+                }
+            }
+            _ => serde_json::json!({ "error": format!("非法 local 操作：{operation}") }),
+        };
+        result.to_string()
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            return Err(format!("创建 {} 失败：{error}", parent.display()));
+        }
+        let bytes = serde_json::to_vec(&self.values).map_err(|error| error.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, bytes)
+            .map_err(|error| format!("写入 {} 失败：{error}", temporary.display()))?;
+        std::fs::rename(&temporary, path)
+            .map_err(|error| format!("替换 {} 失败：{error}", path.display()))?;
+        Ok(())
     }
 }
 
@@ -326,6 +452,63 @@ mod tests {
             r#""你好""#
         );
         assert_eq!(engine.eval_json("base64Decode(\"%%%\")").unwrap(), r#""""#);
+    }
+
+    #[test]
+    fn local_round_trips_json_and_survives_reopen() {
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-js-local-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let engine = JsEngine::open("site-a", &dir).unwrap();
+            assert_eq!(
+                engine
+                    .eval_json(
+                        r#"local.set("cfg", { a: [1, "b"] }); JSON.stringify(local.get("cfg"))"#
+                    )
+                    .unwrap(),
+                r#""{\"a\":[1,\"b\"]}""#
+            );
+            assert_eq!(
+                engine
+                    .eval_json(r#"local.get("missing", "fallback")"#)
+                    .unwrap(),
+                r#""fallback""#
+            );
+            assert_eq!(engine.eval_json(r#"local.get("missing")"#).unwrap(), "null");
+        }
+        let engine = JsEngine::open("site-a", &dir).unwrap();
+        assert_eq!(
+            engine
+                .eval_json(r#"JSON.stringify(local.get("cfg"))"#)
+                .unwrap(),
+            r#""{\"a\":[1,\"b\"]}""#
+        );
+        engine.eval_json(r#"local.delete("cfg")"#).unwrap();
+        assert_eq!(engine.eval_json(r#"local.get("cfg", 0)"#).unwrap(), "0");
+        drop(engine);
+        let engine = JsEngine::open("site-b", &dir).unwrap();
+        assert_eq!(engine.eval_json(r#"local.get("cfg", 0)"#).unwrap(), "0");
+        assert!(JsEngine::open("", &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_without_a_directory_stays_in_memory() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_json(r#"local.set("k", "v"); JSON.stringify(local.get("k"))"#)
+            .unwrap();
+        assert_eq!(
+            engine
+                .eval_json(r#"JSON.stringify(local.get("k"))"#)
+                .unwrap(),
+            r#""\"v\"""#
+        );
+        assert!(!std::path::Path::new("spider-local").exists());
     }
 
     #[test]
