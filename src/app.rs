@@ -2785,8 +2785,10 @@ impl AppState {
             if let pholix_remote::Command::Volume(percent) = command {
                 if let Some(clip) = self.media.as_ref() {
                     clip.set_volume(f32::from(percent) / 100.0);
-                    dirty = true;
                 }
+                self.settings.set_volume(percent);
+                save_settings(self.settings.settings());
+                dirty = true;
                 continue;
             }
             if let pholix_remote::Command::Seek(millis) = command {
@@ -3996,6 +3998,7 @@ impl AppState {
         }
         let bytes: Arc<[u8]> = Arc::from(DEMO_CLIP);
         let clip = Player::stream(MediaStream::from_bytes(bytes, "video/mp4", "mp4"));
+        clip.set_volume(f32::from(self.settings.volume()) / 100.0);
         clip.set_looping(true);
         clip.play();
         self.media = Some(clip);
@@ -4632,6 +4635,7 @@ impl AppState {
         }
         clip.set_muted(false);
         clip.set_rate(self.play_rate);
+        clip.set_volume(f32::from(self.settings.volume()) / 100.0);
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
@@ -4988,6 +4992,25 @@ impl AppState {
         self.play_rate = rate;
         self.persist_play_prefs();
         true
+    }
+
+    /// 调音量并落盘；返回是否已开始播放。
+    fn adjust_player_volume(&mut self, delta: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        clip.set_volume((clip.volume() + delta).clamp(0.0, 1.0));
+        self.persist_volume();
+        true
+    }
+
+    fn persist_volume(&mut self) {
+        let Some(clip) = self.media.as_ref() else {
+            return;
+        };
+        self.settings
+            .set_volume((clip.volume() * 100.0).round() as u8);
+        save_settings(self.settings.settings());
     }
 
     /// 把播放页的开关与倍速写回偏好文件。
@@ -6332,6 +6355,9 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             {
                 clip.seek(target);
             }
+            if axis == Some(DragAxis::Volume) {
+                state.persist_volume();
+            }
         }
     }
 }
@@ -6800,10 +6826,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .dialog
                 .as_mut()
                 .is_some_and(|dialog| dialog.move_focus(1)),
-            Screen::Player => state.media.as_ref().is_some_and(|clip| {
-                clip.set_volume((clip.volume() - 0.1).max(0.0));
-                true
-            }),
+            Screen::Player => state.adjust_player_volume(-0.1),
         },
         Key::Up => match state.screen {
             Screen::Home => state.home_up(),
@@ -6846,10 +6869,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .dialog
                 .as_mut()
                 .is_some_and(|dialog| dialog.move_focus(-1)),
-            Screen::Player => state.media.as_ref().is_some_and(|clip| {
-                clip.set_volume((clip.volume() + 0.1).min(1.0));
-                true
-            }),
+            Screen::Player => state.adjust_player_volume(0.1),
         },
         Key::Right => match state.screen {
             Screen::Home => false,
@@ -7900,6 +7920,21 @@ mod tests {
         assert!((subtitle_style(200).size - type_::BODY.size * 2.0).abs() < 1e-6);
         assert!((subtitle_style(0).size - type_::BODY.size * 0.5).abs() < 1e-6);
         assert_eq!(large.weight, type_::BODY.weight);
+    }
+
+    #[test]
+    fn volume_keys_change_and_remember_the_level() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        state.settings.set_volume(100);
+        assert!(state.adjust_player_volume(-0.1));
+        assert!((state.media.as_ref().unwrap().volume() - 0.9).abs() < 1e-6);
+        assert_eq!(state.settings.volume(), 90);
+        assert!(state.adjust_player_volume(0.5));
+        assert_eq!(state.settings.volume(), 100);
     }
 
     #[test]
