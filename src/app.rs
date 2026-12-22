@@ -1556,6 +1556,7 @@ impl DepotState {
 enum CoverSlot {
     Detail,
     List(usize),
+    Live(usize),
     History(usize),
     Favorite(usize),
 }
@@ -2488,11 +2489,31 @@ impl AppState {
         }
     }
 
+    /// 当前直播分组的台标入队；换组时先 `reset_covers` 丢弃旧结果。
+    fn queue_live_covers(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let logos: Vec<String> = live
+            .channels()
+            .iter()
+            .map(|channel| channel.logo.clone())
+            .collect();
+        for (index, logo) in logos.iter().enumerate() {
+            self.enqueue_cover(
+                CoverSlot::Live(index),
+                logo,
+                &std::collections::BTreeMap::new(),
+            );
+        }
+    }
+
     /// 把字节解码成 Rune 图像并放进对应页面；目标页已离开时丢弃。
     fn set_cover(&mut self, slot: CoverSlot, bytes: Vec<u8>) -> bool {
         let visible = match slot {
             CoverSlot::Detail => self.screen == Screen::Detail,
             CoverSlot::List(_) => self.screen == Screen::List,
+            CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
         };
@@ -2517,6 +2538,10 @@ impl AppState {
                 .list
                 .as_mut()
                 .is_some_and(|list| list.set_cover(index, image)),
+            CoverSlot::Live(index) => self
+                .live
+                .as_mut()
+                .is_some_and(|live| live.set_cover(index, image)),
             CoverSlot::History(index) => self
                 .history_state
                 .as_mut()
@@ -3754,10 +3779,17 @@ impl AppState {
                     .is_some_and(|detail| detail.select_episode(index))
                     && self.activate()
             }
-            (Screen::Live, pholix_ui::Tap::LiveGroup) => self
-                .live
-                .as_mut()
-                .is_some_and(LiveState::move_group_forward),
+            (Screen::Live, pholix_ui::Tap::LiveGroup) => {
+                let moved = self
+                    .live
+                    .as_mut()
+                    .is_some_and(LiveState::move_group_forward);
+                if moved {
+                    self.reset_covers();
+                    self.queue_live_covers();
+                }
+                moved
+            }
             (Screen::Live, pholix_ui::Tap::Live(index)) => {
                 self.live
                     .as_mut()
@@ -5497,7 +5529,9 @@ impl AppState {
         }
         self.refresh_epg_labels();
         self.epg_tick = 0.0;
+        self.reset_covers();
         self.screen = Screen::Live;
+        self.queue_live_covers();
         true
     }
 }
@@ -6301,10 +6335,17 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_flag(true)),
-            Screen::Live => state
-                .live
-                .as_mut()
-                .is_some_and(|live| live.move_group(true)),
+            Screen::Live => {
+                let moved = state
+                    .live
+                    .as_mut()
+                    .is_some_and(|live| live.move_group(true));
+                if moved {
+                    state.reset_covers();
+                    state.queue_live_covers();
+                }
+                moved
+            }
             Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
             Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
                 let index = dialog.cursor;
@@ -6329,10 +6370,17 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_flag(false)),
-            Screen::Live => state
-                .live
-                .as_mut()
-                .is_some_and(|live| live.move_group(false)),
+            Screen::Live => {
+                let moved = state
+                    .live
+                    .as_mut()
+                    .is_some_and(|live| live.move_group(false));
+                if moved {
+                    state.reset_covers();
+                    state.queue_live_covers();
+                }
+                moved
+            }
             Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
             Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
                 let index = dialog.cursor;

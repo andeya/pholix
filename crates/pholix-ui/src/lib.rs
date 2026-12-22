@@ -294,17 +294,66 @@ pub fn tap_row_with_cover(
     taps: &Taps,
     tap: Tap,
 ) -> El {
+    tap_row_with_image(
+        label,
+        cover,
+        (32.0, 48.0),
+        SurfaceFit::Fill,
+        selected,
+        key,
+        dark,
+        taps,
+        tap,
+    )
+}
+
+/// 带 28×28 图标的可点行（直播频道台标）；图标按比例落在方框内。
+#[must_use]
+pub fn tap_row_with_icon(
+    label: &str,
+    icon: Option<&rune::Image>,
+    selected: bool,
+    key: String,
+    dark: bool,
+    taps: &Taps,
+    tap: Tap,
+) -> El {
+    tap_row_with_image(
+        label,
+        icon,
+        (28.0, 28.0),
+        SurfaceFit::Fit,
+        selected,
+        key,
+        dark,
+        taps,
+        tap,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "两个公开包装共用一套行布局")]
+fn tap_row_with_image(
+    label: &str,
+    image: Option<&rune::Image>,
+    size: (f32, f32),
+    fit: SurfaceFit,
+    selected: bool,
+    key: String,
+    dark: bool,
+    taps: &Taps,
+    tap: Tap,
+) -> El {
     let t = tok::theme(dark);
     let fill = if selected { t.indicator } else { t.bg };
     let color = if selected { t.bg } else { t.text };
     let mut content = row().w_full().h_full().px(8.0).gap(8.0).items_center();
-    if let Some(cover) = cover {
+    if let Some(image) = image {
         content = content.child(
             el().key(format!("{key}-cover"))
-                .w(32.0)
-                .h(48.0)
+                .w(size.0)
+                .h(size.1)
                 .radius(4.0)
-                .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+                .pixels_fit(image.pixels(), fit),
         );
     }
     content = content.child(text(label.to_owned()).font(type_::BODY).color(color));
