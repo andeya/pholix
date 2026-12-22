@@ -3,7 +3,7 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, SurfaceFit, col, el, text};
 
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
@@ -13,6 +13,7 @@ pub struct DetailState {
     flag_cursor: ListCursor,
     episode_cursor: ListCursor,
     favorite: bool,
+    cover: Option<rune::Image>,
 }
 
 impl DetailState {
@@ -32,7 +33,13 @@ impl DetailState {
             flag_cursor,
             episode_cursor,
             favorite: false,
+            cover: None,
         }
+    }
+
+    /// 封面解码后的句柄；由 app 下载并交给 Rune 缓存。
+    pub fn set_cover(&mut self, cover: rune::Image) {
+        self.cover = Some(cover);
     }
 
     #[must_use]
@@ -140,6 +147,15 @@ impl DetailState {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut body = col().w_full().gap(8.0);
+        if let Some(cover) = self.cover.as_ref() {
+            body = body.child(
+                el().key("detail-cover")
+                    .w(120.0)
+                    .h(180.0)
+                    .radius(6.0)
+                    .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+            );
+        }
         body = body.child(
             text(if self.favorite {
                 "已收藏 · F 取消"
@@ -224,7 +240,7 @@ impl DetailState {
     }
 }
 
-/// 简介压成一行并限长：详情页没有滚动容器，长简介会把剧集挤出首屏。
+/// 简介压成一行并限长：长简介会把剧集挤出首屏，尽量一屏看到线路。
 fn collapse_plot(content: &str, max_chars: usize) -> String {
     let joined = content.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= max_chars {
@@ -301,6 +317,30 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("detail-empty").is_some());
+    }
+
+    #[test]
+    fn view_shows_the_cover_when_available() {
+        use std::sync::Arc;
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let cover = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
+        assert_eq!(cover.wait().unwrap(), [1, 1], "封面应按 PNG 解码");
+        let mut state = DetailState::new(vod());
+        state.set_cover(cover);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-cover").is_some());
     }
 
     #[test]

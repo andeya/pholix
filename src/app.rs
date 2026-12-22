@@ -596,6 +596,10 @@ type SubtitleSearch = Box<
 >;
 
 /// 有分页的字幕站游标；`None` 表示没有更多。
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "wasm 暂未接入在线字幕搜索")
+)]
 #[derive(Debug, Clone)]
 enum SubtitleCursor {
     SubtitleDb(pholix_subtitle::service::Query, u32),
@@ -723,6 +727,114 @@ fn fetch_online_subtitles(
     Ok((found, more))
 }
 
+/// 复刻 TV `ImgUtil.getUrl`：封面尾部可带 `@Headers=`/`@Cookie=`/`@Referer=`/`@User-Agent=`。
+/// 只接受绝对 HTTP(S) 地址或协议相对地址；相对路径没有可用基准，直接忽略。
+fn cover_spec(value: &str) -> Option<(String, std::collections::BTreeMap<String, String>)> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let url = value.split('@').next().unwrap_or_default().trim();
+    if url.is_empty() {
+        return None;
+    }
+    let url = if let Some(rest) = url.strip_prefix("//") {
+        format!("https://{rest}")
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_owned()
+    } else {
+        return None;
+    };
+    Some((url, cover_headers(value)))
+}
+
+fn cover_headers(value: &str) -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    if let Some(raw) = cover_param(value, "@Headers=")
+        && let Ok(extra) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
+    {
+        headers.extend(extra);
+    }
+    for (marker, name) in [
+        ("@Cookie=", "Cookie"),
+        ("@Referer=", "Referer"),
+        ("@User-Agent=", "User-Agent"),
+    ] {
+        if let Some(raw) = cover_param(value, marker) {
+            headers.insert(name.to_owned(), raw.to_owned());
+        }
+    }
+    headers
+}
+
+fn cover_param<'a>(value: &'a str, marker: &str) -> Option<&'a str> {
+    let rest = value.split_once(marker)?.1;
+    Some(rest.split('@').next().unwrap_or_default())
+}
+
+/// 下载封面字节；站点 `header` 一并带上（不少图床校验 UA/Referer）。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_cover(
+    url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<Vec<u8>, String>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-cover".to_owned())
+        .spawn(move || {
+            let result = fetch_cover_bytes(&url, headers);
+            let _ = tx.send(result);
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_cover_bytes(
+    url: &str,
+    mut headers: std::collections::BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
+    const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+    let config = pholix_net::http::ClientConfig {
+        user_agent: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            .to_owned(),
+        ..pholix_net::http::ClientConfig::default()
+    };
+    let client = pholix_net::http::HttpClient::new(&config)
+        .map_err(|error| format!("封面请求失败：{error}"))?;
+    headers
+        .entry("User-Agent".to_owned())
+        .or_insert_with(|| config.user_agent.clone());
+    headers
+        .entry("Accept".to_owned())
+        .or_insert_with(|| "image/*".to_owned());
+    let mut request = pholix_net::http::Request::new(url);
+    request.options.headers = headers;
+    let response = client
+        .execute(&request)
+        .map_err(|error| format!("封面请求失败：{error}"))?;
+    if !response.is_success() {
+        return Err(format!("封面 HTTP {}", response.status));
+    }
+    if response.body.len() > MAX_COVER_BYTES {
+        return Err("封面超过 8 MiB".to_owned());
+    }
+    Ok(response.body)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_cover(
+    _url: String,
+    _headers: std::collections::BTreeMap<String, String>,
+    _wake: Option<Waker>,
+) -> Option<Receiver<Result<Vec<u8>, String>>> {
+    None
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
     pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
@@ -764,6 +876,10 @@ fn search_subtitle_db_page(
 }
 
 /// 字幕下载请求头：只有 SubSource 需要密钥。
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(dead_code, reason = "wasm 暂未接入字幕下载")
+)]
 fn subtitle_download_headers(
     url: &str,
     subsource_key: &str,
@@ -1416,6 +1532,7 @@ pub struct AppState {
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
+    cover_pending: Option<Receiver<Result<Vec<u8>, String>>>,
     live: Option<LiveState>,
     current_site: Option<Site>,
     current_category: Option<Category>,
@@ -2129,6 +2246,7 @@ impl AppState {
             browse: BrowseState::default(),
             list: None,
             detail: None,
+            cover_pending: None,
             live: load_live().map(LiveState::new),
             current_site: None,
             current_category: None,
@@ -2215,6 +2333,19 @@ impl AppState {
         };
         state.sync_remote();
         state
+    }
+
+    /// 把下载完成的封面交给 Rune 解码；解码完成由 `wake` 触发重绘。
+    fn set_cover(&mut self, bytes: Vec<u8>) {
+        let waker: Waker = self
+            .wake
+            .0
+            .clone()
+            .unwrap_or_else(|| Arc::new(|| {}) as Waker);
+        let cache = rune::ImageCache::new(waker);
+        if let Some(detail) = self.detail.as_mut() {
+            detail.set_cover(cache.load(bytes));
+        }
     }
 
     /// 按设置起停网页遥控；启动失败回写开关，避免页面显示已开启却连不上。
@@ -2696,6 +2827,7 @@ impl AppState {
             return false;
         };
         self.detail = None;
+        self.cover_pending = None;
         self.error = None;
         self.screen = Screen::Detail;
         self.pending = catalog::detail(site, id, self.wake.0.clone());
@@ -2801,12 +2933,22 @@ impl AppState {
                     return false;
                 }
                 self.danmaku_sources = danmaku;
+                let cover = cover_spec(&vod.vod_pic);
+                let mut headers = self
+                    .current_site
+                    .as_ref()
+                    .map(|site| site.header.clone())
+                    .unwrap_or_default();
                 let mut detail = DetailState::new(*vod);
                 if let Some(site) = self.current_site.as_ref() {
                     let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
                     detail.set_favorite(self.history_db.is_favorite(&key));
                 }
                 self.detail = Some(detail);
+                self.cover_pending = cover.and_then(|(url, extra)| {
+                    headers.extend(extra);
+                    spawn_cover(url, headers, self.wake.0.clone())
+                });
                 true
             }
             Loaded::Play(play) => {
@@ -2964,6 +3106,18 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.epg_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
+    if let Some(rx) = state.cover_pending.take() {
+        match rx.try_recv() {
+            Ok(Ok(bytes)) => {
+                if state.screen == Screen::Detail {
+                    state.set_cover(bytes);
+                    dirty = true;
+                }
+            }
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.cover_pending = Some(rx),
         }
     }
     if let Some(rx) = state.subtitle_pending.take() {
@@ -4739,6 +4893,7 @@ impl AppState {
                 }
                 self.current_site = Some(hit.site.clone());
                 self.detail = None;
+                self.cover_pending = None;
                 self.screen = Screen::Detail;
                 self.pending = catalog::detail(hit.site, hit.vod.vod_id, self.wake.0.clone());
                 self.pending.is_some()
@@ -4816,6 +4971,7 @@ impl AppState {
         };
         self.current_site = Some(site.clone());
         self.detail = None;
+        self.cover_pending = None;
         self.error = None;
         self.screen = Screen::Detail;
         self.pending = catalog::detail(site, vod_id.to_owned(), self.wake.0.clone());
@@ -5914,6 +6070,25 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("home", |_s: &mut AppState| {}),
+            ("detail", |s: &mut AppState| {
+                let mut detail = DetailState::new(pholix_core::model::Vod {
+                    vod_name: "示例影片".to_owned(),
+                    vod_year: "2026".to_owned(),
+                    vod_area: "中国".to_owned(),
+                    vod_director: "导演".to_owned(),
+                    vod_actor: "主演甲 / 主演乙".to_owned(),
+                    vod_content: "详情页示例简介，用于检查封面、线路与剧集的布局。".to_owned(),
+                    vod_play_from: "线路A$$$线路B".to_owned(),
+                    vod_play_url:
+                        "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8$$$第1集$https://example.com/b1.m3u8"
+                            .to_owned(),
+                    ..pholix_core::model::Vod::default()
+                });
+                let cache = rune::ImageCache::new(Arc::new(|| {}));
+                detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
+                s.detail = Some(detail);
+                s.screen = Screen::Detail;
+            }),
             ("live", |s: &mut AppState| {
                 s.open_live();
             }),
@@ -7210,6 +7385,32 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn cover_specs_parse_headers_and_reject_relative_paths() {
+        let (url, headers) = cover_spec(" https://pic/a.jpg ").unwrap();
+        assert_eq!(url, "https://pic/a.jpg");
+        assert!(headers.is_empty());
+        let (url, headers) = cover_spec("//pic/a.jpg").unwrap();
+        assert_eq!(url, "https://pic/a.jpg");
+        assert!(headers.is_empty());
+        let (url, headers) = cover_spec("http://pic/a.jpg").unwrap();
+        assert_eq!(url, "http://pic/a.jpg");
+        assert!(headers.is_empty());
+        let (url, headers) =
+            cover_spec("https://pic/a.jpg@Referer=https://ref/@User-Agent=UA/@Cookie=k=v").unwrap();
+        assert_eq!(url, "https://pic/a.jpg");
+        assert_eq!(headers["Referer"], "https://ref/");
+        assert_eq!(headers["User-Agent"], "UA/");
+        assert_eq!(headers["Cookie"], "k=v");
+        let (_, headers) =
+            cover_spec(r#"https://pic/a.jpg@Headers={"X-A":"1","Referer":"https://h/"}"#).unwrap();
+        assert_eq!(headers["X-A"], "1");
+        assert_eq!(headers["Referer"], "https://h/");
+        assert!(cover_spec("/relative/a.jpg").is_none());
+        assert!(cover_spec("pic/a.jpg").is_none());
+        assert!(cover_spec("").is_none());
     }
 
     #[test]
