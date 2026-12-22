@@ -109,6 +109,7 @@
 | 3.6d | 播放页首屏控件 | 完成 | 视频区改为 300pt 黑底（不再用白底原生表面占满 420pt），「⏮ 上一集 / ⏸ 暂停 / 下一集 ⏭」合并为一排 36pt 紧凑按钮，默认 960×600 首屏可见；新增 `player` 场景与 `player_controls_sit_inside_the_first_viewport` Runtime 断言（控件可定位且 y<600）。Rune `Player` 是真实媒体组件，但 Rune 不提供播放器 UI 组件，控制层需自建 |
 | 3.6e | 播放进度条与媒体键 | 完成 | 播放页新增 `player-scrub`：`mm:ss ━━━●━━━ mm:ss` 文本进度（直播显示 `LIVE`），拖动按横向位置 `seek_fast` 预览、松手精确 seek，取消回到原时间；手势监听从页面根节点移到 `player-stage`，进度条拖动不再触发画面手势；键盘/蓝牙媒体键 `PlayPause`/`Play`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind` 映射到暂停、归零与 ±10s；2 个纯函数测试 + 首屏可定位断言；headless 媒体后端在本机 macOS 12 不可用，布局由 Runtime 断言覆盖 |
 | 3.6f | 逐帧步进与进度条键盘/无障碍 | 完成 | 熄灭暂停时左/右方向键步进一帧（播放中仍 ±60s），`,`/`.` 全局逐帧，`0` 回到片头；暂停/播放页新增「⏴ 上一帧 / 下一帧 ⏵」按钮；进度条补 `range_step`、`on_step`、`on_set_value`、`a11y_value`，读屏可调；无媒体后端时仅编译与布局断言 |
+| 3.6g | 播放页选集/线路浮层 | 完成 | `features/detail::PickerKind` + `picker_view`：复用详情页线路/剧集行与 `Tap::Flag`/`Tap::Episode`；播放页 `E` 选集、`L` 线路，或点「选集 / 线路」按钮，浮层打开时媒体继续播放；↑↓/←→ 移动，Enter 起播选中项，Esc 回播放页；只在从详情页起播时出现（直播/历史/收藏直链不显示，避免套用旧详情）；1 个 detail 测试 + 1 个根测试（打开/返回/线路列表） |
 | 3.6c | 播放页触屏手势 | 完成 | 播放页根节点 `on_drag`：水平拖动换算目标时间（满宽最多 180s，松手才 seek，状态行显示 `→ Ns`），垂直拖动按高度调音量（0–100%，取消时还原）；直播无总时长只支持音量；画面下方「暂停/继续」「上一集」「下一集」触屏按钮（视频原生表面吞掉画面内点按，按钮放在画面外）；2 个纯函数测试 + 2 个 Runtime 测试；Android 实测「暂停」→`Ready`、「继续」→`Playing`，垂直拖动音量 100%→94%，截图 `docs/evidence/android-player-buttons.png`、`docs/evidence/android-player-drag.png` |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项，底部「删除当前项」也可点；写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；23 个根测试 |

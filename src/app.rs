@@ -14,7 +14,7 @@ use std::time::Duration;
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
-use pholix_feature_detail::DetailState;
+use pholix_feature_detail::{DetailState, PickerKind};
 use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
@@ -64,6 +64,8 @@ enum Screen {
     Dialog,
     Web,
     Player,
+    /// 播放页的线路/选集浮层；媒体继续播放。
+    Picker,
 }
 
 /// 播放历史列表。
@@ -1631,6 +1633,7 @@ pub struct AppState {
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
+    picker: Option<PickerKind>,
     /// 递增后旧封面结果全部丢弃，避免换页后把图贴到新列表的同一下标。
     cover_epoch: u64,
     cover_queue: std::collections::VecDeque<CoverJob>,
@@ -2368,6 +2371,7 @@ impl AppState {
             browse: BrowseState::default(),
             list: None,
             detail: None,
+            picker: None,
             cover_epoch: 0,
             cover_queue: std::collections::VecDeque::new(),
             cover_pending: None,
@@ -3118,6 +3122,10 @@ impl AppState {
                 }
                 self.screen = self.player_back;
             }
+            Screen::Picker => {
+                self.picker = None;
+                self.screen = Screen::Player;
+            }
         }
         true
     }
@@ -3760,6 +3768,7 @@ impl AppState {
                 true
             }
             Screen::Detail => self.play_selected(),
+            Screen::Picker => self.play_selected(),
             Screen::Live => self.play_channel(),
             Screen::Epg => self.play_epg_selected(),
             Screen::History => self.play_history(),
@@ -3797,6 +3806,22 @@ impl AppState {
             }
             (Screen::Player, pholix_ui::Tap::PlayerPrev) => self.step_episode(false),
             (Screen::Player, pholix_ui::Tap::PlayerNext) => self.step_episode(true),
+            (Screen::Player, pholix_ui::Tap::PlayerEpisodes) => {
+                self.open_picker(PickerKind::Episode)
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerLines) => self.open_picker(PickerKind::Flag),
+            (Screen::Picker, pholix_ui::Tap::Flag(index)) => {
+                if let Some(detail) = self.detail.as_mut() {
+                    let _ = detail.select_flag(index);
+                }
+                self.play_selected()
+            }
+            (Screen::Picker, pholix_ui::Tap::Episode(index)) => {
+                if let Some(detail) = self.detail.as_mut() {
+                    let _ = detail.select_episode(index);
+                }
+                self.play_selected()
+            }
             (Screen::Player, pholix_ui::Tap::PlayerStep(frames)) => {
                 let Some(clip) = self.media.as_ref() else {
                     return false;
@@ -3888,6 +3913,16 @@ impl AppState {
             // 页面切换前入队的旧点击不能在新页面上重放。
             _ => false,
         }
+    }
+
+    /// 打开播放页的线路/选集浮层；直播与纯投屏没有可选项。
+    fn open_picker(&mut self, kind: PickerKind) -> bool {
+        if self.player_from_live || self.player_back != Screen::Detail || self.detail.is_none() {
+            return false;
+        }
+        self.picker = Some(kind);
+        self.screen = Screen::Picker;
+        true
     }
 
     fn play_selected(&mut self) -> bool {
@@ -5707,6 +5742,12 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             |dialog| dialog.view(dark, &state.taps),
         ),
         Screen::Player => return player_view(state, dark),
+        Screen::Picker => {
+            return match (state.picker, state.detail.as_ref()) {
+                (Some(kind), Some(detail)) => detail.picker_view(kind, dark, &state.taps),
+                _ => loading(dark, "播放"),
+            };
+        }
     };
     if let Some(clip) = &state.media {
         root = root
@@ -6068,7 +6109,29 @@ fn player_view(state: &AppState, dark: bool) -> El {
         status
     };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
-    let body = col()
+    let picker_controls =
+        (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail)
+            .then(|| {
+                row()
+                    .key("player-picker-controls")
+                    .w_full()
+                    .gap(8.0)
+                    .child(pholix_ui::tap_button(
+                        "选集",
+                        "player-episodes".to_owned(),
+                        dark,
+                        &state.taps,
+                        pholix_ui::Tap::PlayerEpisodes,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "线路",
+                        "player-lines".to_owned(),
+                        dark,
+                        &state.taps,
+                        pholix_ui::Tap::PlayerLines,
+                    ))
+            });
+    let mut body = col()
         .key("player")
         .gap(8.0)
         .child(
@@ -6085,8 +6148,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         .video(clip, SurfaceFit::Fit),
                 )
                 .child(
-                    el()
-                        .key("player-subtitle-layer")
+                    el().key("player-subtitle-layer")
                         .absolute(0.0, (PLAYER_STAGE_HEIGHT - 44.0).max(0.0))
                         .w_full()
                         .center()
@@ -6215,13 +6277,16 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .key("player-status")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
-        )
-        .child(
-            text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · Esc 返回")
-                .key("player-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
         );
+    if let Some(controls) = picker_controls {
+        body = body.child(controls);
+    }
+    body = body.child(
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · Esc 返回")
+            .key("player-help")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
     pholix_ui::page("播放", dark, body)
 }
 
@@ -6260,6 +6325,15 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
         Screen::Search => state.search.as_ref().and_then(SearchState::selection_key),
         Screen::Settings => state.settings.selection_key(),
         Screen::Cast => state.cast.selection_key(),
+        Screen::Picker => match (state.picker, state.detail.as_ref()) {
+            (Some(PickerKind::Flag), Some(detail)) => detail
+                .selected_flag_index()
+                .map(|index| format!("flag-{index}")),
+            (Some(PickerKind::Episode), Some(detail)) => detail
+                .selected_episode_index()
+                .map(|index| format!("episode-{index}")),
+            _ => None,
+        },
         _ => None,
     };
     if let Some(key) = key {
@@ -6325,6 +6399,17 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(|live| live.move_channel(true)),
             Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_down),
+            Screen::Picker => match state.picker {
+                Some(PickerKind::Episode) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_episode(true)),
+                Some(PickerKind::Flag) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_flag(true)),
+                None => false,
+            },
             Screen::History => state
                 .history_state
                 .as_mut()
@@ -6360,6 +6445,17 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(|live| live.move_channel(false)),
             Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_up),
+            Screen::Picker => match state.picker {
+                Some(PickerKind::Episode) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_episode(false)),
+                Some(PickerKind::Flag) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_flag(false)),
+                None => false,
+            },
             Screen::History => state
                 .history_state
                 .as_mut()
@@ -6388,6 +6484,13 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_flag(true)),
+            Screen::Picker => match state.picker {
+                Some(PickerKind::Flag) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_flag(true)),
+                _ => false,
+            },
             Screen::Live => {
                 let moved = state
                     .live
@@ -6423,6 +6526,13 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_flag(false)),
+            Screen::Picker => match state.picker {
+                Some(PickerKind::Flag) => state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_flag(false)),
+                _ => false,
+            },
             Screen::Live => {
                 let moved = state
                     .live
@@ -6531,6 +6641,12 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             };
             clip.set_muted(!clip.muted());
             true
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("e") && state.screen == Screen::Player => {
+            state.open_picker(PickerKind::Episode)
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Player => {
+            state.open_picker(PickerKind::Flag)
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
             state.open_live()
@@ -7272,6 +7388,49 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn player_picker_opens_episodes_and_returns_to_playback() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.detail = Some(DetailState::new(Vod {
+            vod_name: "测试剧".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2$$$第1集$https://b/1".to_owned(),
+            ..Vod::default()
+        }));
+        state.player_back = Screen::Detail;
+        state.screen = Screen::Player;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(on_key(
+                state,
+                &KeyEvent {
+                    key: Key::Text("e".to_owned()),
+                    mods: Default::default(),
+                },
+                tx,
+            ));
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.screen, Screen::Picker);
+        assert!(rt.find("episode-1").is_some());
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(on_key(
+                state,
+                &KeyEvent {
+                    key: Key::Escape,
+                    mods: Default::default(),
+                },
+                tx,
+            ));
+        });
+        assert_eq!(rt.state.screen, Screen::Player);
+        assert!(rt.state.open_picker(PickerKind::Flag));
+        rt.frame(0.2);
+        assert!(rt.find("flag-1").is_some(), "线路选择器列出所有线路");
     }
 
     #[test]
