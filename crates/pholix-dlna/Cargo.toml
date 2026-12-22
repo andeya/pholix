@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 quick-xml = "0.37"
+pholix-server = { path = "../pholix-server" }

@@ -13,6 +13,10 @@
 - 宿主 `AppState`：设置页「投屏到设备」→ 后台 SSDP + 抓描述（2s 超时）→ 投屏页列表；点击设备后台发送
   `SetAVTransportURI` + `Play` 并读取初始音量，状态显示成功或 SOAP/HTTP 错误；投屏页提供音量 ±10、静音/恢复、
   ±10 秒跳转与停止按钮。
+- 接收端宿主（`host`）：`handle` 按路径分派 `description.xml`、三份 SCPD、三个控制端点与
+  `SUBSCRIBE`/`UNSUBSCRIBE`；SOAP Fault 返回 500、缺 `SOAPACTION` 返回 400；`start` 绑定 HTTP、
+  `local_ipv4` 选局域网地址、SSDP 线程响应 M-SEARCH 并发送 `alive`/退出 `byebye`；`Host::renderer`
+  供宿主回填进度与读取命令。
 - 接收端协议层（`renderer`）：MediaRenderer 设备描述（AVTransport/RenderingControl/ConnectionManager，
   `/dlna/control/*`、`/dlna/event/*`、`/dlna/scpd/*`）、三份 SCPD、SSDP `M-SEARCH` 过滤与
   `200 OK`/`ssdp:alive`/`ssdp:byebye` 报文、`SOAPACTION` 解析、`SetAVTransportURI`/`Play`/`Pause`/
@@ -22,7 +26,8 @@
 
 ## 缺口
 
-- **接收端宿主**：协议层已就绪，但入站 HTTP/UDP 监听、SSDP 响应线程与本地播放器事件仍未接线；
+- **接收端接入**：`host::start` 已提供 HTTP/SSDP 监听，但设置页开关、播放器命令消费
+  （`Renderer::uri` → 起播、`transport` → 暂停/停止）与进度回填尚未接到 `AppState`；
   TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 与媒体流代理也未移植。
 - `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 未解析，跳转以本地播放器时间为基准。
 - 设备筛选只看 SSDP 响应，不校验 `ST`/`deviceType`；非渲染器设备若响应也会列出。
@@ -30,5 +35,6 @@
 
 ## 测试
 
-`cargo test -p pholix-dlna`（14 个）：发送端描述解析、相对 URL、SSDP 头、SOAP 转义、Fault；
-接收端描述/SCPD、SSDP 报文过滤、动作→命令映射、状态机、时间格式、查询响应与错误服务分派。
+`cargo test -p pholix-dlna`（20 个）：发送端描述解析、相对 URL、SSDP 头、SOAP 转义、Fault；
+接收端描述/SCPD、SSDP 报文过滤、动作→命令映射、状态机、时间格式、查询响应与错误服务分派；
+宿主描述/SCPD 路由、SOAP 状态变更与查询、404/400/500、SUBSCRIBE、真实 TCP 描述请求。
