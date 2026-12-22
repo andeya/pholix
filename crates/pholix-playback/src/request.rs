@@ -1,10 +1,17 @@
 //! 一次点播请求（TV `VodPlayRequest`）。
 //!
-//! 只保留平台无关字段；YouTube 画质选择留在 app。
+//! 只保留平台无关字段；YouTube 画质选择作为请求身份的一部分。
 
 use pholix_core::model::{Episode, Flag, Result};
 
 use crate::skip::TIME_UNSET;
+
+/// YouTube 直链画质；`video_id` 与站点返回的 SABR 源不一致时回退。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouTubeQuality {
+    pub video_id: String,
+    pub position: i32,
+}
 
 /// 线路 + 剧集 + 起播位置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +23,7 @@ pub struct Request {
     pub quality_position: i32,
     pub start_position_ms: i64,
     pub replay: bool,
+    pub youtube: Option<YouTubeQuality>,
 }
 
 impl Request {
@@ -37,6 +45,7 @@ impl Request {
             quality_position,
             start_position_ms,
             replay: false,
+            youtube: None,
         }
     }
 
@@ -47,6 +56,24 @@ impl Request {
             id: episode.url.clone(),
             ..self.clone()
         }
+    }
+
+    /// 带 YouTube 画质选择。
+    #[must_use]
+    pub fn with_youtube_quality(&self, quality: YouTubeQuality) -> Self {
+        Self {
+            youtube: Some(quality),
+            ..self.clone()
+        }
+    }
+
+    /// 站点返回的 SABR 源对应的画质位置；视频不匹配时回退 SABR。
+    #[must_use]
+    pub fn youtube_quality_position(&self, video_id: &str) -> i32 {
+        self.youtube
+            .as_ref()
+            .filter(|quality| quality.video_id == video_id)
+            .map_or(1, |quality| quality.position)
     }
 
     /// 回放：丢掉起播位置并标记 `replay`。
@@ -74,6 +101,7 @@ impl Request {
             && self.flag == other.flag
             && self.id == other.id
             && self.replay == other.replay
+            && self.youtube == other.youtube
     }
 
     /// 站点返回的线路是否可用于本请求：空线路视为兼容。
@@ -120,6 +148,29 @@ mod tests {
         assert_eq!(replay.start_position_ms, TIME_UNSET);
         assert!(!request.matches_request(&replay));
         assert!(request.matches_request(&request.clone()));
+    }
+
+    #[test]
+    fn youtube_quality_is_part_of_request_identity() {
+        let line = flag("line", "https://youtu.be/1");
+        let request = Request::new("site", &line, &line.episodes[0], false, 0, TIME_UNSET);
+        let selected = request.with_youtube_quality(YouTubeQuality {
+            video_id: "1".to_owned(),
+            position: 3,
+        });
+        assert_eq!(selected.youtube_quality_position("1"), 3);
+        assert_eq!(
+            selected.youtube_quality_position("2"),
+            1,
+            "视频不匹配回退 SABR"
+        );
+        assert!(!request.matches_request(&selected));
+        let replay = selected.as_replay();
+        assert_eq!(replay.youtube, selected.youtube, "回放保留画质");
+        assert_eq!(
+            selected.with_episode(&Episode::default()).youtube,
+            selected.youtube
+        );
     }
 
     #[test]

@@ -6,8 +6,9 @@
 | --- | --- | --- |
 | `bean/SkipSegment.java` | `skip::Segment::from_model` | 完成 |
 | `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, start_position_with_result, resume_position}` | 完成 |
-| `playback/vod/VodPlayRequest.java` | `request::Request` | 完成（YouTube 画质字段留在 app） |
-| `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；`MediaMetadata` 与 YouTube 画质留在 app |
+| `playback/vod/VodPlayRequest.java` | `request::Request`、`request::YouTubeQuality` | 完成（画质选择是请求身份的一部分） |
+| `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；媒体句柄与系统媒体会话留在平台层 |
+| `playback/vod/VodPlaybackMedia.java` | `metadata::MediaMetadata` | 完成（字段推导；系统通知/锁屏未接） |
 | `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode, next_episode_at}` | 完成；app 已接「15 秒后解析/预解码下一集」与命中接管 |
 | `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；网络搜索与宿主 UI 未接 |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
@@ -55,5 +56,6 @@
 ## 未移植
 
 - `Result.position` 只在非解析直链路径生效；解析（`parse`）返回后的真实地址仍不带位置。
-- YouTube 画质选择与 `MediaMetadata` 构造。
+- SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR，但宿主没有 SABR 解复用器。
+- 系统媒体会话、通知栏、锁屏、耳机按键与封面缓存：Rune `Player` 无 `MediaSession`/`MediaMetadata` API，元数据只用于应用标题、投屏与字幕搜索。
 - 片头/片尾按钮与手动跳过 UI。

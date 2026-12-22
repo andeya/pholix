@@ -1,7 +1,7 @@
 //! 点播播放状态（TV `VodPlaybackState` 的平台无关子集）。
 //!
-//! 媒体句柄、`MediaMetadata` 与 YouTube 画质留在 app；这里只维护线路/剧集、
-//! 当前请求、失败集合与预取条目。
+//! 媒体句柄与系统媒体会话留在平台层；这里只维护线路/剧集、当前请求、
+//! 失败集合与预取条目。
 
 use std::collections::BTreeSet;
 
