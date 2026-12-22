@@ -27,6 +27,16 @@ pub struct ClientConfig {
     pub doh: Option<DohConfig>,
     /// 配置级代理规则；按 host 匹配后轮流使用其中的代理地址。
     pub proxies: Vec<ProxyRule>,
+    /// 配置级请求头；host 命中后覆盖同名站点头。
+    pub headers: Vec<HeaderRule>,
+}
+
+/// TV `bean/Header`：命中 `host` 的请求追加（覆盖）这些头。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeaderRule {
+    /// 空串表示所有 host 都命中。
+    pub host: String,
+    pub headers: BTreeMap<String, String>,
 }
 
 /// TV `bean/Proxy`：命中 `hosts` 的请求走 `urls`（`http`/`https`/`socks`）。
@@ -46,6 +56,7 @@ impl Default for ClientConfig {
             hosts: BTreeMap::new(),
             doh: None,
             proxies: Vec::new(),
+            headers: Vec::new(),
         }
     }
 }
@@ -203,6 +214,7 @@ pub struct HttpClient {
     no_redirect: Client,
     jar: Option<Arc<reqwest::cookie::Jar>>,
     proxies: Vec<ProxyRoute>,
+    headers: Vec<HeaderRule>,
 }
 
 /// 一条代理规则的落地客户端；多个 `urls` 轮询使用。
@@ -252,6 +264,7 @@ impl HttpClient {
             no_redirect,
             jar,
             proxies,
+            headers: config.headers.clone(),
         })
     }
 
@@ -272,13 +285,29 @@ impl HttpClient {
             return None;
         }
         self.proxies.iter().find(|route| {
-            route.hosts.iter().any(|pattern| {
-                let pattern = pattern.trim();
-                !pattern.is_empty()
-                    && (host.contains(pattern)
-                        || regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(host)))
-            })
+            route
+                .hosts
+                .iter()
+                .any(|pattern| host_matches(host, pattern))
         })
+    }
+
+    /// 站点头 + 命中的配置头；配置头后写入，与 TV 拦截器一样覆盖同名值。
+    fn headers(&self, request: &Request) -> Result<HeaderMap, NetError> {
+        let mut headers = HeaderMap::new();
+        insert_headers(&mut headers, &request.options.headers)?;
+        let Some(host) = reqwest::Url::parse(&request.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+        else {
+            return Ok(headers);
+        };
+        for rule in &self.headers {
+            if host_matches(&host, &rule.host) {
+                insert_headers(&mut headers, &rule.headers)?;
+            }
+        }
+        Ok(headers)
     }
 
     /// 返回该 URL 会携带的 `Cookie` 头；无 Cookie 或 URL 非法时为空串。
@@ -341,7 +370,7 @@ impl HttpClient {
         let builder = client
             .request(method, &request.url)
             .timeout(Duration::from_millis(request.options.timeout_ms))
-            .headers(headers(&request.options)?);
+            .headers(self.headers(request)?);
         Ok(match &request.options.body {
             Some(body) => builder.body(body.clone()),
             None => builder,
@@ -442,16 +471,26 @@ fn validate_hosts(config: &ClientConfig) -> Result<(), NetError> {
     Ok(())
 }
 
-fn headers(options: &RequestOptions) -> Result<HeaderMap, NetError> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in &options.headers {
+fn insert_headers(
+    headers: &mut HeaderMap,
+    values: &BTreeMap<String, String>,
+) -> Result<(), NetError> {
+    for (name, value) in values {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| NetError::new(format!("invalid header name: {name}")))?;
         let value = HeaderValue::from_str(value)
             .map_err(|_| NetError::new(format!("invalid header value for {name}")))?;
         headers.insert(name, value);
     }
-    Ok(headers)
+    Ok(())
+}
+
+/// TV `Util.containOrMatch`：包含或整串正则；空模式命中所有 host。
+fn host_matches(host: &str, pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    pattern.is_empty()
+        || host.contains(pattern)
+        || regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(host))
 }
 
 fn finish(builder: RequestBuilder) -> Result<HttpResponse, NetError> {
@@ -562,6 +601,35 @@ mod tests {
             request.starts_with("GET http://proxied.test/path "),
             "请求必须发给代理而不是目标站：{request}"
         );
+    }
+
+    #[test]
+    fn configured_headers_override_site_headers_by_host() {
+        let config = ClientConfig {
+            headers: vec![
+                HeaderRule {
+                    host: "a.test".to_owned(),
+                    headers: BTreeMap::from([("Referer".to_owned(), "https://a".to_owned())]),
+                },
+                HeaderRule {
+                    host: String::new(),
+                    headers: BTreeMap::from([("User-Agent".to_owned(), "global".to_owned())]),
+                },
+            ],
+            ..ClientConfig::default()
+        };
+        let client = HttpClient::new(&config).unwrap();
+        let mut request = Request::new("http://a.test/x");
+        request
+            .options
+            .headers
+            .insert("Referer".to_owned(), "https://site".to_owned());
+        let headers = client.headers(&request).unwrap();
+        assert_eq!(headers.get("referer").unwrap(), "https://a");
+        assert_eq!(headers.get("user-agent").unwrap(), "global");
+        let headers = client.headers(&Request::new("http://b.test/x")).unwrap();
+        assert!(headers.get("referer").is_none());
+        assert_eq!(headers.get("user-agent").unwrap(), "global");
     }
 
     #[test]

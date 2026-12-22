@@ -592,10 +592,31 @@ pub fn configure(config: &pholix_core::config::VodConfig) {
             urls: proxy.urls.clone(),
         })
         .collect();
+    let headers = config
+        .headers
+        .iter()
+        .filter_map(|header| {
+            let values = header.header.as_ref()?.as_object()?;
+            let values = values
+                .iter()
+                .map(|(name, value)| {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (name.clone(), value)
+                })
+                .collect();
+            Some(pholix_net::http::HeaderRule {
+                host: header.host.clone(),
+                headers: values,
+            })
+        })
+        .collect();
     let _ = network_config().set(pholix_net::http::ClientConfig {
         hosts,
         doh,
         proxies,
+        headers,
         ..pholix_net::http::ClientConfig::default()
     });
 }

@@ -59,6 +59,7 @@
 | 1.2 | `pholix-core::config`（点播配置解析） | 完成 | `parse_json`/`parse`：msg、depot、sites 去重与 jar 回填、超级解析、选中规则、保存开关同步；`headers`/`proxy`/`rules`/`doh` 改为强类型；`Rule::compile` 预编译 host/正则/排除；7 个原有测试 + 3 个新测试 |
 | 1.3 | `pholix-net`（请求/缓存/下载） | 完成 | reqwest blocking + rustls + cookie_store；DiskCache 512MB LRU；`.part` 续传 + SHA-256；`hosts` 匹配 + DoH（A/AAAA、bootstrap IP）；见 `crates/pholix-net/PORTING.md` |
 | 1.3a | 配置级代理 | 完成 | `ClientConfig.proxies: Vec<ProxyRule>`；按 `containOrMatch` 选 host、通配规则最后、本地地址直连、多 `urls` 轮询、`socks://`→`socks5h://`、非法项跳过；`catalog::configure` 接入 `VodConfig.proxy`；本地 HTTP 代理端到端测试与 1.3 节原有测试共 28 passed |
+| 1.3b | 配置级请求头 | 完成 | `ClientConfig.headers: Vec<HeaderRule>`；`containOrMatch` 匹配 host（空 host 全局）、配置头后写覆盖同名站点头；`catalog::configure` 接入 `VodConfig.headers`；`pholix-net` 29 passed |
 | 1.4 | `pholix-store`（SQLite，对齐 Room v36） | 完成 | 七表逐列复刻、user_version=36、Config/History/Site/Keep/Live/Device/Track 读写；5 个测试；见 `crates/pholix-store/PORTING.md` |
 | 1.5 | 第一个 `crates/units/json` | 完成（diff/gate 受阻） | `isObj`/`isArray` 纯 Rust 移植 + 2 测试；rust-anything `record` 因 Android/Gson 依赖无法在主机 JVM 编译，已记入 `crates/units/json/PORTING.md`；根 workspace 接入 `crates/units/*` |
 

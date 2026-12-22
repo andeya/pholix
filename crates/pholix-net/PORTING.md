@@ -12,6 +12,7 @@
 | `OkHttp` 客户端 | `http::HttpClient` | reqwest blocking + rustls + cookie_store；重定向开/关两个连接池 |
 | `OkDns` | `doh::HostResolver` | 精确 > 包含 > 整串正则，未命中走 `doh::DohConfig`（RFC 8484），无 DoH 退回系统 DNS |
 | `OkProxySelector` | `http::ClientConfig::proxies` | 按 host 匹配 `ProxyRule`，命中后轮流使用 `urls` 中的代理客户端 |
+| `ResponseInterceptor` 配置头 | `http::ClientConfig::headers` | 按 `containOrMatch` 匹配 host，配置头覆盖同名站点头 |
 
 ## 行为清单
 
@@ -25,6 +26,7 @@
 - 代理规则按 `Util.containOrMatch`（包含或正则）匹配 host；含 `*` 的规则排在最后；`127.0.0.1`/`localhost` 始终直连。
 - 一条规则的多个 `urls` 每次请求轮询；`socks://` 归一为 `socks5h://`；非法地址/未知 scheme 跳过而不报错。
 - 代理认证沿用 URL 内嵌的 `user:pass@`；`ProxyAuthenticator` 的质询式认证未复刻。
+- 配置 `headers` 在请求头之后写入，因此与 TV 拦截器一样覆盖站点/调用方提供的同名头；空 `host` 对所有请求生效。
 
 ## 有意差异
 
