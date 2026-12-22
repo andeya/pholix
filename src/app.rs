@@ -3380,7 +3380,11 @@ impl AppState {
 
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
     fn save_history(&mut self, time: f64, duration: Option<f64>, ended: bool, now: f64) {
-        if self.player_from_live || self.history_key.is_empty() || now - self.history_at < 2.0 {
+        if self.player_from_live
+            || self.history_key.is_empty()
+            || self.settings.settings().incognito
+            || now - self.history_at < 2.0
+        {
             return;
         }
         self.history_at = now;
@@ -5905,6 +5909,33 @@ mod tests {
         state.save_history(600.0, Some(600.0), true, 20.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn incognito_skips_history_writes() {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            history_db: LocalDb(Some(database)),
+            settings: SettingsState::new(Settings {
+                incognito: true,
+                ..Settings::default()
+            }),
+            history_key: "site@@@100@@@0".to_owned(),
+            episode_url: "https://example.com/1.m3u8".to_owned(),
+            ..AppState::default()
+        };
+        state.save_history(42.5, Some(600.0), false, 10.0);
+        assert_eq!(
+            state
+                .history_db
+                .0
+                .as_ref()
+                .unwrap()
+                .histories(0, 0)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]

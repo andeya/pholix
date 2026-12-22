@@ -72,7 +72,7 @@
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
 | 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；设备点击链路截图 `docs/evidence/android-tap-{home,browse,detail,player}.png`（播放器状态 `Playing 1s / 1s`）；旧页面入队的点击由 `apply_tap` 按当前 `Screen` 丢弃；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
 
-| 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；3 个 feature 测试 + 31 个根测试 |
+| 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏、无痕播放（不写观看历史）；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；9 个 feature 测试 + 62 个根测试 |
 
 | 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
 | 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |
