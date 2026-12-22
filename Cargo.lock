@@ -1615,6 +1615,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "url",
 ]
 
 [[package]]
@@ -1638,6 +1639,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "url",
 ]
 
 [[package]]
