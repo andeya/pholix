@@ -2497,7 +2497,7 @@ impl AppState {
         #[cfg(target_arch = "wasm32")]
         let (_, web_rx) = mpsc::channel();
         let (report_tx, report_rx) = mpsc::channel();
-        let (live_sources, live_source) = load_live().unwrap_or_default();
+        let (live_sources, live_source) = load_live(&prefs.config_url).unwrap_or_default();
         let mut state = Self {
             screen: Screen::Home,
             home,
@@ -3891,10 +3891,13 @@ fn save_settings(settings: Settings) {
 fn save_settings(_settings: Settings) {}
 
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
-fn load_live() -> Option<(Vec<pholix_live::model::Live>, usize)> {
+fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {
     let mut sources = Vec::new();
     if let Ok(source) = std::env::var("PHOLIX_LIVE") {
         sources.push(source);
+    }
+    if !config_url.trim().is_empty() {
+        sources.push(config_url.trim().to_owned());
     }
     sources.extend([
         "live.m3u".to_owned(),
@@ -3906,34 +3909,45 @@ fn load_live() -> Option<(Vec<pholix_live::model::Live>, usize)> {
         "/data/local/tmp/pholix-live.m3u".to_owned(),
         "/data/local/tmp/pholix-live.json".to_owned(),
     ]);
-    let (source, text) = sources.into_iter().find_map(|source| {
+    if let Ok(source) = std::env::var("PHOLIX_CONFIG") {
+        sources.push(source);
+    }
+    sources.extend(["config.json".to_owned()]);
+    let mut seen = std::collections::HashSet::new();
+    sources.retain(|source| seen.insert(source.clone()));
+    for source in sources {
         let text = if source.starts_with("http://") || source.starts_with("https://") {
-            catalog::fetch_text(&source)?
+            catalog::fetch_text(&source)
         } else {
-            std::fs::read_to_string(&source).ok()?
+            std::fs::read_to_string(&source).ok()
         };
-        Some((source, text))
-    })?;
-    let (mut lives, index) = live_from_text(&source, &text)?;
-    let live = lives.get_mut(index)?;
-    if live.groups.is_empty()
-        && (live.url.starts_with("http://") || live.url.starts_with("https://"))
-        && let Some(inner) = catalog::fetch_text(&live.url)
-    {
-        pholix_live::parser::parse(live, &inner);
-    }
-    if live.epg.is_empty() {
-        // 部分直播配置只在顶层给 `epg`，选中源里没有。
-        if let Ok(object) = serde_json::from_str::<serde_json::Value>(&text)
-            && let Some(epg) = object.get("epg").and_then(serde_json::Value::as_str)
+        let Some(text) = text else {
+            continue;
+        };
+        let Some((mut lives, index)) = live_from_text(&source, &text) else {
+            continue;
+        };
+        let live = &mut lives[index];
+        if live.groups.is_empty()
+            && (live.url.starts_with("http://") || live.url.starts_with("https://"))
+            && let Some(inner) = catalog::fetch_text(&live.url)
         {
-            live.epg = epg.to_owned();
+            pholix_live::parser::parse(live, &inner);
         }
+        if live.epg.is_empty() {
+            // 部分直播配置只在顶层给 `epg`，选中源里没有。
+            if let Ok(object) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(epg) = object.get("epg").and_then(serde_json::Value::as_str)
+            {
+                live.epg = epg.to_owned();
+            }
+        }
+        if live.groups.is_empty() {
+            continue;
+        }
+        return Some((lives, index));
     }
-    if live.groups.is_empty() {
-        return None;
-    }
-    Some((lives, index))
+    None
 }
 
 /// 直播配置文本：`lives` JSON 保留全部源，其余按 M3U/TXT 解析成单源。
@@ -5914,7 +5928,8 @@ impl AppState {
 
     /// 首次进入直播时装载配置；启动时已装载则不重复读盘。
     fn load_live_sources(&mut self) -> bool {
-        let Some((sources, index)) = load_live() else {
+        let config_url = self.settings.settings().config_url;
+        let Some((sources, index)) = load_live(&config_url) else {
             return false;
         };
         self.live_sources = sources;
@@ -7703,7 +7718,7 @@ mod tests {
 
     #[test]
     fn live_config_json_selects_the_home_source_and_m3u_still_parses() {
-        let json = r#"{"home":"B","lives":[{"name":"A","url":"https://a.example/live.m3u"},{"name":"B","url":"https://b.example/live.m3u"}]}"#;
+        let json = r#"{"sites":[{"key":"a","name":"A"}],"home":"B","lives":[{"name":"A","url":"https://a.example/live.m3u"},{"name":"B","url":"https://b.example/live.m3u"}]}"#;
         let (lives, index) = live_from_text("https://cfg.example/live.json", json).unwrap();
         assert_eq!(index, 1);
         assert_eq!(lives.len(), 2);
