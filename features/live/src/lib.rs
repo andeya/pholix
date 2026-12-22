@@ -16,6 +16,7 @@ pub struct LiveState {
     favorites: BTreeSet<String>,
     now: std::collections::BTreeMap<String, String>,
     covers: Vec<Option<rune::Image>>,
+    source: Option<(String, usize, usize)>,
 }
 
 impl LiveState {
@@ -48,6 +49,7 @@ impl LiveState {
             favorites: BTreeSet::new(),
             now: std::collections::BTreeMap::new(),
             covers,
+            source: None,
         }
     }
 
@@ -92,6 +94,13 @@ impl LiveState {
     pub fn channels(&self) -> &[Channel] {
         self.selected_group()
             .map_or(&[], |group| group.channel.as_slice())
+    }
+
+    /// 多源配置的当前源（名称、序号、总数）；单源不调用。
+    pub fn set_source(&mut self, name: &str, index: usize, total: usize) {
+        if total > 1 {
+            self.source = Some((name.to_owned(), index, total));
+        }
     }
 
     /// 放下载完成的台标；越界或换组后的旧结果返回 `false`。
@@ -189,7 +198,18 @@ impl LiveState {
         } else {
             group.name.clone()
         };
-        let mut body = col().w_full().gap(6.0).child(pholix_ui::tap_row(
+        let mut body = col().w_full().gap(6.0);
+        if let Some((name, index, total)) = &self.source {
+            body = body.child(pholix_ui::tap_row(
+                &format!("源 {}/{} · {name}", index + 1, total),
+                false,
+                "live-source".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::LiveSource,
+            ));
+        }
+        body = body.child(pholix_ui::tap_row(
             &label,
             false,
             "live-group".to_owned(),
@@ -220,7 +240,7 @@ impl LiveState {
             ));
         }
         body = body.child(
-            text("←→/点击分组标题切换 · ↑↓ 频道 · Enter 播放 · E 节目单 · F 收藏 · Esc 返回")
+            text("←→/点击分组标题切换 · Tab 换源 · ↑↓ 频道 · Enter 播放 · E 节目单 · F 收藏 · Esc 返回")
                 .key("live-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -286,6 +306,22 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("channel-0").is_some());
+    }
+
+    #[test]
+    fn multiple_sources_get_a_switch_row() {
+        let mut state = LiveState::new(live());
+        state.set_source("备用源", 1, 3);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("live-source").is_some());
     }
 
     #[test]

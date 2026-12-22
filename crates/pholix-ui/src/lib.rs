@@ -230,6 +230,8 @@ pub enum Tap {
     Live(usize),
     /// 直播分组标题：点一次切到下一组。
     LiveGroup,
+    /// 直播源标题：点一次切到下一个配置源。
+    LiveSource,
     Search(usize),
     History(usize),
     /// 历史页底部的「删除当前项」。
