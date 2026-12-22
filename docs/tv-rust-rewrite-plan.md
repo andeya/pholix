@@ -686,7 +686,7 @@ TV `assets/`、公开配置快照（`fixtures/config/*.json` 标注来源与日�
 | 起播 | ≤2s | 播放页打点 |
 | 内存 | ≤350MB | `dumpsys meminfo` / `procwatch` |
 | Web 首屏 | ≤2.5s（4G） | Lighthouse |
-| 包体 | APK ≤80MB（双 ABI）、IPA ≤80MB、wasm ≤12MB | `cargo rune-pkg size` |
+| 包体 | APK ≤80MB（双 ABI）、IPA ≤80MB、wasm ≤12MB | `cargo rune-pkg size`；wasm 当前 21 MB（`strip` + 原生专属 rune 特性已分离），未达标 |
 
 ### 8.6 构建档位（opencode 经验）
 
