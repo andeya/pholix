@@ -147,6 +147,8 @@ pub enum Tap {
     PlayerPrev,
     /// 播放页下方的「下一集」。
     PlayerNext,
+    /// 投屏页的设备行。
+    Cast(usize),
     Flag(usize),
     Episode(usize),
     Live(usize),

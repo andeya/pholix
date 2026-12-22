@@ -32,10 +32,12 @@ pub enum SettingsAction {
     ReloadConfig,
     ClearHistory,
     ClearFavorites,
+    /// 投屏到局域网内的 DLNA 渲染器。
+    Cast,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 6;
+const ROWS: usize = 7;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -104,6 +106,10 @@ impl SettingsState {
                 self.action = Some(SettingsAction::ClearFavorites);
                 true
             }
+            6 => {
+                self.action = Some(SettingsAction::Cast);
+                true
+            }
             _ => false,
         }
     }
@@ -151,6 +157,7 @@ impl SettingsState {
             ("重新加载配置", String::new()),
             ("清空观看历史", String::new()),
             ("清空收藏", String::new()),
+            ("投屏到设备", String::new()),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -215,6 +222,16 @@ mod tests {
         assert!((state.settings().speed - 1.0).abs() < f32::EPSILON);
         assert!(state.cycle(-1));
         assert!((state.settings().speed - 0.75).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn last_row_starts_casting() {
+        let mut state = SettingsState::new(Settings::default());
+        for _ in 0..6 {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Cast));
     }
 
     #[test]
