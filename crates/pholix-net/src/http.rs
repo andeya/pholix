@@ -137,6 +137,52 @@ impl std::error::Error for NetError {
     }
 }
 
+/// 流式响应：头已到、正文未读；每次 `read` 阻塞等待网络块。
+pub struct HttpStream {
+    pub status: u16,
+    pub url: String,
+    pub headers: BTreeMap<String, Vec<String>>,
+    response: reqwest::blocking::Response,
+}
+
+impl HttpStream {
+    fn new(response: reqwest::blocking::Response) -> Self {
+        let status = response.status().as_u16();
+        let url = response.url().to_string();
+        let mut headers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, value) in response.headers() {
+            headers
+                .entry(name.as_str().to_owned())
+                .or_default()
+                .push(value.to_str().unwrap_or_default().to_owned());
+        }
+        Self {
+            status,
+            url,
+            headers,
+            response,
+        }
+    }
+
+    /// # Errors
+    /// 连接中断或读超时。
+    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, NetError> {
+        use std::io::Read as _;
+        self.response
+            .read(buffer)
+            .map_err(|error| NetError::new(error.to_string()))
+    }
+}
+
+impl std::fmt::Debug for HttpStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpStream")
+            .field("status", &self.status)
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
 /// 原生 HTTP 客户端；重定向开/关各持一个连接池，语义与 TV `client`/`noRedirect` 对齐。
 #[derive(Debug, Clone)]
 pub struct HttpClient {
@@ -162,6 +208,19 @@ impl HttpClient {
     /// # Errors
     /// URL、方法、头或网络失败。
     pub fn execute(&self, request: &Request) -> Result<HttpResponse, NetError> {
+        finish(self.builder(request)?)
+    }
+
+    /// 发起请求但不读取正文；调用方按块读取（插件 `stream`/`openStream`）。
+    ///
+    /// # Errors
+    /// URL、方法、头或网络失败。
+    pub fn open_stream(&self, request: &Request) -> Result<HttpStream, NetError> {
+        let response = self.builder(request)?.send().map_err(NetError::request)?;
+        Ok(HttpStream::new(response))
+    }
+
+    fn builder(&self, request: &Request) -> Result<RequestBuilder, NetError> {
         let client = if request.options.redirect {
             &self.redirect
         } else {
@@ -174,11 +233,10 @@ impl HttpClient {
             .request(method, &request.url)
             .timeout(Duration::from_millis(request.options.timeout_ms))
             .headers(headers(&request.options)?);
-        let builder = match &request.options.body {
+        Ok(match &request.options.body {
             Some(body) => builder.body(body.clone()),
             None => builder,
-        };
-        finish(builder)
+        })
     }
 
     /// GET 文本；非 2xx 仍返回正文，由调用方判断。
