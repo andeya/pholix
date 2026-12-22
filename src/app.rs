@@ -1017,36 +1017,38 @@ impl AppState {
 
     /// 消费一次点击：先移动光标，再执行与 Enter 相同的动作。
     fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
-        match tap {
-            pholix_ui::Tap::Home(index) => self.home.select(index) && self.activate(),
-            pholix_ui::Tap::Category(index) => {
+        match (self.screen, tap) {
+            (Screen::Home, pholix_ui::Tap::Home(index)) => {
+                self.home.select(index) && self.activate()
+            }
+            (Screen::Browse, pholix_ui::Tap::Category(index)) => {
                 let _ = self.browse.select(index);
                 self.activate()
             }
-            pholix_ui::Tap::Filter(category, filter) => {
+            (Screen::Browse, pholix_ui::Tap::Filter(category, filter)) => {
                 let _ = self.browse.select(category);
                 self.browse.cycle_filter(filter)
             }
-            pholix_ui::Tap::List(index) => {
+            (Screen::List, pholix_ui::Tap::List(index)) => {
                 self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
             }
-            pholix_ui::Tap::Flag(index) => self
+            (Screen::Detail, pholix_ui::Tap::Flag(index)) => self
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.select_flag(index)),
-            pholix_ui::Tap::Episode(index) => {
+            (Screen::Detail, pholix_ui::Tap::Episode(index)) => {
                 self.detail
                     .as_mut()
                     .is_some_and(|detail| detail.select_episode(index))
                     && self.activate()
             }
-            pholix_ui::Tap::Live(index) => {
+            (Screen::Live, pholix_ui::Tap::Live(index)) => {
                 self.live
                     .as_mut()
                     .is_some_and(|live| live.select_channel(index))
                     && self.activate()
             }
-            pholix_ui::Tap::Search(index) => {
+            (Screen::Search, pholix_ui::Tap::Search(index)) => {
                 if self
                     .search
                     .as_mut()
@@ -1056,18 +1058,20 @@ impl AppState {
                 }
                 false
             }
-            pholix_ui::Tap::History(index) => {
+            (Screen::History, pholix_ui::Tap::History(index)) => {
                 self.history_state
                     .as_mut()
                     .is_some_and(|history| history.select(index))
                     && self.activate()
             }
-            pholix_ui::Tap::Favorite(index) => {
+            (Screen::Favorites, pholix_ui::Tap::Favorite(index)) => {
                 self.favorites_state
                     .as_mut()
                     .is_some_and(|favorites| favorites.select(index))
                     && self.activate()
             }
+            // 页面切换前入队的旧点击不能在新页面上重放。
+            _ => false,
         }
     }
 
@@ -2032,6 +2036,23 @@ mod tests {
         rt.frame(0.1);
         rt.frame(0.2);
         assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
+    }
+
+    #[test]
+    fn stale_taps_do_not_replay_on_a_new_screen() {
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        assert!(
+            !state.apply_tap(pholix_ui::Tap::Category(0)),
+            "Home 不接受分类点击"
+        );
+        assert!(state.apply_tap(pholix_ui::Tap::Home(0)));
+        assert_eq!(state.screen, Screen::Browse);
+        state.screen = Screen::List;
+        assert!(
+            !state.apply_tap(pholix_ui::Tap::Home(0)),
+            "离开首页后，旧站点点击必须丢弃"
+        );
+        assert_eq!(state.screen, Screen::List);
     }
 
     #[test]
