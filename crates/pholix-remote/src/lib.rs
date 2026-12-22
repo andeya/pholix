@@ -23,6 +23,8 @@ pub enum Command {
     Previous,
     FastForward,
     Rewind,
+    /// 跳转到绝对毫秒位置。
+    Seek(i64),
 }
 
 impl Command {
@@ -139,6 +141,18 @@ fn handle(
             },
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/seek") => match request
+            .query
+            .get("t")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value >= 0)
+        {
+            Some(position) => match commands.send(Command::Seek(position)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
@@ -209,10 +223,13 @@ button:active{background:#333}
 .play{background:#345;font-weight:600}
 #bar{height:6px;background:#262626;border-radius:3px;overflow:hidden;margin:0 16px 8px}
 #bar i{display:block;height:100%;width:0;background:#5a8}
+#seek{width:calc(100% - 32px);margin:0 16px 10px;accent-color:#5a8}
+#seek:disabled{opacity:.35}
 </style></head>
 <body>
 <header><img id="art" alt="" hidden><div><h1>Pholix 遥控</h1><div id="meta">未连接</div></div></header>
 <div id="bar"><i></i></div>
+<input id="seek" type="range" min="0" max="1" value="0" step="1" aria-label="播放进度" disabled>
 <main>
 <button onclick="k('back')">返回</button>
 <button onclick="k('up')">↑</button>
@@ -228,8 +245,11 @@ button:active{background:#333}
 </main>
 <script>
 const K="__TOKEN__";
-const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art");
+const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek");
+let dragging=false;
 art.onerror=()=>{art.hidden=true};
+seek.oninput=()=>{dragging=true};
+seek.onchange=()=>{dragging=false;fetch("/remote/seek?k="+encodeURIComponent(K)+"&t="+Math.floor(Number(seek.value)*1000),{cache:"no-store"}).then(poll)};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
 function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
 async function poll(){try{
@@ -239,6 +259,9 @@ async function poll(){try{
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
   if(s.artwork){if(art.getAttribute("src")!==s.artwork){art.src=s.artwork}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
+  const total=Math.max(1,Math.floor(s.duration||0));
+  if(!dragging){if(seek.max!==String(total))seek.max=String(total);seek.value=String(Math.min(total,Math.max(0,Math.floor(s.position||0))));}
+  seek.disabled=!(s.duration>0);
 }catch(e){meta.textContent="连接失败"}}
 poll();setInterval(poll,2000);
 </script>
@@ -320,6 +343,47 @@ mod tests {
     }
 
     #[test]
+    fn seek_endpoint_sends_absolute_milliseconds() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/seek", &[("k", "t"), ("t", "61500")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(rx.try_recv().unwrap(), Command::Seek(61_500));
+        for bad in ["", "-1", "abc"] {
+            assert_eq!(
+                handle(
+                    &request("/remote/seek", &[("k", "t"), ("t", bad)]),
+                    "t",
+                    &enabled,
+                    &tx,
+                    &status
+                )
+                .status,
+                400,
+                "非法位置 {bad:?} 必须拒绝"
+            );
+        }
+        assert_eq!(
+            handle(
+                &request("/remote/seek", &[("k", "x"), ("t", "1000")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            403
+        );
+    }
+
+    #[test]
     fn status_json_escapes_text_and_reports_playback() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status {
@@ -370,9 +434,12 @@ mod tests {
         let page = get("/?k=tok");
         assert!(page.contains("Pholix 遥控"));
         assert!(page.contains(r#"<img id="art" alt="" hidden>"#));
+        assert!(page.contains(r#"<input id="seek" type="range""#));
         assert!(get("/remote/status?k=tok").contains(r#""title":"片名""#));
         assert!(get("/remote/key?k=tok&code=down").contains(r#"{"ok":true}"#));
         assert_eq!(rx.try_recv().unwrap(), Command::Down);
+        assert!(get("/remote/seek?k=tok&t=1500").contains(r#"{"ok":true}"#));
+        assert_eq!(rx.try_recv().unwrap(), Command::Seek(1500));
         assert!(get("/remote/key?k=bad&code=down").contains("forbidden"));
         remote.set_enabled(false);
         assert!(get("/remote/key?k=tok&code=down").contains("disabled"));
