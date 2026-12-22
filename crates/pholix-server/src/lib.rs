@@ -196,6 +196,14 @@ fn write_response(stream: &mut TcpStream, response: &Response) -> Result<(), Str
         response.body.len()
     );
     for (name, value) in &response.headers {
+        if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "content-length" | "transfer-encoding" | "connection"
+        ) || name.contains(['\r', '\n'])
+            || value.contains(['\r', '\n'])
+        {
+            continue;
+        }
         head.push_str(name);
         head.push_str(": ");
         head.push_str(value);
@@ -260,6 +268,31 @@ mod tests {
         );
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
         assert!(response.ends_with("\r\n\r\nok"), "{response}");
+    }
+
+    #[test]
+    fn copies_headers_but_not_framing_or_injection() {
+        let server = serve(Arc::new(|_: Request| {
+            let mut response = Response::text(200, "text/plain", "ok");
+            response.headers.insert("X-Test".to_owned(), "1".to_owned());
+            response
+                .headers
+                .insert("Content-Length".to_owned(), "99".to_owned());
+            response
+                .headers
+                .insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
+            response
+                .headers
+                .insert("X-Bad".to_owned(), "a\r\nInjected: 1".to_owned());
+            response
+        }))
+        .unwrap();
+        let response = exchange(server.addr(), "GET /proxy HTTP/1.1\r\n\r\n");
+        assert!(response.contains("\r\nX-Test: 1\r\n"), "{response}");
+        assert!(!response.contains("Content-Length: 99"), "{response}");
+        assert!(!response.contains("chunked"), "{response}");
+        assert!(!response.contains("Injected"), "{response}");
+        assert!(response.contains("Content-Length: 2\r\n"), "{response}");
     }
 
     #[test]
