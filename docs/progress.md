@@ -91,6 +91,7 @@
 | 2.9 | Depot 多配置选择 | 完成 | 配置为 `{"urls":[...]}` 时首页显示配置列表（名称/地址、方向键+Enter、可点击）；选中后后台下载并解析 http(s) 或本地子配置，`Vod` 直接换成站点列表，嵌套 `Depot` 替换候选；失败在列表底部显示原因；2 个根测试 |
 | 2.7b | 直播分组触屏切换 | 完成 | 分组标题显示 `分组 i/n · 名称`，点击标题循环切组（最后一组回到第一组），频道焦点重置；键盘 ←→ 不变；1 个 app 测试 + 1 个 feature Runtime 点击测试；无真机截图（模拟器当前无直播源） |
 | 2.8 | 触屏/鼠标点击 | 完成（无 E2E） | `pholix_ui::{Taps,Tap,tap_row}`：列表行安装 `TxHandler::any` 点击处理器，只把 `Tap` 入队；`AppState::poll` 统一消费并复用 `activate()`（与 Enter 同一路径），筛选行点击循环取值；首页/分类/列表/详情/直播/历史/收藏/搜索全部可点；23 个根测试 + 15 个 feature 测试 |
+| 3.7d | 在线字幕搜索（Shooter/迅雷） | 完成（免密两站） | `pholix-subtitle::service`：`SubtitleQuery` 季集解析、8 个站点的请求构造/响应解析（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource），统一 `Request`/`Page`，同 host+https 链接校验与 zip 判定；播放页 `S` 并发搜索免密两站，按 URL 去重追加字幕轨并自动选中，状态行显示结果；9 个新 crate 测试 + 52 个根测试；curl 实测 Shooter/迅雷返回可解析 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy` 命中规则；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；3 个 crate 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
 | 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |

@@ -6,6 +6,9 @@
 | --- | --- | --- |
 | `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 `catalog::fetch_text` 取内容） | 部分 |
 | media3 `SubtitleParser`（SRT/VTT/ASS 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `active` | 完成 |
+| `api/SubtitleQuery.java` | `service::Query` | 完成 |
+| `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（ASSRT 未移植） |
+| `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（仅免密的 Shooter/迅雷，无分页/多站偏好） |
 
 ## 行为清单
 
@@ -15,9 +18,17 @@
 4. 丢弃 `end <= start` 或文本为空的条目，结果按开始时间稳定排序。
 5. `active(cues, t)` 命中 `[start, end)` 的第一条。
 6. 播放器只取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。
+7. `service::Query`：从片名尾部 `S01E02` 提取季集（大小写与 `S1 E2`/`S01_E02` 均可），`matches_episode` 对发布名做同样匹配；`with_episode_input` 接受 `S1E2`、`第1季第2集`、单独集号。
+8. 字幕站请求与解析全部是纯函数，返回 `Request { method,url,headers,body }` 和 `Page { items,next_offset }`；HTTP 由调用方执行，便于语料测试。
+9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。
+10. `SubtitleDB` 的 `next_offset = offset + rows`，仅当 `total > offset + rows` 时非 0；404 视为空页。
+11. `Gestdown` 要求剧集且片名 ≥3 字符；同名剧集有歧义时返回 `None`，带 `(年份)` 的名字作为二次匹配。
+12. 播放页 `S`：按 `player_title` 并发请求 Shooter 与迅雷，任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」。
 
 ## 未移植
 
+- ASSRT（`AssrtSource`/`AssrtMirrorSource`）及其 API key、详情/文件列表两步查询。
+- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 只接免密的 Shooter/迅雷。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。
