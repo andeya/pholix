@@ -399,36 +399,56 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
     rx
 }
 
-/// 免密字幕站搜索：Shooter（表单 POST）与迅雷（GET）；单站失败不影响另一站。
+#[cfg(not(target_arch = "wasm32"))]
+type SubtitleSearch =
+    fn(&pholix_subtitle::service::Query) -> Result<Vec<pholix_subtitle::service::Item>, String>;
+
+/// 免密字幕站并行搜索：Shooter、迅雷、SubtitleDB、Gestdown、Subtis。
+/// 单站失败不影响其他站；结果按 URL 去重。
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_online_subtitles(keyword: &str) -> Result<Vec<pholix_core::model::Sub>, String> {
     use pholix_subtitle::service;
 
     let query = service::Query::from_keyword(keyword);
-    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| format!("字幕搜索失败：{error}"))?;
+    let outcomes = std::thread::scope(|scope| {
+        let searches: [(&str, SubtitleSearch); 5] = [
+            ("Shooter", search_shooter),
+            ("迅雷", search_xunlei),
+            ("SubtitleDB", search_subtitle_db),
+            ("Gestdown", search_gestdown),
+            ("Subtis", search_subtis),
+        ];
+        searches
+            .into_iter()
+            .map(|(name, search)| {
+                let query = query.clone();
+                let handle = scope.spawn(move || search(&query));
+                (
+                    name,
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err("搜索线程异常退出".to_owned())),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+
     let mut found = Vec::new();
     let mut errors = Vec::new();
-
-    let shooter = service::shooter_request(&query.title);
-    match send_subtitle_request(&client, &shooter) {
-        Ok((status, text)) => match service::parse_shooter(status, &text, &query.title) {
-            Ok(page) => found.extend(page.items.into_iter().map(sub_from_item)),
-            Err(error) => errors.push(format!("Shooter：{error}")),
-        },
-        Err(error) => errors.push(format!("Shooter：{error}")),
+    let mut seen = std::collections::HashSet::new();
+    for (name, outcome) in outcomes {
+        match outcome {
+            Ok(items) => {
+                for item in items {
+                    if item.url.is_empty() || !seen.insert(item.url.clone()) {
+                        continue;
+                    }
+                    found.push(sub_from_item(item));
+                }
+            }
+            Err(error) => errors.push(format!("{name}：{error}")),
+        }
     }
-
-    let xunlei = service::xunlei_request(&query);
-    match send_subtitle_request(&client, &xunlei) {
-        Ok((status, text)) => match service::parse_xunlei(status, &text, &query.xunlei_keyword()) {
-            Ok(page) => found.extend(page.items.into_iter().map(sub_from_item)),
-            Err(error) => errors.push(format!("迅雷：{error}")),
-        },
-        Err(error) => errors.push(format!("迅雷：{error}")),
-    }
-
-    found.retain(|sub| !sub.url.is_empty());
     if found.is_empty() {
         return Err(if errors.is_empty() {
             "未找到在线字幕".to_owned()
@@ -437,6 +457,81 @@ fn fetch_online_subtitles(keyword: &str) -> Result<Vec<pholix_core::model::Sub>,
         });
     }
     Ok(found)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
+    pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| format!("字幕搜索失败：{error}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_shooter(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) = send_subtitle_request(&client, &service::shooter_request(&query.title))?;
+    Ok(service::parse_shooter(status, &text, &query.title)?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_xunlei(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) = send_subtitle_request(&client, &service::xunlei_request(query))?;
+    Ok(service::parse_xunlei(status, &text, &query.xunlei_keyword())?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_subtitle_db(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) =
+        send_subtitle_request(&client, &service::subtitle_db_request(query, 0, ""))?;
+    Ok(service::parse_subtitle_db(status, &text, 0, query)?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_gestdown(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let Some(request) = service::gestdown_show_request(query) else {
+        return Ok(Vec::new());
+    };
+    let client = subtitle_client()?;
+    let (status, text) = send_subtitle_request(&client, &request)?;
+    let Some(show_id) = service::parse_gestdown_shows(status, &text, &query.title)? else {
+        return Ok(Vec::new());
+    };
+    let (status, text) = send_subtitle_request(
+        &client,
+        &service::gestdown_subtitle_request(&show_id, query),
+    )?;
+    Ok(service::parse_gestdown(status, &text, query)?.items)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_subtis(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    if query.is_episode() {
+        return Ok(Vec::new());
+    }
+    let client = subtitle_client()?;
+    let (status, text) =
+        send_subtitle_request(&client, &service::subtis_title_request(&query.title))?;
+    let Some(slug) = service::parse_subtis_titles(status, &text)? else {
+        return Ok(Vec::new());
+    };
+    let (status, text) = send_subtitle_request(&client, &service::subtis_subtitle_request(&slug))?;
+    Ok(service::parse_subtis(status, &text)?.items)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
