@@ -21,9 +21,10 @@
 9. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。仅支持经典全局函数插件，`import` / `class extends Spider` / `catvod:host` 桥不在范围。
 10. `catalog` 的 type 3 分支：下载 `.js` 源码（按 `api` 缓存）、按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 在 Android 上用 bindgen 生成绑定（`scripts/rune-pkg.sh` 注入 `LIBCLANG_PATH` 与 NDK sysroot 头文件），iOS 仍走占位报错。
 
+11. 超时：`JsSpiderOptions::timeout`（默认 30s）在求值插件源码、`init` 和每次插件调用前设置 quickjs 中断截止时间；超时抛「JS 插件 … 超时」并把实例标记为不可复用（中断可能破坏 quickjs 引用计数）。`catalog` 收到「需重建实例」后从缓存表删除，下次点击重新启动插件。
+
 ## 未移植（按优先级）
 
 1. CatVod Host API：`rsa`/`aes`、`assets`（TV 新版走 `assets://` 模块解析，本项目尚无资产目录）、`cheerio`/`HTML` 选择器、`dialog`/`toast`、`cache`、`proxy`、`socket`。
-2. 插件生命周期：安装/更新/哈希校验、manifest、超时 terminate、内存上限、`spider-crash.log`。
-3. Spider ABI 调用：`homeContent`/`categoryContent`/`detailContent`/`searchContent`/`playerContent`/`liveContent` 的 JSON 入参与 `Result` 出参。
-4. 引擎选择与类型 3 站点接入（当前 type 3 在 UI 显示未接入提示）。
+2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
+3. ES 模块插件与 `catvod:host` async 桥。

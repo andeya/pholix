@@ -386,6 +386,7 @@ mod js_spider {
                 site_key: key.clone(),
                 local_dir: storage_dir(),
                 init: Some(site.ext.clone()),
+                timeout: pholix_js::spider::DEFAULT_TIMEOUT,
             },
         )
         .map_err(|error| SpiderError::new(format!("JS 插件加载失败：{error}")))?;
@@ -402,10 +403,19 @@ mod js_spider {
         call: impl FnOnce(&mut JsSpider) -> Result<T, SpiderError>,
     ) -> Result<T, SpiderError> {
         let spider = instance(site)?;
-        let mut spider = spider
+        let mut guard = spider
             .lock()
             .map_err(|_| SpiderError::new("JS 实例已损坏"))?;
-        call(&mut spider)
+        let result = call(&mut guard);
+        let poisoned = matches!(&result, Err(error) if error.to_string().contains("需重建实例"));
+        drop(guard);
+        if poisoned {
+            let key = site_key(site);
+            if let Ok(mut map) = instances().lock() {
+                map.remove(&key);
+            }
+        }
+        result
     }
 
     fn parse(json: String) -> Result<VodResult, SpiderError> {

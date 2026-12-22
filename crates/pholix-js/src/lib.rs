@@ -10,6 +10,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -42,6 +45,8 @@ pub struct JsEngine {
     runtime: Runtime,
     context: Context,
     logs: Rc<RefCell<Vec<String>>>,
+    /// 0 表示不限时；否则为 Unix 毫秒截止时间。
+    deadline: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for JsEngine {
@@ -79,6 +84,12 @@ impl JsEngine {
     fn build(local_path: Option<PathBuf>) -> Result<Self, JsError> {
         let local = Rc::new(RefCell::new(LocalStore::open(local_path)?));
         let runtime = Runtime::new().map_err(|error| JsError::new(format!("{error:?}")))?;
+        let deadline = Arc::new(AtomicU64::new(0));
+        let watch = Arc::clone(&deadline);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let deadline = watch.load(Ordering::Relaxed);
+            deadline != 0 && now_millis() >= deadline
+        })));
         let context =
             Context::full(&runtime).map_err(|error| JsError::new(format!("{error:?}")))?;
         let logs = Rc::new(RefCell::new(Vec::new()));
@@ -178,7 +189,24 @@ impl JsEngine {
             runtime,
             context,
             logs,
+            deadline,
         })
+    }
+
+    /// 设置执行截止时间；`None` 取消。超时由 quickjs 中断处理器中止当前脚本。
+    pub fn set_timeout(&self, timeout: Option<Duration>) {
+        let deadline = timeout.map_or(0, |timeout| {
+            let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+            now_millis().saturating_add(millis)
+        });
+        self.deadline.store(deadline, Ordering::Relaxed);
+    }
+
+    /// 当前截止时间已过（用于把中断错误改写成超时文案）。
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        let deadline = self.deadline.load(Ordering::Relaxed);
+        deadline != 0 && now_millis() >= deadline
     }
 
     /// 求值并返回结果的 JSON 文本；`undefined` 返回 `"null"`。
@@ -249,6 +277,14 @@ impl JsEngine {
     pub fn context(&self) -> &Context {
         &self.context
     }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// 若值是 Promise，就抽干微任务队列直到落定，返回兑现值；拒绝转成 quickjs 异常。
