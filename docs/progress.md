@@ -84,6 +84,7 @@
 | 2.10d | 播放页静音按钮 | 完成 | 开关行新增 `player-mute`，文案随 `clip.muted()` 在「静音/取消静音」间切换，点击直接翻转播放器静音；与 `M` 键同一状态；1 个根测试扩展 + 首屏控件键表 |
 
 | 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
+| 1.2b | 配置 `flags` 强制解析 | 完成 | `AppState.config_flags` 随配置载入；`needs_parse` 复刻 TV `Result.needParse`：`parse==1`、`jx==1`，或返回地址为空且 `flag` 命中配置；`Loaded::Play` 按此决定是否走 JSON 解析服务；`configured_flags_force_parsing` |
 | 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |
 | 2.5c | 直播配置启动接线 | 完成（单源） | `PHOLIX_LIVE`/`live.m3u`/`live.json`（含 Android 共享目录）启动时读取；JSON 用 `LiveConfig::from_object` 取 `home` 选中的源并补顶层 `spider`/`epg`，选中源没有内联频道时下载其 `url` 再按 M3U/TXT 解析；1 个根测试（home 选源 + M3U 频道组）；多源切换、Config Depot、RuleConfig 合并仍未接 |
 | 2.5d | 多直播源切换 | 完成 | `load_live` 保留 `lives` 全部源与 `home` 下标；直播页多源时标题下显示「源 N/M · 名称」，`Tab`/点击切到下一源并重建分组、收藏、EPG 与台标队列；未内联频道的源首次切换时下载其 `url` 再解析，空源不切换；1 个根测试 + 1 个 live 测试 + headless `live-source`/`live-group`/`channel-0` 三段布局 |

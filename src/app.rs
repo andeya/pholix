@@ -1758,6 +1758,8 @@ pub struct AppState {
     home_menu: Option<usize>,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
+    /// 配置 `flags`：这些线路的播放地址必须再走解析服务。
+    config_flags: Vec<String>,
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
@@ -2461,6 +2463,7 @@ impl Default for AppState {
                 home.set_notice(&config.notice);
                 let mut state = Self {
                     parses: config.parses.clone(),
+                    config_flags: config.flags.clone(),
                     ..Self::with_home(home)
                 };
                 state.remember_config(&config);
@@ -2510,6 +2513,7 @@ impl AppState {
             home_menu: None,
             depot: None,
             parses: Vec::new(),
+            config_flags: Vec::new(),
             browse: BrowseState::default(),
             list: None,
             detail: None,
@@ -3098,6 +3102,7 @@ impl AppState {
         catalog::configure(&config);
         self.remember_config(&config);
         self.parses = config.parses;
+        self.config_flags = config.flags;
         self.home = HomeState::new(config.sites);
         self.home.set_notice(&config.notice);
         self.home_menu = None;
@@ -3501,7 +3506,7 @@ impl AppState {
                     self.error = Some("播放地址为空".to_owned());
                     return true;
                 }
-                if play.parse == Some(1) {
+                if needs_parse(&play, &self.config_flags) {
                     self.finish_playback_report();
                     self.report_item = play.playback_report.clone();
                     self.report_site = self.current_site.clone();
@@ -6588,6 +6593,13 @@ fn subtitle_style(size: u8) -> TextStyle {
     style
 }
 
+/// TV `Result.needParse`：配置 `flags` 命中的线路即使返回了地址也交给解析服务。
+fn needs_parse(play: &VodResult, flags: &[String]) -> bool {
+    play.parse == Some(1)
+        || play.jx == Some(1)
+        || (play.play_url.is_empty() && flags.iter().any(|flag| flag == &play.flag))
+}
+
 fn scale_name(mode: u8) -> &'static str {
     match mode {
         1 => "拉伸",
@@ -8183,6 +8195,27 @@ mod tests {
         assert_eq!(state.settings.volume(), 90);
         assert!(state.adjust_player_volume(0.5));
         assert_eq!(state.settings.volume(), 100);
+    }
+
+    #[test]
+    fn configured_flags_force_parsing() {
+        let mut play = VodResult {
+            flag: "解析".to_owned(),
+            ..VodResult::default()
+        };
+        let flags = ["解析".to_owned()];
+        assert!(needs_parse(&play, &flags));
+        play.play_url = "https://cdn.test/live.m3u8".to_owned();
+        assert!(!needs_parse(&play, &flags));
+        play.jx = Some(1);
+        assert!(needs_parse(&play, &flags));
+        let mut play = VodResult {
+            parse: Some(1),
+            ..VodResult::default()
+        };
+        assert!(needs_parse(&play, &[]));
+        play.parse = None;
+        assert!(!needs_parse(&play, &flags));
     }
 
     #[test]
