@@ -2797,6 +2797,30 @@ impl AppState {
                 dirty = true;
                 continue;
             }
+            if let pholix_remote::Command::Subtitle(on) = command {
+                if self.subtitle_on != on {
+                    self.subtitle_on = on;
+                    self.persist_play_prefs();
+                    dirty = true;
+                }
+                continue;
+            }
+            if let pholix_remote::Command::Danmaku(on) = command {
+                if self.danmaku_on != on {
+                    self.danmaku_on = on;
+                    self.persist_play_prefs();
+                    dirty = true;
+                }
+                continue;
+            }
+            if let pholix_remote::Command::Scale(mode) = command {
+                if self.settings.scale_mode() != mode {
+                    self.settings.set_scale_mode(mode);
+                    save_settings(self.settings.settings());
+                    dirty = true;
+                }
+                continue;
+            }
             if let pholix_remote::Command::Seek(millis) = command {
                 if let Some(clip) = self.media.as_ref() {
                     let target = (millis as f64 / 1000.0).max(0.0);
@@ -2820,6 +2844,9 @@ impl AppState {
                 pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
                 pholix_remote::Command::FastForward => Key::Media(MediaKey::FastForward),
                 pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
+                pholix_remote::Command::Subtitle(_)
+                | pholix_remote::Command::Danmaku(_)
+                | pholix_remote::Command::Scale(_) => continue,
                 pholix_remote::Command::Seek(_)
                 | pholix_remote::Command::Volume(_)
                 | pholix_remote::Command::Speed(_) => continue,
@@ -2871,6 +2898,9 @@ impl AppState {
                 .media
                 .as_ref()
                 .map_or(1.0, |clip| f64::from(clip.rate())),
+            subtitle: self.subtitle_on,
+            danmaku: self.danmaku_on,
+            scale: self.settings.scale_mode(),
         }
     }
 
