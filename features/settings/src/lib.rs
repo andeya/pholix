@@ -32,6 +32,10 @@ pub struct Settings {
     pub subtitle_size: u8,
     /// 字幕距底部像素（20/32/44/60/76）。
     pub subtitle_bottom: u8,
+    /// 弹幕字号百分比（80/100/125/150）。
+    pub danmaku_scale: u8,
+    /// 弹幕不透明度百分比（40/60/80/100）。
+    pub danmaku_alpha: u8,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -56,6 +60,8 @@ impl Default for Settings {
             scale_mode: 0,
             subtitle_size: 100,
             subtitle_bottom: 44,
+            danmaku_scale: 100,
+            danmaku_alpha: 100,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -84,9 +90,11 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 18;
+const ROWS: usize = 20;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
+const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
+const DANMAKU_ALPHAS: [u8; 4] = [40, 60, 80, 100];
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -165,6 +173,18 @@ impl SettingsState {
         self.settings.subtitle_bottom.min(120)
     }
 
+    /// 弹幕字号百分比，越界夹到 50..=200。
+    #[must_use]
+    pub fn danmaku_scale(&self) -> u8 {
+        self.settings.danmaku_scale.clamp(50, 200)
+    }
+
+    /// 弹幕不透明度百分比，越界夹到 20..=100。
+    #[must_use]
+    pub fn danmaku_alpha(&self) -> u8 {
+        self.settings.danmaku_alpha.clamp(20, 100)
+    }
+
     /// 设置字幕字号；吸附到最近的档位。
     pub fn set_subtitle_size(&mut self, size: u8) {
         self.settings.subtitle_size = nearest(&SUBTITLE_SIZES, size);
@@ -173,6 +193,16 @@ impl SettingsState {
     /// 设置字幕底距；吸附到最近的档位。
     pub fn set_subtitle_bottom(&mut self, bottom: u8) {
         self.settings.subtitle_bottom = nearest(&SUBTITLE_BOTTOMS, bottom);
+    }
+
+    /// 设置弹幕字号；吸附到最近的档位。
+    pub fn set_danmaku_scale(&mut self, scale: u8) {
+        self.settings.danmaku_scale = nearest(&DANMAKU_SCALES, scale);
+    }
+
+    /// 设置弹幕不透明度；吸附到最近的档位。
+    pub fn set_danmaku_alpha(&mut self, alpha: u8) {
+        self.settings.danmaku_alpha = nearest(&DANMAKU_ALPHAS, alpha);
     }
 
     /// 持久化的 DLNA UDN；首次启动为空。
@@ -284,6 +314,8 @@ impl SettingsState {
             15 => self.cycle_scale(1),
             16 => self.cycle_subtitle_size(1),
             17 => self.cycle_subtitle_bottom(1),
+            18 => self.cycle_danmaku_scale(1),
+            19 => self.cycle_danmaku_alpha(1),
             _ => false,
         }
     }
@@ -296,6 +328,8 @@ impl SettingsState {
             15 => self.cycle_scale(step),
             16 => self.cycle_subtitle_size(step),
             17 => self.cycle_subtitle_bottom(step),
+            18 => self.cycle_danmaku_scale(step),
+            19 => self.cycle_danmaku_alpha(step),
             _ => false,
         }
     }
@@ -314,6 +348,18 @@ impl SettingsState {
 
     fn cycle_scale(&mut self, step: i32) -> bool {
         self.settings.scale_mode = (i32::from(self.settings.scale_mode) + step).rem_euclid(3) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_danmaku_scale(&mut self, step: i32) -> bool {
+        self.settings.danmaku_scale = cycle(&DANMAKU_SCALES, self.settings.danmaku_scale, step);
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_danmaku_alpha(&mut self, step: i32) -> bool {
+        self.settings.danmaku_alpha = cycle(&DANMAKU_ALPHAS, self.settings.danmaku_alpha, step);
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -368,6 +414,14 @@ impl SettingsState {
                 format!("{}%", nearest(&SUBTITLE_SIZES, self.settings.subtitle_size)),
             ),
             ("字幕位置", bottom_label(self.settings.subtitle_bottom)),
+            (
+                "弹幕大小",
+                format!("{}%", nearest(&DANMAKU_SCALES, self.settings.danmaku_scale)),
+            ),
+            (
+                "弹幕不透明度",
+                format!("{}%", nearest(&DANMAKU_ALPHAS, self.settings.danmaku_alpha)),
+            ),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -693,6 +747,20 @@ mod tests {
         assert_eq!(state.subtitle_size(), 175);
         state.set_subtitle_bottom(0);
         assert_eq!(state.subtitle_bottom(), 20);
+        assert!(state.select(18));
+        assert!(state.activate());
+        assert_eq!(state.danmaku_scale(), 125);
+        assert!(state.cycle(-1));
+        assert_eq!(state.danmaku_scale(), 100);
+        assert!(state.select(19));
+        assert!(state.activate());
+        assert_eq!(state.danmaku_alpha(), 40);
+        assert!(state.cycle(-1));
+        assert_eq!(state.danmaku_alpha(), 100);
+        state.set_danmaku_scale(200);
+        assert_eq!(state.danmaku_scale(), 150);
+        state.set_danmaku_alpha(0);
+        assert_eq!(state.danmaku_alpha(), 40);
     }
 
     #[test]
@@ -700,6 +768,8 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"speed":1.5,"danmaku":false}"#).unwrap();
         assert_eq!(settings.subtitle_size, 100);
         assert_eq!(settings.subtitle_bottom, 44);
+        assert_eq!(settings.danmaku_scale, 100);
+        assert_eq!(settings.danmaku_alpha, 100);
         assert!(!settings.danmaku);
         assert!((settings.speed - 1.5).abs() < f32::EPSILON);
     }

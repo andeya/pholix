@@ -5972,12 +5972,25 @@ fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry]) -> Vec<usize> {
     lanes
 }
 
+/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32。
+fn danmaku_style(size: f32, scale: u8) -> TextStyle {
+    let percent = f32::from(scale.clamp(50, 200)) / 100.0;
+    TextStyle::new(size.clamp(16.0, 32.0) * percent, 600.0)
+}
+
+/// 弹幕不透明度：20%..=100%，越界夹取。
+fn danmaku_opacity(alpha: u8) -> f32 {
+    f32::from(alpha.clamp(20, 100)) / 100.0
+}
+
 /// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。
 fn danmaku_layer(
     entries: &[pholix_danmaku::Entry],
     lanes: &[usize],
     now: f64,
     stage_height: f32,
+    scale: u8,
+    alpha: u8,
 ) -> El {
     let mut layer = el()
         .key("player-danmaku-layer")
@@ -5991,12 +6004,13 @@ fn danmaku_layer(
         if message.is_empty() {
             continue;
         }
-        let style = TextStyle::new(entry.size.clamp(16.0, 32.0), 600.0);
+        let style = danmaku_style(entry.size, scale);
         let color = Color::srgb_u8(
             ((entry.color >> 16) & 0xff) as u8,
             ((entry.color >> 8) & 0xff) as u8,
             (entry.color & 0xff) as u8,
-        );
+        )
+        .alpha(danmaku_opacity(alpha));
         let line = text(message.to_owned()).font(style).color(color);
         layer = match entry.mode {
             5 => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
@@ -6326,6 +6340,8 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         &state.danmaku_lanes,
                         clip.time(),
                         PLAYER_STAGE_HEIGHT,
+                        state.settings.danmaku_scale(),
+                        state.settings.danmaku_alpha(),
                     )
                 } else {
                     el().key("player-danmaku-layer")
@@ -7620,6 +7636,17 @@ mod tests {
         assert!(is_image_bytes(b"RIFF0000WEBP"));
         assert!(!is_image_bytes(b"<html>"));
         assert!(!is_image_bytes(&[]));
+    }
+
+    #[test]
+    fn danmaku_style_follows_size_and_opacity() {
+        assert!((danmaku_style(20.0, 100).size - 20.0).abs() < f32::EPSILON);
+        assert!((danmaku_style(20.0, 150).size - 30.0).abs() < 1e-6);
+        assert!((danmaku_style(8.0, 200).size - 32.0).abs() < 1e-6);
+        assert!((danmaku_style(40.0, 50).size - 16.0).abs() < 1e-6);
+        assert!((danmaku_opacity(100) - 1.0).abs() < f32::EPSILON);
+        assert!((danmaku_opacity(40) - 0.4).abs() < 1e-6);
+        assert!((danmaku_opacity(0) - 0.2).abs() < 1e-6);
     }
 
     #[test]
