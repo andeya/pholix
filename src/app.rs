@@ -2791,6 +2791,7 @@ impl AppState {
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
         self.playback_failed = false;
+        self.subtitle_note.clear();
         if let Some(old) = self.media.take() {
             old.pause();
         }
@@ -3511,6 +3512,9 @@ const DANMAKU_SECONDS: f64 = 8.0;
 /// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
 const DANMAKU_TRAVEL: f32 = 1200.0;
 
+/// 播放舞台高度；弹幕层与视频共用这个高度。
+const PLAYER_STAGE_HEIGHT: f32 = 300.0;
+
 /// 滚动弹幕的横坐标；`age` 为已出现的秒数。
 fn danmaku_x(age: f64) -> f32 {
     let progress = (age / DANMAKU_SECONDS).clamp(0.0, 1.0) as f32;
@@ -3523,7 +3527,7 @@ fn danmaku_lane(time: f64) -> usize {
 }
 
 /// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。
-fn danmaku_layer(entries: &[pholix_danmaku::Entry], now: f64) -> El {
+fn danmaku_layer(entries: &[pholix_danmaku::Entry], now: f64, stage_height: f32) -> El {
     let mut layer = el()
         .key("player-danmaku-layer")
         .absolute(0.0, 0.0)
@@ -3545,7 +3549,12 @@ fn danmaku_layer(entries: &[pholix_danmaku::Entry], now: f64) -> El {
         let line = text(message.to_owned()).font(style).color(color);
         layer = match entry.mode {
             5 => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
-            4 => layer.child(el().absolute(0.0, 366.0).w_full().center().child(line)),
+            4 => layer.child(
+                el().absolute(0.0, (stage_height - 36.0).max(12.0))
+                    .w_full()
+                    .center()
+                    .child(line),
+            ),
             _ => {
                 let top = 12.0 + danmaku_lane(entry.time) as f32 * 30.0;
                 let left = danmaku_x(now - entry.time);
@@ -3790,7 +3799,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .child(
             el().key("player-stage")
                 .w_full()
-                .h(300.0)
+                .h(PLAYER_STAGE_HEIGHT)
                 .radius(8.0)
                 .fill(Color::BLACK)
                 .on_drag(player_drag)
@@ -3801,7 +3810,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         .video(clip, SurfaceFit::Fit),
                 )
                 .child(if state.danmaku_on {
-                    danmaku_layer(&state.danmaku, clip.time())
+                    danmaku_layer(&state.danmaku, clip.time(), PLAYER_STAGE_HEIGHT)
                 } else {
                     el().key("player-danmaku-layer")
                 }),
