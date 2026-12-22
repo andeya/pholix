@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder};
+use reqwest::cookie::CookieStore as _;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
 
@@ -188,6 +190,7 @@ impl std::fmt::Debug for HttpStream {
 pub struct HttpClient {
     redirect: Client,
     no_redirect: Client,
+    jar: Option<Arc<reqwest::cookie::Jar>>,
 }
 
 impl HttpClient {
@@ -195,12 +198,50 @@ impl HttpClient {
     /// DNS/IP、TLS 或头配置非法时返回错误。
     pub fn new(config: &ClientConfig) -> Result<Self, NetError> {
         validate_hosts(config)?;
-        let redirect = builder(config, true)?.build().map_err(NetError::request)?;
-        let no_redirect = builder(config, false)?.build().map_err(NetError::request)?;
+        let jar = config
+            .cookie_store
+            .then(|| Arc::new(reqwest::cookie::Jar::default()));
+        let redirect = builder(config, true, jar.clone())?
+            .build()
+            .map_err(NetError::request)?;
+        let no_redirect = builder(config, false, jar.clone())?
+            .build()
+            .map_err(NetError::request)?;
         Ok(Self {
             redirect,
             no_redirect,
+            jar,
         })
+    }
+
+    /// 返回该 URL 会携带的 `Cookie` 头；无 Cookie 或 URL 非法时为空串。
+    #[must_use]
+    pub fn cookies(&self, url: &str) -> String {
+        let Some(jar) = &self.jar else {
+            return String::new();
+        };
+        let Ok(url) = reqwest::Url::parse(url) else {
+            return String::new();
+        };
+        jar.cookies(&url)
+            .and_then(|value| value.to_str().ok().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// 注入一条 `Set-Cookie` 形式的 Cookie；URL 非法时返回 `false`。
+    pub fn add_cookie(&self, url: &str, cookie: &str) -> bool {
+        let Some(jar) = &self.jar else {
+            return false;
+        };
+        let Ok(url) = reqwest::Url::parse(url) else {
+            return false;
+        };
+        let cookie = cookie.trim();
+        if cookie.is_empty() {
+            return false;
+        }
+        jar.add_cookie_str(cookie, &url);
+        true
     }
 
     /// 执行请求；`options.redirect` 决定使用哪个连接池。
@@ -249,17 +290,24 @@ impl HttpClient {
     }
 }
 
-fn builder(config: &ClientConfig, redirect: bool) -> Result<ClientBuilder, NetError> {
+fn builder(
+    config: &ClientConfig,
+    redirect: bool,
+    jar: Option<Arc<reqwest::cookie::Jar>>,
+) -> Result<ClientBuilder, NetError> {
     let mut builder = Client::builder()
         .connect_timeout(config.connect_timeout)
         .timeout(config.read_timeout)
-        .cookie_store(config.cookie_store)
+        .cookie_store(false)
         .http2_adaptive_window(true)
         .redirect(if redirect {
             reqwest::redirect::Policy::limited(10)
         } else {
             reqwest::redirect::Policy::none()
         });
+    if let Some(jar) = jar {
+        builder = builder.cookie_provider(jar);
+    }
     if !config.user_agent.trim().is_empty() {
         builder = builder.user_agent(config.user_agent.trim());
     }
@@ -321,6 +369,18 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn cookie_jar_round_trips_and_is_shared_by_clones() {
+        let client = HttpClient::new(&ClientConfig::default()).unwrap();
+        assert!(client.add_cookie("https://a.example/", "sid=1; Path=/"));
+        assert_eq!(client.cookies("https://a.example/x"), "sid=1");
+        assert_eq!(client.cookies("https://b.example/x"), "");
+        assert!(!client.add_cookie("not a url", "sid=1"));
+        assert!(!client.add_cookie("https://a.example/", " "));
+        let clone = client.clone();
+        assert_eq!(clone.cookies("https://a.example/"), "sid=1");
+    }
 
     #[test]
     fn rejects_invalid_host_mapping() {
