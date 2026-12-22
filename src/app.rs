@@ -2457,10 +2457,16 @@ impl Default for AppState {
                 state.remember_config(&config);
                 state
             }
-            ConfigDocument::Depot(entries) => Self {
-                depot: Some(DepotState::new(entries)),
-                ..Self::with_home(HomeState::new(Vec::new()))
-            },
+            ConfigDocument::Depot(entries) => {
+                let mut state = Self {
+                    depot: Some(DepotState::new(entries)),
+                    ..Self::with_home(HomeState::new(Vec::new()))
+                };
+                if let Some(config) = state.cached_config() {
+                    state.adopt_config(config);
+                }
+                state
+            }
         }
     }
 }
@@ -3026,6 +3032,20 @@ impl AppState {
         self.error = None;
     }
 
+    /// 重启时优先复用 `Config` 表里同一配置地址的 JSON，避免每次启动都选配置；
+    /// 设置页「重新加载配置」仍会打开 Depot 重新下载。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cached_config(&self) -> Option<VodConfig> {
+        let url = self.settings.settings().config_url;
+        let records = self.history_db.0.as_ref()?.configs(0).ok()?;
+        cached_config(&records, &url)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn cached_config(&self) -> Option<VodConfig> {
+        None
+    }
+
     /// 把当前配置写入 `Config` 表，整库备份才有可校验的配置。
     #[cfg(not(target_arch = "wasm32"))]
     fn remember_config(&self, config: &VodConfig) {
@@ -3038,8 +3058,10 @@ impl AppState {
         if json.is_empty() {
             return;
         }
+        let url = self.settings.settings().config_url;
         let _ = db.save_config(&pholix_store::model::ConfigRecord {
             time: now_millis(),
+            url: (!url.is_empty()).then_some(url),
             json: Some(json),
             name: Some("当前配置".to_owned()),
             ..pholix_store::model::ConfigRecord::default()
@@ -3093,7 +3115,18 @@ impl AppState {
             return false;
         };
         match rx.try_recv() {
-            Ok(Ok(document)) => self.apply_config_document(document),
+            Ok(Ok(document)) => {
+                let selected = self
+                    .depot
+                    .as_ref()
+                    .and_then(|depot| depot.entries.get(depot.cursor))
+                    .map(|entry| entry.url.clone());
+                if let Some(url) = selected {
+                    self.settings.set_config_url(url);
+                    save_settings(self.settings.settings());
+                }
+                self.apply_config_document(document)
+            }
             Ok(Err(message)) => {
                 if let Some(depot) = self.depot.as_mut() {
                     depot.error = Some(message);
@@ -3700,6 +3733,21 @@ fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
         std::fs::read_to_string(path).map_err(|error| format!("读取配置失败：{error}"))?
     };
     parse_json(&text).map_err(|error| error.to_string())
+}
+
+/// 从 `Config` 表挑出与当前地址匹配的最新记录；地址为空或不是 http(s) 时不复用。
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_config(records: &[pholix_store::model::ConfigRecord], url: &str) -> Option<VodConfig> {
+    let url = url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    records
+        .iter()
+        .filter(|record| record.url.as_deref() == Some(url))
+        .max_by_key(|record| record.time)
+        .and_then(|record| record.json.as_deref())
+        .and_then(|json| serde_json::from_str::<VodConfig>(json).ok())
 }
 
 /// `PHOLIX_CONFIG` 直接给 http(s) 地址时，当成只有一个候选的 Depot，交给选择页下载。
@@ -7280,6 +7328,39 @@ mod tests {
             "离开首页后，旧站点点击必须丢弃"
         );
         assert_eq!(state.screen, Screen::List);
+    }
+
+    #[test]
+    fn cached_remote_config_matches_the_current_url_only() {
+        use pholix_store::model::ConfigRecord;
+        let config = VodConfig {
+            sites: vec![pholix_core::model::Site {
+                key: "a".to_owned(),
+                ..pholix_core::model::Site::default()
+            }],
+            ..VodConfig::default()
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let records = vec![
+            ConfigRecord {
+                url: Some("https://a.example/c.json".to_owned()),
+                json: Some(json),
+                time: 10,
+                ..ConfigRecord::default()
+            },
+            ConfigRecord {
+                url: Some("https://b.example/c.json".to_owned()),
+                json: Some(r#"{"sites":[]}"#.to_owned()),
+                time: 20,
+                ..ConfigRecord::default()
+            },
+        ];
+        let cached = cached_config(&records, " https://a.example/c.json ").unwrap();
+        assert_eq!(cached.sites.len(), 1);
+        assert_eq!(cached.sites[0].key, "a");
+        assert!(cached_config(&records, "https://c.example/c.json").is_none());
+        assert!(cached_config(&records, "config.json").is_none());
+        assert!(cached_config(&records, "").is_none());
     }
 
     #[test]

@@ -118,6 +118,7 @@
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项，底部「删除当前项」也可点；写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；23 个根测试 |
 | 2.2c | 相对封面补全 | 完成 | `plain::resolve_pic` 复刻 `SiteApi.resolvePic`：type 0/1 按响应最终 URL 解析相对封面并保留 `@Referer=` 等后缀；`fetch_response` 暴露重定向后 URL；11 个 spider 测试 |
 | 2.9 | Depot 多配置选择 | 完成 | 配置为 `{"urls":[...]}` 时首页显示配置列表（名称/地址、方向键+Enter、可点击）；选中后后台下载并解析 http(s) 或本地子配置，`Vod` 直接换成站点列表，嵌套 `Depot` 替换候选；失败在列表底部显示原因；2 个根测试 |
+| 2.9a | 远程配置启动缓存 | 完成 | 选中 Depot 子配置后把地址写回 `settings.json` 的 `config_url`，配置 JSON 与地址一起写入 `Config` 表；启动时若地址是 http(s)，先从表里匹配同一地址的最新 JSON 恢复站点，不再每次进选择页，无匹配/本地地址仍走原路径；设置页「重新加载配置」仍打开 Depot 重新下载；1 个根测试（URL 匹配、空/本地地址拒绝） |
 | 2.7b | 直播分组触屏切换 | 完成 | 分组标题显示 `分组 i/n · 名称`，点击标题循环切组（最后一组回到第一组），频道焦点重置；键盘 ←→ 不变；1 个 app 测试 + 1 个 feature Runtime 点击测试；无真机截图（模拟器当前无直播源） |
 | 2.8 | 触屏/鼠标点击 | 完成（无 E2E） | `pholix_ui::{Taps,Tap,tap_row}`：列表行安装 `TxHandler::any` 点击处理器，只把 `Tap` 入队；`AppState::poll` 统一消费并复用 `activate()`（与 Enter 同一路径），筛选行点击循环取值；首页/分类/列表/详情/直播/历史/收藏/搜索全部可点；23 个根测试 + 15 个 feature 测试 |
 | 3.7e | 播放状态回报 | 完成（type 3 插件） | 复刻 TV `PlaybackReporter`：`report.rs` 维护会话，起播发 `start`，状态变化发 `pause`/`resume`/`state`，位置跳变发 `seek`，每 10 秒发 `progress`，结束发 `stop`；载荷 `{type:"playbackReport",item,sessionId,event,state,positionMs,durationMs,canSeek}`；插件 `action` 返回 401/403 后永久停止；4 个纯状态机测试 |
