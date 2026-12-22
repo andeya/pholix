@@ -5040,13 +5040,7 @@ impl AppState {
         self.danmaku.clear();
         self.danmaku_lanes.clear();
         self.danmaku_pending = None;
-        let target = self
-            .danmaku_sources
-            .iter()
-            .map(|item| item.url.as_str())
-            .find(|url| !url.is_empty())
-            .filter(|url| pholix_danmaku::Source::for_url(url).is_some())
-            .unwrap_or(source);
+        let target = danmaku_target(&self.danmaku_sources, source);
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.danmaku_pending = catalog::danmaku(target.to_owned(), self.wake.0.clone());
@@ -6318,6 +6312,15 @@ const DANMAKU_TRAVEL: f32 = 1200.0;
 const PLAYER_STAGE_HEIGHT: f32 = 300.0;
 
 /// 滚动弹幕的横坐标；`age` 为已出现的秒数。
+/// 优先第一条能识别的插件弹幕源；都不识别时用播放地址。
+fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a str {
+    sources
+        .iter()
+        .map(|item| item.url.as_str())
+        .find(|url| pholix_danmaku::Source::for_url(url).is_some())
+        .unwrap_or(source)
+}
+
 fn danmaku_x(age: f64) -> f32 {
     let progress = (age / DANMAKU_SECONDS).clamp(0.0, 1.0) as f32;
     DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
@@ -9181,6 +9184,28 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn danmaku_target_skips_unrecognized_plugin_sources() {
+        let sources = vec![
+            Danmaku {
+                url: "https://unknown.test/feed".to_owned(),
+                ..Danmaku::default()
+            },
+            Danmaku {
+                url: "https://www.bilibili.com/video/BV1".to_owned(),
+                ..Danmaku::default()
+            },
+        ];
+        assert_eq!(
+            danmaku_target(&sources, "https://v.qq.com/x"),
+            "https://www.bilibili.com/video/BV1"
+        );
+        assert_eq!(
+            danmaku_target(&sources[..1], "https://v.qq.com/x"),
+            "https://v.qq.com/x"
+        );
     }
 
     #[test]

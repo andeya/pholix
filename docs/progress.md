@@ -142,6 +142,7 @@
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy`：`is_auto_skip`/`is_enabled`/`active_for` 按历史 `opening/ending` 决定是否跳片头/片尾（片中恒跳），`start_position` 区分自动与手写值；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；起播位置与播放载荷 `position` 取大（`start_position_with_result`），插件给的进度优先于片头与历史；5 个 skip 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，当前句叠在视频画面底部（`player-subtitle-layer`），`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
 | 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |
+| 3.7b | 插件弹幕源选择 | 完成 | `danmaku_target` 在插件下发的多条弹幕源中取第一条可识别平台（未知地址不再遮住后续可识别项），全部未知时回落到播放地址；`danmaku_target_skips_unrecognized_plugin_sources` |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
 
 ## M4 任务表
