@@ -2764,6 +2764,13 @@ impl AppState {
         }
         let mut dirty = false;
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let pholix_remote::Command::Volume(percent) = command {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.set_volume(f32::from(percent) / 100.0);
+                    dirty = true;
+                }
+                continue;
+            }
             if let pholix_remote::Command::Seek(millis) = command {
                 if let Some(clip) = self.media.as_ref() {
                     let target = (millis as f64 / 1000.0).max(0.0);
@@ -2787,7 +2794,7 @@ impl AppState {
                 pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
                 pholix_remote::Command::FastForward => Key::Media(MediaKey::FastForward),
                 pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
-                pholix_remote::Command::Seek(_) => continue,
+                pholix_remote::Command::Seek(_) | pholix_remote::Command::Volume(_) => continue,
             };
             dirty |= on_key(
                 self,
@@ -2828,6 +2835,10 @@ impl AppState {
             playing,
             position,
             duration,
+            volume: self
+                .media
+                .as_ref()
+                .map_or(100.0, |clip| f64::from(clip.volume()) * 100.0),
         }
     }
 
