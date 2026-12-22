@@ -221,6 +221,8 @@ pub enum Tap {
     PlayerPip,
     /// 在多条可用字幕轨之间循环。
     PlayerSubtitleTrack,
+    /// 在多个插件弹幕源之间循环。
+    PlayerDanmakuTrack,
     /// 从本地文件载入字幕。
     PlayerLocalSubtitle,
     /// 字幕提前 0.5 秒。

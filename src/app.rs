@@ -3284,15 +3284,7 @@ impl AppState {
             danmaku: self.danmaku_on,
             scale: self.settings.scale_mode(),
             subtitle_track: self.subtitle_track_label().unwrap_or_default(),
-            danmaku_track: if self.danmaku_tracks.len() > 1 {
-                format!(
-                    "弹幕源 {}/{}",
-                    self.danmaku_index + 1,
-                    self.danmaku_tracks.len()
-                )
-            } else {
-                String::new()
-            },
+            danmaku_track: self.danmaku_track_label().unwrap_or_default(),
         }
     }
 
@@ -4620,6 +4612,7 @@ impl AppState {
             }
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
+            (Screen::Player, pholix_ui::Tap::PlayerDanmakuTrack) => self.cycle_danmaku(),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleEarlier) => {
                 self.adjust_subtitle_delay(-0.5);
                 true
@@ -5607,8 +5600,18 @@ impl AppState {
         self.danmaku_pending = catalog::danmaku(target, self.wake.0.clone());
     }
 
+    /// 多条插件弹幕源时给出「序号/总数」，供播放页按钮显示。
+    fn danmaku_track_label(&self) -> Option<String> {
+        (self.danmaku_tracks.len() > 1).then(|| {
+            format!(
+                "弹幕源 {}/{}",
+                self.danmaku_index + 1,
+                self.danmaku_tracks.len()
+            )
+        })
+    }
+
     /// 切到下一个插件弹幕源；不足两个时返回 `false`。
-    #[cfg(not(target_arch = "wasm32"))]
     fn cycle_danmaku(&mut self) -> bool {
         if self.danmaku_tracks.len() < 2 {
             return false;
@@ -7511,6 +7514,15 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerDanmaku,
+                ))
+                .child(pholix_ui::tap_button(
+                    &state
+                        .danmaku_track_label()
+                        .unwrap_or_else(|| "弹幕源".to_owned()),
+                    "player-danmaku-track".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerDanmakuTrack,
                 ))
                 .child(pholix_ui::tap_button(
                     &format!("画面{}", scale_name(state.settings.scale_mode())),
@@ -10125,7 +10137,9 @@ mod tests {
             ..AppState::default()
         };
         assert_eq!(state.remote_snapshot().danmaku_track, "弹幕源 1/2");
-        assert!(state.cycle_danmaku());
+        assert_eq!(state.danmaku_track_label().as_deref(), Some("弹幕源 1/2"));
+        state.screen = Screen::Player;
+        assert!(state.apply_tap(pholix_ui::Tap::PlayerDanmakuTrack));
         assert_eq!(state.danmaku_index, 1);
         assert_eq!(state.remote_snapshot().danmaku_track, "弹幕源 2/2");
         assert!(state.cycle_danmaku());
@@ -10133,6 +10147,7 @@ mod tests {
         state.danmaku_tracks.truncate(1);
         assert!(!state.cycle_danmaku(), "单源不应切换");
         assert_eq!(state.remote_snapshot().danmaku_track, "");
+        assert!(state.danmaku_track_label().is_none());
     }
 
     #[test]
