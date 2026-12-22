@@ -1649,6 +1649,8 @@ pub struct AppState {
     player_artist: String,
     /// Episode label used as the subtitle season/episode input.
     player_episode_label: String,
+    /// Current poster for the web remote; empty when unknown.
+    player_artwork: String,
     player_from_live: bool,
     epg: Vec<pholix_live::epg::EpgChannel>,
     epg_state: Option<EpgState>,
@@ -2381,6 +2383,7 @@ impl AppState {
             player_title: String::new(),
             player_artist: String::new(),
             player_episode_label: String::new(),
+            player_artwork: String::new(),
             player_from_live: false,
             epg: Vec::new(),
             epg_state: None,
@@ -2679,6 +2682,7 @@ impl AppState {
         pholix_remote::Status {
             title,
             screen,
+            artwork: self.player_artwork.clone(),
             playing,
             position,
             duration,
@@ -4549,29 +4553,33 @@ impl AppState {
 
     /// Refresh film/episode names from the current detail and optional payload.
     fn apply_playback_metadata(&mut self, result: Option<&VodResult>) {
-        let Some((title, artist, episode_label)) = self.detail.as_ref().and_then(|detail| {
-            let episode = detail.selected_episode()?;
-            let metadata = pholix_playback::metadata::MediaMetadata::from_vod(
-                detail.vod(),
-                detail.selected_flag(),
-                episode,
-                result,
-            );
-            Some((
-                if metadata.title.is_empty() {
-                    episode.name.clone()
-                } else {
-                    metadata.title
-                },
-                metadata.artist,
-                metadata.episode_label,
-            ))
-        }) else {
+        let Some((title, artist, episode_label, artwork)) =
+            self.detail.as_ref().and_then(|detail| {
+                let episode = detail.selected_episode()?;
+                let metadata = pholix_playback::metadata::MediaMetadata::from_vod(
+                    detail.vod(),
+                    detail.selected_flag(),
+                    episode,
+                    result,
+                );
+                Some((
+                    if metadata.title.is_empty() {
+                        episode.name.clone()
+                    } else {
+                        metadata.title
+                    },
+                    metadata.artist,
+                    metadata.episode_label,
+                    metadata.artwork,
+                ))
+            })
+        else {
             return;
         };
         self.player_title = title;
         self.player_artist = artist;
         self.player_episode_label = episode_label;
+        self.player_artwork = artwork;
     }
 
     /// 播放载荷里与当前会话有关的字段。
@@ -4756,6 +4764,7 @@ impl AppState {
                 self.player_title = "DLNA 投屏".to_owned();
                 self.player_artist.clear();
                 self.player_episode_label.clear();
+                self.player_artwork.clear();
                 self.player_from_live = false;
                 if self.screen != Screen::Player {
                     self.player_back = self.screen;
@@ -5202,6 +5211,7 @@ impl AppState {
         self.player_title = channel.name;
         self.player_artist.clear();
         self.player_episode_label.clear();
+        self.player_artwork.clear();
         self.player_from_live = true;
         self.player_back = Screen::Live;
         self.screen = Screen::Player;
@@ -5259,6 +5269,7 @@ impl AppState {
         self.player_title = format!("{} · {}", epg.channel.name, row.title);
         self.player_artist.clear();
         self.player_episode_label.clear();
+        self.player_artwork.clear();
         self.player_from_live = true;
         self.player_back = Screen::Epg;
         self.screen = Screen::Player;
@@ -5367,6 +5378,7 @@ impl AppState {
         self.player_title = record.vod_name.unwrap_or_else(|| "播放".to_owned());
         self.player_artist = record.vod_remarks.unwrap_or_default();
         self.player_episode_label.clear();
+        self.player_artwork = record.vod_pic.unwrap_or_default();
         self.player_from_live = false;
         self.player_back = Screen::History;
         self.error = None;

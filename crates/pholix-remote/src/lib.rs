@@ -51,6 +51,8 @@ impl Command {
 pub struct Status {
     pub title: String,
     pub screen: String,
+    /// 当前影片海报；空表示没有可展示的图。
+    pub artwork: String,
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
@@ -143,9 +145,10 @@ fn handle(
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"screen":{},"playing":{},"position":{},"duration":{}}}"#,
+                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{}}}"#,
                 json(&status.title),
                 json(&status.screen),
+                json(&status.artwork),
                 status.playing,
                 status.position,
                 status.duration
@@ -194,8 +197,10 @@ const PAGE: &str = r##"<!doctype html>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
 body{margin:0;background:#111;color:#eee;font:16px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh}
-header{padding:12px 16px;background:#1b1b1b}
+header{padding:12px 16px;background:#1b1b1b;display:flex;gap:12px;align-items:center}
 h1{margin:0;font-size:16px;font-weight:600}
+#art{width:48px;height:64px;object-fit:cover;border-radius:6px;background:#262626;flex:none}
+#art[hidden]{display:none}
 #meta{margin-top:4px;color:#9a9a9a;font-size:13px;word-break:break-all}
 main{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:16px;max-width:560px;width:100%;margin:0 auto}
 button{border:0;border-radius:14px;background:#262626;color:#eee;font-size:18px;min-height:64px;touch-action:manipulation}
@@ -206,7 +211,7 @@ button:active{background:#333}
 #bar i{display:block;height:100%;width:0;background:#5a8}
 </style></head>
 <body>
-<header><h1>Pholix 遥控</h1><div id="meta">未连接</div></header>
+<header><img id="art" alt="" hidden><div><h1>Pholix 遥控</h1><div id="meta">未连接</div></div></header>
 <div id="bar"><i></i></div>
 <main>
 <button onclick="k('back')">返回</button>
@@ -223,7 +228,8 @@ button:active{background:#333}
 </main>
 <script>
 const K="__TOKEN__";
-const meta=document.getElementById("meta"),bar=document.querySelector("#bar i");
+const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art");
+art.onerror=()=>{art.hidden=true};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
 function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
 async function poll(){try{
@@ -231,6 +237,7 @@ async function poll(){try{
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
   const s=await r.json();
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
+  if(s.artwork){if(art.getAttribute("src")!==s.artwork){art.src=s.artwork}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
 }catch(e){meta.textContent="连接失败"}}
 poll();setInterval(poll,2000);
@@ -318,6 +325,7 @@ mod tests {
         let status = Mutex::new(Status {
             title: "片名 \"A\"\n".to_owned(),
             screen: "Player".to_owned(),
+            artwork: "https://img/p.jpg".to_owned(),
             playing: true,
             position: 61.0,
             duration: 120.0,
@@ -334,7 +342,7 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","screen":"Player","playing":true,"position":61,"duration":120}"#
+            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120}"#
         );
     }
 
@@ -359,7 +367,9 @@ mod tests {
             stream.read_to_string(&mut body).unwrap();
             body
         };
-        assert!(get("/?k=tok").contains("Pholix 遥控"));
+        let page = get("/?k=tok");
+        assert!(page.contains("Pholix 遥控"));
+        assert!(page.contains(r#"<img id="art" alt="" hidden>"#));
         assert!(get("/remote/status?k=tok").contains(r#""title":"片名""#));
         assert!(get("/remote/key?k=tok&code=down").contains(r#"{"ok":true}"#));
         assert_eq!(rx.try_recv().unwrap(), Command::Down);
