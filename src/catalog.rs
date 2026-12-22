@@ -388,6 +388,7 @@ mod js_spider {
                 site_key: key.clone(),
                 local_dir: storage_dir(),
                 init: Some(site.ext.clone()),
+                url: site.api.clone(),
                 timeout: pholix_js::spider::DEFAULT_TIMEOUT,
             },
         )
