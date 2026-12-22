@@ -110,6 +110,11 @@ impl JsEngine {
         let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
             .map_err(|error| JsError::new(format!("HTTP 客户端初始化失败：{error}")))?;
         let request_log = Rc::clone(&logs);
+        let streams = Rc::new(RefCell::new(std::collections::HashMap::<
+            u64,
+            pholix_net::http::HttpStream,
+        >::new()));
+        let next_stream = Rc::new(std::cell::Cell::new(0_u64));
         context
             .with(|ctx| {
                 let log = Function::new(ctx.clone(), move |line: String| {
@@ -120,6 +125,7 @@ impl JsEngine {
                     lines.push(line);
                 })?;
                 ctx.globals().set("__pholix_log", log)?;
+                let stream_client = client.clone();
                 let request = Function::new(
                     ctx.clone(),
                     move |url: String, options: String| -> String {
@@ -143,6 +149,44 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_req", request)?;
+                let stream_table = Rc::clone(&streams);
+                let stream_ids = Rc::clone(&next_stream);
+                let open_stream = Function::new(
+                    ctx.clone(),
+                    move |url: String, options: String| -> String {
+                        match open_stream(&stream_client, &stream_table, &stream_ids, &url, &options)
+                        {
+                            Ok(body) => body,
+                            Err(error) => serde_json::json!({ "error": error }).to_string(),
+                        }
+                    },
+                )?;
+                ctx.globals().set("__pholix_stream_open", open_stream)?;
+                let read_table = Rc::clone(&streams);
+                let stream_read = Function::new(
+                    ctx.clone(),
+                    move |token: u64, size: u32| -> Option<String> {
+                        let size = usize::try_from(size).unwrap_or(0).clamp(1, 1_048_576);
+                        let mut table = read_table.borrow_mut();
+                        let stream = table.get_mut(&token)?;
+                        let mut buffer = vec![0_u8; size];
+                        match stream.read(&mut buffer) {
+                            Ok(0) => None,
+                            Ok(read) => Some(BASE64.encode(&buffer[..read])),
+                            Err(_) => {
+                                table.remove(&token);
+                                None
+                            }
+                        }
+                    },
+                )?;
+                ctx.globals().set("__pholix_stream_read", stream_read)?;
+                let close_table = Rc::clone(&streams);
+                let stream_close =
+                    Function::new(ctx.clone(), move |token: u64| -> bool {
+                        close_table.borrow_mut().remove(&token).is_some()
+                    })?;
+                ctx.globals().set("__pholix_stream_close", stream_close)?;
                 let base64_encode = Function::new(ctx.clone(), |input: String| {
                     BASE64.encode(input.as_bytes())
                 })?;
@@ -334,6 +378,8 @@ impl JsEngine {
                         if (result.err !== undefined) throw new Error(result.err);
                         return result.ok;
                     };
+                    const bodies = new Map();
+                    let nextBody = 0;
                     const hostCache = (() => {
                         let store = null;
                         const tickets = new Map();
@@ -460,11 +506,28 @@ impl JsEngine {
                         cacheResolve: (ticket, json, error) => hostCache.resolve(ticket, json, error),
                         peek: (key, id) => hostCache.peek(key, id),
                         clearCache: (key, id) => hostCache.clear(key, id),
-                        stream: () => { throw new Error("stream is not supported on this platform yet"); },
-                        openStream: () => { throw new Error("stream is not supported on this platform yet"); },
-                        streamBody: () => { throw new Error("stream is not supported on this platform yet"); },
-                        streamRead: () => { throw new Error("stream is not supported on this platform yet"); },
-                        streamClose: () => {},
+                        stream: (url, options) =>
+                            JSON.parse(__pholix_stream_open(String(url), JSON.stringify(options || {}))),
+                        openStream: (url, options) =>
+                            JSON.parse(__pholix_stream_open(String(url), JSON.stringify(options || {}))),
+                        streamRead: (token, size) => {
+                            if (bodies.has(token)) return bodies.get(token).pull(size);
+                            const data = __pholix_stream_read(token, size);
+                            return data == null ? null : globalThis.__pholix_bytes(data);
+                        },
+                        streamClose: (token) => {
+                            const body = bodies.get(token);
+                            if (body != null) {
+                                bodies.delete(token);
+                                return body.cancel();
+                            }
+                            return __pholix_stream_close(token);
+                        },
+                        streamBody: (pull, cancel) => {
+                            const token = --nextBody;
+                            bodies.set(token, { pull, cancel });
+                            return { token };
+                        },
                         ws: () => { throw new Error("websocket is not supported on this platform yet"); },
                         connect: () => { throw new Error("socket is not supported on this platform yet"); },
                         socketSend: () => false,
@@ -759,6 +822,49 @@ fn send(
     .to_string())
 }
 
+fn open_stream(
+    client: &pholix_net::http::HttpClient,
+    streams: &Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpStream>>>,
+    next: &Rc<std::cell::Cell<u64>>,
+    url: &str,
+    options_text: &str,
+) -> Result<String, String> {
+    let options = pholix_net::options::RequestOptions::from_json(options_text)
+        .map_err(|error| error.to_string())?;
+    let raw: serde_json::Value = serde_json::from_str(options_text).unwrap_or_default();
+    let stream = client
+        .open_stream(&pholix_net::http::Request {
+            url: with_params(url, raw.get("params")),
+            options,
+        })
+        .map_err(|error| error.to_string())?;
+    let headers = stream
+        .headers
+        .iter()
+        .map(|(name, values)| (name.clone(), values.join(", ")))
+        .collect::<BTreeMap<_, _>>();
+    let content_type = stream
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, values)| values.first())
+        .cloned()
+        .unwrap_or_default();
+    let token = next.get() + 1;
+    next.set(token);
+    let code = stream.status;
+    let url = stream.url.clone();
+    streams.borrow_mut().insert(token, stream);
+    Ok(serde_json::json!({
+        "token": token,
+        "code": code,
+        "headers": headers,
+        "contentType": content_type,
+        "url": url,
+    })
+    .to_string())
+}
+
 fn with_params(url: &str, params: Option<&serde_json::Value>) -> String {
     let Some(serde_json::Value::Object(params)) = params else {
         return url.to_owned();
@@ -916,6 +1022,48 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], false);
+    }
+
+    #[test]
+    fn streams_bytes_in_chunks_through_open_stream() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello stream",
+                )
+                .unwrap();
+        });
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.streamRun = async () => {{
+                        const reader = await net.openStream("http://{address}/stream");
+                        const first = await reader.read(4);
+                        const rest = await reader.read(64);
+                        const eof = await reader.read(1);
+                        return {{
+                            code: reader.code,
+                            contentType: reader.contentType,
+                            first: Array.from(new Uint8Array(first)),
+                            rest: Array.from(new Uint8Array(rest)),
+                            eof,
+                        }};
+                    }}"#
+                ),
+                "stream-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("streamRun", "[]").unwrap(),
+            r#"{"code":200,"contentType":"text/plain","first":[104,101,108,108],"rest":[111,32,115,116,114,101,97,109],"eof":null}"#
+        );
+        server.join().unwrap();
     }
 
     #[test]
