@@ -9,7 +9,27 @@ tool_dir=${RUNE_PKG_SRC:-/Users/andeya/programming/workpath/src/ander/tools/rune
 # rquickjs-sys 在 Android 上没有预生成绑定，靠 bindgen 现场生成：需要宿主 libclang
 # 和 NDK sysroot 的头文件搜索路径。已显式设置的环境变量优先。
 prepare_bindgen() {
-  [ "${1:-}" = android ] || return 0
+  case "${1:-}" in
+    android) prepare_bindgen_android "$@" ;;
+    ios) prepare_bindgen_ios ;;
+  esac
+}
+
+prepare_bindgen_ios() {
+  local xcode=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib
+  if [ -z "${LIBCLANG_PATH:-}" ] && [ -d "$xcode" ]; then
+    export LIBCLANG_PATH=$xcode
+  fi
+  local sdk
+  sdk=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || return 0
+  [ -d "$sdk" ] || return 0
+  if [ -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" ]; then
+    # 模拟器与真机共用同一份绑定头文件搜索路径：结构体布局一致。
+    export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-apple-ios -isysroot $sdk"
+  fi
+}
+
+prepare_bindgen_android() {
   local abi=x86_64 arg
   for arg in "$@"; do
     case "$arg" in
