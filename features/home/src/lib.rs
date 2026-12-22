@@ -3,7 +3,7 @@
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, col, el, text};
 
 /// 首页状态。
 #[derive(Debug, Default)]
@@ -12,6 +12,7 @@ pub struct HomeState {
     cursor: ListCursor,
     notice: Option<String>,
     wall: Option<rune::Image>,
+    logo: Option<rune::Image>,
 }
 
 impl HomeState {
@@ -28,6 +29,7 @@ impl HomeState {
             cursor,
             notice: None,
             wall: None,
+            logo: None,
         }
     }
 
@@ -54,6 +56,11 @@ impl HomeState {
     /// 配置 `wallpaper` 解码后的背景；重复设置会替换旧图。
     pub fn set_wall(&mut self, wall: rune::Image) {
         self.wall = Some(wall);
+    }
+
+    /// 配置 `logo` 解码后的圆角标志。
+    pub fn set_logo(&mut self, logo: rune::Image) {
+        self.logo = Some(logo);
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -106,6 +113,15 @@ impl HomeState {
             );
         }
         let mut rows = col().w_full().gap(4.0).child(bar);
+        if let Some(logo) = &self.logo {
+            rows = rows.child(
+                el().key("home-logo")
+                    .w(56.0)
+                    .h(56.0)
+                    .radius(28.0)
+                    .pixels_fit(logo.pixels(), rune::SurfaceFit::Fill),
+            );
+        }
         if let Some(notice) = &self.notice {
             rows = rows.child(
                 text(notice.clone())

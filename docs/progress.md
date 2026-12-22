@@ -90,6 +90,7 @@
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；首页按 TV `SiteAdapter` 过滤 `hide == 1` 的站点；32 个根测试 + 3 个首页测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 | 2.11a | 首页配置公告 | 完成 | `VodConfig.notice` 非空时在功能条下显示 `home-notice`（单行、次要色），不再只是解析后丢弃；`HomeState::set_notice` 忽略空白；headless `PHOLIX_CONFIG` 快照 `home-notice` 位于 `[24,276.25,912,15]`、站点列表顺延到 `295.25`；1 个首页测试 |
 | 2.11b | 配置壁纸 | 完成 | `VodConfig.wallpaper` 经既有串行图片队列（http(s)/data URI）解码为 28% 透明全屏背景，`page-wall` 铺在首页标题与列表之下，切页不清除；`pholix_ui::page_with_background` 供其它页面复用；headless `page-wall [0,0,960,600]`、左上角采样 `(69,25,25)`（深色底叠红图），通知/站点坐标不变 |
+| 2.11c | 配置标志 | 完成 | `VodConfig.logo`（http(s)/data URI）解码为 56×56 圆形标志放在功能条下、公告上；与壁纸共用串行图片队列，换配置重置；headless `home-logo [24,276.25,56,56]`、公告与站点顺延到 `336.25`/`355.25`，中心像素 `(250,250,250)`（2x 截图 `(104,608)`） |
 
 | 3.0a | 播放回退/验证重试状态机 | 完成（纯策略） | `pholix-playback::fallback`：`FallbackState` 的线路顺序/互斥选中、搜索源过滤（当前片、失败片、自动全等 vs 手动包含）、`take_next_source`、`reset`；`VerificationRetry` 同站点+剧集只放行一次；6 个新测试；网络搜索与宿主回调仍在 app |
 ## M3 任务表
