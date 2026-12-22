@@ -3,8 +3,9 @@
 //! `handle` 是纯请求分派，可直接测试；`start` 绑定 HTTP 端口、启动 M-SEARCH 响应线程，
 //! 并在退出时发送 `ssdp:byebye`。播放器进度通过共享的 [`Renderer`] 回填。
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Write as _;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -19,9 +20,216 @@ use crate::{SEARCH_TARGET, SSDP_ADDR};
 
 const XML: &str = "text/xml; charset=\"utf-8\"";
 const EVENT_TIMEOUT: &str = "Second-1800";
+const EVENT_XML: &str = "text/xml; charset=\"utf-8\"";
+
+/// 一个 GENA 订阅；`last` 是上次已发送的事件正文，用于去重。
+#[derive(Debug)]
+struct Subscription {
+    sid: String,
+    callback: String,
+    path: String,
+    seq: u32,
+    last: String,
+}
+
+/// GENA 订阅表；`handle` 只登记，事件由 `Host::notify_events` 发送。
+#[derive(Debug, Default)]
+pub struct Eventing {
+    subs: Mutex<Vec<Subscription>>,
+    next: AtomicU64,
+}
+
+impl Eventing {
+    /// 登记 `SUBSCRIBE`；返回 `SID` 响应。
+    #[must_use]
+    pub fn subscribe(&self, request: &Request) -> Response {
+        let Some(callback) = request
+            .headers
+            .get("callback")
+            .and_then(|value| parse_callback(value))
+        else {
+            return Response::text(412, "text/plain; charset=\"utf-8\"", "missing CALLBACK");
+        };
+        let sid = format!(
+            "uuid:pholix-event-{}",
+            self.next.fetch_add(1, Ordering::Relaxed) + 1
+        );
+        let subscription = Subscription {
+            sid: sid.clone(),
+            callback,
+            path: request.path.clone(),
+            seq: 0,
+            last: String::new(),
+        };
+        self.subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(subscription);
+        let mut response = Response::text(200, EVENT_XML, "");
+        response.headers.insert("SID".to_owned(), sid);
+        response
+            .headers
+            .insert("TIMEOUT".to_owned(), EVENT_TIMEOUT.to_owned());
+        response
+    }
+
+    /// 取消 `SUBSCRIBE`；未知 `SID` 返回 412。
+    #[must_use]
+    pub fn unsubscribe(&self, request: &Request) -> Response {
+        let Some(sid) = request.headers.get("sid") else {
+            return Response::text(412, "text/plain; charset=\"utf-8\"", "missing SID");
+        };
+        let mut subs = self
+            .subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = subs.len();
+        subs.retain(|sub| &sub.sid != sid);
+        if subs.len() == before {
+            return Response::text(412, "text/plain; charset=\"utf-8\"", "unknown SID");
+        }
+        Response::text(200, EVENT_XML, "")
+    }
+
+    /// 把当前状态推给变化了的订阅；每个订阅串行发送，失败即移除。
+    pub fn notify(&self, renderer: &Renderer) {
+        let mut subs = self
+            .subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if subs.is_empty() {
+            return;
+        }
+        subs.retain_mut(|sub| {
+            let body = event_body(&sub.path, renderer);
+            if body == sub.last {
+                return true;
+            }
+            sub.last.clone_from(&body);
+            let result = send_notify(&sub.callback, &sub.sid, sub.seq, &body);
+            sub.seq = sub.seq.saturating_add(1);
+            result.is_ok()
+        });
+    }
+
+    /// 当前订阅数。
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.subs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// 是否没有订阅。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+fn parse_callback(value: &str) -> Option<String> {
+    let start = value.find('<')? + 1;
+    let end = start + value[start..].find('>')?;
+    let url = &value[start..end];
+    let rest = url.strip_prefix("http://")?;
+    (!rest.is_empty() && !rest.contains(char::is_whitespace)).then(|| url.to_owned())
+}
+
+fn event_body(path: &str, renderer: &Renderer) -> String {
+    let (service, namespace, body) = if path.ends_with("/rc") {
+        (
+            "urn:schemas-upnp-org:service:RenderingControl:1",
+            "urn:schemas-upnp-org:metadata-1-0/RCS/",
+            format!(
+                "<Volume channel=\"Master\" val=\"{}\"/><Mute channel=\"Master\" val=\"{}\" />",
+                renderer.volume(),
+                u8::from(renderer.muted())
+            ),
+        )
+    } else {
+        (
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "urn:schemas-upnp-org:metadata-1-0/AVT/",
+            format!(
+                "<TransportState val=\"{}\"/><CurrentTrackURI val=\"{}\"/><CurrentTrackDuration val=\"{}\"/><CurrentTransportActions val=\"{}\"/>",
+                transport(renderer.transport()),
+                escape(renderer.uri()),
+                duration(renderer.duration()),
+                actions(renderer.transport())
+            ),
+        )
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"><e:property><LastChange>\
+&lt;Event xmlns=\"{namespace}\"&gt;&lt;InstanceID val=\"0\"&gt;\
+&lt;{}&gt;{}&lt;/{}&gt;\
+&lt;/InstanceID&gt;&lt;/Event&gt;\
+</LastChange></e:property></e:propertyset>",
+        service, body, service
+    )
+}
+
+fn transport(state: crate::renderer::TransportState) -> &'static str {
+    use crate::renderer::TransportState;
+    match state {
+        TransportState::NoMedia => "NO_MEDIA_PRESENT",
+        TransportState::Stopped => "STOPPED",
+        TransportState::Playing => "PLAYING",
+        TransportState::Paused => "PAUSED_PLAYBACK",
+    }
+}
+
+fn duration(seconds: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
+}
+
+fn actions(state: crate::renderer::TransportState) -> &'static str {
+    use crate::renderer::TransportState;
+    match state {
+        TransportState::Playing => "Pause,Stop,Seek",
+        TransportState::Paused => "Play,Stop,Seek",
+        TransportState::Stopped => "Play,Stop,Seek",
+        TransportState::NoMedia => "Stop",
+    }
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn send_notify(callback: &str, sid: &str, seq: u32, body: &str) -> Result<(), String> {
+    let target = callback
+        .strip_prefix("http://")
+        .ok_or_else(|| "callback must be http".to_owned())?;
+    let (host, path) = target
+        .split_once('/')
+        .map_or((target, ""), |(host, path)| (host, path));
+    let mut stream = TcpStream::connect(host).map_err(|error| error.to_string())?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let request = format!(
+        "NOTIFY /{path} HTTP/1.1\r\nHOST: {host}\r\nCONTENT-TYPE: {EVENT_XML}\r\n\
+NT: upnp:event\r\nNTS: upnp:propchange\r\nSID: {sid}\r\nSEQ: {seq}\r\n\
+CONTENT-LENGTH: {}\r\nCONNECTION: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())
+}
 
 /// 接收端对外暴露的信息。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct HostConfig {
     /// 控制点看到的设备名。
     pub friendly_name: String,
@@ -29,6 +237,8 @@ pub struct HostConfig {
     pub uuid: String,
     /// 设备描述基地址，带末尾 `/`。
     pub base_url: String,
+    /// 事件订阅表；`start` 与描述共用。
+    pub events: Arc<Eventing>,
 }
 
 impl HostConfig {
@@ -44,6 +254,7 @@ impl HostConfig {
             friendly_name: friendly_name.into(),
             uuid: uuid.into(),
             base_url: format!("http://{ip}:{port}/"),
+            events: Arc::new(Eventing::default()),
         }
     }
 
@@ -102,16 +313,9 @@ pub fn handle(request: &Request, renderer: &mut Renderer, config: &HostConfig) -
             };
             Response::text(status, XML, response)
         }
-        ("SUBSCRIBE" | "UNSUBSCRIBE", path) if path.starts_with("/dlna/event/") => {
-            let mut response = Response::text(200, XML, "");
-            response.headers.insert(
-                "SID".to_owned(),
-                format!("uuid:{}", uuid_suffix(&config.uuid)),
-            );
-            response
-                .headers
-                .insert("TIMEOUT".to_owned(), EVENT_TIMEOUT.to_owned());
-            response
+        ("SUBSCRIBE", path) if path.starts_with("/dlna/event/") => config.events.subscribe(request),
+        ("UNSUBSCRIBE", path) if path.starts_with("/dlna/event/") => {
+            config.events.unsubscribe(request)
         }
         _ => not_found(),
     }
@@ -121,16 +325,13 @@ fn not_found() -> Response {
     Response::text(404, "text/plain; charset=\"utf-8\"", "not found")
 }
 
-fn uuid_suffix(uuid: &str) -> &str {
-    uuid.trim().strip_prefix("uuid:").unwrap_or(uuid.trim())
-}
-
 /// 运行中的接收端；丢弃时停止 SSDP 并通告下线。
 #[derive(Debug)]
 pub struct Host {
     addr: SocketAddr,
     location: String,
     renderer: Arc<Mutex<Renderer>>,
+    events: Arc<Eventing>,
     ssdp: Ssdp,
 }
 
@@ -151,6 +352,21 @@ impl Host {
     #[must_use]
     pub fn renderer(&self) -> Arc<Mutex<Renderer>> {
         Arc::clone(&self.renderer)
+    }
+
+    /// 把渲染器当前状态推给 GENA 订阅；未变化时不发网络请求。
+    pub fn notify_events(&self) {
+        let renderer = self
+            .renderer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.events.notify(&renderer);
+    }
+
+    /// 当前事件订阅数。
+    #[must_use]
+    pub fn subscribers(&self) -> usize {
+        self.events.len()
     }
 }
 
@@ -176,6 +392,7 @@ pub fn start(
     let listener = TcpListener::bind(bind).map_err(|error| error.to_string())?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     let config = HostConfig::new(friendly_name, uuid, ip, addr.port());
+    let events = Arc::clone(&config.events);
     let location = config.location();
     let usn = config.usn();
 
@@ -196,6 +413,7 @@ pub fn start(
         addr,
         location,
         renderer,
+        events,
         ssdp,
     })
 }
@@ -393,12 +611,16 @@ mod tests {
     fn subscribe_returns_a_sid_and_timeout() {
         let mut renderer = Renderer::default();
         let response = handle(
-            &request("SUBSCRIBE", "/dlna/event/avt"),
+            &req(
+                "SUBSCRIBE",
+                "/dlna/event/avt",
+                &[("callback", "<http://127.0.0.1:9/event>")],
+            ),
             &mut renderer,
             &config(),
         );
         assert_eq!(response.status, 200);
-        assert_eq!(response.headers["SID"], "uuid:test");
+        assert!(response.headers["SID"].starts_with("uuid:pholix-event-"));
         assert_eq!(response.headers["TIMEOUT"], EVENT_TIMEOUT);
     }
 
@@ -431,6 +653,95 @@ mod tests {
         let config = config();
         assert_eq!(config.location(), "http://192.168.1.2:8888/description.xml");
         assert_eq!(config.usn(), format!("uuid:test::{SEARCH_TARGET}"));
-        assert_eq!(uuid_suffix("uuid:test"), "test");
+    }
+
+    fn req(method: &str, path: &str, headers: &[(&str, &str)]) -> Request {
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: std::collections::BTreeMap::new(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn subscribe_requires_a_callback_and_tracks_the_sid() {
+        let config = config();
+        let missing = handle(
+            &req("SUBSCRIBE", "/dlna/event/rc", &[]),
+            &mut Renderer::default(),
+            &config,
+        );
+        assert_eq!(missing.status, 412);
+        let subscribed = handle(
+            &req(
+                "SUBSCRIBE",
+                "/dlna/event/rc",
+                &[("callback", "<http://127.0.0.1:9/event>")],
+            ),
+            &mut Renderer::default(),
+            &config,
+        );
+        assert_eq!(subscribed.status, 200);
+        let sid = subscribed.headers.get("SID").unwrap();
+        assert!(sid.starts_with("uuid:pholix-event-"));
+        assert_eq!(config.events.len(), 1);
+        let wrong = handle(
+            &req("UNSUBSCRIBE", "/dlna/event/rc", &[("sid", "uuid:nope")]),
+            &mut Renderer::default(),
+            &config,
+        );
+        assert_eq!(wrong.status, 412);
+        let removed = handle(
+            &req("UNSUBSCRIBE", "/dlna/event/rc", &[("sid", sid)]),
+            &mut Renderer::default(),
+            &config,
+        );
+        assert_eq!(removed.status, 200);
+        assert!(config.events.is_empty());
+    }
+
+    #[test]
+    fn notify_posts_the_changed_state_to_the_callback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config = config();
+        let callback = format!("<http://{addr}/event>");
+        let response = config.events.subscribe(&req(
+            "SUBSCRIBE",
+            "/dlna/event/avt",
+            &[("callback", &callback)],
+        ));
+        assert_eq!(response.status, 200);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 4096];
+            let size = stream.read(&mut buffer).unwrap();
+            String::from_utf8_lossy(&buffer[..size]).into_owned()
+        });
+        let renderer = Renderer::default();
+        config.events.notify(&renderer);
+        let request = server.join().unwrap();
+        assert!(request.starts_with("NOTIFY /event HTTP/1.1"));
+        assert!(request.contains("SEQ: 0"));
+        assert!(request.contains("NO_MEDIA_PRESENT"));
+        assert_eq!(config.events.len(), 1);
+    }
+
+    #[test]
+    fn event_body_reports_transport_and_volume() {
+        let config = config();
+        let mut renderer = Renderer::default();
+        renderer.set_duration(65);
+        let body = event_body("/dlna/event/avt", &renderer);
+        assert!(body.contains("NO_MEDIA_PRESENT"));
+        assert!(body.contains("00:01:05"));
+        let body = event_body("/dlna/event/rc", &renderer);
+        assert!(body.contains("<Volume channel=\"Master\""));
+        assert!(config.events.is_empty());
     }
 }
