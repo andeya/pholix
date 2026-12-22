@@ -25,6 +25,7 @@ use rune::{
 };
 
 use crate::catalog::{self, Loaded};
+use crate::report;
 
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
@@ -882,6 +883,15 @@ pub struct AppState {
     subtitle_search: Option<Receiver<Result<Vec<pholix_core::model::Sub>, String>>>,
     subtitle_note: String,
     subtitle_on: bool,
+    playback_report: Option<report::Reporter>,
+    report_item: Option<serde_json::Value>,
+    report_site: Option<Site>,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(dead_code, reason = "浏览器不调用插件 action")
+    )]
+    report_tx: std::sync::mpsc::Sender<Result<i32, String>>,
+    report_rx: Receiver<Result<i32, String>>,
     danmaku: Vec<pholix_danmaku::Entry>,
     danmaku_sources: Vec<Danmaku>,
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
@@ -1490,6 +1500,7 @@ impl AppState {
         let (web_tx, web_rx) = mpsc::channel();
         #[cfg(target_arch = "wasm32")]
         let (_, web_rx) = mpsc::channel();
+        let (report_tx, report_rx) = mpsc::channel();
         Self {
             screen: Screen::Home,
             home,
@@ -1522,6 +1533,11 @@ impl AppState {
             subtitle_search: None,
             subtitle_note: String::new(),
             subtitle_on: prefs.subtitle,
+            playback_report: None,
+            report_item: None,
+            report_site: None,
+            report_tx,
+            report_rx,
             danmaku: Vec::new(),
             danmaku_sources: Vec::new(),
             danmaku_pending: None,
@@ -2009,6 +2025,9 @@ impl AppState {
                     self.error = Some("播放地址为空".to_owned());
                     return true;
                 };
+                self.finish_playback_report();
+                self.report_item = play.playback_report.clone();
+                self.report_site = self.current_site.clone();
                 let index = usize::try_from(url.position).unwrap_or_default();
                 let source = url
                     .values
@@ -2145,6 +2164,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
+    state.poll_playback_report(now);
     if let Some(rx) = state.subtitle_search.take() {
         match rx.try_recv() {
             Ok(Ok(subs)) => {
@@ -2709,6 +2729,86 @@ impl AppState {
         };
         self.fetch_subtitle_text(sub.url.clone(), format);
     }
+
+    /// 每帧采样播放器并发送状态变化/10 秒心跳；401/403 后不再上报。
+    fn poll_playback_report(&mut self, now: f64) {
+        while let Ok(reply) = self.report_rx.try_recv() {
+            if matches!(reply, Ok(401 | 403))
+                && let Some(reporter) = self.playback_report.as_mut()
+            {
+                reporter.deny();
+            }
+        }
+        if self.screen != Screen::Player || self.media.is_none() {
+            self.finish_playback_report();
+            return;
+        }
+        if self.playback_report.is_none() {
+            let (Some(item), Some(site)) = (self.report_item.clone(), self.report_site.clone())
+            else {
+                return;
+            };
+            if !pholix_spider::plain::is_spider(&site) {
+                self.report_item = None;
+                return;
+            }
+            self.playback_report = Some(report::Reporter::new(item, now));
+        }
+        let Some(sample) = self.report_sample() else {
+            return;
+        };
+        let actions = match self.playback_report.as_mut() {
+            Some(reporter) => reporter.update(now, &sample),
+            None => return,
+        };
+        for action in actions {
+            let Some(payload) = self
+                .playback_report
+                .as_ref()
+                .map(|reporter| reporter.payload(&action))
+            else {
+                return;
+            };
+            self.send_playback_report(payload);
+        }
+    }
+
+    /// 结束当前回报会话并发送 `stop`。
+    fn finish_playback_report(&mut self) {
+        let Some(mut reporter) = self.playback_report.take() else {
+            return;
+        };
+        if let Some(sample) = self.report_sample()
+            && let Some(action) = reporter.finish(&sample)
+        {
+            self.send_playback_report(reporter.payload(&action));
+        }
+        self.report_item = None;
+        self.report_site = None;
+    }
+
+    fn report_sample(&self) -> Option<report::Sample> {
+        let clip = self.media.as_ref()?;
+        let state = clip.state();
+        Some(report::Sample {
+            position: clip.time(),
+            duration: clip.duration(),
+            playing: clip.is_playing(),
+            buffering: matches!(state, rune::PlayerState::Loading),
+            ended: matches!(state, rune::PlayerState::Ended),
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn send_playback_report(&self, payload: String) {
+        let Some(site) = self.report_site.clone() else {
+            return;
+        };
+        catalog::report(site, payload, self.report_tx.clone(), self.wake.0.clone());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn send_playback_report(&self, _payload: String) {}
 
     /// 按 URL 去重后追加字幕轨，返回新增条数。
     fn merge_online_subtitles(&mut self, subs: Vec<pholix_core::model::Sub>) -> usize {
