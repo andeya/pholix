@@ -649,19 +649,27 @@ fn one_page(
     result.map(|items| (items, None))
 }
 
+/// 片名 + 剧集标签 → 字幕查询；标签无法识别时退回片名解析。
+fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::service::Query {
+    let query = pholix_subtitle::service::Query::from_keyword(keyword);
+    if episode_label.trim().is_empty() {
+        return query;
+    }
+    query
+        .with_episode_input(episode_label)
+        .unwrap_or_else(|_| query.clone())
+}
+
 /// 字幕站并行搜索：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
 /// 配置密钥后追加 SubDL/OpenSubtitles。单站失败不影响其他站；结果按 URL 去重。
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_online_subtitles(
-    keyword: &str,
+    query: pholix_subtitle::service::Query,
     subdl_key: &str,
     opensubtitles_key: &str,
     subsource_key: &str,
     assrt_token: &str,
 ) -> SubtitleBatch {
-    use pholix_subtitle::service;
-
-    let query = service::Query::from_keyword(keyword);
     let outcomes = std::thread::scope(|scope| {
         let mut searches: Vec<(&str, SubtitleSearch)> = vec![
             ("Shooter", Box::new(|query| one_page(search_shooter(query)))),
@@ -1619,6 +1627,8 @@ pub struct AppState {
     player_title: String,
     /// Episode name when it differs from the film title.
     player_artist: String,
+    /// Episode label used as the subtitle season/episode input.
+    player_episode_label: String,
     player_from_live: bool,
     epg: Vec<pholix_live::epg::EpgChannel>,
     epg_state: Option<EpgState>,
@@ -2350,6 +2360,7 @@ impl AppState {
             error: None,
             player_title: String::new(),
             player_artist: String::new(),
+            player_episode_label: String::new(),
             player_from_live: false,
             epg: Vec::new(),
             epg_state: None,
@@ -4126,7 +4137,7 @@ impl AppState {
         }
         self.subtitle_note = "正在搜索在线字幕…".to_owned();
         self.subtitle_more = None;
-        self.search_subtitles_async(keyword);
+        self.search_subtitles_async(subtitle_query(&keyword, &self.player_episode_label));
     }
 
     /// 继续拉 SubtitleDB 的下一页；只在首轮结果给出 `next_offset` 后可用。
@@ -4183,13 +4194,13 @@ impl AppState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn search_subtitles_async(&mut self, keyword: String) {
+    fn search_subtitles_async(&mut self, query: pholix_subtitle::service::Query) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         let settings = self.settings.settings();
         std::thread::spawn(move || {
             let _ = tx.send(fetch_online_subtitles(
-                &keyword,
+                query,
                 &settings.subdl_key,
                 &settings.opensubtitles_key,
                 &settings.subsource_key,
@@ -4203,7 +4214,7 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn search_subtitles_async(&mut self, _keyword: String) {
+    fn search_subtitles_async(&mut self, _query: pholix_subtitle::service::Query) {
         self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
     }
 
@@ -4514,7 +4525,7 @@ impl AppState {
 
     /// Refresh film/episode names from the current detail and optional payload.
     fn apply_playback_metadata(&mut self, result: Option<&VodResult>) {
-        let Some((title, artist)) = self.detail.as_ref().and_then(|detail| {
+        let Some((title, artist, episode_label)) = self.detail.as_ref().and_then(|detail| {
             let episode = detail.selected_episode()?;
             let metadata = pholix_playback::metadata::MediaMetadata::from_vod(
                 detail.vod(),
@@ -4529,12 +4540,14 @@ impl AppState {
                     metadata.title
                 },
                 metadata.artist,
+                metadata.episode_label,
             ))
         }) else {
             return;
         };
         self.player_title = title;
         self.player_artist = artist;
+        self.player_episode_label = episode_label;
     }
 
     /// 播放载荷里与当前会话有关的字段。
@@ -4718,6 +4731,7 @@ impl AppState {
             } else {
                 self.player_title = "DLNA 投屏".to_owned();
                 self.player_artist.clear();
+                self.player_episode_label.clear();
                 self.player_from_live = false;
                 if self.screen != Screen::Player {
                     self.player_back = self.screen;
@@ -5163,6 +5177,7 @@ impl AppState {
         self.error = None;
         self.player_title = channel.name;
         self.player_artist.clear();
+        self.player_episode_label.clear();
         self.player_from_live = true;
         self.player_back = Screen::Live;
         self.screen = Screen::Player;
@@ -5219,6 +5234,7 @@ impl AppState {
         self.error = None;
         self.player_title = format!("{} · {}", epg.channel.name, row.title);
         self.player_artist.clear();
+        self.player_episode_label.clear();
         self.player_from_live = true;
         self.player_back = Screen::Epg;
         self.screen = Screen::Player;
@@ -5326,6 +5342,7 @@ impl AppState {
         self.episode_url = url.clone();
         self.player_title = record.vod_name.unwrap_or_else(|| "播放".to_owned());
         self.player_artist = record.vod_remarks.unwrap_or_default();
+        self.player_episode_label.clear();
         self.player_from_live = false;
         self.player_back = Screen::History;
         self.error = None;
@@ -6912,7 +6929,8 @@ mod tests {
             detail: Some(DetailState::new(Vod {
                 vod_name: "测试电影".to_owned(),
                 vod_play_from: "线路A".to_owned(),
-                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8"
+                    .to_owned(),
                 ..Vod::default()
             })),
             ..AppState::default()
@@ -6922,6 +6940,21 @@ mod tests {
         assert!(state.media.is_some(), "起播后必须挂载播放器");
         assert_eq!(state.player_title, "测试电影");
         assert_eq!(state.player_artist, "第1集");
+        assert_eq!(state.player_episode_label, "第1集");
+    }
+
+    #[test]
+    fn subtitle_query_uses_the_episode_label() {
+        let query = subtitle_query("测试电影", "第2集");
+        assert_eq!((query.season, query.episode), (Some(1), Some(2)));
+        let query = subtitle_query("测试电影 S02E03", "第4集");
+        assert_eq!(
+            (query.season, query.episode),
+            (Some(2), Some(4)),
+            "输入没写季时保留片名里的季"
+        );
+        let query = subtitle_query("测试电影", "完整版");
+        assert!(!query.is_episode(), "无法识别的标签退回电影查询");
     }
 
     #[test]
