@@ -2524,6 +2524,13 @@ impl AppState {
             }
             (Screen::Player, pholix_ui::Tap::PlayerPrev) => self.step_episode(false),
             (Screen::Player, pholix_ui::Tap::PlayerNext) => self.step_episode(true),
+            (Screen::Player, pholix_ui::Tap::PlayerStep(frames)) => {
+                let Some(clip) = self.media.as_ref() else {
+                    return false;
+                };
+                clip.step(frames);
+                true
+            }
             (Screen::List, pholix_ui::Tap::ListMore) => self.load_more(),
             (Screen::List, pholix_ui::Tap::List(index)) => {
                 self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
@@ -3926,6 +3933,29 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     0.0,
                     clip.duration().unwrap_or(0.0).max(1e-6),
                 )
+                .range_step(
+                    clip.duration()
+                        .map_or(1.0, |duration| (duration / 20.0).clamp(0.1, 5.0)),
+                )
+                .a11y_value(scrub_line(
+                    state.scrub_preview.unwrap_or_else(|| clip.time()),
+                    clip.duration(),
+                ))
+                .on_step(|state: &mut AppState, steps: i32, _: &mut Tx| {
+                    let Some(clip) = state.media.as_ref() else {
+                        return;
+                    };
+                    let Some(duration) = clip.duration().filter(|duration| *duration > 0.0) else {
+                        return;
+                    };
+                    let step = (duration / 20.0).clamp(0.1, 5.0);
+                    clip.seek((clip.time() + f64::from(steps) * step).clamp(0.0, duration));
+                })
+                .on_set_value(|state: &mut AppState, value: f64, _: &mut Tx| {
+                    if let Some(clip) = state.media.as_ref() {
+                        clip.seek(value);
+                    }
+                })
                 .on_drag(player_scrub_drag)
                 .child(
                     text(scrub_line(
@@ -3966,6 +3996,26 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerNext,
+                )),
+        )
+        .child(
+            row()
+                .key("player-frame-controls")
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    "⏴ 上一帧",
+                    "player-step-back".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerStep(-1),
+                ))
+                .child(pholix_ui::tap_button(
+                    "下一帧 ⏵",
+                    "player-step-forward".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerStep(1),
                 )),
         )
         .child(
@@ -4125,7 +4175,11 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                     .is_some_and(|field| field.cycle(1))
             }),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
-                clip.seek((clip.time() + 60.0).max(0.0));
+                if !clip.is_playing() && !clip.is_audio() {
+                    clip.step(1);
+                } else {
+                    clip.seek((clip.time() + 60.0).max(0.0));
+                }
                 true
             }),
             _ => false,
@@ -4149,7 +4203,11 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                     .is_some_and(|field| field.cycle(-1))
             }),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
-                clip.seek((clip.time() - 60.0).max(0.0));
+                if !clip.is_playing() && !clip.is_audio() {
+                    clip.step(-1);
+                } else {
+                    clip.seek((clip.time() - 60.0).max(0.0));
+                }
                 true
             }),
             _ => false,
@@ -4179,6 +4237,24 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
             state.change_rate(0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key == "," => {
+            if let Some(clip) = state.media.as_ref() {
+                clip.step(-1);
+            }
+            true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key == "." => {
+            if let Some(clip) = state.media.as_ref() {
+                clip.step(1);
+            }
+            true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key == "0" => {
+            if let Some(clip) = state.media.as_ref() {
+                clip.seek(0.0);
+            }
+            true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("s") => {
             state.search_subtitles();
