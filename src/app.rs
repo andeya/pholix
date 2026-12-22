@@ -2289,6 +2289,8 @@ struct DialogButton {
 struct DialogState {
     title: String,
     message: String,
+    /// 顶层的 base64 图片（TV `dialog.image`）；空表示不显示。
+    image: Option<rune::Image>,
     fields: Vec<DialogField>,
     buttons: Vec<DialogButton>,
     cursor: usize,
@@ -2495,6 +2497,18 @@ impl DialogState {
                 },
             ],
         };
+        let image = match object.get("image").and_then(serde_json::Value::as_str) {
+            None => None,
+            Some("") => None,
+            Some(value) => {
+                if !value.starts_with("data:image/") {
+                    return Err("Dialog image 必须是 base64 图片 data URI".to_owned());
+                }
+                let bytes =
+                    decode_data_uri(value).ok_or_else(|| "Dialog image 无法解码".to_owned())?;
+                Some(rune::ImageCache::new(Arc::new(|| {})).load(&bytes[..]))
+            }
+        };
         Ok(Self {
             title: object
                 .get("title")
@@ -2506,6 +2520,7 @@ impl DialogState {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            image,
             fields,
             buttons,
             cursor: 0,
@@ -2631,6 +2646,15 @@ impl DialogState {
                     .key("dialog-message")
                     .font(type_::BODY)
                     .color(t.text),
+            );
+        }
+        if let Some(image) = &self.image {
+            body = body.child(
+                el().key("dialog-image")
+                    .w_full()
+                    .h(220.0)
+                    .radius(8.0)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
             );
         }
         if let Some(error) = &self.error {
@@ -8346,6 +8370,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dialog.buttons.len(), 1);
+    }
+
+    #[test]
+    fn dialog_renders_base64_images_and_rejects_other_sources() {
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        use base64::Engine as _;
+        let inline = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(PNG)
+        );
+        let (tx, _rx) = mpsc::channel();
+        let dialog = DialogState::parse(
+            &format!(r#"{{"title":"扫码","image":"{inline}"}}"#),
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert!(dialog.image.is_some());
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.dialog = Some(dialog);
+        state.screen = Screen::Dialog;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("dialog-image").is_some(), "图片节点应渲染");
+        for bad in ["https://img/1.png", "data:image/svg+xml,<svg/>"] {
+            let (tx, _rx) = mpsc::channel();
+            assert!(
+                DialogState::parse(
+                    &format!(r#"{{"title":"扫码","image":"{bad}"}}"#),
+                    Screen::Home,
+                    tx
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        let (tx, _rx) = mpsc::channel();
+        let empty = DialogState::parse(r#"{"image":""}"#, Screen::Home, tx).unwrap();
+        assert!(empty.image.is_none());
     }
 
     #[test]
