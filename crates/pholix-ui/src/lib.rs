@@ -219,6 +219,12 @@ pub enum Tap {
     PlayerMute,
     /// 在多条可用字幕轨之间循环。
     PlayerSubtitleTrack,
+    /// 从本地文件载入字幕。
+    PlayerLocalSubtitle,
+    /// 字幕提前 0.5 秒。
+    PlayerSubtitleEarlier,
+    /// 字幕延后 0.5 秒。
+    PlayerSubtitleLater,
     /// 播放页的「选集」。
     PlayerEpisodes,
     /// 播放页的「线路」。

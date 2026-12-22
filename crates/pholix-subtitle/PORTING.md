@@ -19,7 +19,7 @@
 3. ASS/SSA：只取 `Dialogue:`，字段前 9 个按逗号切分，第 10 个字段起为文本；去掉 `{...}` 样式块，`\N`/`\n` 转换行、`\h` 转空格。
 4. 丢弃 `end <= start` 或文本为空的条目，结果按开始时间稳定排序。
 5. `active(cues, t)` 命中 `[start, end)` 的第一条。
-6. 播放器只取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。
+6. 播放器取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。本地字幕由播放页「本地字幕」调用 Rune `Tx::pick_file` 选择，`decode` 按 BOM/UTF-8/GBK 解码后以 `local:<文件名>` 轨道挂到列表末尾。
 7. `service::Query`：从片名尾部 `S01E02` 提取季集（大小写与 `S1 E2`/`S01_E02` 均可），`matches_episode` 对发布名做同样匹配；`with_episode_input` 接受 `S1E2`、`第1季第2集`、单独集号。
 8. 字幕站请求与解析全部是纯函数，返回 `Request { method,url,headers,body }` 和 `Page { items,next_offset }`；HTTP 由调用方执行，便于语料测试。
 9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。

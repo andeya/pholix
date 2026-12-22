@@ -97,7 +97,9 @@ fn archive_name(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_owned()
 }
 
-fn decode(bytes: &[u8]) -> String {
+/// 按 BOM、UTF-8、GBK 顺序解码字幕字节；换行统一为 `\n`。
+#[must_use]
+pub fn decode(bytes: &[u8]) -> String {
     let text = if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         String::from_utf8_lossy(rest).into_owned()
     } else if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {

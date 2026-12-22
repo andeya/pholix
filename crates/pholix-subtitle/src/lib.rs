@@ -6,6 +6,8 @@
 pub mod archive;
 pub mod service;
 
+pub use archive::decode;
+
 /// 一条字幕。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cue {
