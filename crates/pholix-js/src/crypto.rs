@@ -1,0 +1,371 @@
+//! CatVod `aes`/`des`/`rsa`/`randomX` 宿主实现。
+//!
+//! 契约对齐 TV `Crypto.java`：密钥/IV 不足块长时补零、输入可 Base64、
+//! 输出可 Base64；任何不支持的模式或非法输入返回空串。
+
+use aes::{Aes128, Aes192, Aes256};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use cipher::block_padding::Pkcs7;
+use cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit};
+use des::TdesEde3;
+use rand::RngCore;
+use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use rsa::traits::PublicKeyParts;
+use rsa::{Oaep, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
+use sha1::Sha1;
+
+/// `aes(mode, encrypt, input, inputBase64, key, iv, outputBase64)`。
+#[must_use]
+pub fn aes(
+    mode: &str,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+    output_base64: bool,
+) -> String {
+    aes_impl(mode, encrypt, input, input_base64, key, iv)
+        .map(|bytes| encode(&bytes, output_base64))
+        .unwrap_or_default()
+}
+
+/// `des(mode, encrypt, input, inputBase64, key, iv, outputBase64)`，使用 DESede。
+#[must_use]
+pub fn des(
+    mode: &str,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+    output_base64: bool,
+) -> String {
+    des_impl(mode, encrypt, input, input_base64, key, iv)
+        .map(|bytes| encode(&bytes, output_base64))
+        .unwrap_or_default()
+}
+
+/// `rsa(mode, publicKey, encrypt, input, inputBase64, key, outputBase64)`。
+#[must_use]
+pub fn rsa(
+    mode: &str,
+    public_key: bool,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    output_base64: bool,
+) -> String {
+    rsa_impl(mode, public_key, encrypt, input, input_base64, key)
+        .map(|bytes| encode(&bytes, output_base64))
+        .unwrap_or_default()
+}
+
+/// `randomX(size)`：`size` 字节的 URL-safe Base64（无 padding）。
+#[must_use]
+pub fn random_url_safe(size: usize) -> String {
+    if size == 0 || size > 1024 {
+        return String::new();
+    }
+    let mut bytes = vec![0_u8; size];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn aes_impl(
+    mode: &str,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+) -> Option<Vec<u8>> {
+    if mode.contains("GCM") {
+        return None;
+    }
+    let data = decode(input, input_base64)?;
+    let key = pad_key(key.as_bytes(), 16);
+    let iv = pad_iv(iv, 16);
+    let cbc = mode.contains("CBC");
+    if cbc && iv.is_none() {
+        return None;
+    }
+    match key.len() {
+        16 => run_aes::<Aes128>(&key, iv.as_deref(), cbc, encrypt, &data),
+        24 => run_aes::<Aes192>(&key, iv.as_deref(), cbc, encrypt, &data),
+        32 => run_aes::<Aes256>(&key, iv.as_deref(), cbc, encrypt, &data),
+        _ => None,
+    }
+}
+
+fn run_aes<C>(
+    key: &[u8],
+    iv: Option<&[u8]>,
+    cbc: bool,
+    encrypt: bool,
+    data: &[u8],
+) -> Option<Vec<u8>>
+where
+    C: BlockEncryptMut + BlockDecryptMut + KeyInit + Clone,
+    C: cipher::BlockCipher,
+{
+    if cbc {
+        let iv = iv?;
+        if encrypt {
+            let cipher = cbc::Encryptor::<C>::new_from_slices(key, iv).ok()?;
+            Some(cipher.encrypt_padded_vec_mut::<Pkcs7>(data))
+        } else {
+            let cipher = cbc::Decryptor::<C>::new_from_slices(key, iv).ok()?;
+            cipher.decrypt_padded_vec_mut::<Pkcs7>(data).ok()
+        }
+    } else if encrypt {
+        let cipher = ecb::Encryptor::<C>::new_from_slice(key).ok()?;
+        Some(cipher.encrypt_padded_vec_mut::<Pkcs7>(data))
+    } else {
+        let cipher = ecb::Decryptor::<C>::new_from_slice(key).ok()?;
+        cipher.decrypt_padded_vec_mut::<Pkcs7>(data).ok()
+    }
+}
+
+fn des_impl(
+    mode: &str,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+) -> Option<Vec<u8>> {
+    let data = decode(input, input_base64)?;
+    let key = des_key(key.as_bytes());
+    let iv = pad_iv(iv, 8);
+    let cbc = mode.contains("CBC");
+    if cbc && iv.is_none() {
+        return None;
+    }
+    if cbc {
+        let iv = iv?;
+        if encrypt {
+            let cipher = cbc::Encryptor::<TdesEde3>::new_from_slices(&key, &iv).ok()?;
+            Some(cipher.encrypt_padded_vec_mut::<Pkcs7>(&data))
+        } else {
+            let cipher = cbc::Decryptor::<TdesEde3>::new_from_slices(&key, &iv).ok()?;
+            cipher.decrypt_padded_vec_mut::<Pkcs7>(&data).ok()
+        }
+    } else if encrypt {
+        let cipher = ecb::Encryptor::<TdesEde3>::new_from_slice(&key).ok()?;
+        Some(cipher.encrypt_padded_vec_mut::<Pkcs7>(&data))
+    } else {
+        let cipher = ecb::Decryptor::<TdesEde3>::new_from_slice(&key).ok()?;
+        cipher.decrypt_padded_vec_mut::<Pkcs7>(&data).ok()
+    }
+}
+
+fn rsa_impl(
+    mode: &str,
+    public_key: bool,
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+) -> Option<Vec<u8>> {
+    let data = decode(input, input_base64)?;
+    if data.is_empty() {
+        return Some(Vec::new());
+    }
+    let der = pem_body(key)?;
+    let mut rng = rand::thread_rng();
+    let (overhead, oaep) = match mode {
+        "RSA/PKCS1" => (11, false),
+        "RSA/None/OAEPPadding" => (42, true),
+        _ => return None,
+    };
+    let mut output = Vec::new();
+    match (public_key, encrypt) {
+        (true, true) => {
+            let key = RsaPublicKey::from_public_key_der(&der).ok()?;
+            let size = key.size();
+            for chunk in data.chunks(size.checked_sub(overhead)?) {
+                let block = if oaep {
+                    key.encrypt(&mut rng, Oaep::new::<Sha1>(), chunk).ok()?
+                } else {
+                    key.encrypt(&mut rng, Pkcs1v15Encrypt, chunk).ok()?
+                };
+                output.extend_from_slice(&block);
+            }
+        }
+        (false, false) => {
+            let key = RsaPrivateKey::from_pkcs8_der(&der).ok()?;
+            let size = key.size();
+            for chunk in data.chunks(size) {
+                let block = if oaep {
+                    key.decrypt(Oaep::new::<Sha1>(), chunk).ok()?
+                } else {
+                    key.decrypt(Pkcs1v15Encrypt, chunk).ok()?
+                };
+                output.extend_from_slice(&block);
+            }
+        }
+        _ => return None,
+    }
+    Some(output)
+}
+
+/// 去掉 PEM 头尾与换行后 Base64 解码。
+fn pem_body(key: &str) -> Option<Vec<u8>> {
+    let body = key
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    BASE64.decode(body.trim()).ok()
+}
+
+fn decode(input: &str, base64: bool) -> Option<Vec<u8>> {
+    if !base64 {
+        return Some(input.as_bytes().to_vec());
+    }
+    let normalized = input
+        .trim()
+        .replace(['\r', '\n', ' ', '\t'], "")
+        .replace('_', "/")
+        .replace('-', "+");
+    BASE64.decode(normalized).ok()
+}
+
+fn encode(bytes: &[u8], base64: bool) -> String {
+    if base64 {
+        BASE64.encode(bytes)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+fn pad_key(value: &[u8], min: usize) -> Vec<u8> {
+    if value.len() >= min {
+        return value.to_vec();
+    }
+    let mut key = value.to_vec();
+    key.resize(min, 0);
+    key
+}
+
+fn pad_iv(iv: &str, block: usize) -> Option<Vec<u8>> {
+    if iv.is_empty() {
+        return None;
+    }
+    let mut bytes = iv.as_bytes().to_vec();
+    if bytes.len() < block {
+        bytes.resize(block, 0);
+    }
+    Some(bytes)
+}
+
+/// Java 侧不足 16 字节补零；16 字节时按 K1|K2|K1 扩成 24 字节。
+fn des_key(value: &[u8]) -> Vec<u8> {
+    let key = pad_key(value, 16);
+    if key.len() == 16 {
+        let mut expanded = key.clone();
+        expanded.extend_from_slice(&key[..8]);
+        expanded
+    } else {
+        key
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
+
+    #[test]
+    fn aes_cbc_round_trips_and_honours_base64() {
+        let key = "0123456789abcdef";
+        let iv = "abcdef0123456789";
+        let cipher = aes(
+            "AES/CBC/PKCS5Padding",
+            true,
+            "你好 Pholix",
+            false,
+            key,
+            iv,
+            true,
+        );
+        assert!(!cipher.is_empty());
+        let plain = aes("AES/CBC/PKCS5Padding", false, &cipher, true, key, iv, false);
+        assert_eq!(plain, "你好 Pholix");
+    }
+
+    #[test]
+    fn aes_ecb_matches_a_known_vector() {
+        // openssl enc -aes-128-ecb -K 30313233343536373839616263646566 -nosalt
+        let cipher = aes(
+            "AES/ECB/PKCS5Padding",
+            true,
+            "hello",
+            false,
+            "0123456789abcdef",
+            "",
+            true,
+        );
+        assert_eq!(cipher, "Z0x+8454yr2c7JwSWCOmOQ==");
+    }
+
+    #[test]
+    fn des_cbc_round_trips() {
+        let cipher = des(
+            "DESede/CBC/PKCS5Padding",
+            true,
+            "pholix",
+            false,
+            "0123456789abcdef",
+            "12345678",
+            true,
+        );
+        assert!(!cipher.is_empty());
+        let plain = des(
+            "DESede/CBC/PKCS5Padding",
+            false,
+            &cipher,
+            true,
+            "0123456789abcdef",
+            "12345678",
+            false,
+        );
+        assert_eq!(plain, "pholix");
+    }
+
+    #[test]
+    fn rsa_pkcs1_encrypts_to_private_key() {
+        let mut rng = rand::thread_rng();
+        let private = RsaPrivateKey::new(&mut rng, 1024).unwrap();
+        let public = RsaPublicKey::from(&private);
+        let public_pem = public.to_public_key_der().unwrap();
+        let private_pem = private.to_pkcs8_der().unwrap();
+        let public_pem = BASE64.encode(public_pem.as_bytes());
+        let private_pem = BASE64.encode(private_pem.as_bytes());
+        let cipher = rsa("RSA/PKCS1", true, true, "secret", false, &public_pem, true);
+        assert!(!cipher.is_empty());
+        let plain = rsa(
+            "RSA/PKCS1",
+            false,
+            false,
+            &cipher,
+            true,
+            &private_pem,
+            false,
+        );
+        assert_eq!(plain, "secret");
+    }
+
+    #[test]
+    fn random_is_url_safe_and_sized() {
+        let value = random_url_safe(32);
+        assert_eq!(value.len(), 43);
+        assert!(!value.contains(['+', '/', '=']));
+        assert!(random_url_safe(0).is_empty());
+        assert!(random_url_safe(1025).is_empty());
+    }
+}
