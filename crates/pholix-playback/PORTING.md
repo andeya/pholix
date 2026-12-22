@@ -5,7 +5,10 @@
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
 | `bean/SkipSegment.java` | `skip::Segment::from_model` | 完成 |
-| `playback/vod/VodSkipPolicy.java` | `skip::{active, resume_position, Segment::contains}` | 部分（不含开关设置） |
+| `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, resume_position}` | 完成（不含 `Result.position`） |
+| `playback/vod/VodPlayRequest.java` | `request::Request` | 完成（YouTube 画质字段留在 app） |
+| `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；`MediaMetadata` 与 YouTube 画质留在 app |
+| `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode}` | 计时与下一集筛选；下载/播放器调用在 app |
 | `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；网络搜索与宿主 UI 未接 |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
 | `playback/vod/VodHistoryPolicy.java` | `history` | 完成（纯策略；落库/线程在 app） |
@@ -36,7 +39,13 @@
 4. `can_schedule_save` 是距上次保存超过 5 秒；调度在 app 的 2 秒节流里。
 5. 续播要求同一集或同源地址，且进度为正、时长有效；应用层保存时先读旧记录，保留 `opening/ending/speed/scale/cid`。
 
+## 跳过开关
+
+- `skip::is_auto_skip` 认同 `TIME_UNSET`（`i64::MIN`）与 `AUTO_SKIP`（`-1`）；`active_for` 只在自动模式下启用片头/片尾，片中恒启用。
+- `start_position` 在自动模式下取站点片头，手写值（含 `0`）优先；app 在 `start_player` 缓存历史值，新记录写 `TIME_UNSET`。
+
 ## 未移植
 
-- `History.opening/ending` 的自动跳过开关（TV `History.isAutoSkip`）；当前命中即跳过，没有每段开关。
+- `Result.position`：站点载荷的位置尚未进 `pholix-core::model::Result`，`start_position` 不能与它取较大值。
+- YouTube 画质选择、`MediaMetadata` 构造与预取下载。
 - 片头/片尾按钮与手动跳过 UI。

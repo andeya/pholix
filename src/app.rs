@@ -1295,6 +1295,9 @@ pub struct AppState {
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
+    /// 历史里的片头/片尾手写值；`TIME_UNSET` 表示自动。
+    skip_opening: i64,
+    skip_ending: i64,
     playback_failed: bool,
     tick: f64,
     wake: Wake,
@@ -1983,6 +1986,8 @@ impl AppState {
             danmaku_pending: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
+            skip_opening: pholix_playback::skip::TIME_UNSET,
+            skip_ending: pholix_playback::skip::TIME_UNSET,
             playback_failed: false,
             tick: 0.0,
             wake: Wake::default(),
@@ -2747,9 +2752,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         })
     {
         let mut time = time;
-        if let Some(segment) =
-            pholix_playback::skip::active(&state.skip_segments, (time * 1000.0) as i64)
-        {
+        if let Some(segment) = pholix_playback::skip::active_for(
+            &state.skip_segments,
+            (time * 1000.0) as i64,
+            state.skip_opening,
+            state.skip_ending,
+        ) {
             let target = segment.end_or((duration.unwrap_or_default() * 1000.0) as i64);
             let target = target.max(0) as f64 / 1000.0;
             if target > time
@@ -3500,9 +3508,13 @@ impl AppState {
         clip.set_muted(false);
         clip.set_rate(self.play_rate);
         clip.play();
+        self.skip_opening = pholix_playback::skip::TIME_UNSET;
+        self.skip_ending = pholix_playback::skip::TIME_UNSET;
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
         {
+            self.skip_opening = record.opening;
+            self.skip_ending = record.ending;
             let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
                 .map_or(0, |seconds| (seconds * 1000.0) as i64);
             let start =
@@ -3555,6 +3567,10 @@ impl AppState {
         let position = if ended { 0 } else { time as i64 };
         let duration = duration.map_or(0, |value| value as i64);
         let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
+        if record.key.is_empty() {
+            record.opening = pholix_playback::skip::TIME_UNSET;
+            record.ending = pholix_playback::skip::TIME_UNSET;
+        }
         record.key.clone_from(&self.history_key);
         record.vod_pic = Some(vod.vod_pic.clone());
         record.vod_name = Some(vod.vod_name.clone());

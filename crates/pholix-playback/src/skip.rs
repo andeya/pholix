@@ -4,6 +4,17 @@
 
 use pholix_core::model::SkipSegment;
 
+/// TV `C.TIME_UNSET`：历史里没有手动值。
+pub const TIME_UNSET: i64 = i64::MIN;
+/// TV `History.AUTO_SKIP`：按站点区间自动跳过。
+pub const AUTO_SKIP: i64 = -1;
+
+/// 历史值是否表示「自动跳过」。
+#[must_use]
+pub fn is_auto_skip(value: i64) -> bool {
+    value == TIME_UNSET || value == AUTO_SKIP
+}
+
 /// 区间类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -67,6 +78,33 @@ pub fn active(segments: &[Segment], position: i64) -> Option<Segment> {
         .find(|segment| segment.contains(position))
 }
 
+/// 区间是否按历史设置启用：片头/片尾只在自动模式下跳过，片中恒启用。
+#[must_use]
+pub fn is_enabled(opening_ms: i64, ending_ms: i64, segment: Segment) -> bool {
+    match segment.kind {
+        Kind::Middle => true,
+        Kind::Opening => is_auto_skip(opening_ms),
+        Kind::Ending => is_auto_skip(ending_ms),
+    }
+}
+
+/// 按历史设置当前命中的区间。
+#[must_use]
+pub fn active_for(
+    segments: &[Segment],
+    position: i64,
+    opening_ms: i64,
+    ending_ms: i64,
+) -> Option<Segment> {
+    if position < 0 {
+        return None;
+    }
+    segments
+        .iter()
+        .copied()
+        .find(|segment| is_enabled(opening_ms, ending_ms, *segment) && segment.contains(position))
+}
+
 /// 续播起点：`resume` 落在某个 `start == 0` 的片头区间时，直接跳到片头末尾。
 #[must_use]
 pub fn resume_position(segments: &[Segment], resume: i64) -> i64 {
@@ -81,19 +119,19 @@ pub fn resume_position(segments: &[Segment], resume: i64) -> i64 {
 
 /// 起播位置：片头与续播取较大值。
 ///
-/// `opening_ms > 0` 是用户在历史里设置的固定片头时长（TV `History.getOpening`），
-/// 否则（0 表示自动）从站点载荷里找 `start == 0` 的片头区间。
+/// `is_auto_skip(opening_ms)` 时从站点载荷里找 `start == 0` 的片头区间；
+/// 否则用历史里的手写值（`0` 表示不跳片头）。
 #[must_use]
 pub fn start_position(segments: &[Segment], opening_ms: i64, resume_ms: i64) -> i64 {
-    let opening = if opening_ms > 0 {
-        opening_ms
-    } else {
+    let opening = if is_auto_skip(opening_ms) {
         segments
             .iter()
             .filter(|segment| segment.kind == Kind::Opening && segment.start == 0)
             .map(|segment| segment.end_or(0))
             .max()
             .unwrap_or(0)
+    } else {
+        opening_ms
     };
     opening.max(resume_ms).max(0)
 }
@@ -138,11 +176,35 @@ mod tests {
             Segment::from_model(&raw("opening", Some(0), Some(90_000))).unwrap(),
             Segment::from_model(&raw("ending", Some(1_300_000), None)).unwrap(),
         ];
-        assert_eq!(start_position(&segments, 0, 0), 90_000);
-        assert_eq!(start_position(&segments, 0, 120_000), 120_000);
+        assert_eq!(start_position(&segments, TIME_UNSET, 0), 90_000);
+        assert_eq!(start_position(&segments, TIME_UNSET, 120_000), 120_000);
         assert_eq!(start_position(&segments, 15_000, 5_000), 15_000);
         assert_eq!(start_position(&[], 0, 5_000), 5_000);
-        assert_eq!(start_position(&segments, 0, -1), 90_000);
+        assert_eq!(start_position(&segments, 0, -1), 0);
+        assert_eq!(start_position(&segments, TIME_UNSET, -1), 90_000);
+        assert_eq!(start_position(&segments, AUTO_SKIP, -1), 90_000);
+    }
+
+    #[test]
+    fn manual_opening_and_ending_values_disable_auto_skip() {
+        let opening = Segment::from_model(&raw("opening", Some(0), Some(90_000))).unwrap();
+        let ending = Segment::from_model(&raw("ending", Some(1_300_000), None)).unwrap();
+        let middle = Segment::from_model(&raw("middle", Some(1_000), Some(2_000))).unwrap();
+        assert!(is_auto_skip(TIME_UNSET));
+        assert!(is_auto_skip(AUTO_SKIP));
+        assert!(!is_auto_skip(0));
+        assert!(is_enabled(AUTO_SKIP, AUTO_SKIP, opening));
+        assert!(!is_enabled(15_000, AUTO_SKIP, opening));
+        assert!(is_enabled(15_000, AUTO_SKIP, ending));
+        assert!(!is_enabled(AUTO_SKIP, 0, ending));
+        assert!(is_enabled(0, 0, middle));
+        let segments = [opening, ending];
+        assert_eq!(
+            active_for(&segments, 30_000, AUTO_SKIP, AUTO_SKIP),
+            Some(opening)
+        );
+        assert_eq!(active_for(&segments, 30_000, 15_000, AUTO_SKIP), None);
+        assert_eq!(active_for(&segments, -1, AUTO_SKIP, AUTO_SKIP), None);
     }
 
     #[test]
