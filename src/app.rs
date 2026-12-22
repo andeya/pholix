@@ -6060,6 +6060,15 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     }
 }
 
+/// TV `scale` 三种模式到 Rune 画面适配的映射。
+fn player_fit(mode: u8) -> SurfaceFit {
+    match mode {
+        1 => SurfaceFit::Stretch,
+        2 => SurfaceFit::Fill,
+        _ => SurfaceFit::Fit,
+    }
+}
+
 fn player_view(state: &AppState, dark: bool) -> El {
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
@@ -6109,6 +6118,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         status
     };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
+    let fit = player_fit(state.settings.scale_mode());
     let picker_controls =
         (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail)
             .then(|| {
@@ -6141,12 +6151,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .radius(8.0)
                 .fill(Color::BLACK)
                 .on_drag(player_drag)
-                .child(
-                    el().key("player-video")
-                        .w_full()
-                        .h_full()
-                        .video(clip, SurfaceFit::Fit),
-                )
+                .child(el().key("player-video").w_full().h_full().video(clip, fit))
                 .child(
                     el().key("player-subtitle-layer")
                         .absolute(0.0, (PLAYER_STAGE_HEIGHT - 44.0).max(0.0))
@@ -6282,7 +6287,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         body = body.child(controls);
     }
     body = body.child(
-        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · Esc 返回")
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · Esc 返回")
             .key("player-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
@@ -6633,6 +6638,12 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("d") => {
             state.danmaku_on = !state.danmaku_on;
             state.persist_play_prefs();
+            true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("a") => {
+            let next = (state.settings.scale_mode() + 1) % 3;
+            state.settings.set_scale_mode(next);
+            save_settings(state.settings.settings());
             true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
@@ -7388,6 +7399,14 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn scale_mode_maps_to_surface_fit() {
+        assert_eq!(player_fit(0), SurfaceFit::Fit);
+        assert_eq!(player_fit(1), SurfaceFit::Stretch);
+        assert_eq!(player_fit(2), SurfaceFit::Fill);
+        assert_eq!(player_fit(9), SurfaceFit::Fit, "越界退回适应");
     }
 
     #[test]

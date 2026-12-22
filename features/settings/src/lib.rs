@@ -26,6 +26,8 @@ pub struct Settings {
     pub incognito: bool,
     /// 预取下一集：点播播放 15 秒后提前解析并解码下一集首帧。
     pub preload_next: bool,
+    /// 画面比例：0 适应、1 拉伸、2 裁切（对应 TV `scale`）。
+    pub scale_mode: u8,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -47,6 +49,7 @@ impl Default for Settings {
             assrt_token: String::new(),
             incognito: false,
             preload_next: false,
+            scale_mode: 0,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -75,7 +78,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 15;
+const ROWS: usize = 16;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -130,6 +133,16 @@ impl SettingsState {
 
     pub fn set_speed(&mut self, speed: f32) {
         self.settings.speed = speed;
+    }
+
+    /// 画面比例，越界夹到 0..=2。
+    #[must_use]
+    pub fn scale_mode(&self) -> u8 {
+        self.settings.scale_mode.min(2)
+    }
+
+    pub fn set_scale_mode(&mut self, mode: u8) {
+        self.settings.scale_mode = mode.min(2);
     }
 
     /// 持久化的 DLNA UDN；首次启动为空。
@@ -238,6 +251,7 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Changed);
                 true
             }
+            15 => self.cycle_scale(1),
             _ => false,
         }
     }
@@ -245,7 +259,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 => self.activate(),
+            0 | 1 | 11 | 12 | 14 | 15 => self.activate(),
             2 => self.cycle_speed(step),
             _ => false,
         }
@@ -259,6 +273,12 @@ impl SettingsState {
 
     fn toggle_subtitle(&mut self) -> bool {
         self.settings.subtitle = !self.settings.subtitle;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_scale(&mut self, step: i32) -> bool {
+        self.settings.scale_mode = (i32::from(self.settings.scale_mode) + step).rem_euclid(3) as u8;
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -294,6 +314,7 @@ impl SettingsState {
             ("网页遥控", on_off(self.settings.remote_enabled)),
             ("配置地址", config_summary(&self.settings)),
             ("预取下一集", on_off(self.settings.preload_next)),
+            ("画面比例", scale_label(self.settings.scale_mode)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -533,6 +554,16 @@ impl ConfigUrlState {
     }
 }
 
+/// TV `scale` 的三种模式。
+fn scale_label(mode: u8) -> String {
+    match mode {
+        1 => "拉伸",
+        2 => "裁切",
+        _ => "适应",
+    }
+    .to_owned()
+}
+
 fn on_off(value: bool) -> String {
     if value {
         "开".to_owned()
@@ -546,6 +577,20 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn scale_row_cycles_fit_stretch_crop() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(15));
+        assert_eq!(state.scale_mode(), 0);
+        assert!(state.activate());
+        assert_eq!(state.scale_mode(), 1);
+        assert!(state.cycle(1));
+        assert_eq!(state.scale_mode(), 2);
+        assert!(state.activate());
+        assert_eq!(state.scale_mode(), 0);
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+    }
 
     #[test]
     fn remote_row_toggles_its_own_flag() {
