@@ -730,8 +730,15 @@ fn send(
     };
     let buffer = serde_json::from_str::<serde_json::Value>(options_text)
         .ok()
-        .and_then(|value| value.get("buffer").and_then(serde_json::Value::as_bool))
-        .unwrap_or(false);
+        .and_then(|value| value.get("buffer").cloned())
+        .map_or(0, |value| match value {
+            serde_json::Value::Bool(true) => 1,
+            serde_json::Value::Number(number) => number
+                .as_u64()
+                .filter(|value| (1..=3).contains(value))
+                .unwrap_or(0),
+            _ => 0,
+        });
     let response = client
         .execute(&request)
         .map_err(|error| error.to_string())?;
@@ -740,16 +747,15 @@ fn send(
         .iter()
         .map(|(name, values)| (name.clone(), values.join(", ")))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let content = if buffer {
-        BASE64.encode(&response.body)
-    } else {
-        response.text()
+    let content = match buffer {
+        1..=3 => BASE64.encode(&response.body),
+        _ => response.text(),
     };
     Ok(serde_json::json!({
         "code": response.status,
         "headers": headers,
         "content": content,
-        "base64": buffer,
+        "base64": matches!(buffer, 1 | 3),
         "error": "",
     })
     .to_string())
@@ -839,13 +845,38 @@ mod tests {
         let result = send(
             &client,
             &format!("http://{address}/bytes"),
-            r#"{"buffer":true}"#,
+            r#"{"buffer":1}"#,
         )
         .unwrap();
         server.join().unwrap();
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], true);
+    }
+
+    #[test]
+    fn send_returns_base64_text_for_buffer_two() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x01\x02\x03")
+                .unwrap();
+        });
+        let client =
+            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()).unwrap();
+        let result = send(
+            &client,
+            &format!("http://{address}/bytes"),
+            r#"{"buffer":2}"#,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["content"], "AQID");
+        assert_eq!(value["base64"], false);
     }
 
     #[test]
