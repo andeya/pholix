@@ -398,6 +398,100 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
     rx
 }
 
+/// 免密字幕站搜索：Shooter（表单 POST）与迅雷（GET）；单站失败不影响另一站。
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_online_subtitles(keyword: &str) -> Result<Vec<pholix_core::model::Sub>, String> {
+    use pholix_subtitle::service;
+
+    let query = service::Query::from_keyword(keyword);
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| format!("字幕搜索失败：{error}"))?;
+    let mut found = Vec::new();
+    let mut errors = Vec::new();
+
+    let shooter = service::shooter_request(&query.title);
+    match send_subtitle_request(&client, &shooter) {
+        Ok((status, text)) => match service::parse_shooter(status, &text, &query.title) {
+            Ok(page) => found.extend(page.items.into_iter().map(sub_from_item)),
+            Err(error) => errors.push(format!("Shooter：{error}")),
+        },
+        Err(error) => errors.push(format!("Shooter：{error}")),
+    }
+
+    let xunlei = service::xunlei_request(&query);
+    match send_subtitle_request(&client, &xunlei) {
+        Ok((status, text)) => match service::parse_xunlei(status, &text, &query.xunlei_keyword()) {
+            Ok(page) => found.extend(page.items.into_iter().map(sub_from_item)),
+            Err(error) => errors.push(format!("迅雷：{error}")),
+        },
+        Err(error) => errors.push(format!("迅雷：{error}")),
+    }
+
+    found.retain(|sub| !sub.url.is_empty());
+    if found.is_empty() {
+        return Err(if errors.is_empty() {
+            "未找到在线字幕".to_owned()
+        } else {
+            errors.join("；")
+        });
+    }
+    Ok(found)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn send_subtitle_request(
+    client: &pholix_net::http::HttpClient,
+    request: &pholix_subtitle::service::Request,
+) -> Result<(u16, String), String> {
+    use pholix_subtitle::service::Method;
+
+    let mut options = pholix_net::options::RequestOptions {
+        method: match request.method {
+            Method::Get => "GET".to_owned(),
+            Method::Post => "POST".to_owned(),
+        },
+        timeout_ms: 8_000,
+        redirect: false,
+        ..pholix_net::options::RequestOptions::default()
+    };
+    for (name, value) in &request.headers {
+        options.headers.insert(name.clone(), value.clone());
+    }
+    if let Some(body) = &request.body {
+        options
+            .headers
+            .insert("content-type".to_owned(), body.content_type().to_owned());
+        options.body = Some(body.as_text());
+    }
+    let response = client
+        .execute(&pholix_net::http::Request {
+            url: request.url.clone(),
+            options,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((response.status, response.text()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
+    let format = pholix_subtitle::Format::detect(&item.name)
+        .or_else(|| pholix_subtitle::Format::detect(&item.url))
+        .map(|format| match format {
+            pholix_subtitle::Format::Srt => "srt",
+            pholix_subtitle::Format::Vtt => "vtt",
+            pholix_subtitle::Format::Ass => "ass",
+        })
+        .unwrap_or_default()
+        .to_owned();
+    pholix_core::model::Sub {
+        url: item.url,
+        name: item.name,
+        lang: item.language,
+        format,
+        flag: 0,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn soap_call(
     client: &pholix_net::http::HttpClient,
@@ -785,6 +879,8 @@ pub struct AppState {
     sub_tracks: Vec<pholix_core::model::Sub>,
     sub_index: usize,
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
+    subtitle_search: Option<Receiver<Result<Vec<pholix_core::model::Sub>, String>>>,
+    subtitle_note: String,
     subtitle_on: bool,
     danmaku: Vec<pholix_danmaku::Entry>,
     danmaku_sources: Vec<Danmaku>,
@@ -1423,6 +1519,8 @@ impl AppState {
             sub_tracks: Vec::new(),
             sub_index: 0,
             subtitle_pending: None,
+            subtitle_search: None,
+            subtitle_note: String::new(),
             subtitle_on: prefs.subtitle,
             danmaku: Vec::new(),
             danmaku_sources: Vec::new(),
@@ -2047,6 +2145,23 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
+    if let Some(rx) = state.subtitle_search.take() {
+        match rx.try_recv() {
+            Ok(Ok(subs)) => {
+                state.accept_online_subtitles(subs);
+                dirty = true;
+            }
+            Ok(Err(message)) => {
+                state.subtitle_note = message;
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_search = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.subtitle_note = "字幕搜索已取消".to_owned();
+                dirty = true;
+            }
+        }
+    }
     if let Some(rx) = state.danmaku_pending.take() {
         match rx.try_recv() {
             Ok(entries) => {
@@ -2593,6 +2708,65 @@ impl AppState {
             return;
         };
         self.fetch_subtitle_text(sub.url.clone(), format);
+    }
+
+    /// 按 URL 去重后追加字幕轨，返回新增条数。
+    fn merge_online_subtitles(&mut self, subs: Vec<pholix_core::model::Sub>) -> usize {
+        let mut added = 0;
+        for sub in subs {
+            if sub.url.is_empty() || self.sub_tracks.iter().any(|known| known.url == sub.url) {
+                continue;
+            }
+            self.sub_tracks.push(sub);
+            added += 1;
+        }
+        added
+    }
+
+    /// 收下在线字幕：按 URL 去重后追加到字幕轨，并切到第一条新轨道。
+    fn accept_online_subtitles(&mut self, subs: Vec<pholix_core::model::Sub>) {
+        let added = self.merge_online_subtitles(subs);
+        if added == 0 {
+            self.subtitle_note = "没有新的在线字幕".to_owned();
+            return;
+        }
+        self.subtitle_note = format!("在线字幕 +{added} · C 切换");
+        self.sub_index = self.sub_tracks.len() - added;
+        self.subtitle_on = true;
+        self.persist_play_prefs();
+        self.fetch_subtitle();
+    }
+
+    /// 用当前片名搜索免密字幕站；结果由 `poll` 收下。
+    fn search_subtitles(&mut self) {
+        if self.subtitle_search.is_some() {
+            return;
+        }
+        let keyword = self.player_title.trim().to_owned();
+        if keyword.is_empty() {
+            self.subtitle_note = "没有片名，无法搜索字幕".to_owned();
+            return;
+        }
+        self.subtitle_note = "正在搜索在线字幕…".to_owned();
+        self.search_subtitles_async(keyword);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn search_subtitles_async(&mut self, keyword: String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_online_subtitles(&keyword));
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_search = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn search_subtitles_async(&mut self, _keyword: String) {
+        self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3599,6 +3773,11 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
         .map(|sub| format!(" · 字幕 {}", sub.name));
     let status = format!("{status}{}", subtitle_track.unwrap_or_default());
+    let status = if state.subtitle_note.is_empty() {
+        status
+    } else {
+        format!("{status} · {}", state.subtitle_note)
+    };
     let status = if let Some(preview) = state.scrub_preview.or(state.seek_preview) {
         format!("{status}  → {preview:.0}s")
     } else {
@@ -3891,6 +4070,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
             state.change_rate(0.25)
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("s") => {
+            state.search_subtitles();
+            true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("c") => {
             state.cycle_subtitle()
@@ -4964,6 +5147,37 @@ mod tests {
         assert_eq!(track_format(&sub), None);
         sub.url = "https://s/a.bin".to_owned();
         assert_eq!(track_format(&sub), None);
+    }
+
+    #[test]
+    fn online_subtitles_merge_by_url_and_ignore_empty_urls() {
+        use pholix_core::model::Sub;
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.sub_tracks = vec![Sub {
+            url: "https://s/a.srt".to_owned(),
+            name: "已有".to_owned(),
+            ..Sub::default()
+        }];
+        let added = state.merge_online_subtitles(vec![
+            Sub {
+                url: "https://s/a.srt".to_owned(),
+                ..Sub::default()
+            },
+            Sub {
+                url: String::new(),
+                name: "空".to_owned(),
+                ..Sub::default()
+            },
+            Sub {
+                url: "https://s/b.ass".to_owned(),
+                name: "新字幕".to_owned(),
+                format: "ass".to_owned(),
+                ..Sub::default()
+            },
+        ]);
+        assert_eq!(added, 1);
+        assert_eq!(state.sub_tracks.len(), 2);
+        assert_eq!(state.sub_tracks[1].name, "新字幕");
     }
 
     #[test]
