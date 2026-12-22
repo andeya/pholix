@@ -1715,6 +1715,8 @@ enum CoverSlot {
     Favorite(usize),
     /// 首页壁纸，不随页面切换丢弃。
     Wall,
+    /// 首页配置标志，不随页面切换丢弃。
+    Logo,
 }
 
 #[derive(Debug)]
@@ -2463,6 +2465,7 @@ impl Default for AppState {
                 };
                 state.remember_config(&config);
                 state.queue_wall(&config.wallpaper);
+                state.queue_logo(&config.logo);
                 state
             }
             ConfigDocument::Depot(entries) => {
@@ -2684,6 +2687,14 @@ impl AppState {
         );
     }
 
+    /// 首页标志：与壁纸共用图片队列。
+    fn queue_logo(&mut self, logo: &str) {
+        if logo.trim().is_empty() {
+            return;
+        }
+        self.enqueue_cover(CoverSlot::Logo, logo, &std::collections::BTreeMap::new());
+    }
+
     /// 当前直播分组的台标入队；换组时先 `reset_covers` 丢弃旧结果。
     fn queue_live_covers(&mut self) {
         let Some(live) = self.live.as_ref() else {
@@ -2711,7 +2722,7 @@ impl AppState {
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
-            CoverSlot::Wall => true,
+            CoverSlot::Wall | CoverSlot::Logo => true,
         };
         if !visible {
             return false;
@@ -2748,6 +2759,10 @@ impl AppState {
                 .is_some_and(|favorites| favorites.set_cover(index, image)),
             CoverSlot::Wall => {
                 self.home.set_wall(image);
+                true
+            }
+            CoverSlot::Logo => {
+                self.home.set_logo(image);
                 true
             }
         }
@@ -3087,6 +3102,7 @@ impl AppState {
         self.home.set_notice(&config.notice);
         self.home_menu = None;
         self.queue_wall(&config.wallpaper);
+        self.queue_logo(&config.logo);
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
