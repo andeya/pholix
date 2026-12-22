@@ -170,6 +170,11 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_download", download)?;
+                let websocket = Function::new(
+                    ctx.clone(),
+                    move |url: String, options: String| -> String { websocket(&url, &options) },
+                )?;
+                ctx.globals().set("__pholix_ws", websocket)?;
                 let stream_table = Rc::clone(&streams);
                 let stream_ids = Rc::clone(&next_stream);
                 let stream_sessions = Rc::clone(&sessions);
@@ -600,7 +605,7 @@ impl JsEngine {
                             bodies.set(token, { pull, cancel });
                             return { token };
                         },
-                        ws: () => { throw new Error("websocket is not supported on this platform yet"); },
+                        ws: (url, options) => JSON.parse(__pholix_ws(String(url), JSON.stringify(options || {}))),
                         connect: () => { throw new Error("socket is not supported on this platform yet"); },
                         socketSend: () => false,
                         socketClose: () => {},
@@ -897,6 +902,69 @@ fn send(
     .to_string())
 }
 
+fn websocket(url: &str, options_text: &str) -> String {
+    let raw: serde_json::Value = serde_json::from_str(options_text).unwrap_or_default();
+    let mut sanitized = raw.clone();
+    if let Some(object) = sanitized.as_object_mut() {
+        object.remove("data");
+        object.remove("postType");
+        object.remove("body");
+    }
+    let options = match pholix_net::options::RequestOptions::from_json(&sanitized.to_string()) {
+        Ok(options) => options,
+        Err(error) => {
+            return serde_json::json!({
+                "code": "",
+                "headers": {},
+                "content": "",
+                "error": error.to_string(),
+            })
+            .to_string();
+        }
+    };
+    let message = raw
+        .get("data")
+        .filter(|value| !value.is_null())
+        .map(|value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .or_else(|| {
+            raw.get("body")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+    let request = pholix_net::ws::WsRequest {
+        url: with_params(url, raw.get("params")),
+        headers: options.headers,
+        message,
+        timeout_ms: options.timeout_ms,
+    };
+    match pholix_net::ws::request(&request) {
+        Ok(response) => {
+            let headers = response
+                .headers
+                .iter()
+                .map(|(name, values)| (name.clone(), values.join(", ")))
+                .collect::<BTreeMap<_, _>>();
+            serde_json::json!({
+                "code": response.status,
+                "headers": headers,
+                "content": String::from_utf8_lossy(&response.body),
+                "error": "",
+            })
+            .to_string()
+        }
+        Err(error) => serde_json::json!({
+            "code": "",
+            "headers": {},
+            "content": "",
+            "error": error,
+        })
+        .to_string(),
+    }
+}
+
 fn session_client(
     default: &pholix_net::http::HttpClient,
     sessions: &Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpClient>>>,
@@ -1169,6 +1237,44 @@ mod tests {
         let elapsed: u64 =
             serde_json::from_str(&engine.call_json("sleepRun", "[]").unwrap()).unwrap();
         assert!(elapsed >= 20, "{elapsed}");
+    }
+
+    #[test]
+    fn exchanges_one_message_over_websocket() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = pholix_net::ws::tungstenite::accept(stream).unwrap();
+            let message = socket.read().unwrap();
+            socket
+                .send(pholix_net::ws::tungstenite::Message::Text(
+                    "pong".to_owned(),
+                ))
+                .unwrap();
+            match message {
+                pholix_net::ws::tungstenite::Message::Text(text) => text,
+                other => panic!("unexpected {other:?}"),
+            }
+        });
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.wsRun = async () => {{
+                        const reply = await net.ws("ws://{address}/socket", {{ data: "ping" }});
+                        return {{ code: reply.code, content: reply.content, error: reply.error }};
+                    }}"#
+                ),
+                "ws-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("wsRun", "[]").unwrap(),
+            r#"{"code":101,"content":"pong","error":""}"#
+        );
+        assert_eq!(server.join().unwrap(), "ping");
     }
 
     #[test]
