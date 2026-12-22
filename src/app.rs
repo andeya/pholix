@@ -70,13 +70,27 @@ enum Screen {
 #[derive(Debug, Default)]
 struct HistoryState {
     records: Vec<pholix_store::model::HistoryRecord>,
+    covers: Vec<Option<rune::Image>>,
     cursor: pholix_ui::ListCursor,
 }
 
 impl HistoryState {
     fn new(records: Vec<pholix_store::model::HistoryRecord>) -> Self {
         let cursor = pholix_ui::ListCursor::new(records.len());
-        Self { records, cursor }
+        let covers = vec![None; records.len()];
+        Self {
+            records,
+            covers,
+            cursor,
+        }
+    }
+
+    fn set_cover(&mut self, index: usize, cover: rune::Image) -> bool {
+        let Some(slot) = self.covers.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(cover);
+        true
     }
 
     fn move_down(&mut self) -> bool {
@@ -124,8 +138,9 @@ impl HistoryState {
             let name = record.vod_name.as_deref().unwrap_or("未知影片");
             let progress = format_seconds(record.position);
             let label = format!("{name}  {progress}");
-            body = body.child(pholix_ui::tap_row(
+            body = body.child(pholix_ui::tap_row_with_cover(
                 &label,
+                self.covers.get(index).and_then(Option::as_ref),
                 selected,
                 format!("history-{index}"),
                 dark,
@@ -155,6 +170,7 @@ impl HistoryState {
 #[derive(Debug, Default)]
 struct FavoritesState {
     records: Vec<pholix_store::model::KeepRecord>,
+    covers: Vec<Option<rune::Image>>,
     cursor: pholix_ui::ListCursor,
 }
 
@@ -167,7 +183,20 @@ impl FavoritesState {
 
     fn new(records: Vec<pholix_store::model::KeepRecord>) -> Self {
         let cursor = pholix_ui::ListCursor::new(records.len());
-        Self { records, cursor }
+        let covers = vec![None; records.len()];
+        Self {
+            records,
+            covers,
+            cursor,
+        }
+    }
+
+    fn set_cover(&mut self, index: usize, cover: rune::Image) -> bool {
+        let Some(slot) = self.covers.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(cover);
+        true
     }
 
     fn move_down(&mut self) -> bool {
@@ -222,8 +251,9 @@ impl FavoritesState {
             } else {
                 format!("{site} · {name}")
             };
-            body = body.child(pholix_ui::tap_row(
+            body = body.child(pholix_ui::tap_row_with_cover(
                 &label,
+                self.covers.get(index).and_then(Option::as_ref),
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
                 dark,
@@ -1521,6 +1551,25 @@ impl DepotState {
     }
 }
 
+/// 封面目标：详情页与三种列表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverSlot {
+    Detail,
+    List(usize),
+    History(usize),
+    Favorite(usize),
+}
+
+#[derive(Debug)]
+struct CoverJob {
+    slot: CoverSlot,
+    url: String,
+    headers: std::collections::BTreeMap<String, String>,
+}
+
+/// 下载代次 + 目标 + 字节接收端；代次不匹配说明结果已过期。
+type CoverPending = (u64, CoverSlot, Receiver<Result<Vec<u8>, String>>);
+
 /// 根状态：路由、各 feature 状态与自检播放器。
 #[derive(Debug)]
 pub struct AppState {
@@ -1532,7 +1581,10 @@ pub struct AppState {
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
-    cover_pending: Option<Receiver<Result<Vec<u8>, String>>>,
+    /// 递增后旧封面结果全部丢弃，避免换页后把图贴到新列表的同一下标。
+    cover_epoch: u64,
+    cover_queue: std::collections::VecDeque<CoverJob>,
+    cover_pending: Option<CoverPending>,
     live: Option<LiveState>,
     current_site: Option<Site>,
     current_category: Option<Category>,
@@ -2246,6 +2298,8 @@ impl AppState {
             browse: BrowseState::default(),
             list: None,
             detail: None,
+            cover_epoch: 0,
+            cover_queue: std::collections::VecDeque::new(),
             cover_pending: None,
             live: load_live().map(LiveState::new),
             current_site: None,
@@ -2335,16 +2389,100 @@ impl AppState {
         state
     }
 
-    /// 把下载完成的封面交给 Rune 解码；解码完成由 `wake` 触发重绘。
-    fn set_cover(&mut self, bytes: Vec<u8>) {
+    /// 换页后旧封面必须失效：同一序号可能指向另一部影片。
+    fn reset_covers(&mut self) {
+        self.cover_epoch = self.cover_epoch.wrapping_add(1);
+        self.cover_queue.clear();
+        self.cover_pending = None;
+    }
+
+    /// 按页面顺序排队；站点请求头随任务带走。
+    fn enqueue_cover(
+        &mut self,
+        slot: CoverSlot,
+        pic: &str,
+        headers: &std::collections::BTreeMap<String, String>,
+    ) {
+        let Some((url, extra)) = cover_spec(pic) else {
+            return;
+        };
+        let mut headers = headers.clone();
+        headers.extend(extra);
+        self.cover_queue.push_back(CoverJob { slot, url, headers });
+        self.start_next_cover();
+    }
+
+    /// 串行下载封面：一次一个，避免一页几十张图同时抢带宽。
+    fn start_next_cover(&mut self) {
+        if self.cover_pending.is_some() {
+            return;
+        }
+        while let Some(job) = self.cover_queue.pop_front() {
+            if let Some(rx) = spawn_cover(job.url, job.headers, self.wake.0.clone()) {
+                self.cover_pending = Some((self.cover_epoch, job.slot, rx));
+                return;
+            }
+        }
+    }
+
+    /// 列表封面从 `from` 开始排队；站点请求头统一带上。
+    fn queue_list_covers(&mut self, from: usize) {
+        let headers = self
+            .current_site
+            .as_ref()
+            .map(|site| site.header.clone())
+            .unwrap_or_default();
+        let Some(list) = self.list.as_ref() else {
+            return;
+        };
+        let pics: Vec<String> = list
+            .items()
+            .iter()
+            .skip(from)
+            .map(|vod| vod.vod_pic.clone())
+            .collect();
+        for (offset, pic) in pics.iter().enumerate() {
+            self.enqueue_cover(CoverSlot::List(from + offset), pic, &headers);
+        }
+    }
+
+    /// 把字节解码成 Rune 图像并放进对应页面；目标页已离开时丢弃。
+    fn set_cover(&mut self, slot: CoverSlot, bytes: Vec<u8>) -> bool {
+        let visible = match slot {
+            CoverSlot::Detail => self.screen == Screen::Detail,
+            CoverSlot::List(_) => self.screen == Screen::List,
+            CoverSlot::History(_) => self.screen == Screen::History,
+            CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
+        };
+        if !visible {
+            return false;
+        }
         let waker: Waker = self
             .wake
             .0
             .clone()
             .unwrap_or_else(|| Arc::new(|| {}) as Waker);
-        let cache = rune::ImageCache::new(waker);
-        if let Some(detail) = self.detail.as_mut() {
-            detail.set_cover(cache.load(bytes));
+        let image = rune::ImageCache::new(waker).load(bytes);
+        match slot {
+            CoverSlot::Detail => {
+                if let Some(detail) = self.detail.as_mut() {
+                    detail.set_cover(image);
+                    return true;
+                }
+                false
+            }
+            CoverSlot::List(index) => self
+                .list
+                .as_mut()
+                .is_some_and(|list| list.set_cover(index, image)),
+            CoverSlot::History(index) => self
+                .history_state
+                .as_mut()
+                .is_some_and(|history| history.set_cover(index, image)),
+            CoverSlot::Favorite(index) => self
+                .favorites_state
+                .as_mut()
+                .is_some_and(|favorites| favorites.set_cover(index, image)),
         }
     }
 
@@ -2827,7 +2965,7 @@ impl AppState {
             return false;
         };
         self.detail = None;
-        self.cover_pending = None;
+        self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;
         self.pending = catalog::detail(site, id, self.wake.0.clone());
@@ -2903,6 +3041,7 @@ impl AppState {
                         if page.list.is_empty() {
                             self.list_pages = i64::from(self.list_page);
                         }
+                        let from = self.list.as_ref().map_or(0, |list| list.items().len());
                         if let Some(list) = self.list.as_mut() {
                             list.append(page.list);
                             list.set_pages(self.list_page, self.list_pages);
@@ -2915,6 +3054,7 @@ impl AppState {
                             list.set_pages(self.list_page, self.list_pages);
                             self.list = Some(list);
                         }
+                        self.queue_list_covers(from);
                     } else {
                         let title = self
                             .current_category
@@ -2923,6 +3063,8 @@ impl AppState {
                         let mut list = ListState::new(title, page.list);
                         list.set_pages(self.list_page, self.list_pages);
                         self.list = Some(list);
+                        self.reset_covers();
+                        self.queue_list_covers(0);
                     }
                     true
                 }
@@ -2933,8 +3075,8 @@ impl AppState {
                     return false;
                 }
                 self.danmaku_sources = danmaku;
-                let cover = cover_spec(&vod.vod_pic);
-                let mut headers = self
+                let pic = vod.vod_pic.clone();
+                let headers = self
                     .current_site
                     .as_ref()
                     .map(|site| site.header.clone())
@@ -2945,10 +3087,8 @@ impl AppState {
                     detail.set_favorite(self.history_db.is_favorite(&key));
                 }
                 self.detail = Some(detail);
-                self.cover_pending = cover.and_then(|(url, extra)| {
-                    headers.extend(extra);
-                    spawn_cover(url, headers, self.wake.0.clone())
-                });
+                self.reset_covers();
+                self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
                 true
             }
             Loaded::Play(play) => {
@@ -3108,17 +3248,19 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
-    if let Some(rx) = state.cover_pending.take() {
+    if let Some((epoch, slot, rx)) = state.cover_pending.take() {
         match rx.try_recv() {
             Ok(Ok(bytes)) => {
-                if state.screen == Screen::Detail {
-                    state.set_cover(bytes);
+                if epoch == state.cover_epoch && state.set_cover(slot, bytes) {
                     dirty = true;
                 }
             }
-            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
-            Err(std::sync::mpsc::TryRecvError::Empty) => state.cover_pending = Some(rx),
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                state.cover_pending = Some((epoch, slot, rx));
+            }
         }
+        state.start_next_cover();
     }
     if let Some(rx) = state.subtitle_pending.take() {
         match rx.try_recv() {
@@ -4797,8 +4939,17 @@ impl AppState {
     /// 读取最近 60 条历史并切到历史页。
     fn open_history(&mut self) -> bool {
         let records = self.history_db.recent().unwrap_or_default();
+        let pics: Vec<String> = records
+            .iter()
+            .map(|record| record.vod_pic.clone().unwrap_or_default())
+            .collect();
         self.history_state = Some(HistoryState::new(records));
         self.screen = Screen::History;
+        self.reset_covers();
+        let headers = std::collections::BTreeMap::new();
+        for (index, pic) in pics.iter().enumerate() {
+            self.enqueue_cover(CoverSlot::History(index), pic, &headers);
+        }
         true
     }
 
@@ -4893,7 +5044,7 @@ impl AppState {
                 }
                 self.current_site = Some(hit.site.clone());
                 self.detail = None;
-                self.cover_pending = None;
+                self.reset_covers();
                 self.screen = Screen::Detail;
                 self.pending = catalog::detail(hit.site, hit.vod.vod_id, self.wake.0.clone());
                 self.pending.is_some()
@@ -4905,8 +5056,17 @@ impl AppState {
         let mut records = self.history_db.keeps(0).unwrap_or_default();
         records.extend(self.history_db.keeps(1).unwrap_or_default());
         records.sort_by_key(|record| (record.kind, std::cmp::Reverse(record.create_time)));
+        let pics: Vec<String> = records
+            .iter()
+            .map(|record| record.vod_pic.clone().unwrap_or_default())
+            .collect();
         self.favorites_state = Some(FavoritesState::new(records));
         self.screen = Screen::Favorites;
+        self.reset_covers();
+        let headers = std::collections::BTreeMap::new();
+        for (index, pic) in pics.iter().enumerate() {
+            self.enqueue_cover(CoverSlot::Favorite(index), pic, &headers);
+        }
         true
     }
 
@@ -4971,7 +5131,7 @@ impl AppState {
         };
         self.current_site = Some(site.clone());
         self.detail = None;
-        self.cover_pending = None;
+        self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;
         self.pending = catalog::detail(site, vod_id.to_owned(), self.wake.0.clone());
@@ -6088,6 +6248,33 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
                 s.detail = Some(detail);
                 s.screen = Screen::Detail;
+            }),
+            ("list", |s: &mut AppState| {
+                let mut list = ListState::new(
+                    "示例分类",
+                    vec![
+                        pholix_core::model::Vod {
+                            vod_name: "示例影片一".to_owned(),
+                            vod_remarks: "已完结".to_owned(),
+                            ..pholix_core::model::Vod::default()
+                        },
+                        pholix_core::model::Vod {
+                            vod_name: "示例影片二".to_owned(),
+                            vod_remarks: "更新至 12 集".to_owned(),
+                            ..pholix_core::model::Vod::default()
+                        },
+                        pholix_core::model::Vod {
+                            vod_name: "示例影片三".to_owned(),
+                            ..pholix_core::model::Vod::default()
+                        },
+                    ],
+                );
+                let cache = rune::ImageCache::new(Arc::new(|| {}));
+                let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
+                assert!(list.set_cover(0, cache.load(bytes)));
+                assert!(list.set_cover(1, cache.load(bytes)));
+                s.list = Some(list);
+                s.screen = Screen::List;
             }),
             ("live", |s: &mut AppState| {
                 s.open_live();
@@ -7306,6 +7493,30 @@ mod tests {
         );
         state.taps.push(pholix_ui::Tap::Flag(0));
         assert_eq!(state.taps.drain(), vec![pholix_ui::Tap::Flag(0)]);
+    }
+
+    #[test]
+    fn covers_only_apply_to_the_visible_page() {
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let mut state = AppState {
+            screen: Screen::List,
+            list: Some(ListState::new(
+                "电影",
+                vec![pholix_core::model::Vod::default()],
+            )),
+            ..AppState::default()
+        };
+        assert!(state.set_cover(CoverSlot::List(0), PNG.to_vec()));
+        state.screen = Screen::Home;
+        assert!(!state.set_cover(CoverSlot::List(0), PNG.to_vec()));
+        let epoch = state.cover_epoch;
+        state.reset_covers();
+        assert_eq!(state.cover_epoch, epoch + 1);
+        assert!(state.cover_queue.is_empty());
     }
 
     #[test]
