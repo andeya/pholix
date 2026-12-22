@@ -17,6 +17,8 @@ use md5::{Digest as _, Md5};
 use rquickjs::{Context, Function, Runtime, Value};
 use sha2::Sha256;
 
+pub mod spider;
+
 /// 运行期错误；消息保留 rquickjs 的原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsError(String);
