@@ -51,6 +51,10 @@ bash scripts/rune-pkg.sh verify
 bash scripts/rune-pkg.sh size --out-dir dist
 ```
 
+`android*` 命令会自动为 `rquickjs-sys` 准备 bindgen 环境：`LIBCLANG_PATH` 缺省取
+Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成 `--target=…` 与
+`$NDK_HOME/toolchains/llvm/prebuilt/<host>/sysroot` 头文件路径；已显式设置的值不覆盖。
+
 `rune.toml` 中与这些命令相关的键：`[rune-pkg] all`（`all` 的平台与顺序）、
 `[rune-pkg.verify] scenes/size/golden`、`[rune-pkg.dev] avd/inspect_port`、
 `[rune-pkg.icons] source`。`[bundle]`/`[android]` 仍归官方 Rune CLI。
