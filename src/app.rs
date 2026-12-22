@@ -5,6 +5,8 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -1013,6 +1015,8 @@ pub struct AppState {
     scrub_preview: Option<f64>,
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dlna_receive: Option<DlnaReceive>,
     web: Option<WebState>,
     web_back: Screen,
     web_rx: Receiver<String>,
@@ -1047,6 +1051,14 @@ enum CastMsg {
 #[derive(Debug, Clone)]
 struct WebState {
     url: String,
+}
+
+/// 正在运行的 DLNA 接收端及其命令观察状态。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct DlnaReceive {
+    host: pholix_dlna::host::Host,
+    uri: String,
 }
 
 /// 投屏页状态。
@@ -1660,6 +1672,8 @@ impl AppState {
             scrub_preview: None,
             cast: CastState::default(),
             cast_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            dlna_receive: None,
             web: None,
             web_back: Screen::Home,
             web_rx,
@@ -2223,6 +2237,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
     dirty |= state.poll_depot();
+    dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
     dirty |= state.poll_dialog();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
@@ -3107,6 +3122,169 @@ impl AppState {
         save_settings(self.settings.settings());
     }
 
+    /// 按偏好起停 DLNA 接收端；启动失败时把开关回写为关闭。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_cast_receive(&mut self) -> bool {
+        let enabled = self.settings.settings().cast_receive;
+        if !enabled {
+            return self.dlna_receive.take().is_some();
+        }
+        if self.dlna_receive.is_some() {
+            return false;
+        }
+        let renderer = Arc::new(Mutex::new(pholix_dlna::renderer::Renderer::default()));
+        let ip = pholix_dlna::host::local_ipv4();
+        let bind = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
+        match pholix_dlna::host::start(
+            Arc::clone(&renderer),
+            "Pholix",
+            "uuid:pholix-renderer",
+            ip,
+            bind,
+        ) {
+            Ok(host) => {
+                self.error = None;
+                self.dlna_receive = Some(DlnaReceive {
+                    host,
+                    uri: String::new(),
+                });
+                true
+            }
+            Err(error) => {
+                self.settings.set_cast_receive(false);
+                save_settings(self.settings.settings());
+                self.error = Some(format!("接收投屏启动失败：{error}"));
+                true
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn sync_cast_receive(&mut self) -> bool {
+        false
+    }
+
+    /// 把 DLNA 控制命令应用到本地播放器，并把实际进度回填给控制点。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pump_cast_receive(&mut self) -> bool {
+        let Some(receive) = self.dlna_receive.as_ref() else {
+            return false;
+        };
+        let renderer = receive.host.renderer();
+        let (uri, transport, position, duration, volume, muted) = {
+            let renderer = renderer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                renderer.uri().to_owned(),
+                renderer.transport(),
+                renderer.position(),
+                renderer.duration(),
+                renderer.volume(),
+                renderer.muted(),
+            )
+        };
+        let previous_uri = receive.uri.clone();
+        let mut dirty = false;
+        if uri != previous_uri {
+            if let Some(receive) = self.dlna_receive.as_mut() {
+                receive.uri.clone_from(&uri);
+            }
+            if uri.is_empty() {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.pause();
+                }
+            } else {
+                self.player_title = "DLNA 投屏".to_owned();
+                self.player_from_live = false;
+                if self.screen != Screen::Player {
+                    self.player_back = self.screen;
+                }
+                self.screen = Screen::Player;
+                self.history_key.clear();
+                self.episode_url.clear();
+                self.skip_segments.clear();
+                self.start_player(&uri, &std::collections::BTreeMap::new());
+            }
+            dirty = true;
+        }
+        if let Some(clip) = self.media.as_ref() {
+            match transport {
+                pholix_dlna::renderer::TransportState::Playing if !clip.is_playing() => {
+                    clip.play();
+                    dirty = true;
+                }
+                pholix_dlna::renderer::TransportState::Paused
+                | pholix_dlna::renderer::TransportState::Stopped
+                    if clip.is_playing() =>
+                {
+                    clip.pause();
+                    dirty = true;
+                }
+                _ => {}
+            }
+            let current = clip.time();
+            if position.abs_diff(current.max(0.0) as u64) > 2 {
+                clip.seek(position as f64);
+                dirty = true;
+            }
+            if (clip.volume() - f32::from(volume) / 100.0).abs() > f32::EPSILON {
+                clip.set_volume(f32::from(volume) / 100.0);
+                dirty = true;
+            }
+            if clip.muted() != muted {
+                clip.set_muted(muted);
+                dirty = true;
+            }
+            let actual = clip.time();
+            let mut renderer = renderer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            renderer.set_duration(duration.max(clip.duration().map_or(0, |value| value as u64)));
+            renderer.set_position(actual.max(0.0) as u64);
+            let local_volume = (clip.volume() * 100.0).round().clamp(0.0, 100.0) as u8;
+            if renderer.volume() != local_volume {
+                let _ = renderer.apply(&pholix_dlna::renderer::Command::SetVolume(local_volume));
+            }
+            if renderer.muted() != clip.muted() {
+                let _ = renderer.apply(&pholix_dlna::renderer::Command::SetMute(clip.muted()));
+            }
+            let next = if clip.is_playing()
+                || (transport == pholix_dlna::renderer::TransportState::Playing
+                    && clip.state() == rune::PlayerState::Loading)
+            {
+                pholix_dlna::renderer::TransportState::Playing
+            } else if clip.state() == rune::PlayerState::Ended
+                || transport == pholix_dlna::renderer::TransportState::Stopped
+            {
+                pholix_dlna::renderer::TransportState::Stopped
+            } else {
+                pholix_dlna::renderer::TransportState::Paused
+            };
+            if renderer.transport() != next {
+                let command = match next {
+                    pholix_dlna::renderer::TransportState::Playing => {
+                        pholix_dlna::renderer::Command::Play
+                    }
+                    pholix_dlna::renderer::TransportState::Stopped
+                    | pholix_dlna::renderer::TransportState::NoMedia => {
+                        pholix_dlna::renderer::Command::Stop
+                    }
+                    pholix_dlna::renderer::TransportState::Paused => {
+                        pholix_dlna::renderer::Command::Pause
+                    }
+                };
+                let _ = renderer.apply(&command);
+            }
+        }
+        dirty
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn pump_cast_receive(&mut self) -> bool {
+        false
+    }
+
     fn open_settings(&mut self) -> bool {
         self.screen = Screen::Settings;
         true
@@ -3127,6 +3305,8 @@ impl AppState {
                     clip.set_rate(prefs.speed);
                 }
                 save_settings(prefs);
+                self.sync_cast_receive();
+                self.pump_cast_receive();
             }
             SettingsAction::ReloadConfig => match load_config() {
                 ConfigDocument::Vod(config) => self.adopt_config(*config),

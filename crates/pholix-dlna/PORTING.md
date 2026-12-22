@@ -13,6 +13,9 @@
 - 宿主 `AppState`：设置页「投屏到设备」→ 后台 SSDP + 抓描述（2s 超时）→ 投屏页列表；点击设备后台发送
   `SetAVTransportURI` + `Play` 并读取初始音量，状态显示成功或 SOAP/HTTP 错误；投屏页提供音量 ±10、静音/恢复、
   ±10 秒跳转与停止按钮。
+- 接收端接入：设置页「接收投屏」开关持久化到 `settings.json`；开启后 `AppState` 启动
+  `host::start`，每帧读取 `Renderer`：`SetAVTransportURI` 起播、Play/Pause/Stop 控制本地播放器、
+  Seek 跳转、音量/静音双向同步，并把真实进度、时长、音量回填给控制点；关闭时停止 SSDP 并通告 byebye。
 - 接收端宿主（`host`）：`handle` 按路径分派 `description.xml`、三份 SCPD、三个控制端点与
   `SUBSCRIBE`/`UNSUBSCRIBE`；SOAP Fault 返回 500、缺 `SOAPACTION` 返回 400；`start` 绑定 HTTP、
   `local_ipv4` 选局域网地址、SSDP 线程响应 M-SEARCH 并发送 `alive`/退出 `byebye`；`Host::renderer`
@@ -26,9 +29,9 @@
 
 ## 缺口
 
-- **接收端接入**：`host::start` 已提供 HTTP/SSDP 监听，但设置页开关、播放器命令消费
-  （`Renderer::uri` → 起播、`transport` → 暂停/停止）与进度回填尚未接到 `AppState`；
-  TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 与媒体流代理也未移植。
+- **媒体流代理**：TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 未移植；控制点直接拉原始地址。
+- **事件订阅**：`SUBSCRIBE` 返回固定 SID，但没有 GENA `NOTIFY` 推送；控制点只能轮询。
+- 设备 UUID 固定为 `uuid:pholix-renderer`；同网多实例会冲突。
 - `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 未解析，跳转以本地播放器时间为基准。
 - 设备筛选只看 SSDP 响应，不校验 `ST`/`deviceType`；非渲染器设备若响应也会列出。
 - Web（wasm32）无 UDP，投屏页显示「Web 宿主暂不支持投屏」。
