@@ -15,6 +15,7 @@ use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
 use pholix_feature_search::{SearchAction, SearchState};
+use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, TextStyle, Tx,
@@ -49,6 +50,7 @@ enum Screen {
     History,
     Favorites,
     Search,
+    Settings,
     Player,
 }
 
@@ -337,6 +339,28 @@ impl LocalDb {
     fn delete_keep(&self, _key: &str) {}
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn clear_history(&self) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_history();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear_history(&self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clear_favorites(&self) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_keeps();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear_favorites(&self) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, record: &pholix_store::model::HistoryRecord) {
         if let Some(database) = &self.0 {
             let _ = database.save_history(record);
@@ -489,6 +513,7 @@ pub struct AppState {
     history_state: Option<HistoryState>,
     favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
+    settings: SettingsState,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -516,6 +541,7 @@ impl Default for AppState {
 
 impl AppState {
     fn with_home(home: HomeState) -> Self {
+        let prefs = load_settings();
         Self {
             screen: Screen::Home,
             home,
@@ -539,15 +565,15 @@ impl AppState {
             epg_pending: None,
             epg_tick: 0.0,
             player_back: Screen::Detail,
-            play_rate: 1.0,
+            play_rate: prefs.speed,
             subtitles: Vec::new(),
             sub_tracks: Vec::new(),
             sub_index: 0,
             subtitle_pending: None,
-            subtitle_on: true,
+            subtitle_on: prefs.subtitle,
             danmaku: Vec::new(),
             danmaku_pending: None,
-            danmaku_on: true,
+            danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
             playback_failed: false,
             tick: 0.0,
@@ -557,6 +583,7 @@ impl AppState {
             history_state: None,
             favorites_state: None,
             search: None,
+            settings: SettingsState::new(prefs),
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -755,7 +782,11 @@ impl AppState {
             Screen::Browse => self.screen = Screen::Home,
             Screen::List => self.screen = Screen::Browse,
             Screen::Detail => self.screen = Screen::List,
-            Screen::Live | Screen::History | Screen::Favorites | Screen::Search => {
+            Screen::Live
+            | Screen::History
+            | Screen::Favorites
+            | Screen::Search
+            | Screen::Settings => {
                 self.screen = Screen::Home;
             }
             Screen::Player => {
@@ -1108,6 +1139,56 @@ fn load_config() -> ConfigDocument {
     parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()))
 }
 
+/// 偏好文件：`PHOLIX_SETTINGS` 优先，否则与数据库同目录。
+#[cfg(not(target_arch = "wasm32"))]
+fn settings_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(path) = std::env::var("PHOLIX_SETTINGS")
+        && !path.trim().is_empty()
+    {
+        return Some(path.into());
+    }
+    history_path().and_then(|path| path.parent().map(|parent| parent.join("settings.json")))
+}
+
+/// 读取偏好；缺失、损坏或倍速越界时回落默认值。
+fn load_settings() -> Settings {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Settings::default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(text) = settings_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return Settings::default();
+        };
+        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+            settings.speed = 1.0;
+        }
+        settings
+    }
+}
+
+/// 写入偏好；无路径或写入失败时保持静默，下一轮启动回落默认值。
+#[cfg(not(target_arch = "wasm32"))]
+fn save_settings(settings: Settings) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&settings) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_settings(_settings: Settings) {}
+
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
 fn load_live() -> Option<pholix_live::model::Live> {
     let mut sources = Vec::new();
@@ -1210,6 +1291,7 @@ impl AppState {
             Screen::Live => self.play_channel(),
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
+            Screen::Settings => self.settings.activate() && self.handle_settings_action(),
             Screen::Search => false,
         }
     }
@@ -1265,6 +1347,9 @@ impl AppState {
                     .as_mut()
                     .is_some_and(|history| history.select(index))
                     && self.activate()
+            }
+            (Screen::Settings, pholix_ui::Tap::Settings(index)) => {
+                self.settings.select(index) && self.activate()
             }
             (Screen::Favorites, pholix_ui::Tap::Favorite(index)) => {
                 self.favorites_state
@@ -1520,6 +1605,56 @@ impl AppState {
         let rate = (clip.rate() + delta).clamp(0.25, 4.0);
         clip.set_rate(rate);
         self.play_rate = rate;
+        self.persist_play_prefs();
+        true
+    }
+
+    /// 把播放页的开关与倍速写回偏好文件。
+    fn persist_play_prefs(&mut self) {
+        self.settings.set_playing(self.danmaku_on, self.subtitle_on);
+        self.settings.set_speed(self.play_rate);
+        save_settings(self.settings.settings());
+    }
+
+    fn open_settings(&mut self) -> bool {
+        self.screen = Screen::Settings;
+        true
+    }
+
+    /// 执行设置页动作；返回状态是否变化。
+    fn handle_settings_action(&mut self) -> bool {
+        let Some(action) = self.settings.take_action() else {
+            return false;
+        };
+        match action {
+            SettingsAction::Changed => {
+                let prefs = self.settings.settings();
+                self.play_rate = prefs.speed;
+                self.danmaku_on = prefs.danmaku;
+                self.subtitle_on = prefs.subtitle;
+                if let Some(clip) = self.media.as_ref() {
+                    clip.set_rate(prefs.speed);
+                }
+                save_settings(prefs);
+            }
+            SettingsAction::ReloadConfig => match load_config() {
+                ConfigDocument::Vod(config) => self.adopt_config(*config),
+                ConfigDocument::Depot(entries) => {
+                    self.depot = Some(DepotState::new(entries));
+                    self.home = HomeState::new(Vec::new());
+                    self.screen = Screen::Home;
+                    self.error = None;
+                }
+            },
+            SettingsAction::ClearHistory => {
+                self.history_db.clear_history();
+                self.history_state = None;
+            }
+            SettingsAction::ClearFavorites => {
+                self.history_db.clear_favorites();
+                self.favorites_state = None;
+            }
+        }
         true
     }
 
@@ -1907,6 +2042,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             || SearchState::default().view(dark, &state.taps),
             |search| search.view(dark, &state.taps),
         ),
+        Screen::Settings => state.settings.view(dark, &state.taps),
         Screen::Player => return player_view(state, dark),
     };
     if let Some(clip) = &state.media {
@@ -2123,6 +2259,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(FavoritesState::move_down),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
+            Screen::Settings => state.settings.move_down(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() - 0.1).max(0.0));
                 true
@@ -2149,6 +2286,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(FavoritesState::move_up),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
+            Screen::Settings => state.settings.move_up(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.set_volume((clip.volume() + 0.1).min(1.0));
                 true
@@ -2163,6 +2301,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_group(true)),
+            Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.seek((clip.time() + 60.0).max(0.0));
                 true
@@ -2179,6 +2318,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .live
                 .as_mut()
                 .is_some_and(|live| live.move_group(false)),
+            Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 clip.seek((clip.time() - 60.0).max(0.0));
                 true
@@ -2216,10 +2356,12 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
             state.subtitle_on = !state.subtitle_on;
+            state.persist_play_prefs();
             true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("d") => {
             state.danmaku_on = !state.danmaku_on;
+            state.persist_play_prefs();
             true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
@@ -2240,6 +2382,9 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Home => {
             state.open_favorites()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("g") && state.screen == Screen::Home => {
+            state.open_settings()
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Detail => {
             state.toggle_favorite()
@@ -2548,6 +2693,20 @@ mod tests {
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.history_key, "site@@@100@@@0");
         assert!(state.media.is_some());
+    }
+
+    #[test]
+    fn settings_screen_opens_navigates_and_returns() {
+        let mut state = AppState::default();
+        assert!(state.open_settings());
+        assert_eq!(state.screen, Screen::Settings);
+        assert!(state.settings.move_down());
+        assert!(state.settings.move_down());
+        assert!(state.settings.cycle(1));
+        assert_eq!(state.settings.take_action(), Some(SettingsAction::Changed));
+        assert!((state.settings.settings().speed - 1.25).abs() < f32::EPSILON);
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::Home);
     }
 
     #[test]

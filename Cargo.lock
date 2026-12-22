@@ -1485,6 +1485,7 @@ dependencies = [
  "pholix-feature-list",
  "pholix-feature-live",
  "pholix-feature-search",
+ "pholix-feature-settings",
  "pholix-js",
  "pholix-live",
  "pholix-net",
@@ -1594,6 +1595,11 @@ dependencies = [
 [[package]]
 name = "pholix-feature-settings"
 version = "0.1.0"
+dependencies = [
+ "pholix-ui",
+ "rune",
+ "serde",
+]
 
 [[package]]
 name = "pholix-jar"

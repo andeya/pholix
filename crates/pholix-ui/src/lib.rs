@@ -144,6 +144,7 @@ pub enum Tap {
     Search(usize),
     History(usize),
     Favorite(usize),
+    Settings(usize),
 }
 
 /// 跨视图传递点击结果的队列；视图只入队，状态机负责执行。
