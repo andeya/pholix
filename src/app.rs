@@ -1585,10 +1585,12 @@ impl Default for AppState {
             ConfigDocument::Vod(config) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 catalog::configure(&config);
-                Self {
-                    parses: config.parses,
-                    ..Self::with_home(HomeState::new(config.sites))
-                }
+                let state = Self {
+                    parses: config.parses.clone(),
+                    ..Self::with_home(HomeState::new(config.sites.clone()))
+                };
+                state.remember_config(&config);
+                state
             }
             ConfigDocument::Depot(entries) => Self {
                 depot: Some(DepotState::new(entries)),
@@ -1823,6 +1825,7 @@ impl AppState {
     fn adopt_config(&mut self, config: VodConfig) {
         #[cfg(not(target_arch = "wasm32"))]
         catalog::configure(&config);
+        self.remember_config(&config);
         self.parses = config.parses;
         self.home = HomeState::new(config.sites);
         self.home_menu = None;
@@ -1832,6 +1835,29 @@ impl AppState {
         self.screen = Screen::Home;
         self.error = None;
     }
+
+    /// 把当前配置写入 `Config` 表，整库备份才有可校验的配置。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remember_config(&self, config: &VodConfig) {
+        let Some(db) = self.history_db.0.as_ref() else {
+            return;
+        };
+        let Ok(json) = serde_json::to_string(config) else {
+            return;
+        };
+        if json.is_empty() {
+            return;
+        }
+        let _ = db.save_config(&pholix_store::model::ConfigRecord {
+            time: now_millis(),
+            json: Some(json),
+            name: Some("当前配置".to_owned()),
+            ..pholix_store::model::ConfigRecord::default()
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn remember_config(&self, _config: &VodConfig) {}
 
     /// 下载并解析选中子配置；结果由 `poll` 收下。
     fn open_depot(&mut self) -> bool {
@@ -2463,6 +2489,30 @@ fn settings_path() -> Option<std::path::PathBuf> {
         return Some(path.into());
     }
     history_path().and_then(|path| path.parent().map(|parent| parent.join("settings.json")))
+}
+
+/// 备份目录：与数据库同级的 `backup/`。
+#[cfg(not(target_arch = "wasm32"))]
+fn backup_dir() -> Option<std::path::PathBuf> {
+    history_path()?.parent().map(|parent| parent.join("backup"))
+}
+
+/// 把本地偏好映射成 TV 备份的 `prefers` 字段。
+#[cfg(not(target_arch = "wasm32"))]
+fn backup_prefs(settings: Settings) -> std::collections::BTreeMap<String, serde_json::Value> {
+    use serde_json::Value;
+    let mut prefs = std::collections::BTreeMap::new();
+    prefs.insert("danmaku".to_owned(), Value::Bool(settings.danmaku));
+    prefs.insert("subtitle".to_owned(), Value::Bool(settings.subtitle));
+    prefs.insert(
+        "speed".to_owned(),
+        serde_json::Number::from_f64(f64::from(settings.speed)).map_or(Value::Null, Value::Number),
+    );
+    prefs.insert(
+        "cast_receive".to_owned(),
+        Value::Bool(settings.cast_receive),
+    );
+    prefs
 }
 
 /// 读取偏好；缺失、损坏或倍速越界时回落默认值。
@@ -3285,6 +3335,80 @@ impl AppState {
         false
     }
 
+    /// 导出整库备份；失败原因写回设置页提示。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn export_backup(&mut self) -> bool {
+        let Some(db) = self.history_db.0.as_ref() else {
+            self.settings.set_note("备份失败：本地数据库不可用");
+            return true;
+        };
+        let Some(dir) = backup_dir() else {
+            self.settings.set_note("备份失败：找不到数据目录");
+            return true;
+        };
+        match pholix_store::backup_file::save(
+            db,
+            &dir,
+            &pholix_store::backup_file::today(),
+            backup_prefs(self.settings.settings()),
+        ) {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                self.settings.set_note(format!("已导出备份：{name}"));
+            }
+            Err(error) => self.settings.set_note(format!("备份失败：{error}")),
+        }
+        true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn export_backup(&mut self) -> bool {
+        self.settings.set_note("Web 宿主不支持备份");
+        true
+    }
+
+    /// 从最新备份恢复；当前页面数据在重启后刷新。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn import_backup(&mut self) -> bool {
+        let Some(db) = self.history_db.0.as_ref() else {
+            self.settings.set_note("恢复失败：本地数据库不可用");
+            return true;
+        };
+        let Some(dir) = backup_dir() else {
+            self.settings.set_note("恢复失败：找不到数据目录");
+            return true;
+        };
+        if let Some(root) = dir.parent() {
+            let _ = pholix_store::backup_file::migrate_legacy(root, &dir);
+        }
+        let files = pholix_store::backup_file::files(&dir).unwrap_or_default();
+        let Some(path) = files.first() else {
+            self.settings.set_note("没有可恢复的备份");
+            return true;
+        };
+        match pholix_store::backup_file::restore(db, path) {
+            Ok(backup) => {
+                self.history_state = None;
+                self.favorites_state = None;
+                self.settings.set_note(format!(
+                    "已恢复 {} 条历史；重启后生效",
+                    backup.history.len()
+                ));
+            }
+            Err(error) => self.settings.set_note(format!("恢复失败：{error}")),
+        }
+        true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn import_backup(&mut self) -> bool {
+        self.settings.set_note("Web 宿主不支持备份");
+        true
+    }
+
     fn open_settings(&mut self) -> bool {
         self.screen = Screen::Settings;
         true
@@ -3324,6 +3448,12 @@ impl AppState {
             SettingsAction::ClearFavorites => {
                 self.history_db.clear_favorites();
                 self.favorites_state = None;
+            }
+            SettingsAction::ExportBackup => {
+                self.export_backup();
+            }
+            SettingsAction::ImportBackup => {
+                self.import_backup();
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -5044,6 +5174,27 @@ mod tests {
         assert!(state.step_episode(true), "PageDown 应切到下一集");
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.episode_url, "https://example.com/2.m3u8");
+    }
+
+    #[test]
+    fn loading_a_config_makes_the_database_backupable() {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let state = AppState {
+            history_db: LocalDb(Some(database)),
+            ..AppState::default()
+        };
+        state.remember_config(&VodConfig {
+            sites: vec![Site {
+                key: "demo".to_owned(),
+                name: "演示".to_owned(),
+                api: "https://example.com/api".to_owned(),
+                ..Site::default()
+            }],
+            ..VodConfig::default()
+        });
+        let db = state.history_db.0.as_ref().unwrap();
+        let backup = db.snapshot(std::collections::BTreeMap::new()).unwrap();
+        assert!(backup.is_valid());
     }
 
     #[test]

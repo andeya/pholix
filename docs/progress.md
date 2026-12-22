@@ -76,7 +76,7 @@
 
 | 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
 | 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |
-| 2.12 | 整库备份 JSON/gzip | 完成（文件层） | `pholix-store::backup`：`Backup` 六字段对齐 TV `bean/Backup.java`，`Database::snapshot` 导出 site/live/keep/config/history，`restore` 清空七表后回写并把 `Config.id` 重置为自增；`.tv` gzip 编解码；4 个新测试（JSON 字段名/往返、gzip、空配置无效、恢复替换并重置 id）+ 6 个既有 store 测试；`backup_file` 追加 `yyyy-MM-dd.tv` 命名、原子写入、7 份轮转与旧 `tv-*.bk.gz` 迁移（4 个测试）；文件选择与设置页 UI 未接 |
+| 2.12 | 整库备份 JSON/gzip | 完成 | `pholix-store::backup`：`Backup` 六字段对齐 TV `bean/Backup.java`，`Database::snapshot` 导出 site/live/keep/config/history，`restore` 逐表写回；`backup_file`：`yyyy-MM-dd.tv` 命名、原子写入、保留 7 份、旧 `tv-*.bk.gz` 迁移、`date_from_unix`；设置页「导出备份 / 从最新备份恢复」并显示结果，配置载入时写 `Config` 表保证备份非空；15 个 crate 测试 + 58 个根测试；Web 不提供备份 |
 | 2.11 | 首页功能条 | 完成 | 首页顶部「直播/历史/搜索/收藏/设置」垂直入口：站点列表首项向上进入功能条、上下切换、Enter 进入、末项向下回站点列表，触屏可直接点；底部常驻快捷键提示；键盘 `L/H/S/F/G` 保留；首页按 TV `SiteAdapter` 过滤 `hide == 1` 的站点；32 个根测试 + 3 个首页测试；golden `packaging/golden/home.png` 重铸；Android 模拟器实测见 `docs/evidence/android-home-menu.png` |
 
 | 3.0a | 播放回退/验证重试状态机 | 完成（纯策略） | `pholix-playback::fallback`：`FallbackState` 的线路顺序/互斥选中、搜索源过滤（当前片、失败片、自动全等 vs 手动包含）、`take_next_source`、`reset`；`VerificationRetry` 同站点+剧集只放行一次；6 个新测试；网络搜索与宿主回调仍在 app |

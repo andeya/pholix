@@ -37,10 +37,14 @@ pub enum SettingsAction {
     ClearFavorites,
     /// 投屏到局域网内的 DLNA 渲染器。
     Cast,
+    /// 导出整库备份。
+    ExportBackup,
+    /// 从最新备份恢复。
+    ImportBackup,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 8;
+const ROWS: usize = 10;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -48,6 +52,7 @@ pub struct SettingsState {
     settings: Settings,
     cursor: ListCursor,
     action: Option<SettingsAction>,
+    note: String,
 }
 
 impl SettingsState {
@@ -57,6 +62,7 @@ impl SettingsState {
             settings,
             cursor: ListCursor::new(ROWS),
             action: None,
+            note: String::new(),
         }
     }
 
@@ -91,6 +97,11 @@ impl SettingsState {
         self.cursor.select(index)
     }
 
+    /// 备份结果等一次性提示；替换为空串可清除。
+    pub fn set_note(&mut self, note: impl Into<String>) {
+        self.note = note.into();
+    }
+
     #[must_use]
     pub fn take_action(&mut self) -> Option<SettingsAction> {
         self.action.take()
@@ -121,6 +132,14 @@ impl SettingsState {
             7 => {
                 self.settings.cast_receive = !self.settings.cast_receive;
                 self.action = Some(SettingsAction::Changed);
+                true
+            }
+            8 => {
+                self.action = Some(SettingsAction::ExportBackup);
+                true
+            }
+            9 => {
+                self.action = Some(SettingsAction::ImportBackup);
                 true
             }
             _ => false,
@@ -172,6 +191,8 @@ impl SettingsState {
             ("清空收藏", String::new()),
             ("投屏到设备", String::new()),
             ("接收投屏", on_off(self.settings.cast_receive)),
+            ("导出备份", String::new()),
+            ("从最新备份恢复", String::new()),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -195,6 +216,14 @@ impl SettingsState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
+        if !self.note.is_empty() {
+            body = body.child(
+                text(self.note.clone())
+                    .key("settings-note")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page("设置", dark, body)
     }
 }
@@ -246,6 +275,19 @@ mod tests {
         }
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Cast));
+    }
+
+    #[test]
+    fn backup_rows_report_actions() {
+        let mut state = SettingsState::new(Settings::default());
+        for _ in 0..8 {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::ExportBackup));
+        assert!(state.move_down());
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::ImportBackup));
     }
 
     #[test]

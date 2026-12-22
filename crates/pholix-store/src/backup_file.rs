@@ -74,6 +74,38 @@ impl From<StoreError> for BackupFileError {
     }
 }
 
+/// 当前本地日期，格式 `yyyy-MM-dd`。
+#[must_use]
+pub fn today() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    date_from_unix(seconds)
+}
+
+/// 把 Unix 秒数格式化成 `yyyy-MM-dd`（UTC）。
+#[must_use]
+pub fn date_from_unix(seconds: u64) -> String {
+    // Howard Hinnant 的 civil_from_days；只处理 1970 年之后的时间。
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// TV 备份文件名：`<date>.tv`。
 ///
 /// # Errors
@@ -261,6 +293,14 @@ mod tests {
         })
         .unwrap();
         db
+    }
+
+    #[test]
+    fn dates_come_from_unix_seconds() {
+        assert_eq!(date_from_unix(0), "1970-01-01");
+        assert_eq!(date_from_unix(86_400), "1970-01-02");
+        assert_eq!(date_from_unix(1_767_225_600), "2026-01-01");
+        assert_eq!(date_from_unix(1_797_897_600), "2026-12-22");
     }
 
     #[test]

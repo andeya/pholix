@@ -29,7 +29,7 @@
 
 1. 不加 Room 的 `insertOrUpdate` 两段式事务；SQLite `ON CONFLICT` 一条语句完成。
 2. `history(key)` 只按主键查；需要 `cid` 过滤的调用点应使用 `histories` 或在后续增加 `history_in(cid,key)`。
-3. 备份已实现 JSON/gzip 编解码、整库 `snapshot`/`restore` 与 `backup_file` 文件层：`yyyy-MM-dd.tv` 命名、原子写入、保留 7 份、旧 `tv-<date>.bk.gz` 迁移；文件选择与 UI 尚未实现。
+3. 备份已实现 JSON/gzip 编解码、整库 `snapshot`/`restore` 与 `backup_file` 文件层：`yyyy-MM-dd.tv` 命名、原子写入、保留 7 份、旧 `tv-<date>.bk.gz` 迁移；设置页提供「导出备份 / 从最新备份恢复」，恢复前迁移旧文件并取 mtime 最新一份。
 4. Web 目标只有 `model`，`IndexedDB` 与 wasm 备份实现在 M6 补。
 
 ## 备份文件（`backup_file`）
