@@ -10,8 +10,9 @@ use cipher::block_padding::Pkcs7;
 use cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit};
 use des::TdesEde3;
 use rand::RngCore;
+use rsa::BigUint;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
-use rsa::traits::PublicKeyParts;
+use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{Oaep, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 
@@ -179,15 +180,19 @@ fn rsa_impl(
     let (overhead, oaep) = match mode {
         "RSA/PKCS1" => (11, false),
         "RSA/None/OAEPPadding" => (42, true),
+        "RSA/None/NoPadding" => (0, false),
         _ => return None,
     };
+    let no_padding = overhead == 0;
     let mut output = Vec::new();
     match (public_key, encrypt) {
         (true, true) => {
             let key = RsaPublicKey::from_public_key_der(&der).ok()?;
             let size = key.size();
             for chunk in data.chunks(size.checked_sub(overhead)?) {
-                let block = if oaep {
+                let block = if no_padding {
+                    raw_op(chunk, key.e(), key.n(), size)
+                } else if oaep {
                     key.encrypt(&mut rng, Oaep::new::<Sha1>(), chunk).ok()?
                 } else {
                     key.encrypt(&mut rng, Pkcs1v15Encrypt, chunk).ok()?
@@ -199,7 +204,9 @@ fn rsa_impl(
             let key = RsaPrivateKey::from_pkcs8_der(&der).ok()?;
             let size = key.size();
             for chunk in data.chunks(size) {
-                let block = if oaep {
+                let block = if no_padding {
+                    raw_op(chunk, key.d(), key.n(), size)
+                } else if oaep {
                     key.decrypt(Oaep::new::<Sha1>(), chunk).ok()?
                 } else {
                     key.decrypt(Pkcs1v15Encrypt, chunk).ok()?
@@ -207,9 +214,34 @@ fn rsa_impl(
                 output.extend_from_slice(&block);
             }
         }
+        // 私钥加密 / 公钥解密是 Java Cipher 允许的方向；无填充时按 RSA 原语直接做模幂。
+        (false, true) if no_padding => {
+            let key = RsaPrivateKey::from_pkcs8_der(&der).ok()?;
+            let size = key.size();
+            for chunk in data.chunks(size) {
+                output.extend_from_slice(&raw_op(chunk, key.d(), key.n(), size));
+            }
+        }
+        (true, false) if no_padding => {
+            let key = RsaPublicKey::from_public_key_der(&der).ok()?;
+            let size = key.size();
+            for chunk in data.chunks(size) {
+                output.extend_from_slice(&raw_op(chunk, key.e(), key.n(), size));
+            }
+        }
         _ => return None,
     }
     Some(output)
+}
+
+/// 无填充 RSA：`value^exponent mod modulus`，左补零到固定块长。
+fn raw_op(value: &[u8], exponent: &BigUint, modulus: &BigUint, size: usize) -> Vec<u8> {
+    let result = BigUint::from_bytes_be(value).modpow(exponent, modulus);
+    let bytes = result.to_bytes_be();
+    let mut output = vec![0_u8; size];
+    let start = size.saturating_sub(bytes.len());
+    output[start..].copy_from_slice(&bytes[bytes.len().saturating_sub(size)..]);
+    output
 }
 
 /// 去掉 PEM 头尾与换行后 Base64 解码。
@@ -358,6 +390,56 @@ mod tests {
             false,
         );
         assert_eq!(plain, "secret");
+    }
+
+    #[test]
+    fn rsa_no_padding_round_trips_raw_blocks() {
+        let mut rng = rand::thread_rng();
+        let private = RsaPrivateKey::new(&mut rng, 1024).unwrap();
+        let public = RsaPublicKey::from(&private);
+        let public_pem = BASE64.encode(public.to_public_key_der().unwrap().as_bytes());
+        let private_pem = BASE64.encode(private.to_pkcs8_der().unwrap().as_bytes());
+        let cipher = rsa(
+            "RSA/None/NoPadding",
+            true,
+            true,
+            "secret",
+            false,
+            &public_pem,
+            true,
+        );
+        assert!(!cipher.is_empty());
+        let plain = rsa(
+            "RSA/None/NoPadding",
+            false,
+            false,
+            &cipher,
+            true,
+            &private_pem,
+            true,
+        );
+        let bytes = BASE64.decode(plain).unwrap();
+        assert_eq!(bytes.len(), 128);
+        assert!(bytes.ends_with(b"secret"));
+        let signed = rsa(
+            "RSA/None/NoPadding",
+            false,
+            true,
+            "secret",
+            false,
+            &private_pem,
+            true,
+        );
+        let verified = rsa(
+            "RSA/None/NoPadding",
+            true,
+            false,
+            &signed,
+            true,
+            &public_pem,
+            true,
+        );
+        assert!(BASE64.decode(verified).unwrap().ends_with(b"secret"));
     }
 
     #[test]
