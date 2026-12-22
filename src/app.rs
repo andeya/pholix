@@ -17,7 +17,8 @@ use pholix_feature_live::LiveState;
 use pholix_feature_search::{SearchAction, SearchState};
 use rune::tok::{self, type_};
 use rune::{
-    App, AppSpec, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, Tx, Waker, col, el, text,
+    App, AppSpec, Color, Cx, El, Key, KeyEvent, MediaStream, Player, SurfaceFit, TextStyle, Tx,
+    Waker, col, el, text,
 };
 
 use crate::catalog::{self, Loaded};
@@ -981,7 +982,14 @@ fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
         }
     }
     // 播放页的时间/状态标签需要稳定重绘；画面本身由媒体后端推送。
-    if state.screen == Screen::Player && now - state.tick >= 0.5 {
+    // 弹幕滚动需要逐帧位置，只有确实有弹幕在屏时才提高到 30fps。
+    let danmaku_step =
+        if state.screen == Screen::Player && state.danmaku_on && !state.danmaku.is_empty() {
+            1.0 / 30.0
+        } else {
+            0.5
+        };
+    if state.screen == Screen::Player && now - state.tick >= danmaku_step {
         state.tick = now;
         dirty = true;
     }
@@ -1921,19 +1929,55 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// 当前时间前 3 秒内的最后几条弹幕；行内展示，无弹幕时为空格避免跳动。
-fn danmaku_text(entries: &[pholix_danmaku::Entry], now: f64) -> String {
+/// 弹幕在屏时长（秒）。与 TV 的滚动时长同量级。
+const DANMAKU_SECONDS: f64 = 8.0;
+
+/// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
+const DANMAKU_TRAVEL: f32 = 1200.0;
+
+/// 滚动弹幕的横坐标；`age` 为已出现的秒数。
+fn danmaku_x(age: f64) -> f32 {
+    let progress = (age / DANMAKU_SECONDS).clamp(0.0, 1.0) as f32;
+    DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
+}
+
+/// 弹幕轨道：用出现时间散列到固定行，避免每帧重新分配导致跳动。
+fn danmaku_lane(time: f64) -> usize {
+    (time * 10.0).abs() as usize % 7
+}
+
+/// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。
+fn danmaku_layer(entries: &[pholix_danmaku::Entry], now: f64) -> El {
+    let mut layer = el()
+        .key("player-danmaku-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full();
     let end = entries.partition_point(|entry| entry.time <= now);
-    let start = entries[..end].partition_point(|entry| entry.time < now - 3.0);
-    let recent = &entries[start..end];
-    if recent.is_empty() {
-        return String::new();
+    let start = entries[..end].partition_point(|entry| entry.time < now - DANMAKU_SECONDS);
+    for entry in &entries[start..end] {
+        let message = entry.text.trim();
+        if message.is_empty() {
+            continue;
+        }
+        let style = TextStyle::new(entry.size.clamp(16.0, 32.0), 600.0);
+        let color = Color::srgb_u8(
+            ((entry.color >> 16) & 0xff) as u8,
+            ((entry.color >> 8) & 0xff) as u8,
+            (entry.color & 0xff) as u8,
+        );
+        let line = text(message.to_owned()).font(style).color(color);
+        layer = match entry.mode {
+            5 => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
+            4 => layer.child(el().absolute(0.0, 366.0).w_full().center().child(line)),
+            _ => {
+                let top = 12.0 + danmaku_lane(entry.time) as f32 * 30.0;
+                let left = danmaku_x(now - entry.time);
+                layer.child(line.absolute(left, top))
+            }
+        };
     }
-    let texts: Vec<&str> = recent
-        .iter()
-        .map(|entry| entry.text.trim())
-        .filter(|text| !text.is_empty())
-        .collect();
-    texts[texts.len().saturating_sub(4)..].join(" · ")
+    layer
 }
 
 fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
@@ -2005,27 +2049,27 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .key("player")
         .gap(8.0)
         .child(
-            el().key("player-video")
+            el().key("player-stage")
                 .w_full()
                 .h(420.0)
                 .radius(8.0)
-                .video(clip, SurfaceFit::Fit),
+                .child(
+                    el().key("player-video")
+                        .w_full()
+                        .h_full()
+                        .video(clip, SurfaceFit::Fit),
+                )
+                .child(if state.danmaku_on {
+                    danmaku_layer(&state.danmaku, clip.time())
+                } else {
+                    el().key("player-danmaku-layer")
+                }),
         )
         .child(
             text(subtitle)
                 .key("player-subtitle")
                 .font(type_::BODY)
                 .color(t.text),
-        )
-        .child(
-            text(if state.danmaku_on {
-                danmaku_text(&state.danmaku, clip.time())
-            } else {
-                String::new()
-            })
-            .key("player-danmaku")
-            .font(type_::LABEL)
-            .color(t.text_secondary),
         )
         .child(
             text(title)
@@ -2760,27 +2804,20 @@ mod tests {
     }
 
     #[test]
-    fn danmaku_text_keeps_the_last_four_recent_entries() {
-        let entry = |time: f64, text: &str| pholix_danmaku::Entry {
-            time,
-            mode: 1,
-            size: 25.0,
-            color: 0xFFFFFF,
-            text: text.to_owned(),
-        };
-        let entries = [
-            entry(1.0, "旧"),
-            entry(9.0, "一"),
-            entry(9.5, "二"),
-            entry(9.8, ""),
-            entry(10.0, "三"),
-            entry(10.4, "四"),
-            entry(10.5, "五"),
-            entry(11.0, "未来"),
-        ];
-        assert_eq!(danmaku_text(&entries, 10.5), "二 · 三 · 四 · 五");
-        assert_eq!(danmaku_text(&entries, 0.5), "");
-        assert_eq!(danmaku_text(&[], 1.0), "");
+    fn danmaku_scrolls_from_right_to_left_inside_eight_seconds() {
+        assert_eq!(danmaku_x(0.0), DANMAKU_TRAVEL * 0.75);
+        assert_eq!(danmaku_x(4.0), DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_x(8.0), -DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_x(100.0), -DANMAKU_TRAVEL * 0.25);
+    }
+
+    #[test]
+    fn danmaku_lanes_are_stable_and_in_range() {
+        for time in [0.0, 0.1, 1.0, 7.3, 99.9] {
+            assert!(danmaku_lane(time) < 7);
+            assert_eq!(danmaku_lane(time), danmaku_lane(time));
+        }
+        assert_eq!(danmaku_lane(1.0), danmaku_lane(1.7));
     }
 
     #[test]
