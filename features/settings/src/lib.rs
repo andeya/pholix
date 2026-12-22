@@ -12,6 +12,8 @@ pub struct Settings {
     pub danmaku: bool,
     pub subtitle: bool,
     pub speed: f32,
+    /// 局域网内接受 DLNA 投屏；只影响桌面宿主。
+    pub cast_receive: bool,
 }
 
 impl Default for Settings {
@@ -20,6 +22,7 @@ impl Default for Settings {
             danmaku: true,
             subtitle: true,
             speed: 1.0,
+            cast_receive: false,
         }
     }
 }
@@ -37,7 +40,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 7;
+const ROWS: usize = 8;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -69,6 +72,11 @@ impl SettingsState {
 
     pub fn set_speed(&mut self, speed: f32) {
         self.settings.speed = speed;
+    }
+
+    /// 起停接收端失败时回写开关。
+    pub fn set_cast_receive(&mut self, enabled: bool) {
+        self.settings.cast_receive = enabled;
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -108,6 +116,11 @@ impl SettingsState {
             }
             6 => {
                 self.action = Some(SettingsAction::Cast);
+                true
+            }
+            7 => {
+                self.settings.cast_receive = !self.settings.cast_receive;
+                self.action = Some(SettingsAction::Changed);
                 true
             }
             _ => false,
@@ -158,6 +171,7 @@ impl SettingsState {
             ("清空观看历史", String::new()),
             ("清空收藏", String::new()),
             ("投屏到设备", String::new()),
+            ("接收投屏", on_off(self.settings.cast_receive)),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -232,6 +246,17 @@ mod tests {
         }
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Cast));
+    }
+
+    #[test]
+    fn receive_row_toggles_and_reports_a_preference_change() {
+        let mut state = SettingsState::new(Settings::default());
+        for _ in 0..7 {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().cast_receive);
     }
 
     #[test]

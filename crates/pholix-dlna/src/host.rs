@@ -129,6 +129,7 @@ fn uuid_suffix(uuid: &str) -> &str {
 #[derive(Debug)]
 pub struct Host {
     addr: SocketAddr,
+    location: String,
     renderer: Arc<Mutex<Renderer>>,
     ssdp: Ssdp,
 }
@@ -140,14 +141,10 @@ impl Host {
         self.addr
     }
 
-    /// 设备描述地址。
+    /// 设备描述地址；使用配置的局域网 IP，不是监听用的 `0.0.0.0`。
     #[must_use]
-    pub fn location(&self) -> String {
-        format!(
-            "http://{}:{}/description.xml",
-            self.addr.ip(),
-            self.addr.port()
-        )
+    pub fn location(&self) -> &str {
+        &self.location
     }
 
     /// 当前渲染器状态。
@@ -194,11 +191,12 @@ pub fn start(
     };
     let server = pholix_server::serve_listener(listener, handler)?;
     let addr = server.addr();
-    let ssdp = Ssdp::start(location, usn)?;
+    let ssdp = Ssdp::start(location.clone(), usn)?;
     Ok(Host {
         addr,
-        ssdp,
+        location,
         renderer,
+        ssdp,
     })
 }
 
