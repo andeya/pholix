@@ -1496,8 +1496,10 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn load(&self, _key: &str) -> Option<pholix_store::model::HistoryRecord> {
-        None
+    fn load(&self, key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+            .into_iter()
+            .find(|record| record.key == key)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1507,7 +1509,14 @@ impl LocalDb {
 
     #[cfg(target_arch = "wasm32")]
     fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
-        None
+        let mut records: Vec<_> =
+            web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+                .into_iter()
+                .filter(|record| record.cid == 0)
+                .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        records.truncate(60);
+        Some(records)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1524,8 +1533,13 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn keeps(&self, _kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
-        None
+    fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
+        let mut records: Vec<_> = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+            .into_iter()
+            .filter(|record| record.kind == kind)
+            .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        Some(records)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1536,8 +1550,10 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn is_favorite(&self, _key: &str) -> bool {
-        false
+    fn is_favorite(&self, key: &str) -> bool {
+        web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+            .iter()
+            .any(|record| record.key == key)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1548,7 +1564,12 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn set_favorite(&self, _record: &pholix_store::model::KeepRecord) {}
+    fn set_favorite(&self, record: &pholix_store::model::KeepRecord) {
+        let mut records = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY);
+        records.retain(|item| item.key != record.key);
+        records.push(record.clone());
+        web_store_records(WEB_KEEPS_KEY, &records);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_favorite(&self, key: &str) {
@@ -1558,7 +1579,9 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn clear_favorite(&self, _key: &str) {}
+    fn clear_favorite(&self, key: &str) {
+        self.delete_keep(key);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn delete_history(&self, key: &str) {
@@ -1568,7 +1591,11 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn delete_history(&self, _key: &str) {}
+    fn delete_history(&self, key: &str) {
+        let mut records = web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY);
+        records.retain(|record| !(record.cid == 0 && record.key == key));
+        web_store_records(WEB_HISTORY_KEY, &records);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn delete_keep(&self, key: &str) {
@@ -1578,7 +1605,11 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn delete_keep(&self, _key: &str) {}
+    fn delete_keep(&self, key: &str) {
+        let mut records = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY);
+        records.retain(|record| record.key != key);
+        web_store_records(WEB_KEEPS_KEY, &records);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_history(&self) {
@@ -1589,7 +1620,9 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn clear_history(&self) {}
+    fn clear_history(&self) {
+        web_store_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY, &[]);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn clear_favorites(&self) {
@@ -1600,7 +1633,9 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn clear_favorites(&self) {}
+    fn clear_favorites(&self) {
+        web_store_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY, &[]);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, record: &pholix_store::model::HistoryRecord) {
@@ -1610,7 +1645,36 @@ impl LocalDb {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn save(&self, _record: &pholix_store::model::HistoryRecord) {}
+    fn save(&self, record: &pholix_store::model::HistoryRecord) {
+        let mut records = web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY);
+        records.retain(|item| item.key != record.key);
+        records.push(record.clone());
+        web_store_records(WEB_HISTORY_KEY, &records);
+    }
+}
+
+/// Web 历史与收藏：`localStorage` 里的 JSON 数组，语义对齐 SQLite 表。
+#[cfg(target_arch = "wasm32")]
+const WEB_HISTORY_KEY: &str = "pholix.history";
+#[cfg(target_arch = "wasm32")]
+const WEB_KEEPS_KEY: &str = "pholix.keeps";
+
+#[cfg(target_arch = "wasm32")]
+fn web_records<T: serde::de::DeserializeOwned>(key: &str) -> Vec<T> {
+    web_storage()
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_store_records<T: serde::Serialize>(key: &str, records: &[T]) {
+    let Some(storage) = web_storage() else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string(records) {
+        let _ = storage.set_item(key, &text);
+    }
 }
 
 /// 压缩包字幕：站点给的是 zip（SubDL/SubSource），需下载后解压。
