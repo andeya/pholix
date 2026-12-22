@@ -572,7 +572,12 @@ impl JsEngine {
                         desX: (...args) => globalThis.des(...args),
                         rsaX: (...args) => globalThis.rsa(...args),
                         openWeb: () => {},
-                        danmakuUrl: "",
+                        danmakuUrl: (id) => {
+                            const siteKey = globalThis.__pholix_site_key || "";
+                            const value = String(id ?? "");
+                            if (!siteKey || !value) throw new Error("Danmaku requires a site key and ID");
+                            return "spider://" + encodeURIComponent(siteKey) + "/" + encodeURIComponent(value);
+                        },
                         proxyUrl: () => "",
                         wasm: {},
                         dialog: () => "{}",
@@ -1237,6 +1242,23 @@ mod tests {
         let elapsed: u64 =
             serde_json::from_str(&engine.call_json("sleepRun", "[]").unwrap()).unwrap();
         assert!(elapsed >= 20, "{elapsed}");
+    }
+
+    #[test]
+    fn builds_the_spider_scheme_danmaku_url() {
+        let engine = JsEngine::new().unwrap();
+        engine.set_site_key("demo").unwrap();
+        engine
+            .eval_module(
+                r#"import {danmakuUrl} from "catvod";
+                globalThis.danmaku = () => danmakuUrl("a b");"#,
+                "danmaku-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("danmaku", "[]").unwrap(),
+            "spider://demo/a%20b"
+        );
     }
 
     #[test]
