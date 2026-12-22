@@ -6929,6 +6929,16 @@ struct DanmakuView {
     show_bottom: bool,
 }
 
+/// 顶部固定弹幕第 `slot` 条的纵坐标；超过可用行数后叠在最后一行。
+fn danmaku_fixed_top(slot: usize) -> f32 {
+    12.0 + slot.min(DANMAKU_LANES - 1) as f32 * 30.0
+}
+
+/// 底部固定弹幕第 `slot` 条的纵坐标，从字幕上方往上叠。
+fn danmaku_fixed_bottom(slot: usize, stage_height: f32) -> f32 {
+    (stage_height - 36.0 - slot.min(DANMAKU_LANES - 1) as f32 * 30.0).max(12.0)
+}
+
 fn danmaku_layer(
     entries: &[pholix_danmaku::Entry],
     lanes: &[usize],
@@ -6949,6 +6959,8 @@ fn danmaku_layer(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full();
+    let mut top_slot = 0;
+    let mut bottom_slot = 0;
     let end = entries.partition_point(|entry| entry.time <= now);
     let start = entries[..end]
         .partition_point(|entry| entry.time < now - seconds)
@@ -6967,14 +6979,17 @@ fn danmaku_layer(
         .alpha(danmaku_opacity(alpha));
         let line = text(message.to_owned()).font(style).color(color);
         layer = match entry.mode {
-            5 if show_top => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
+            5 if show_top => {
+                let y = danmaku_fixed_top(top_slot);
+                top_slot += 1;
+                layer.child(el().absolute(0.0, y).w_full().center().child(line))
+            }
             5 => layer,
-            4 if show_bottom => layer.child(
-                el().absolute(0.0, (stage_height - 36.0).max(12.0))
-                    .w_full()
-                    .center()
-                    .child(line),
-            ),
+            4 if show_bottom => {
+                let y = danmaku_fixed_bottom(bottom_slot, stage_height);
+                bottom_slot += 1;
+                layer.child(el().absolute(0.0, y).w_full().center().child(line))
+            }
             4 => layer,
             _ if !show_scroll => layer,
             _ => {
@@ -9724,6 +9739,25 @@ mod tests {
             -DANMAKU_TRAVEL * 0.25,
             "4 秒档在 4 秒时已完全离场"
         );
+    }
+
+    #[test]
+    fn fixed_danmaku_stack_instead_of_overlapping() {
+        assert_eq!(danmaku_fixed_top(0), 12.0);
+        assert_eq!(danmaku_fixed_top(2), 72.0);
+        assert_eq!(
+            danmaku_fixed_top(DANMAKU_LANES + 3),
+            danmaku_fixed_top(DANMAKU_LANES - 1)
+        );
+        assert_eq!(
+            danmaku_fixed_bottom(0, PLAYER_STAGE_HEIGHT),
+            PLAYER_STAGE_HEIGHT - 36.0
+        );
+        assert!(
+            danmaku_fixed_bottom(1, PLAYER_STAGE_HEIGHT)
+                < danmaku_fixed_bottom(0, PLAYER_STAGE_HEIGHT)
+        );
+        assert_eq!(danmaku_fixed_bottom(99, 60.0), 12.0);
     }
 
     #[test]
