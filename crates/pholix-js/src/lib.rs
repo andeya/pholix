@@ -16,6 +16,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+
+mod crypto;
 use md5::{Digest as _, Md5};
 use rquickjs::{Context, Function, Runtime, Value};
 use sha2::Sha256;
@@ -153,6 +155,76 @@ impl JsEngine {
                     hex(&hasher.finalize())
                 })?;
                 ctx.globals().set("__pholix_sha256", sha256)?;
+                let aes = Function::new(
+                    ctx.clone(),
+                    |mode: String,
+                     encrypt: bool,
+                     input: String,
+                     input_base64: bool,
+                     key: String,
+                     iv: String,
+                     output_base64: bool|
+                     -> String {
+                        crypto::aes(
+                            &mode,
+                            encrypt,
+                            &input,
+                            input_base64,
+                            &key,
+                            &iv,
+                            output_base64,
+                        )
+                    },
+                )?;
+                ctx.globals().set("__pholix_aes", aes)?;
+                let des = Function::new(
+                    ctx.clone(),
+                    |mode: String,
+                     encrypt: bool,
+                     input: String,
+                     input_base64: bool,
+                     key: String,
+                     iv: String,
+                     output_base64: bool|
+                     -> String {
+                        crypto::des(
+                            &mode,
+                            encrypt,
+                            &input,
+                            input_base64,
+                            &key,
+                            &iv,
+                            output_base64,
+                        )
+                    },
+                )?;
+                ctx.globals().set("__pholix_des", des)?;
+                let rsa = Function::new(
+                    ctx.clone(),
+                    |mode: String,
+                     public_key: bool,
+                     encrypt: bool,
+                     input: String,
+                     input_base64: bool,
+                     key: String,
+                     output_base64: bool|
+                     -> String {
+                        crypto::rsa(
+                            &mode,
+                            public_key,
+                            encrypt,
+                            &input,
+                            input_base64,
+                            &key,
+                            output_base64,
+                        )
+                    },
+                )?;
+                ctx.globals().set("__pholix_rsa", rsa)?;
+                let random = Function::new(ctx.clone(), |size: u32| {
+                    crypto::random_url_safe(size as usize)
+                })?;
+                ctx.globals().set("__pholix_random", random)?;
                 let local_sink = Rc::clone(&local);
                 let local = Function::new(
                     ctx.clone(),
@@ -171,6 +243,13 @@ impl JsEngine {
                     globalThis.base64Decode = (input) => __pholix_base64_decode(String(input));
                     globalThis.md5 = (input) => __pholix_md5(String(input));
                     globalThis.sha256 = (input) => __pholix_sha256(String(input));
+                    globalThis.aes = (mode, encrypt, input, inputBase64, key, iv, outputBase64) =>
+                        __pholix_aes(String(mode), !!encrypt, String(input), !!inputBase64, String(key), iv == null ? "" : String(iv), !!outputBase64);
+                    globalThis.des = (mode, encrypt, input, inputBase64, key, iv, outputBase64) =>
+                        __pholix_des(String(mode), !!encrypt, String(input), !!inputBase64, String(key), iv == null ? "" : String(iv), !!outputBase64);
+                    globalThis.rsa = (mode, publicKey, encrypt, input, inputBase64, key, outputBase64) =>
+                        __pholix_rsa(String(mode), !!publicKey, !!encrypt, String(input), !!inputBase64, String(key), !!outputBase64);
+                    globalThis.random = globalThis.randomX = (size) => __pholix_random(Number(size) || 0);
                     globalThis.local = {
                         get(key, fallback = null) {
                             const result = JSON.parse(__pholix_local("get", String(key), ""));
@@ -542,6 +621,30 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("req "))
         );
+    }
+
+    #[test]
+    fn crypto_globals_match_the_host_contract() {
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine
+                .eval_json(
+                    r#"aes("AES/ECB/PKCS5Padding", true, "hello", false, "0123456789abcdef", "", true)"#
+                )
+                .unwrap(),
+            r#""Z0x+8454yr2c7JwSWCOmOQ==""#
+        );
+        assert_eq!(
+            engine
+                .eval_json(
+                    r#"aes("AES/ECB/PKCS5Padding", false, "Z0x+8454yr2c7JwSWCOmOQ==", true, "0123456789abcdef", "", false)"#
+                )
+                .unwrap(),
+            r#""hello""#
+        );
+        let random = engine.eval_json("random(32).length").unwrap();
+        assert_eq!(random, "43");
+        assert_eq!(engine.eval_json("random(0)").unwrap(), r#""""#);
     }
 
     #[test]
