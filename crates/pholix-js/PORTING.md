@@ -13,7 +13,7 @@
 2. `eval_json(source)`：求值并返回 `JSON.stringify` 结果，`undefined` 映射 `"null"`。
 3. `call_json(name, args_json)`：`args_json` 必须是数组，元素逐个展开为参数；函数名限定 JS 标识符，参数以全局字符串注入后 `JSON.parse`，不拼接进源码。调用包在 `async` IIFE 里，返回值是 Promise 时抽干微任务队列（最多 10 000 次 `drain_jobs`）直到落定；拒绝转成 `JsError` 并保留异常文本。
 4. `console.log` 捕获到环形缓冲（最多 200 行），`take_logs` 取走。
-5. `req(url, options)`：同步 HTTP，`options` 复用 `pholix_net::options::RequestOptions`（method/headers/body/timeout/redirect）；失败返回空串并写日志。
+5. `req(url, options)`：同步 HTTP，`options` 复用 `pholix_net::options::RequestOptions`（method/headers/body/timeout/redirect）；返回 CatVod 契约对象 `{code, headers, content, error}`（非 2xx 保留状态码与正文，网络失败给 `code: ""`、空 `content` 与非空 `error`，同时写一条日志）。`buffer`（ArrayBuffer）与 `postType` 尚未接入。
 6. wasm32 不编译 quickjs 依赖；浏览器侧按计划改用 Web Worker。
 7. `base64`/`base64Encode`（标准字母表编码）、`base64Decode`（容忍首尾空白，非法输入返回空串）、`md5`/`sha256`（UTF-8 输入、小写十六进制）与 TV 宿主同名同义；测试覆盖 `abc` 的已知向量与中文解码。
 8. `local`（catvod `Local` + `Cache.local`）：`get(key, fallback)`/`set(key, value)`/`delete(key)`，值按 JSON 存储；`JsEngine::open(site_key, dir)` 写到 `spider-local-<sha256(site_key)>.json`（先写 `.tmp` 再 rename），重启后可读；`JsEngine::new()` 只保留在内存。测试覆盖跨实例持久化、站点隔离、删除与 fallback。
