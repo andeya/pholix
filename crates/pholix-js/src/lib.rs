@@ -186,7 +186,7 @@ impl JsEngine {
     pub fn eval_json(&self, source: &str) -> Result<String, JsError> {
         self.context
             .with(|ctx| {
-                let value = ctx.eval::<Value, _>(source)?;
+                let value = settle(&ctx, ctx.eval::<Value, _>(source)?)?;
                 Ok::<_, rquickjs::Error>(json(ctx.json_stringify(&value)?))
             })
             .map_err(|error| JsError::new(format!("{error:?}")))
@@ -205,12 +205,14 @@ impl JsEngine {
             .with(|ctx| {
                 ctx.globals().set("__pholix_args", args_json)?;
                 let source = format!(
-                    "JSON.stringify((globalThis[\"{name}\"])(...JSON.parse(__pholix_args)))"
+                    "(async () => await (globalThis[\"{name}\"])(...JSON.parse(__pholix_args)))()"
                 );
-                match ctx.eval::<rquickjs::String<'_>, _>(source) {
-                    Ok(text) => text.to_string().map_err(|error| {
-                        rquickjs::Error::new_from_js_message("result", "json", format!("{error:?}"))
-                    }),
+                match ctx
+                    .eval::<Value, _>(source)
+                    .and_then(|value| settle(&ctx, value))
+                    .and_then(|value| ctx.json_stringify(&value))
+                {
+                    Ok(text) => Ok(json(text)),
                     Err(error) => {
                         let caught = ctx.catch();
                         let detail = caught
@@ -245,6 +247,35 @@ impl JsEngine {
     pub fn context(&self) -> &Context {
         &self.context
     }
+}
+
+/// 若值是 Promise，就抽干微任务队列直到落定，返回兑现值；拒绝转成 quickjs 异常。
+///
+/// 宿主函数（`req` 等）是同步的，插件的 `async` 方法只在微任务里等待，抽干即可完成。
+fn settle<'js>(ctx: &rquickjs::Ctx<'js>, value: Value<'js>) -> Result<Value<'js>, rquickjs::Error> {
+    let mut value = value;
+    if let Some(promise) = value.as_promise().cloned() {
+        for _ in 0..10_000 {
+            match promise.state() {
+                rquickjs::promise::PromiseState::Pending => ctx.drain_jobs().map_err(|error| {
+                    rquickjs::Error::new_from_js_message("promise", "job", format!("{error:?}"))
+                })?,
+                _ => break,
+            }
+        }
+        value = match promise.result::<Value>() {
+            Some(Ok(value)) => value,
+            Some(Err(error)) => return Err(error),
+            None => {
+                return Err(rquickjs::Error::new_from_js_message(
+                    "promise",
+                    "value",
+                    "promise did not settle",
+                ));
+            }
+        };
+    }
+    Ok(value)
 }
 
 /// CatVod `Local`：按站点隔离的 JSON 值存储，写盘后下次启动仍可读。
@@ -400,6 +431,24 @@ mod tests {
             engine.eval_json("typeof missing").unwrap(),
             r#""undefined""#
         );
+    }
+
+    #[test]
+    fn awaits_async_global_functions() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_json(
+                "globalThis.later = async (value) => { await Promise.resolve(); return { value }; }",
+            )
+            .unwrap();
+        assert_eq!(engine.call_json("later", "[7]").unwrap(), r#"{"value":7}"#);
+        engine
+            .eval_json(
+                "globalThis.explode = async () => { await Promise.resolve(); throw new Error('boom'); }",
+            )
+            .unwrap();
+        let error = engine.call_json("explode", "[]").unwrap_err();
+        assert!(error.to_string().contains("boom"), "{error}");
     }
 
     #[test]
