@@ -5091,7 +5091,7 @@ impl AppState {
     /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
     fn step_episode(&mut self, next: bool) -> bool {
         if self.player_from_live {
-            return false;
+            return self.switch_live_channel(next);
         }
         let Some(detail) = self.detail.as_mut() else {
             return false;
@@ -5100,6 +5100,20 @@ impl AppState {
             return false;
         }
         self.play_selected()
+    }
+
+    /// 直播换台：移动频道光标并直接起播新频道；到列表边界时不动。
+    fn switch_live_channel(&mut self, forward: bool) -> bool {
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if !live.move_channel(forward) {
+            return false;
+        }
+        let Some(channel) = live.selected_channel().cloned() else {
+            return false;
+        };
+        self.start_channel(channel)
     }
 
     /// 倍速步进，限制在 0.25x–4x。
@@ -6797,7 +6811,11 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
-                    "⏮ 上一集",
+                    if state.player_from_live {
+                        "⏮ 上一台"
+                    } else {
+                        "⏮ 上一集"
+                    },
                     "player-prev".to_owned(),
                     dark,
                     &state.taps,
@@ -6815,7 +6833,11 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerToggle,
                 ))
                 .child(pholix_ui::tap_button(
-                    "下一集 ⏭",
+                    if state.player_from_live {
+                        "下一台 ⏭"
+                    } else {
+                        "下一集 ⏭"
+                    },
                     "player-next".to_owned(),
                     dark,
                     &state.taps,
@@ -6986,6 +7008,13 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Key::Enter => return state.open_depot(),
             _ => return false,
         }
+    }
+    if state.screen == Screen::Player
+        && state.player_from_live
+        && let Key::Media(MediaKey::Next | MediaKey::Previous) = event.key
+        && state.step_episode(matches!(event.key, Key::Media(MediaKey::Next)))
+    {
+        return true;
     }
     if state.screen == Screen::Player
         && let Some(clip) = state.media.as_ref()
@@ -9152,6 +9181,40 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn live_playback_switches_channels() {
+        use pholix_live::model::{Channel, Group, Live};
+        let channels = ["CCTV1", "CCTV2"]
+            .into_iter()
+            .map(|name| Channel {
+                name: name.to_owned(),
+                urls: vec![format!("http://127.0.0.1:1/{name}.m3u8")],
+                ..Channel::default()
+            })
+            .collect();
+        let live = Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: channels,
+                pass: String::new(),
+            }],
+            ..Live::default()
+        };
+        let mut state = AppState {
+            screen: Screen::Player,
+            player_from_live: true,
+            live: Some(LiveState::new(live)),
+            ..AppState::default()
+        };
+        state.ensure_media();
+        assert_eq!(state.player_title, "");
+        assert!(state.step_episode(true));
+        assert_eq!(state.player_title, "CCTV2");
+        assert!(state.step_episode(false));
+        assert_eq!(state.player_title, "CCTV1");
+        assert!(!state.step_episode(false), "到列表边界不再换台");
     }
 
     #[test]
