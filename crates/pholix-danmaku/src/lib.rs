@@ -4,6 +4,15 @@
 //! `<d p="时间,模式,字号,颜色,...">文本</d>`。渲染由播放器 UI 负责，
 //! 本 crate 只产出按时间排序的条目。
 
+pub mod parser;
+pub mod source;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fetch;
+
+pub use parser::{parse_iqiyi, parse_mgtv, parse_qq, parse_youku};
+pub use source::{Source, segment_count};
+
 /// 一条弹幕。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -22,16 +31,16 @@ pub struct Entry {
 /// B 站页面评论接口；`%s` 为 `cid`。
 pub const COMMENT_URL: &str = "https://comment.bilibili.com/%s.xml";
 
+/// `FetcherUtil.UA`。
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
+
 /// B 站请求头（`FetcherUtil.headers`）。
 #[must_use]
 pub fn headers() -> [(&'static str, &'static str); 3] {
     [
         ("Origin", "https://www.bilibili.com"),
         ("Referer", "https://www.bilibili.com/"),
-        (
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36",
-        ),
+        ("User-Agent", USER_AGENT),
     ]
 }
 

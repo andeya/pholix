@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
-use pholix_core::model::{Category, Parse, Site};
+use pholix_core::model::{Category, Danmaku, Parse, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::DetailState;
 use pholix_feature_home::HomeState;
@@ -787,6 +787,7 @@ pub struct AppState {
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
     subtitle_on: bool,
     danmaku: Vec<pholix_danmaku::Entry>,
+    danmaku_sources: Vec<Danmaku>,
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
@@ -1423,6 +1424,7 @@ impl AppState {
             subtitle_pending: None,
             subtitle_on: prefs.subtitle,
             danmaku: Vec::new(),
+            danmaku_sources: Vec::new(),
             danmaku_pending: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
@@ -1886,10 +1888,11 @@ impl AppState {
                 }
                 _ => false,
             },
-            Loaded::Detail(vod) => {
+            Loaded::Detail { vod, danmaku } => {
                 if self.screen != Screen::Detail {
                     return false;
                 }
+                self.danmaku_sources = danmaku;
                 let mut detail = DetailState::new(*vod);
                 if let Some(site) = self.current_site.as_ref() {
                     let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
@@ -1945,6 +1948,9 @@ impl AppState {
                     .iter()
                     .filter_map(pholix_playback::skip::Segment::from_model)
                     .collect();
+                if !play.danmaku.is_empty() {
+                    self.danmaku_sources.clone_from(&play.danmaku);
+                }
                 self.start_player(&source, &play.header);
                 true
             }
@@ -2638,16 +2644,23 @@ impl AppState {
         self.error = None;
     }
 
-    /// 起播时拉弹幕；非 B 站或 wasm 清空。
+    /// 起播时拉弹幕；优先用插件下发的弹幕源，其次按播放地址识别平台。
     fn load_danmaku(&mut self, source: &str) {
         self.danmaku.clear();
         self.danmaku_pending = None;
+        let target = self
+            .danmaku_sources
+            .iter()
+            .map(|item| item.url.as_str())
+            .find(|url| !url.is_empty())
+            .filter(|url| pholix_danmaku::Source::for_url(url).is_some())
+            .unwrap_or(source);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.danmaku_pending = catalog::danmaku(source.to_owned(), self.wake.0.clone());
+            self.danmaku_pending = catalog::danmaku(target.to_owned(), self.wake.0.clone());
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = source;
+        let _ = target;
     }
 
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
@@ -4876,7 +4889,10 @@ mod tests {
             vod_play_url: "第1集$https://a/1".to_owned(),
             ..Vod::default()
         };
-        assert!(state.apply_loaded(Loaded::Detail(Box::new(vod))));
+        assert!(state.apply_loaded(Loaded::Detail {
+            vod: Box::new(vod),
+            danmaku: Vec::new(),
+        }));
         assert!(state.detail.is_some());
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
         rt.frame(0.0);

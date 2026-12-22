@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 
 use rune::Waker;
 
-use pholix_core::model::{Result as VodResult, Site, Vod};
+use pholix_core::model::{Danmaku, Result as VodResult, Site, Vod};
 
 /// 后台任务结果。
 #[derive(Debug)]
@@ -16,8 +16,11 @@ use pholix_core::model::{Result as VodResult, Site, Vod};
 pub enum Loaded {
     /// 首页或分类载荷。
     Page(Box<VodResult>),
-    /// 详情载荷里的第一部影片。
-    Detail(Box<Vod>),
+    /// 详情载荷里的第一部影片与随载荷下发的弹幕源。
+    Detail {
+        vod: Box<Vod>,
+        danmaku: Vec<Danmaku>,
+    },
     /// `playerContent` 载荷（播放地址、请求头与解析标记）。
     Play(Box<VodResult>),
     /// 跨站搜索结果。
@@ -82,7 +85,10 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
             .into_iter()
             .next()
             .ok_or_else(|| pholix_spider::SpiderError::new("详情为空"))?;
-        Ok(Loaded::Detail(Box::new(vod)))
+        Ok(Loaded::Detail {
+            vod: Box::new(vod),
+            danmaku: result.danmaku,
+        })
     })
 }
 
@@ -479,24 +485,17 @@ fn spawn(
     Some(rx)
 }
 
-/// 拉取 B 站弹幕：页面 HTML → `cid` → 评论 XML → 解析。
+/// 拉取 B 站/腾讯/优酷/芒果/爱奇艺弹幕；未知平台返回 `None`。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_danmaku::Entry>>> {
-    if !url.to_ascii_lowercase().contains("bilibili.com") {
-        return None;
-    }
+    pholix_danmaku::Source::for_url(&url)?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("pholix-danmaku".to_owned())
         .spawn(move || {
-            let headers = pholix_danmaku::headers();
             let entries = with_client(|client| {
-                let page = get_with_headers(client, &url, &headers)?;
-                let cid = pholix_danmaku::cid_from_html(&page)
-                    .ok_or_else(|| pholix_spider::SpiderError::new("B 站页面没有 cid"))?;
-                let xml = get_with_headers(client, &pholix_danmaku::comment_url(&cid), &headers)?;
-                pholix_danmaku::parse_bili(&xml)
-                    .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+                pholix_danmaku::fetch::fetch(&url, 0, client)
+                    .map_err(pholix_spider::SpiderError::new)
             })
             .unwrap_or_default();
             let _ = tx.send(entries);
@@ -506,29 +505,6 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
         })
         .ok()?;
     Some(rx)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn get_with_headers(
-    client: &pholix_net::http::HttpClient,
-    url: &str,
-    headers: &[(&str, &str)],
-) -> Result<String, pholix_spider::SpiderError> {
-    let mut request = pholix_net::http::Request::new(url);
-    for (name, value) in headers {
-        request
-            .options
-            .headers
-            .insert((*name).to_owned(), (*value).to_owned());
-    }
-    let response = client
-        .execute(&request)
-        .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
-    let text = response.text();
-    if text.len() > pholix_danmaku::MAX_RESPONSE_BYTES {
-        return Err(pholix_spider::SpiderError::new("弹幕响应超过 8 MiB"));
-    }
-    Ok(text)
 }
 
 /// 原生目标的通用 GET；wasm 暂无 `fetch`。
@@ -875,7 +851,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
         {
-            Loaded::Detail(vod) => *vod,
+            Loaded::Detail { vod, .. } => *vod,
             Loaded::Failed(error) => panic!("{error}"),
             other => panic!("unexpected {other:?}"),
         };
