@@ -38,6 +38,8 @@ pub struct Settings {
     pub danmaku_alpha: u8,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
+    /// 上次播放音量百分比（0–100）。
+    pub volume: u8,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -65,6 +67,7 @@ impl Default for Settings {
             danmaku_scale: 100,
             danmaku_alpha: 100,
             theme: 0,
+            volume: 100,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -192,6 +195,16 @@ impl SettingsState {
     #[must_use]
     pub fn theme(&self) -> u8 {
         self.settings.theme.min(2)
+    }
+
+    /// 播放音量百分比，越界夹到 0..=100。
+    #[must_use]
+    pub fn volume(&self) -> u8 {
+        self.settings.volume.min(100)
+    }
+
+    pub fn set_volume(&mut self, volume: u8) {
+        self.settings.volume = volume.min(100);
     }
 
     /// 设置字幕字号；吸附到最近的档位。
@@ -810,6 +823,7 @@ mod tests {
         assert_eq!(settings.danmaku_scale, 100);
         assert_eq!(settings.danmaku_alpha, 100);
         assert_eq!(settings.theme, 0);
+        assert_eq!(settings.volume, 100);
         assert!(!settings.danmaku);
         assert!((settings.speed - 1.5).abs() < f32::EPSILON);
     }
