@@ -10,6 +10,7 @@ use rune::{El, col, text};
 pub struct HomeState {
     sites: Vec<Site>,
     cursor: ListCursor,
+    notice: Option<String>,
 }
 
 impl HomeState {
@@ -21,7 +22,11 @@ impl HomeState {
             .filter(|site| site.hide != Some(1))
             .collect();
         let cursor = ListCursor::new(sites.len());
-        Self { sites, cursor }
+        Self {
+            sites,
+            cursor,
+            notice: None,
+        }
     }
 
     #[must_use]
@@ -32,6 +37,16 @@ impl HomeState {
     #[must_use]
     pub fn cursor(&self) -> ListCursor {
         self.cursor
+    }
+
+    /// 配置里的 `notice`；空串视为没有公告。
+    pub fn set_notice(&mut self, notice: &str) {
+        self.notice = (!notice.trim().is_empty()).then(|| notice.to_owned());
+    }
+
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -83,6 +98,14 @@ impl HomeState {
             );
         }
         let mut rows = col().w_full().gap(4.0).child(bar);
+        if let Some(notice) = &self.notice {
+            rows = rows.child(
+                text(notice.clone())
+                    .key("home-notice")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         for (index, site) in self.sites.iter().enumerate() {
             let label = if site.name.is_empty() {
                 &site.key
@@ -142,6 +165,15 @@ mod tests {
         assert!(!state.move_down());
         assert!(state.move_up());
         assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn notice_is_kept_only_when_it_has_text() {
+        let mut state = HomeState::new(vec![site("a", "A")]);
+        state.set_notice("  ");
+        assert_eq!(state.notice(), None);
+        state.set_notice("维护通知");
+        assert_eq!(state.notice(), Some("维护通知"));
     }
 
     #[test]

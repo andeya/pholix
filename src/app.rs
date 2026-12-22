@@ -2450,9 +2450,11 @@ impl Default for AppState {
             ConfigDocument::Vod(config) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 catalog::configure(&config);
+                let mut home = HomeState::new(config.sites.clone());
+                home.set_notice(&config.notice);
                 let state = Self {
                     parses: config.parses.clone(),
-                    ..Self::with_home(HomeState::new(config.sites.clone()))
+                    ..Self::with_home(home)
                 };
                 state.remember_config(&config);
                 state
@@ -3024,6 +3026,7 @@ impl AppState {
         self.remember_config(&config);
         self.parses = config.parses;
         self.home = HomeState::new(config.sites);
+        self.home.set_notice(&config.notice);
         self.home_menu = None;
         self.depot = None;
         self.current_site = None;
