@@ -2467,23 +2467,7 @@ fn ensure_proxy_server() {
     }
     let handler = Arc::new(
         |request: pholix_server::Request| -> pholix_server::Response {
-            if request.path != "/proxy" {
-                return pholix_server::Response::text(404, "text/plain", "not found");
-            }
-            let Some(site_key) = request.query.get("siteKey").cloned() else {
-                return pholix_server::Response::text(400, "text/plain", "missing siteKey");
-            };
-            let mut params = request.query.clone();
-            params.extend(request.headers.clone());
-            match catalog::proxy(&site_key, &params) {
-                Ok(response) => pholix_server::Response {
-                    status: response.status,
-                    content_type: response.content_type,
-                    headers: response.headers,
-                    body: response.body,
-                },
-                Err(error) => pholix_server::Response::text(502, "text/plain", error),
-            }
+            catalog::handle_proxy(&request)
         },
     );
     if let Ok(server) = pholix_server::serve(handler) {
