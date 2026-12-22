@@ -22,6 +22,8 @@ pub struct Settings {
     pub subsource_key: String,
     /// 无痕播放：不写观看历史。
     pub incognito: bool,
+    /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
+    pub remote_enabled: bool,
     /// DLNA 渲染器 UDN；空串表示首次启动时生成。
     pub dlna_uuid: String,
 }
@@ -37,6 +39,7 @@ impl Default for Settings {
             opensubtitles_key: String::new(),
             subsource_key: String::new(),
             incognito: false,
+            remote_enabled: false,
             dlna_uuid: String::new(),
         }
     }
@@ -61,7 +64,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 12;
+const ROWS: usize = 13;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -118,6 +121,11 @@ impl SettingsState {
     /// 起停接收端失败时回写开关。
     pub fn set_cast_receive(&mut self, enabled: bool) {
         self.settings.cast_receive = enabled;
+    }
+
+    /// 起停失败时回写网页遥控开关。
+    pub fn set_remote_enabled(&mut self, enabled: bool) {
+        self.settings.remote_enabled = enabled;
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -186,6 +194,11 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Changed);
                 true
             }
+            12 => {
+                self.settings.remote_enabled = !self.settings.remote_enabled;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             _ => false,
         }
     }
@@ -193,7 +206,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 => self.activate(),
+            0 | 1 | 11 | 12 => self.activate(),
             2 => self.cycle_speed(step),
             _ => false,
         }
@@ -239,6 +252,7 @@ impl SettingsState {
             ("从最新备份恢复", String::new()),
             ("字幕站点密钥", key_summary(&self.settings)),
             ("无痕播放", on_off(self.settings.incognito)),
+            ("网页遥控", on_off(self.settings.remote_enabled)),
         ];
         let mut body = col().w_full().gap(4.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -407,6 +421,17 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn remote_row_toggles_its_own_flag() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(12));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().remote_enabled);
+        assert!(state.cycle(0));
+        assert!(!state.settings().remote_enabled);
+    }
 
     #[test]
     fn toggles_preferences_and_reports_changes() {

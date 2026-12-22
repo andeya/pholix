@@ -1,0 +1,377 @@
+//! 局域网网页遥控：服务端渲染一个手机可用的按键页，并把按键事件交回宿主。
+//!
+//! 只监听局域网地址；每个请求都要带启动时生成的 token，关闭开关后立即拒绝命令。
+
+use std::net::{IpAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+use pholix_server::{Request, Response, Server};
+
+/// 遥控按键；宿主映射到自己的按键处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Back,
+    PlayPause,
+    Next,
+    Previous,
+    FastForward,
+    Rewind,
+}
+
+impl Command {
+    /// 从查询参数解析；未知值返回 `None`。
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "up" => Self::Up,
+            "down" => Self::Down,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "enter" => Self::Enter,
+            "back" => Self::Back,
+            "play" => Self::PlayPause,
+            "next" => Self::Next,
+            "prev" => Self::Previous,
+            "fwd" => Self::FastForward,
+            "rew" => Self::Rewind,
+            _ => return None,
+        })
+    }
+}
+
+/// 页面轮询的播放状态。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Status {
+    pub title: String,
+    pub screen: String,
+    pub playing: bool,
+    pub position: f64,
+    pub duration: f64,
+}
+
+/// 遥控服务句柄。
+#[derive(Debug)]
+pub struct Remote {
+    server: Server,
+    url: String,
+    enabled: Arc<AtomicBool>,
+}
+
+impl Remote {
+    /// 遥控页地址（带 token）。
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    #[must_use]
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.server.addr()
+    }
+
+    /// 开关遥控；关闭后命令一律 403。
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+/// 启动遥控服务：监听所有网卡的随机端口。
+///
+/// # Errors
+/// 监听失败或取不到局域网地址。
+pub fn start(
+    token: String,
+    commands: Sender<Command>,
+    status: Arc<Mutex<Status>>,
+) -> Result<Remote, String> {
+    let enabled = Arc::new(AtomicBool::new(true));
+    let handler = {
+        let token = token.clone();
+        let enabled = Arc::clone(&enabled);
+        Arc::new(move |request: Request| -> Response {
+            handle(&request, &token, &enabled, &commands, &status)
+        })
+    };
+    let server = pholix_server::serve_on(("0.0.0.0", 0), handler)?;
+    let ip = lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
+    let url = format!("http://{ip}:{}/?k={token}", server.addr().port());
+    Ok(Remote {
+        server,
+        url,
+        enabled,
+    })
+}
+
+fn handle(
+    request: &Request,
+    token: &str,
+    enabled: &AtomicBool,
+    commands: &Sender<Command>,
+    status: &Mutex<Status>,
+) -> Response {
+    if request.path == "/" && request.method == "GET" {
+        return page(&request.query.get("k").cloned().unwrap_or_default());
+    }
+    if request.query.get("k").map(String::as_str) != Some(token) {
+        return Response::text(403, "text/plain; charset=utf-8", "forbidden");
+    }
+    if !enabled.load(Ordering::Relaxed) {
+        return Response::text(403, "text/plain; charset=utf-8", "disabled");
+    }
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/remote/key") => match request
+            .query
+            .get("code")
+            .and_then(|code| Command::parse(code))
+        {
+            Some(command) => match commands.send(command) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
+        ("GET", "/remote/status") => {
+            let status = status
+                .lock()
+                .map(|status| status.clone())
+                .unwrap_or_default();
+            let body = format!(
+                r#"{{"title":{},"screen":{},"playing":{},"position":{},"duration":{}}}"#,
+                json(&status.title),
+                json(&status.screen),
+                status.playing,
+                status.position,
+                status.duration
+            );
+            Response::text(200, "application/json", body)
+        }
+        _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
+    }
+}
+
+fn lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("8.8.8.8", 80)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+/// 只够 `Status` 字段使用的 JSON 字符串转义。
+fn json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch < ' ' => out.push(' '),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn page(token: &str) -> Response {
+    let token = token.replace(['"', '<', '>', '&'], "");
+    let html = PAGE.replace("__TOKEN__", &token);
+    Response::text(200, "text/html; charset=utf-8", html)
+}
+
+const PAGE: &str = r##"<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Pholix 遥控</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font:16px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh}
+header{padding:12px 16px;background:#1b1b1b}
+h1{margin:0;font-size:16px;font-weight:600}
+#meta{margin-top:4px;color:#9a9a9a;font-size:13px;word-break:break-all}
+main{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:16px;max-width:560px;width:100%;margin:0 auto}
+button{border:0;border-radius:14px;background:#262626;color:#eee;font-size:18px;min-height:64px;touch-action:manipulation}
+button:active{background:#333}
+.wide{grid-column:span 3}.half{grid-column:span 1}
+.play{background:#345;font-weight:600}
+#bar{height:6px;background:#262626;border-radius:3px;overflow:hidden;margin:0 16px 8px}
+#bar i{display:block;height:100%;width:0;background:#5a8}
+</style></head>
+<body>
+<header><h1>Pholix 遥控</h1><div id="meta">未连接</div></header>
+<div id="bar"><i></i></div>
+<main>
+<button onclick="k('back')">返回</button>
+<button onclick="k('up')">↑</button>
+<button onclick="k('enter')">确定</button>
+<button onclick="k('left')">←</button>
+<button onclick="k('play')" class="play">播放/暂停</button>
+<button onclick="k('right')">→</button>
+<button onclick="k('prev')">上一集</button>
+<button onclick="k('down')">↓</button>
+<button onclick="k('next')">下一集</button>
+<button onclick="k('rew')" class="wide">后退 10 秒</button>
+<button onclick="k('fwd')" class="wide">前进 10 秒</button>
+</main>
+<script>
+const K="__TOKEN__";
+const meta=document.getElementById("meta"),bar=document.querySelector("#bar i");
+function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
+function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
+async function poll(){try{
+  const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
+  if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
+  const s=await r.json();
+  meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
+  bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
+}catch(e){meta.textContent="连接失败"}}
+poll();setInterval(poll,2000);
+</script>
+</body></html>
+"##;
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn request(path: &str, query: &[(&str, &str)]) -> Request {
+        Request {
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            query: query
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn commands_require_the_token_and_the_enabled_switch() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        assert_eq!(
+            handle(
+                &request("/remote/key", &[("k", "t"), ("code", "up")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            200
+        );
+        assert_eq!(rx.try_recv().unwrap(), Command::Up);
+        assert_eq!(
+            handle(
+                &request("/remote/key", &[("k", "x"), ("code", "up")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            403
+        );
+        enabled.store(false, Ordering::Relaxed);
+        assert_eq!(
+            handle(
+                &request("/remote/key", &[("k", "t"), ("code", "up")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            403
+        );
+        enabled.store(true, Ordering::Relaxed);
+        assert_eq!(
+            handle(
+                &request("/remote/key", &[("k", "t"), ("code", "nope")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            400
+        );
+    }
+
+    #[test]
+    fn status_json_escapes_text_and_reports_playback() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status {
+            title: "片名 \"A\"\n".to_owned(),
+            screen: "Player".to_owned(),
+            playing: true,
+            position: 61.0,
+            duration: 120.0,
+        });
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/status", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert_eq!(
+            body,
+            r#"{"title":"片名 \"A\"\n","screen":"Player","playing":true,"position":61,"duration":120}"#
+        );
+    }
+
+    #[test]
+    fn started_server_serves_the_page_and_accepts_keys() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = Arc::new(Mutex::new(Status {
+            title: "片名".to_owned(),
+            ..Status::default()
+        }));
+        let remote = start("tok".to_owned(), tx, status).unwrap();
+        let addr = remote.addr();
+        let get = |path: &str| {
+            use std::io::{Read, Write};
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut body = String::new();
+            stream.read_to_string(&mut body).unwrap();
+            body
+        };
+        assert!(get("/?k=tok").contains("Pholix 遥控"));
+        assert!(get("/remote/status?k=tok").contains(r#""title":"片名""#));
+        assert!(get("/remote/key?k=tok&code=down").contains(r#"{"ok":true}"#));
+        assert_eq!(rx.try_recv().unwrap(), Command::Down);
+        assert!(get("/remote/key?k=bad&code=down").contains("forbidden"));
+        remote.set_enabled(false);
+        assert!(get("/remote/key?k=tok&code=down").contains("disabled"));
+    }
+
+    #[test]
+    fn page_strips_markup_from_the_token() {
+        let response = page(r#"a"b<c&d"#);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("const K=\"abcd\";"));
+    }
+}

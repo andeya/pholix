@@ -1384,6 +1384,13 @@ pub struct AppState {
     media_headers: std::collections::BTreeMap<String, String>,
     #[cfg(not(target_arch = "wasm32"))]
     dlna_receive: Option<DlnaReceive>,
+    /// 局域网网页遥控；首次开启时启动，关闭后保留地址但拒绝命令。
+    #[cfg(not(target_arch = "wasm32"))]
+    remote: Option<pholix_remote::Remote>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_rx: Option<Receiver<pholix_remote::Command>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_status: Arc<Mutex<pholix_remote::Status>>,
     web: Option<WebState>,
     web_back: Screen,
     web_rx: Receiver<String>,
@@ -1999,7 +2006,7 @@ impl AppState {
         #[cfg(target_arch = "wasm32")]
         let (_, web_rx) = mpsc::channel();
         let (report_tx, report_rx) = mpsc::channel();
-        Self {
+        let mut state = Self {
             screen: Screen::Home,
             home,
             home_menu: None,
@@ -2073,6 +2080,12 @@ impl AppState {
             media_headers: std::collections::BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             dlna_receive: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_status: Arc::new(Mutex::new(pholix_remote::Status::default())),
             web: None,
             web_back: Screen::Home,
             web_rx,
@@ -2083,6 +2096,105 @@ impl AppState {
             dialog_rx,
             #[cfg(not(target_arch = "wasm32"))]
             dialog_tx,
+        };
+        state.sync_remote();
+        state
+    }
+
+    /// 按设置起停网页遥控；启动失败回写开关，避免页面显示已开启却连不上。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_remote(&mut self) {
+        let enabled = self.settings.settings().remote_enabled;
+        if enabled && self.remote.is_none() {
+            let (tx, rx) = mpsc::channel();
+            match pholix_remote::start(remote_token(), tx, Arc::clone(&self.remote_status)) {
+                Ok(remote) => {
+                    self.settings
+                        .set_note(format!("网页遥控：{}", remote.url()));
+                    self.remote_rx = Some(rx);
+                    self.remote = Some(remote);
+                }
+                Err(error) => {
+                    self.settings.set_remote_enabled(false);
+                    self.settings.set_note(format!("网页遥控启动失败：{error}"));
+                    save_settings(self.settings.settings());
+                    return;
+                }
+            }
+        }
+        if let Some(remote) = self.remote.as_ref() {
+            remote.set_enabled(enabled);
+            if !enabled {
+                self.settings.set_note("网页遥控已关闭");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn sync_remote(&mut self) {}
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_remote(&mut self, _tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// 把网页按键映射成宿主按键，并把播放状态写给轮询页。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_remote(&mut self, tx: &mut Tx) -> bool {
+        if self.remote.is_none() {
+            return false;
+        }
+        let mut dirty = false;
+        while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let key = match command {
+                pholix_remote::Command::Up => Key::Up,
+                pholix_remote::Command::Down => Key::Down,
+                pholix_remote::Command::Left => Key::Left,
+                pholix_remote::Command::Right => Key::Right,
+                pholix_remote::Command::Enter => Key::Enter,
+                pholix_remote::Command::Back => Key::Escape,
+                pholix_remote::Command::PlayPause => Key::Media(MediaKey::PlayPause),
+                pholix_remote::Command::Next => Key::Media(MediaKey::Next),
+                pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
+                pholix_remote::Command::FastForward => Key::Media(MediaKey::FastForward),
+                pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
+            };
+            dirty |= on_key(
+                self,
+                &KeyEvent {
+                    key,
+                    mods: Default::default(),
+                },
+                tx,
+            );
+        }
+        if let Ok(mut status) = self.remote_status.lock() {
+            *status = self.remote_snapshot();
+        }
+        dirty
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remote_snapshot(&self) -> pholix_remote::Status {
+        let (playing, position, duration) = self.media.as_ref().map_or((false, 0.0, 0.0), |clip| {
+            (
+                clip.is_playing(),
+                clip.time(),
+                clip.duration().unwrap_or(0.0),
+            )
+        });
+        let screen = format!("{:?}", self.screen);
+        let title = if self.player_title.is_empty() {
+            screen.clone()
+        } else {
+            self.player_title.clone()
+        };
+        pholix_remote::Status {
+            title,
+            screen,
+            playing,
+            position,
+            duration,
         }
     }
 
@@ -2685,6 +2797,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             dirty |= state.apply_tap(tap);
         }
     }
+    dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
     dirty |= state.pump_cast_receive();
@@ -5513,6 +5626,15 @@ fn install_web_handler(tx: mpsc::Sender<String>, waker: Waker) {
         waker();
         true
     })));
+}
+
+/// 遥控地址里的随机 token；只防误触，不代替局域网访问控制。
+#[cfg(not(target_arch = "wasm32"))]
+fn remote_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    format!("{nanos:x}{:x}", std::process::id())
 }
 
 /// 启动 `/proxy` 服务并把基址交给 JS 宿主；进程内只启动一次。
