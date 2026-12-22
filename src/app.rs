@@ -2410,6 +2410,9 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("media", |s: &mut AppState| {
                 s.ensure_media();
             }),
+            ("settings", |s: &mut AppState| {
+                s.open_settings();
+            }),
         ],
         setup: Some(setup),
         poll: Some(poll),
