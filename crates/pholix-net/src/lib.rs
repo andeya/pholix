@@ -11,4 +11,5 @@ pub mod download;
 pub mod http;
 pub mod options;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod socket;
 pub mod ws;

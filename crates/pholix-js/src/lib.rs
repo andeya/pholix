@@ -55,11 +55,19 @@ pub struct JsEngine {
     deadline: Arc<AtomicU64>,
     /// ES 模块源码表；插件源码注册后模板无需二次下载。
     modules: module::ModuleRegistry,
+    /// 长连接句柄；`Drop` 时统一关闭。
+    sockets: Arc<pholix_net::socket::Hub>,
 }
 
 impl std::fmt::Debug for JsEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsEngine").finish_non_exhaustive()
+    }
+}
+
+impl Drop for JsEngine {
+    fn drop(&mut self) {
+        self.sockets.close_all();
     }
 }
 
@@ -106,6 +114,7 @@ impl JsEngine {
         let context =
             Context::full(&runtime).map_err(|error| JsError::new(format!("{error:?}")))?;
         let logs = Rc::new(RefCell::new(Vec::new()));
+        let sockets = Arc::new(pholix_net::socket::Hub::new());
         let sink = Rc::clone(&logs);
         let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
             .map_err(|error| JsError::new(format!("HTTP 客户端初始化失败：{error}")))?;
@@ -175,6 +184,36 @@ impl JsEngine {
                     move |url: String, options: String| -> String { websocket(&url, &options) },
                 )?;
                 ctx.globals().set("__pholix_ws", websocket)?;
+                let socket_hub = Arc::clone(&sockets);
+                let socket_open = Function::new(
+                    ctx.clone(),
+                    move |url: String, options: String| -> i32 {
+                        socket_hub.open(url, socket_headers(&options))
+                    },
+                )?;
+                ctx.globals().set("__pholix_socket_open", socket_open)?;
+                let socket_send_hub = Arc::clone(&sockets);
+                let socket_send = Function::new(
+                    ctx.clone(),
+                    move |id: i32, text: Option<String>, bytes: Option<String>| -> bool {
+                        let bytes = bytes.and_then(|bytes| {
+                            serde_json::from_str::<Vec<u8>>(&bytes).ok()
+                        });
+                        socket_send_hub.send(id, text.as_deref(), bytes.as_deref())
+                    },
+                )?;
+                ctx.globals().set("__pholix_socket_send", socket_send)?;
+                let socket_close_hub = Arc::clone(&sockets);
+                let socket_close = Function::new(ctx.clone(), move |id: i32, cancel: bool| {
+                    socket_close_hub.close(id, cancel);
+                })?;
+                ctx.globals().set("__pholix_socket_close", socket_close)?;
+                let socket_events_hub = Arc::clone(&sockets);
+                let socket_events =
+                    Function::new(ctx.clone(), move |id: i32| -> String {
+                        socket_events_json(&socket_events_hub.events(id))
+                    })?;
+                ctx.globals().set("__pholix_socket_events", socket_events)?;
                 let stream_table = Rc::clone(&streams);
                 let stream_ids = Rc::clone(&next_stream);
                 let stream_sessions = Rc::clone(&sessions);
@@ -397,6 +436,25 @@ impl JsEngine {
                         }
                         return bytes.buffer;
                     };
+                    const socketCallbacks = new Map();
+                    globalThis.__pholix_socket_pump = () => {
+                        for (const [id, callback] of Array.from(socketCallbacks)) {
+                            const raw = __pholix_socket_events(id);
+                            if (!raw || raw === "[]") continue;
+                            for (const event of JSON.parse(raw)) {
+                                if (event.type === "message" && event.binary) event.content = globalThis.__pholix_bytes(event.content);
+                                if (event.type === "close" || event.type === "error") socketCallbacks.delete(id);
+                                try {
+                                    callback(event);
+                                } catch (error) {
+                                    console.log(error?.stack || error?.message || String(error));
+                                    __pholix_socket_close(id, true);
+                                    socketCallbacks.delete(id);
+                                    break;
+                                }
+                            }
+                        }
+                    };
                     const decodeReq = (result) => {
                         if (result.base64 === true) {
                             result.content = globalThis.__pholix_bytes(result.content);
@@ -555,6 +613,18 @@ impl JsEngine {
                         getUserAgent: () => "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
                         sleep: (millis) => {
                             __pholix_sleep(Math.floor(Math.max(0, Number(millis) || 0)));
+                            const ms = Math.min(60000, Math.floor(Math.max(0, Number(millis) || 0)));
+                            if (socketCallbacks.size === 0) {
+                                __pholix_sleep(ms);
+                                return Promise.resolve();
+                            }
+                            const deadline = Date.now() + ms;
+                            while (socketCallbacks.size > 0) {
+                                __pholix_socket_pump();
+                                const left = deadline - Date.now();
+                                if (left <= 0) break;
+                                __pholix_sleep(Math.min(left, 10));
+                            }
                             return Promise.resolve();
                         },
                         session: () => __pholix_session_open(),
@@ -618,6 +688,22 @@ impl JsEngine {
                         connect: () => { throw new Error("socket is not supported on this platform yet"); },
                         socketSend: () => false,
                         socketClose: () => {},
+                        connect: (url, options, callback) => {
+                            if (typeof callback !== "function") throw new TypeError("Socket listener must be a function");
+                            const id = __pholix_socket_open(String(url), JSON.stringify(options || {}));
+                            socketCallbacks.set(id, callback);
+                            return id;
+                        },
+                        socketSend: (id, text, bytes) => {
+                            if (text != null) return __pholix_socket_send(id, String(text), null);
+                            if (bytes == null) return false;
+                            const view = ArrayBuffer.isView(bytes) ? bytes : new Uint8Array(bytes);
+                            return __pholix_socket_send(id, null, JSON.stringify(Array.from(view)));
+                        },
+                        socketClose: (id, cancel) => {
+                            socketCallbacks.delete(id);
+                            __pholix_socket_close(id, !!cancel);
+                        },
                         download: (url, path, options, callback) => {
                             const error = __pholix_download(String(url), String(path), JSON.stringify(options || {}));
                             if (callback) Promise.resolve().then(() => callback(error));
@@ -633,6 +719,7 @@ impl JsEngine {
             logs,
             deadline,
             modules,
+            sockets,
         })
     }
 
@@ -752,6 +839,54 @@ impl JsEngine {
     }
 }
 
+fn socket_headers(options: &str) -> BTreeMap<String, String> {
+    serde_json::from_str::<serde_json::Value>(options)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("headers")
+                .and_then(|headers| headers.as_object().cloned())
+        })
+        .map(|headers| {
+            headers
+                .into_iter()
+                .filter_map(|(name, value)| value.as_str().map(|value| (name, value.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn socket_events_json(events: &[pholix_net::socket::Event]) -> String {
+    use pholix_net::socket::Event;
+    let events: Vec<serde_json::Value> = events
+        .iter()
+        .map(|event| match event {
+            Event::Open => serde_json::json!({ "type": "open", "code": 1000 }),
+            Event::Text(text) => {
+                serde_json::json!({ "type": "message", "binary": false, "content": text })
+            }
+            Event::Binary(bytes) => serde_json::json!({
+                "type": "message",
+                "binary": true,
+                "content": BASE64.encode(bytes),
+            }),
+            Event::Close { code, reason } => serde_json::json!({
+                "type": "close",
+                "code": code.unwrap_or(1000),
+                "reason": reason,
+            }),
+            Event::Error(error) => serde_json::json!({ "type": "error", "error": error }),
+        })
+        .collect();
+    serde_json::Value::Array(events).to_string()
+}
+
+fn pump_sockets(ctx: &rquickjs::Ctx<'_>) {
+    if let Ok(pump) = ctx.globals().get::<_, Function>("__pholix_socket_pump") {
+        let _ = pump.call::<_, ()>(());
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -766,11 +901,17 @@ fn now_millis() -> u64 {
 fn settle<'js>(ctx: &rquickjs::Ctx<'js>, value: Value<'js>) -> Result<Value<'js>, rquickjs::Error> {
     let mut value = value;
     if let Some(promise) = value.as_promise().cloned() {
-        for _ in 0..10_000 {
+        for tick in 0..10_000 {
             match promise.state() {
-                rquickjs::promise::PromiseState::Pending => ctx.drain_jobs().map_err(|error| {
-                    rquickjs::Error::new_from_js_message("promise", "job", format!("{error:?}"))
-                })?,
+                rquickjs::promise::PromiseState::Pending => {
+                    pump_sockets(ctx);
+                    ctx.drain_jobs().map_err(|error| {
+                        rquickjs::Error::new_from_js_message("promise", "job", format!("{error:?}"))
+                    })?;
+                    if tick % 8 == 7 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 _ => break,
             }
         }
@@ -1341,6 +1482,45 @@ mod tests {
             engine.call_json("wsRun", "[]").unwrap(),
             r#"{"code":101,"content":"pong","error":""}"#
         );
+        assert_eq!(server.join().unwrap(), "ping");
+    }
+
+    #[test]
+    fn streams_socket_messages_to_the_plugin_callback() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = pholix_net::ws::tungstenite::accept(stream).unwrap();
+            let message = socket.read().unwrap();
+            socket
+                .send(pholix_net::ws::tungstenite::Message::Text(
+                    "pong".to_owned(),
+                ))
+                .unwrap();
+            let text = match message {
+                pholix_net::ws::tungstenite::Message::Text(text) => text,
+                other => panic!("unexpected {other:?}"),
+            };
+            socket.close(None).unwrap();
+            text
+        });
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.socketRun = () => new Promise((resolve) => {{
+                        net.connect("ws://{address}/socket", {{}}, (socket, event) => {{
+                            if (event.type === "open") socket.send("ping");
+                            else if (event.type === "message") {{ socket.close(); resolve(event.content); }}
+                        }});
+                    }})"#
+                ),
+                "socket-test",
+            )
+            .unwrap();
+        assert_eq!(engine.call_json("socketRun", "[]").unwrap(), "pong");
         assert_eq!(server.join().unwrap(), "ping");
     }
 
