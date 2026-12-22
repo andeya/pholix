@@ -584,9 +584,18 @@ pub fn configure(config: &pholix_core::config::VodConfig) {
         }
         pholix_net::doh::DohConfig::new(&entry.url, &entry.ips).ok()
     });
+    let proxies = config
+        .proxy
+        .iter()
+        .map(|proxy| pholix_net::http::ProxyRule {
+            hosts: proxy.hosts.clone(),
+            urls: proxy.urls.clone(),
+        })
+        .collect();
     let _ = network_config().set(pholix_net::http::ClientConfig {
         hosts,
         doh,
+        proxies,
         ..pholix_net::http::ClientConfig::default()
     });
 }
