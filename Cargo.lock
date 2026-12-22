@@ -913,6 +913,7 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "pholix-core",
+ "pholix-danmaku",
  "pholix-feature-browse",
  "pholix-feature-detail",
  "pholix-feature-home",
