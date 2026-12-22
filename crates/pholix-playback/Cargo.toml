@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 pholix-core = { path = "../pholix-core" }
+pholix-store = { path = "../pholix-store" }
+url = "2"

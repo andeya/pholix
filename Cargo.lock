@@ -1741,6 +1741,8 @@ name = "pholix-playback"
 version = "0.1.0"
 dependencies = [
  "pholix-core",
+ "pholix-store",
+ "url",
 ]
 
 [[package]]
