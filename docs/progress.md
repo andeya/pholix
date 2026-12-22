@@ -9,11 +9,24 @@
 - 其余改动只跑最小验证：`cargo fmt --check`、`cargo clippy -p <crate> --all-targets -- -D warnings`、相关测试；不跑全 workspace/全平台。
 - 提交粒度可放大：一个内聚行为一个提交，不再拆成多行小提交。
 
+## rust-anything 审查（2026-12-22）
+
+| 检查 | 结果 |
+| --- | --- |
+| `rust-anything analyze /path/to/TV --whole-app --json` | 15 包、756 文件、96,767 行、48 unit（22 ready / 26 caution / 2 parse error） |
+| `rust-anything map /path/to/TV` | **0 of 48 units have a Rust port**：仓库没有 `bridge` 生成的 `.rust-anything/` 录制 |
+| `rust-anything gate crates/units/json --json` | `not_bridged`（没有 `rust-anything.json`） |
+| 已完成模块 | 均为手写移植 + Rust 测试；`PORTING.md` 记录来源与差异，但没有逐例回放证据 |
+
+结论：rust-anything 的 `diff`/`fuzz`/`gate` 目前**不能**为已完成项背书；本文件的“完成”指功能与 Rust 测试完成，不等于 rust-anything gate 通过。后续只有满足 `AGENTS.md` §6.2 的 unit 才建 bridge 并提交录制，其余继续以行为清单 + characterization 测试交付。
+
+已知未闭合：`crates/units/json` 的 `record` 因 Android/Gson 依赖阻塞；wasm 产物 19 MB 超 12 MB 预算；`pholix-subtitle` 8 站解析已就绪但 UI 只接 Shooter/迅雷。
+
 ## M0 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| 0.1 | 根包 + workspace 27 成员 | 完成 | `cargo metadata`；`scripts/arch-check.sh` → `ok (27 crates)` |
+| 0.1 | 根包 + workspace 29 成员 | 完成 | `cargo metadata`；`scripts/arch-check.sh` → `ok (29 crates)` |
 | 0.2 | 四入口（桌面 / wasm / Android / iOS） | 完成 | `src/lib.rs`；`cargo build` 通过 |
 | 0.3 | `rune.toml` 六平台 + `all` | 完成 | `cargo-rune-pkg all --dry-run` |
 | 0.4 | golden 像素回归 | 完成 | `cargo-rune-pkg verify` → `home: 2250 KiB` |
