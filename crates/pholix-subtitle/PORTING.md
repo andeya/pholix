@@ -31,7 +31,7 @@
 ## 未移植
 
 - ASSRT（`AssrtSource`/`AssrtMirrorSource`）及其 API key、详情/文件列表两步查询。
-- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 只接免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，需 Token 的 SubDL/OpenSubtitles/SubSource/ASSRT 尚无配置入口。
+- 字幕站分页加载、多站并发调度、用户启用/排序偏好、OpenSubtitles 限流与 token 刷新；当前 App 搜索免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，配置密钥后追加 SubDL/OpenSubtitles；SubSource 需要给下载请求带 `X-API-Key`，播放器取字幕走无头请求，暂未接入；ASSRT 未移植。
 - zip 包内多条字幕的列表选择；当前只取最大一条文本轨。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
