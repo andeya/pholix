@@ -1548,6 +1548,7 @@ dependencies = [
  "pholix-live",
  "pholix-net",
  "pholix-playback",
+ "pholix-remote",
  "pholix-server",
  "pholix-spider",
  "pholix-store",
@@ -1748,6 +1749,13 @@ dependencies = [
 [[package]]
 name = "pholix-py"
 version = "0.1.0"
+
+[[package]]
+name = "pholix-remote"
+version = "0.1.0"
+dependencies = [
+ "pholix-server",
+]
 
 [[package]]
 name = "pholix-server"
