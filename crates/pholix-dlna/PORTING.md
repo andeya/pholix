@@ -30,7 +30,7 @@
 
 ## 缺口
 
-- **媒体流代理**：TV 的 `SocketHttpStreamServer`/`OkHttpStreamClient` 未移植；控制点直接拉原始地址。
+- **媒体流代理**：`media::MediaProxy` 已覆盖 TV `SocketHttpStreamServer` 的场景：局域网随机端口、token 地址、注入起播请求头、`Range`/`HEAD` 透传、按块转发。TV `OkHttpStreamClient` 的插件自定义 `input` 流未接入。
 - **事件订阅**：已实现 GENA `SUBSCRIBE`/`UNSUBSCRIBE`、SID/SEQ 与 `NOTIFY` 推送；只推送传输状态、URI、时长、音量/静音，不同步推送播放位置（控制点应轮询 `GetPositionInfo`）。
 - 设备 UUID 固定为 `uuid:pholix-renderer`；同网多实例会冲突。
 - `Pause` 只在协议层提供，未做按钮；`GetPositionInfo` 已解析，投屏页每 2s 轮询远端进度并以它作为跳转基准。

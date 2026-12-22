@@ -12,6 +12,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 pub mod host;
+pub mod media;
 pub mod renderer;
 
 /// 媒体渲染器搜索目标。

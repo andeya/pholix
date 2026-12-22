@@ -1585,6 +1585,7 @@ dependencies = [
 name = "pholix-dlna"
 version = "0.1.0"
 dependencies = [
+ "pholix-net",
  "pholix-server",
  "quick-xml",
 ]
