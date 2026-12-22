@@ -77,7 +77,7 @@ impl JsEngine {
     /// # Errors
     /// quickjs 运行时或上下文创建失败。
     pub fn new() -> Result<Self, JsError> {
-        Self::build(None)
+        Self::build(None, "")
     }
 
     /// 打开带持久化 `local` 的引擎；`site_key` 决定存储文件，`dir` 是应用数据目录。
@@ -94,10 +94,10 @@ impl JsEngine {
         let mut hasher = Sha256::new();
         hasher.update(site_key.as_bytes());
         let path = dir.join(format!("spider-local-{}.json", hex(&hasher.finalize())));
-        Self::build(Some(path))
+        Self::build(Some(path), site_key)
     }
 
-    fn build(local_path: Option<PathBuf>) -> Result<Self, JsError> {
+    fn build(local_path: Option<PathBuf>, site_key: &str) -> Result<Self, JsError> {
         let local = Rc::new(RefCell::new(LocalStore::open(local_path)?));
         let runtime = Runtime::new().map_err(|error| JsError::new(format!("{error:?}")))?;
         let modules = module::ModuleRegistry::default();
@@ -214,6 +214,14 @@ impl JsEngine {
                         socket_events_json(&socket_events_hub.events(id))
                     })?;
                 ctx.globals().set("__pholix_socket_events", socket_events)?;
+                let proxy_site = site_key.to_owned();
+                let proxy_url = Function::new(
+                    ctx.clone(),
+                    move |params: String, local: bool| -> String {
+                        proxy_url(proxy_base(), &proxy_site, &params, local)
+                    },
+                )?;
+                ctx.globals().set("__pholix_proxy_url", proxy_url)?;
                 let stream_table = Rc::clone(&streams);
                 let stream_ids = Rc::clone(&next_stream);
                 let stream_sessions = Rc::clone(&sessions);
@@ -646,7 +654,7 @@ impl JsEngine {
                             if (!siteKey || !value) throw new Error("Danmaku requires a site key and ID");
                             return "spider://" + encodeURIComponent(siteKey) + "/" + encodeURIComponent(value);
                         },
-                        proxyUrl: () => "",
+                        proxyUrl: (params, local) => __pholix_proxy_url(JSON.stringify(params || {}), !!local),
                         wasm: {},
                         dialog: () => "{}",
                         toast: (message) => console.log("[toast] " + String(message)),
@@ -833,6 +841,58 @@ impl JsEngine {
     pub fn context(&self) -> &Context {
         &self.context
     }
+}
+
+static PROXY_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 设置本地代理服务的基址（由宿主在启动时调用一次）。
+pub fn set_proxy_base(base: impl Into<String>) {
+    let _ = PROXY_BASE.set(base.into());
+}
+
+/// 当前代理基址；未启动服务时为空串。
+#[must_use]
+pub fn proxy_base() -> &'static str {
+    PROXY_BASE.get().map_or("", String::as_str)
+}
+
+fn proxy_url(base: &str, site_key: &str, params: &str, local: bool) -> String {
+    if base.is_empty() {
+        return String::new();
+    }
+    let mut url = format!(
+        "{}/proxy?do=js&siteKey={}",
+        base.trim_end_matches('/'),
+        percent_encode(site_key)
+    );
+    let _ = local;
+    if let Ok(serde_json::Value::Object(values)) = serde_json::from_str::<serde_json::Value>(params)
+    {
+        for (name, value) in values {
+            if name == "do" || name == "siteKey" {
+                continue;
+            }
+            let value = value.as_str().unwrap_or_default();
+            url.push('&');
+            url.push_str(&percent_encode(&name));
+            url.push('=');
+            url.push_str(&percent_encode(value));
+        }
+    }
+    url
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 fn socket_headers(options: &str) -> BTreeMap<String, String> {
@@ -1479,6 +1539,20 @@ mod tests {
             r#"{"code":101,"content":"pong","error":""}"#
         );
         assert_eq!(server.join().unwrap(), "ping");
+    }
+
+    #[test]
+    fn proxy_urls_encode_the_site_and_parameters() {
+        assert_eq!(proxy_url("", "site", "{}", true), "");
+        assert_eq!(
+            proxy_url(
+                "http://127.0.0.1:9/",
+                "a b",
+                r#"{"url":"x&y","do":"bad"}"#,
+                true
+            ),
+            "http://127.0.0.1:9/proxy?do=js&siteKey=a%20b&url=x%26y"
+        );
     }
 
     #[test]

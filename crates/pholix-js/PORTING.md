@@ -26,6 +26,6 @@
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`dialog`（无 UI 通道，固定返回 `{}`）、`proxy`（空串）、`openWeb`（返回 `false`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
+1. CatVod Host API：`dialog`（无 UI 通道，固定返回 `{}`）、`openWeb`（返回 `false`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
-3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`dialog`/`proxy` 仍是占位，`openWeb` 返回 `false`。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。
+3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`proxyUrl` 由宿主启动的本地 `/proxy` 服务提供基址（未启动时返回空串，`local` 参数暂不区分回环/局域网）；`dialog` 仍是占位，`openWeb` 返回 `false`。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。

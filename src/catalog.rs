@@ -401,6 +401,11 @@ mod js_spider {
         Ok(shared)
     }
 
+    pub fn proxy(site: &Site, params: &BTreeMap<String, String>) -> Result<String, SpiderError> {
+        let params = params.clone();
+        run(site, move |spider| spider.proxy(&params))
+    }
+
     fn run<T>(
         site: &Site,
         call: impl FnOnce(&mut JsSpider) -> Result<T, SpiderError>,
@@ -545,6 +550,9 @@ pub fn fetch_text(_url: &str) -> Option<String> {
 /// 网络配置（TV `initList` 的 `hosts`/`doh`）；需在首次请求前调用。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn configure(config: &pholix_core::config::VodConfig) {
+    if let Ok(mut sites) = sites().lock() {
+        *sites = config.sites.clone();
+    }
     let hosts = config
         .hosts
         .iter()
@@ -570,6 +578,92 @@ pub fn configure(config: &pholix_core::config::VodConfig) {
         doh,
         ..pholix_net::http::ClientConfig::default()
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sites() -> &'static std::sync::Mutex<Vec<Site>> {
+    static SITES: std::sync::OnceLock<std::sync::Mutex<Vec<Site>>> = std::sync::OnceLock::new();
+    SITES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// `/proxy` 的响应。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ProxyResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+/// 调用站点插件的 `proxy(params)`（仅 type 3 JS 站点）。
+///
+/// # Errors
+/// 站点不存在、不是 JS 插件、插件调用失败或响应格式非法。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn proxy(
+    site_key: &str,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<ProxyResponse, String> {
+    let site = sites()
+        .lock()
+        .map_err(|_| "站点表已损坏".to_owned())?
+        .iter()
+        .find(|site| site.key == site_key || site.api == site_key)
+        .cloned()
+        .ok_or_else(|| format!("未知站点：{site_key}"))?;
+    if !pholix_spider::plain::is_spider(&site) {
+        return Err(format!("站点 {} 不是 JS 插件", site.key));
+    }
+    let json = js_spider::proxy(&site, params).map_err(|error| error.to_string())?;
+    parse_proxy(&json)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_proxy(json: &str) -> Result<ProxyResponse, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|error| format!("代理响应不是 JSON：{error}"))?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| "代理响应必须是数组".to_owned())?;
+    let status = items
+        .first()
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|status| u16::try_from(status).ok())
+        .filter(|status| (100..=599).contains(status))
+        .unwrap_or(500);
+    let content_type = items
+        .get(1)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let body = match items.get(2) {
+        Some(serde_json::Value::String(text)) => text.as_bytes().to_vec(),
+        Some(serde_json::Value::Array(bytes)) => bytes
+            .iter()
+            .filter_map(serde_json::Value::as_u64)
+            .filter_map(|byte| u8::try_from(byte).ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let headers = items
+        .get(3)
+        .and_then(serde_json::Value::as_object)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    value.as_str().map(|value| (name.clone(), value.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ProxyResponse {
+        status,
+        content_type,
+        body,
+        headers,
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -672,6 +766,7 @@ mod tests {
         }
         function searchContent(key, quick, pg) { return { list: [{ vod_id: "200", vod_name: "搜索:" + key }] }; }
         function playerContent(flag, id, vipFlags) { return { parse: 0, url: id }; }
+        function proxy(params) { return [200, "text/plain", "p=" + (params.url || "")]; }
     "#;
 
     fn serve_plugin() -> String {
@@ -767,5 +862,36 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(play.url.unwrap().values[0].v, "http://x/a.mp4");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn type3_plugin_proxy_returns_an_array() {
+        let mut site = site(serve_plugin());
+        site.key = "js-proxy-test".to_owned();
+        let params = std::collections::BTreeMap::from([("url".to_owned(), "x".to_owned())]);
+        let response = parse_proxy(&js_spider::proxy(&site, &params).unwrap()).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "text/plain");
+        assert_eq!(response.body, b"p=x");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parses_proxy_responses() {
+        let response =
+            parse_proxy(r#"[200,"text/plain",[104,105],{"Content-Range":"bytes 0-1/2"}]"#).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "text/plain");
+        assert_eq!(response.body, b"hi");
+        assert_eq!(
+            response.headers.get("Content-Range").map(String::as_str),
+            Some("bytes 0-1/2")
+        );
+        assert_eq!(
+            parse_proxy(r#"[404,"text/plain","nope"]"#).unwrap().status,
+            404
+        );
+        assert!(parse_proxy("{}").is_err());
     }
 }
