@@ -18,6 +18,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 mod crypto;
+mod html;
+mod trans;
+mod url;
 use md5::{Digest as _, Md5};
 use rquickjs::{Context, Function, Runtime, Value};
 use sha2::Sha256;
@@ -225,6 +228,17 @@ impl JsEngine {
                     crypto::random_url_safe(size as usize)
                 })?;
                 ctx.globals().set("__pholix_random", random)?;
+                let html_query = Function::new(ctx.clone(), |source: String, plan: String| {
+                    match html::query(&source, &plan) {
+                        Ok(value) => format!("{{\"ok\":{value}}}"),
+                        Err(error) => serde_json::json!({ "err": error }).to_string(),
+                    }
+                })?;
+                ctx.globals().set("__pholix_html_query", html_query)?;
+                let join_url = Function::new(ctx.clone(), |parent: String, child: String| {
+                    url::resolve(Some(&parent), Some(&child))
+                })?;
+                ctx.globals().set("__pholix_join_url", join_url)?;
                 let local_sink = Rc::clone(&local);
                 let local = Function::new(
                     ctx.clone(),
@@ -250,6 +264,11 @@ impl JsEngine {
                     globalThis.rsa = (mode, publicKey, encrypt, input, inputBase64, key, outputBase64) =>
                         __pholix_rsa(String(mode), !!publicKey, !!encrypt, String(input), !!inputBase64, String(key), !!outputBase64);
                     globalThis.random = globalThis.randomX = (size) => __pholix_random(Number(size) || 0);
+                    globalThis.joinUrl = (parent, child) => __pholix_join_url(parent == null ? "" : String(parent), child == null ? "" : String(child));
+                    globalThis.s2t = (text) => __pholix_s2t(String(text));
+                    globalThis.t2s = (text) => __pholix_t2s(String(text));
+                    globalThis.md5X = globalThis.md5;
+                    globalThis.sha256X = globalThis.sha256;
                     globalThis.local = {
                         get(key, fallback = null) {
                             const result = JSON.parse(__pholix_local("get", String(key), ""));
@@ -645,6 +664,49 @@ mod tests {
         let random = engine.eval_json("random(32).length").unwrap();
         assert_eq!(random, "43");
         assert_eq!(engine.eval_json("random(0)").unwrap(), r#""""#);
+    }
+
+    #[test]
+    fn html_query_matches_the_catvod_plan_contract() {
+        let engine = JsEngine::new().unwrap();
+        let plan = r#"{queries:{items:{selector:".item",fields:{href:{selector:"a",attribute:"href"},tags:{selector:"span",all:true}}}}}"#;
+        let html =
+            r#"<ul><li class="item"><a href="/a">A</a><span>x</span><span>y</span></li></ul>"#;
+        let source = format!(
+            r#"(() => {{
+                const result = htmlQuery({html:?}, {plan});
+                return [result.items.length, result.items[0].href, result.items[0].tags.join(",")];
+            }})()"#
+        );
+        assert_eq!(engine.eval_json(&source).unwrap(), r#"[1,"/a","x,y"]"#);
+        let error = engine
+            .eval_json(r#"(() => { try { htmlQuery("<p>x</p>", {}); return "ok"; } catch (e) { return e.message; } })()"#)
+            .unwrap();
+        assert!(
+            error.contains("HTML query requires 1..16 queries"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn url_and_translation_globals_match_the_catvod_host() {
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine
+                .eval_json(r#"joinUrl("http://a/b/c/d;p?q", "../g")"#)
+                .unwrap(),
+            r#""http://a/b/g""#
+        );
+        assert_eq!(
+            engine.eval_json(r#"s2t("汉字转换")"#).unwrap(),
+            r#""漢字轉換""#
+        );
+        assert_eq!(
+            engine.eval_json(r#"t2s("漢字轉換")"#).unwrap(),
+            r#""汉字转换""#
+        );
+        assert_eq!(engine.eval_json("md5X === md5").unwrap(), "true");
+        assert_eq!(engine.eval_json("sha256X === sha256").unwrap(), "true");
     }
 
     #[test]
