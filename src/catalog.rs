@@ -620,7 +620,6 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
     }
 }
 
-/// 原生目标的通用 GET 二进制；wasm 暂无 `fetch`。
 /// 通用 GET 文本。
 pub fn fetch_text(url: &str) -> Option<String> {
     with_client(|client| {
