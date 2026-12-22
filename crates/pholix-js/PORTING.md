@@ -4,7 +4,7 @@
 
 | TV / catvod | Rust | 状态 |
 | --- | --- | --- |
-| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + 编解码/加密 + local/缓存 + stream/socket + ES 模块完成，dialog 未移植 |
+| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + 编解码/加密 + local/缓存 + stream/socket + ES 模块完成，dialog 已接 UI（回调式 `onDialogAction` 未支持） |
 | `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`）均支持 |
 
 ## 已完成
@@ -26,6 +26,6 @@
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`dialog`（无 UI 通道，固定返回 `{}`）、`openWeb`（返回 `false`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
+1. CatVod Host API：`dialog` 已接入 App（同步阻塞插件线程，UI 提交后返回 `{button, values}`；`multiselect`/输入校验/`cancelable` 与回调 `onDialogAction` 未实现）、`openWeb`（返回 `false`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
-3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`proxyUrl` 由宿主启动的本地 `/proxy` 服务提供基址（未启动时返回空串，`local` 参数暂不区分回环/局域网）；`dialog` 仍是占位，`openWeb` 返回 `false`。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。
+3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`proxyUrl` 由宿主启动的本地 `/proxy` 服务提供基址（未启动时返回空串，`local` 参数暂不区分回环/局域网）；`dialog` 见上，`openWeb` 返回 `false`。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。

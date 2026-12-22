@@ -149,6 +149,10 @@ pub enum Tap {
     PlayerNext,
     /// 投屏页的设备行。
     Cast(usize),
+    /// 插件对话框里第几个输入项（文本聚焦或下拉切值）。
+    DialogField(usize),
+    /// 插件对话框里第几个按钮。
+    DialogButton(usize),
     Flag(usize),
     Episode(usize),
     Live(usize),
