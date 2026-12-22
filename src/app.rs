@@ -6919,15 +6919,31 @@ fn danmaku_opacity(alpha: u8) -> f32 {
 }
 
 /// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。
+#[derive(Debug, Clone, Copy)]
+struct DanmakuView {
+    scale: u8,
+    alpha: u8,
+    seconds: f64,
+    show_scroll: bool,
+    show_top: bool,
+    show_bottom: bool,
+}
+
 fn danmaku_layer(
     entries: &[pholix_danmaku::Entry],
     lanes: &[usize],
     now: f64,
     stage_height: f32,
-    scale: u8,
-    alpha: u8,
-    seconds: f64,
+    view: DanmakuView,
 ) -> El {
+    let DanmakuView {
+        scale,
+        alpha,
+        seconds,
+        show_scroll,
+        show_top,
+        show_bottom,
+    } = view;
     let mut layer = el()
         .key("player-danmaku-layer")
         .absolute(0.0, 0.0)
@@ -6951,13 +6967,16 @@ fn danmaku_layer(
         .alpha(danmaku_opacity(alpha));
         let line = text(message.to_owned()).font(style).color(color);
         layer = match entry.mode {
-            5 => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
-            4 => layer.child(
+            5 if show_top => layer.child(el().absolute(0.0, 12.0).w_full().center().child(line)),
+            5 => layer,
+            4 if show_bottom => layer.child(
                 el().absolute(0.0, (stage_height - 36.0).max(12.0))
                     .w_full()
                     .center()
                     .child(line),
             ),
+            4 => layer,
+            _ if !show_scroll => layer,
             _ => {
                 let lane = lanes.get(start + offset).copied().unwrap_or_default();
                 let top = 12.0 + lane.min(DANMAKU_LANES - 1) as f32 * 30.0;
@@ -7296,9 +7315,14 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         &state.danmaku_lanes,
                         clip.time(),
                         PLAYER_STAGE_HEIGHT,
-                        state.settings.danmaku_scale(),
-                        state.settings.danmaku_alpha(),
-                        f64::from(state.settings.danmaku_seconds()),
+                        DanmakuView {
+                            scale: state.settings.danmaku_scale(),
+                            alpha: state.settings.danmaku_alpha(),
+                            seconds: f64::from(state.settings.danmaku_seconds()),
+                            show_scroll: state.settings.danmaku_show_scroll(),
+                            show_top: state.settings.danmaku_show_top(),
+                            show_bottom: state.settings.danmaku_show_bottom(),
+                        },
                     )
                 } else {
                     el().key("player-danmaku-layer")
