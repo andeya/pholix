@@ -252,7 +252,12 @@ pub fn player(
 /// 无 rquickjs 绑定（Android/iOS）时的占位：报明确的平台缺口而不是静默失败。
 #[cfg(all(
     not(target_arch = "wasm32"),
-    not(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+    not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "android"
+    ))
 ))]
 mod js_spider {
     use std::collections::BTreeMap;
@@ -295,7 +300,12 @@ mod js_spider {
 /// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。
 #[cfg(all(
     not(target_arch = "wasm32"),
-    any(target_os = "macos", target_os = "linux", target_os = "windows")
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "android"
+    )
 ))]
 mod js_spider {
     use std::collections::BTreeMap;
