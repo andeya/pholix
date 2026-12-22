@@ -571,9 +571,25 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
 
 #[cfg(not(target_arch = "wasm32"))]
 type SubtitleSearch = Box<
-    dyn Fn(&pholix_subtitle::service::Query) -> Result<Vec<pholix_subtitle::service::Item>, String>
+    dyn Fn(
+            &pholix_subtitle::service::Query,
+        ) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String>
         + Send,
 >;
+
+/// SubtitleDB 的下一页；`None` 表示没有更多。
+type SubtitleMore = Option<(pholix_subtitle::service::Query, u32)>;
+
+/// 一次在线字幕搜索的结果：字幕轨 + 下一页。
+type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String>;
+
+/// 其它站点只有一页；统一成「条目 + 下一页 offset」。
+#[cfg(not(target_arch = "wasm32"))]
+fn one_page(
+    result: Result<Vec<pholix_subtitle::service::Item>, String>,
+) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
+    result.map(|items| (items, None))
+}
 
 /// 字幕站并行搜索：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
 /// 配置密钥后追加 SubDL/OpenSubtitles。单站失败不影响其他站；结果按 URL 去重。
@@ -583,34 +599,43 @@ fn fetch_online_subtitles(
     subdl_key: &str,
     opensubtitles_key: &str,
     subsource_key: &str,
-) -> Result<Vec<pholix_core::model::Sub>, String> {
+) -> SubtitleBatch {
     use pholix_subtitle::service;
 
     let query = service::Query::from_keyword(keyword);
     let outcomes = std::thread::scope(|scope| {
         let mut searches: Vec<(&str, SubtitleSearch)> = vec![
-            ("Shooter", Box::new(search_shooter)),
-            ("迅雷", Box::new(search_xunlei)),
-            ("SubtitleDB", Box::new(search_subtitle_db)),
-            ("Gestdown", Box::new(search_gestdown)),
-            ("Subtis", Box::new(search_subtis)),
+            ("Shooter", Box::new(|query| one_page(search_shooter(query)))),
+            ("迅雷", Box::new(|query| one_page(search_xunlei(query)))),
+            (
+                "SubtitleDB",
+                Box::new(|query| search_subtitle_db_page(query, 0)),
+            ),
+            (
+                "Gestdown",
+                Box::new(|query| one_page(search_gestdown(query))),
+            ),
+            ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
         ];
         if !subdl_key.trim().is_empty() {
             let key = subdl_key.trim().to_owned();
-            searches.push(("SubDL", Box::new(move |query| search_subdl(query, &key))));
+            searches.push((
+                "SubDL",
+                Box::new(move |query| one_page(search_subdl(query, &key))),
+            ));
         }
         if !opensubtitles_key.trim().is_empty() {
             let key = opensubtitles_key.trim().to_owned();
             searches.push((
                 "OpenSubtitles",
-                Box::new(move |query| search_open_subtitles(query, &key)),
+                Box::new(move |query| one_page(search_open_subtitles(query, &key))),
             ));
         }
         if !subsource_key.trim().is_empty() {
             let key = subsource_key.trim().to_owned();
             searches.push((
                 "SubSource",
-                Box::new(move |query| search_sub_source(query, &key)),
+                Box::new(move |query| one_page(search_sub_source(query, &key))),
             ));
         }
         searches
@@ -630,10 +655,14 @@ fn fetch_online_subtitles(
 
     let mut found = Vec::new();
     let mut errors = Vec::new();
+    let mut more = None;
     let mut seen = std::collections::HashSet::new();
     for (name, outcome) in outcomes {
         match outcome {
-            Ok(items) => {
+            Ok((items, next)) => {
+                if let Some(offset) = next {
+                    more = Some((query.clone(), offset));
+                }
                 for item in items {
                     if item.url.is_empty() || !seen.insert(item.url.clone()) {
                         continue;
@@ -651,7 +680,7 @@ fn fetch_online_subtitles(
             errors.join("；")
         });
     }
-    Ok(found)
+    Ok((found, more))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -681,14 +710,17 @@ fn search_xunlei(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn search_subtitle_db(
+fn search_subtitle_db_page(
     query: &pholix_subtitle::service::Query,
-) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    offset: u32,
+) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
     use pholix_subtitle::service;
     let client = subtitle_client()?;
     let (status, text) =
-        send_subtitle_request(&client, &service::subtitle_db_request(query, 0, ""))?;
-    Ok(service::parse_subtitle_db(status, &text, 0, query)?.items)
+        send_subtitle_request(&client, &service::subtitle_db_request(query, offset, ""))?;
+    let page = service::parse_subtitle_db(status, &text, offset, query)?;
+    let next = (page.next_offset > 0).then_some(page.next_offset);
+    Ok((page.items, next))
 }
 
 /// 字幕下载请求头：只有 SubSource 需要密钥。
@@ -1274,7 +1306,9 @@ pub struct AppState {
     sub_tracks: Vec<pholix_core::model::Sub>,
     sub_index: usize,
     subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
-    subtitle_search: Option<Receiver<Result<Vec<pholix_core::model::Sub>, String>>>,
+    subtitle_search: Option<Receiver<SubtitleBatch>>,
+    /// SubtitleDB 的下一页：查询条件 + offset。
+    subtitle_more: SubtitleMore,
     subtitle_note: String,
     /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
     subtitle_delay: f64,
@@ -1972,6 +2006,7 @@ impl AppState {
             sub_index: 0,
             subtitle_pending: None,
             subtitle_search: None,
+            subtitle_more: None,
             subtitle_note: String::new(),
             subtitle_delay: 0.0,
             subtitle_on: prefs.subtitle,
@@ -2686,7 +2721,8 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     state.poll_playback_report(now);
     if let Some(rx) = state.subtitle_search.take() {
         match rx.try_recv() {
-            Ok(Ok(subs)) => {
+            Ok(Ok((subs, more))) => {
+                state.subtitle_more = more;
                 state.accept_online_subtitles(subs);
                 dirty = true;
             }
@@ -3397,10 +3433,19 @@ impl AppState {
     fn accept_online_subtitles(&mut self, subs: Vec<pholix_core::model::Sub>) {
         let added = self.merge_online_subtitles(subs);
         if added == 0 {
-            self.subtitle_note = "没有新的在线字幕".to_owned();
+            self.subtitle_note = if self.subtitle_more.is_some() {
+                "没有新的在线字幕 · N 下一页".to_owned()
+            } else {
+                "没有新的在线字幕".to_owned()
+            };
             return;
         }
-        self.subtitle_note = format!("在线字幕 +{added} · C 切换");
+        let more = if self.subtitle_more.is_some() {
+            " · N 下一页"
+        } else {
+            ""
+        };
+        self.subtitle_note = format!("在线字幕 +{added} · C 切换{more}");
         self.sub_index = self.sub_tracks.len() - added;
         self.subtitle_on = true;
         self.persist_play_prefs();
@@ -3418,7 +3463,49 @@ impl AppState {
             return;
         }
         self.subtitle_note = "正在搜索在线字幕…".to_owned();
+        self.subtitle_more = None;
         self.search_subtitles_async(keyword);
+    }
+
+    /// 继续拉 SubtitleDB 的下一页；只在首轮结果给出 `next_offset` 后可用。
+    fn search_more_subtitles(&mut self) {
+        if self.subtitle_search.is_some() {
+            return;
+        }
+        let Some((query, offset)) = self.subtitle_more.take() else {
+            self.subtitle_note = "没有更多在线字幕".to_owned();
+            return;
+        };
+        self.subtitle_note = format!("正在加载更多字幕（offset {offset}）…");
+        self.search_more_subtitles_async(query, offset);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn search_more_subtitles_async(&mut self, query: pholix_subtitle::service::Query, offset: u32) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let outcome = search_subtitle_db_page(&query, offset).map(|(items, next)| {
+                (
+                    items.into_iter().map(sub_from_item).collect(),
+                    next.map(|next| (query, next)),
+                )
+            });
+            let _ = tx.send(outcome);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_search = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn search_more_subtitles_async(
+        &mut self,
+        _query: pholix_subtitle::service::Query,
+        _offset: u32,
+    ) {
+        self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3495,6 +3582,7 @@ impl AppState {
     fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
         self.playback_failed = false;
         self.subtitle_note.clear();
+        self.subtitle_more = None;
         self.subtitle_delay = 0.0;
         self.media_headers.clone_from(header);
         if let Some(old) = self.media.take() {
@@ -5292,6 +5380,10 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             state.search_subtitles();
             true
         }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("n") => {
+            state.search_more_subtitles();
+            true
+        }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("c") => {
             state.cycle_subtitle()
         }
@@ -6663,6 +6755,25 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn online_subtitle_note_points_at_the_next_page() {
+        use pholix_core::model::Sub;
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.subtitle_more = Some((pholix_subtitle::service::Query::from_keyword("片名"), 30));
+        state.accept_online_subtitles(Vec::new());
+        assert!(state.subtitle_note.contains("N 下一页"));
+        state.accept_online_subtitles(vec![Sub {
+            url: "https://s/a.srt".to_owned(),
+            ..Sub::default()
+        }]);
+        assert!(state.subtitle_note.contains("在线字幕 +1"));
+        assert!(state.subtitle_note.contains("N 下一页"));
+        state.subtitle_more = None;
+        state.subtitle_note.clear();
+        state.accept_online_subtitles(Vec::new());
+        assert!(!state.subtitle_note.contains("下一页"));
     }
 
     #[test]
