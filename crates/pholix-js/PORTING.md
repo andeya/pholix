@@ -26,6 +26,6 @@
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`dialog`（无 UI 通道，固定返回 `{}`）、`proxy`、`socket`、`openWeb`；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
+1. CatVod Host API：`dialog`（无 UI 通道，固定返回 `{}`）、`proxy`（空串）、`socket`、`openWeb`（返回 `false`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
-3. `catvod:host` 的 `connect`/socket/dialog/proxy 仍为占位；`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。
+3. `catvod:host` 的 `connect`/socket/dialog/proxy 仍为占位（`openWeb` 返回 `false`）；`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。
