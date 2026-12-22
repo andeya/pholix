@@ -577,19 +577,11 @@ pub fn configure(config: &pholix_core::config::VodConfig) {
         .filter_map(|entry| entry.split_once('='))
         .map(|(host, ip)| (host.trim().to_owned(), ip.trim().to_owned()))
         .collect();
-    let doh = config.doh.iter().find_map(|value| {
-        let url = value.get("url")?.as_str()?;
-        let ips: Vec<String> = value
-            .get("ips")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|ip| ip.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        pholix_net::doh::DohConfig::new(url, &ips).ok()
+    let doh = config.doh.iter().find_map(|entry| {
+        if entry.url.is_empty() {
+            return None;
+        }
+        pholix_net::doh::DohConfig::new(&entry.url, &entry.ips).ok()
     });
     let _ = network_config().set(pholix_net::http::ClientConfig {
         hosts,

@@ -1541,6 +1541,7 @@ dependencies = [
 name = "pholix-core"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -1683,6 +1684,7 @@ name = "pholix-live"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "pholix-core",
  "quick-xml",
  "serde",
  "serde_json",
