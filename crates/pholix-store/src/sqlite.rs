@@ -107,6 +107,18 @@ impl Database {
 
     // Config
 
+    /// 全部订阅配置（所有 `type`），备份用。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn all_configs(&self) -> Result<Vec<ConfigRecord>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id,type,time,url,json,name,logo,home,parse FROM Config ORDER BY id")?;
+        let rows = statement.query_map([], config_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// 按 `type` 倒序。
     ///
     /// # Errors
@@ -187,6 +199,29 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// 全部观看历史，备份用。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn all_histories(&self) -> Result<Vec<HistoryRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History ORDER BY createTime DESC",
+        )?;
+        let rows = statement.query_map([], history_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// 清空所有表；恢复备份前调用。
+    ///
+    /// # Errors
+    /// 删除失败。
+    pub fn clear_all(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM Keep; DELETE FROM Site; DELETE FROM Live; DELETE FROM Track; DELETE FROM Config; DELETE FROM Device; DELETE FROM History;",
+        )?;
+        Ok(())
+    }
+
     /// 按主键读取。
     ///
     /// # Errors
@@ -248,6 +283,24 @@ impl Database {
     }
 
     // Site
+
+    /// 全部站点覆盖，备份用。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn all_sites(&self) -> Result<Vec<SiteRecord>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT `key`,searchable,changeable FROM Site ORDER BY `key`")?;
+        let rows = statement.query_map([], |row| {
+            Ok(SiteRecord {
+                key: row.get(0)?,
+                searchable: row.get(1)?,
+                changeable: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
 
     /// # Errors
     /// 查询失败。
@@ -379,6 +432,25 @@ impl Database {
 
     // Live
 
+    /// 全部直播源记录，备份用。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn all_live(&self) -> Result<Vec<LiveRecord>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT name,keep,boot,pass FROM Live ORDER BY name")?;
+        let rows = statement.query_map([], |row| {
+            Ok(LiveRecord {
+                name: row.get(0)?,
+                keep: row.get(1)?,
+                boot: row.get(2)?,
+                pass: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// # Errors
     /// 查询失败。
     pub fn live(&self, name: &str) -> Result<Option<LiveRecord>> {
@@ -449,20 +521,6 @@ impl Database {
     }
 }
 
-fn config_row(row: &Row<'_>) -> rusqlite::Result<ConfigRecord> {
-    Ok(ConfigRecord {
-        id: row.get(0)?,
-        kind: row.get(1)?,
-        time: row.get(2)?,
-        url: row.get(3)?,
-        json: row.get(4)?,
-        name: row.get(5)?,
-        logo: row.get(6)?,
-        home: row.get(7)?,
-        parse: row.get(8)?,
-    })
-}
-
 fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryRecord> {
     Ok(HistoryRecord {
         key: row.get(0)?,
@@ -481,6 +539,20 @@ fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryRecord> {
         speed: row.get(13)?,
         scale: row.get(14)?,
         cid: row.get(15)?,
+    })
+}
+
+fn config_row(row: &Row<'_>) -> rusqlite::Result<ConfigRecord> {
+    Ok(ConfigRecord {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        time: row.get(2)?,
+        url: row.get(3)?,
+        json: row.get(4)?,
+        name: row.get(5)?,
+        logo: row.get(6)?,
+        home: row.get(7)?,
+        parse: row.get(8)?,
     })
 }
 
