@@ -11,6 +11,7 @@ pub struct HomeState {
     sites: Vec<Site>,
     cursor: ListCursor,
     notice: Option<String>,
+    wall: Option<rune::Image>,
 }
 
 impl HomeState {
@@ -26,6 +27,7 @@ impl HomeState {
             sites,
             cursor,
             notice: None,
+            wall: None,
         }
     }
 
@@ -47,6 +49,11 @@ impl HomeState {
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// 配置 `wallpaper` 解码后的背景；重复设置会替换旧图。
+    pub fn set_wall(&mut self, wall: rune::Image) {
+        self.wall = Some(wall);
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -81,7 +88,7 @@ impl HomeState {
                 .color(t.text_secondary)
         };
         if self.sites.is_empty() {
-            return pholix_ui::page(
+            return pholix_ui::page_with_background(
                 "Pholix · 首页",
                 dark,
                 col()
@@ -95,6 +102,7 @@ impl HomeState {
                             .color(t.text_secondary),
                     )
                     .child(help()),
+                self.wall.as_ref(),
             );
         }
         let mut rows = col().w_full().gap(4.0).child(bar);
@@ -121,7 +129,12 @@ impl HomeState {
                 pholix_ui::Tap::Home(index),
             ));
         }
-        pholix_ui::page("Pholix · 首页", dark, rows.child(help()))
+        pholix_ui::page_with_background(
+            "Pholix · 首页",
+            dark,
+            rows.child(help()),
+            self.wall.as_ref(),
+        )
     }
 }
 
