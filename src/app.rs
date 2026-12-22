@@ -582,6 +582,7 @@ fn fetch_online_subtitles(
     keyword: &str,
     subdl_key: &str,
     opensubtitles_key: &str,
+    subsource_key: &str,
 ) -> Result<Vec<pholix_core::model::Sub>, String> {
     use pholix_subtitle::service;
 
@@ -603,6 +604,13 @@ fn fetch_online_subtitles(
             searches.push((
                 "OpenSubtitles",
                 Box::new(move |query| search_open_subtitles(query, &key)),
+            ));
+        }
+        if !subsource_key.trim().is_empty() {
+            let key = subsource_key.trim().to_owned();
+            searches.push((
+                "SubSource",
+                Box::new(move |query| search_sub_source(query, &key)),
             ));
         }
         searches
@@ -681,6 +689,52 @@ fn search_subtitle_db(
     let (status, text) =
         send_subtitle_request(&client, &service::subtitle_db_request(query, 0, ""))?;
     Ok(service::parse_subtitle_db(status, &text, 0, query)?.items)
+}
+
+/// 字幕下载请求头：只有 SubSource 需要密钥。
+fn subtitle_download_headers(
+    url: &str,
+    subsource_key: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    if url.contains("api.subsource.net") && !subsource_key.trim().is_empty() {
+        headers.insert("X-API-Key".to_owned(), subsource_key.trim().to_owned());
+    }
+    headers
+}
+
+/// 下载字幕正文；SubSource 的下载端点需要 `X-API-Key`。
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_subtitle_bytes(url: &str, subsource_key: &str) -> Result<Vec<u8>, String> {
+    let client = subtitle_client()?;
+    let options = pholix_net::options::RequestOptions {
+        headers: subtitle_download_headers(url, subsource_key),
+        ..pholix_net::options::RequestOptions::default()
+    };
+    client
+        .execute(&pholix_net::http::Request {
+            url: url.to_owned(),
+            options,
+        })
+        .map(|response| response.body)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn search_sub_source(
+    query: &pholix_subtitle::service::Query,
+    key: &str,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) =
+        send_subtitle_request(&client, &service::sub_source_search_request(key, query))?;
+    let Some(movie_id) = service::parse_sub_source_movies(status, &text, query)? else {
+        return Ok(Vec::new());
+    };
+    let (status, text) =
+        send_subtitle_request(&client, &service::sub_source_list_request(key, &movie_id))?;
+    Ok(service::parse_sub_source(status, &text, query)?.items)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1990,9 +2044,10 @@ impl AppState {
         if !keys.saved() {
             return false;
         }
-        let (subdl, opensubtitles) = keys.values();
+        let (subdl, opensubtitles, subsource) = keys.values();
         self.keys = None;
-        self.settings.set_subtitle_keys(subdl, opensubtitles);
+        self.settings
+            .set_subtitle_keys(subdl, opensubtitles, subsource);
         save_settings(self.settings.settings());
         self.settings.set_note(format!(
             "已保存字幕站点密钥：{} 个",
@@ -3368,6 +3423,7 @@ impl AppState {
                 &keyword,
                 &settings.subdl_key,
                 &settings.opensubtitles_key,
+                &settings.subsource_key,
             ));
             if let Some(waker) = waker {
                 waker();
@@ -3385,9 +3441,13 @@ impl AppState {
     fn fetch_subtitle_text(&mut self, url: String, format: pholix_subtitle::Format) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
+        let key = self.settings.settings().subsource_key;
         std::thread::spawn(move || {
-            let cues = catalog::fetch_text(&url)
-                .and_then(|text| pholix_subtitle::parse(&text, format).ok())
+            let cues = fetch_subtitle_bytes(&url, &key)
+                .and_then(|bytes| {
+                    pholix_subtitle::parse(&String::from_utf8_lossy(&bytes), format)
+                        .map_err(|error| error.to_string())
+                })
                 .unwrap_or_default();
             let _ = tx.send(cues);
             if let Some(waker) = waker {
@@ -3405,8 +3465,10 @@ impl AppState {
     fn fetch_subtitle_zip(&mut self, url: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
+        let key = self.settings.settings().subsource_key;
         std::thread::spawn(move || {
-            let cues = crate::catalog::fetch_bytes(&url)
+            let cues = fetch_subtitle_bytes(&url, &key)
+                .ok()
                 .and_then(|bytes| pholix_subtitle::archive::extract(&bytes).ok())
                 .and_then(|item| pholix_subtitle::parse(&item.text, item.format).ok())
                 .unwrap_or_default();
@@ -6051,6 +6113,17 @@ mod tests {
         state.save_history(600.0, Some(600.0), true, 20.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn subsource_downloads_carry_the_api_key_only_for_subsource() {
+        let headers = subtitle_download_headers(
+            "https://api.subsource.net/api/v1/subtitles/1/download",
+            " k ",
+        );
+        assert_eq!(headers.get("X-API-Key").map(String::as_str), Some("k"));
+        assert!(subtitle_download_headers("https://example.com/a.zip", "k").is_empty());
+        assert!(subtitle_download_headers("https://api.subsource.net/x", " ").is_empty());
     }
 
     #[test]
