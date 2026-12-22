@@ -84,7 +84,7 @@
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
 | 3.6c | 播放页触屏手势 | 完成 | 播放页根节点 `on_drag`：水平拖动换算目标时间（满宽最多 180s，松手才 seek，状态行显示 `→ Ns`），垂直拖动按高度调音量（0–100%，取消时还原）；直播无总时长只支持音量；2 个纯函数测试 + 1 个 Runtime 触摸测试；Android 模拟器 `input swipe` 实测音量 100%→78%，截图 `docs/evidence/android-player-drag.png` |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
-| 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项：写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；22 个根测试 |
+| 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项，底部「删除当前项」也可点；写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；23 个根测试 |
 | 2.2c | 相对封面补全 | 完成 | `plain::resolve_pic` 复刻 `SiteApi.resolvePic`：type 0/1 按响应最终 URL 解析相对封面并保留 `@Referer=` 等后缀；`fetch_response` 暴露重定向后 URL；11 个 spider 测试 |
 | 2.9 | Depot 多配置选择 | 完成 | 配置为 `{"urls":[...]}` 时首页显示配置列表（名称/地址、方向键+Enter、可点击）；选中后后台下载并解析 http(s) 或本地子配置，`Vod` 直接换成站点列表，嵌套 `Depot` 替换候选；失败在列表底部显示原因；2 个根测试 |
 | 2.7b | 直播分组触屏切换 | 完成 | 分组标题显示 `分组 i/n · 名称`，点击标题循环切组（最后一组回到第一组），频道焦点重置；键盘 ←→ 不变；1 个 app 测试 + 1 个 feature Runtime 点击测试；无真机截图（模拟器当前无直播源） |

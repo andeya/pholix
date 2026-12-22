@@ -115,8 +115,16 @@ impl HistoryState {
                 pholix_ui::Tap::History(index),
             ));
         }
+        body = body.child(pholix_ui::tap_row(
+            "删除当前项",
+            false,
+            "history-delete".to_owned(),
+            dark,
+            taps,
+            pholix_ui::Tap::HistoryDelete,
+        ));
         let body = body.child(
-            text("Enter 续播 · Del 删除")
+            text("Enter 续播 · Del 或「删除当前项」移除")
                 .key("history-help")
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
@@ -199,8 +207,16 @@ impl FavoritesState {
                 pholix_ui::Tap::Favorite(index),
             ));
         }
+        body = body.child(pholix_ui::tap_row(
+            "删除当前项",
+            false,
+            "favorites-delete".to_owned(),
+            dark,
+            taps,
+            pholix_ui::Tap::FavoriteDelete,
+        ));
         let body = body.child(
-            text("Enter 打开 · Del 删除")
+            text("Enter 打开 · Del 或「删除当前项」移除")
                 .key("favorites-help")
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
@@ -1415,6 +1431,7 @@ impl AppState {
                 }
                 false
             }
+            (Screen::History, pholix_ui::Tap::HistoryDelete) => self.delete_selected(),
             (Screen::History, pholix_ui::Tap::History(index)) => {
                 self.history_state
                     .as_mut()
@@ -1424,6 +1441,7 @@ impl AppState {
             (Screen::Settings, pholix_ui::Tap::Settings(index)) => {
                 self.settings.select(index) && self.activate()
             }
+            (Screen::Favorites, pholix_ui::Tap::FavoriteDelete) => self.delete_selected(),
             (Screen::Favorites, pholix_ui::Tap::Favorite(index)) => {
                 self.favorites_state
                     .as_mut()
@@ -2897,6 +2915,43 @@ mod tests {
         state.home_menu = Some(4);
         assert!(state.home_down(), "最后一项向下回到站点列表");
         assert_eq!(state.home_menu, None);
+    }
+
+    #[test]
+    fn history_delete_row_removes_the_selected_record() {
+        use pholix_store::model::HistoryRecord;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        for key in ["site@@@1@@@0", "site@@@2@@@0"] {
+            database
+                .save_history(&HistoryRecord {
+                    key: key.to_owned(),
+                    vod_name: Some(key.to_owned()),
+                    ..HistoryRecord::default()
+                })
+                .unwrap();
+        }
+        let mut state = AppState {
+            history_db: LocalDb(Some(database)),
+            ..AppState::default()
+        };
+        assert!(state.open_history());
+        assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+        assert_eq!(
+            state
+                .history_state
+                .as_ref()
+                .map(|history| history.records.len()),
+            Some(1)
+        );
+        state.history_state = None;
+        assert!(state.open_history());
+        assert_eq!(
+            state
+                .history_state
+                .as_ref()
+                .map(|history| history.records.len()),
+            Some(1)
+        );
     }
 
     #[test]
