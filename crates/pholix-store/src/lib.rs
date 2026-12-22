@@ -5,6 +5,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod backup;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod backup_file;
 pub mod model;
 #[cfg(not(target_arch = "wasm32"))]
 mod sqlite;
