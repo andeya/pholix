@@ -136,6 +136,17 @@ pub fn start_position(segments: &[Segment], opening_ms: i64, resume_ms: i64) -> 
     opening.max(resume_ms).max(0)
 }
 
+/// 起播位置再与播放载荷下发的 `position` 取大；插件给出的位置优先于片头/历史。
+#[must_use]
+pub fn start_position_with_result(
+    segments: &[Segment],
+    opening_ms: i64,
+    resume_ms: i64,
+    result_ms: i64,
+) -> i64 {
+    start_position(segments, opening_ms, resume_ms).max(result_ms)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -183,6 +194,24 @@ mod tests {
         assert_eq!(start_position(&segments, 0, -1), 0);
         assert_eq!(start_position(&segments, TIME_UNSET, -1), 90_000);
         assert_eq!(start_position(&segments, AUTO_SKIP, -1), 90_000);
+    }
+
+    #[test]
+    fn result_position_wins_over_history_and_opening() {
+        let segments = [Segment {
+            kind: Kind::Opening,
+            start: 0,
+            end: Some(90_000),
+        }];
+        assert_eq!(
+            start_position_with_result(&segments, AUTO_SKIP, 20_000, 0),
+            90_000
+        );
+        assert_eq!(
+            start_position_with_result(&segments, AUTO_SKIP, 20_000, 120_000),
+            120_000
+        );
+        assert_eq!(start_position_with_result(&segments, 0, 0, -1), 0);
     }
 
     #[test]

@@ -1358,6 +1358,8 @@ pub struct AppState {
     /// 历史里的片头/片尾手写值；`TIME_UNSET` 表示自动。
     skip_opening: i64,
     skip_ending: i64,
+    /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
+    result_position_ms: i64,
     playback_failed: bool,
     tick: f64,
     wake: Wake,
@@ -2057,6 +2059,7 @@ impl AppState {
             skip_segments: Vec::new(),
             skip_opening: pholix_playback::skip::TIME_UNSET,
             skip_ending: pholix_playback::skip::TIME_UNSET,
+            result_position_ms: 0,
             playback_failed: false,
             tick: 0.0,
             wake: Wake::default(),
@@ -2750,6 +2753,7 @@ impl AppState {
                 if !play.danmaku.is_empty() {
                     self.danmaku_sources.clone_from(&play.danmaku);
                 }
+                self.result_position_ms = play.position.unwrap_or(0).max(0);
                 self.start_player(&source, &play.header);
                 true
             }
@@ -3386,6 +3390,7 @@ impl AppState {
         self.error = None;
         self.player_title = episode.name.clone();
         self.player_from_live = false;
+        self.result_position_ms = 0;
         self.player_back = Screen::Detail;
         self.screen = Screen::Player;
         self.episode_url.clone_from(&episode.url);
@@ -3771,6 +3776,7 @@ impl AppState {
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
+        let mut start = self.result_position_ms.max(0);
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
         {
@@ -3778,12 +3784,17 @@ impl AppState {
             self.skip_ending = record.ending;
             let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
                 .map_or(0, |seconds| (seconds * 1000.0) as i64);
-            let start =
-                pholix_playback::skip::start_position(&self.skip_segments, record.opening, resume);
-            if start > 0 {
-                clip.seek(start as f64 / 1000.0);
-            }
+            start = pholix_playback::skip::start_position_with_result(
+                &self.skip_segments,
+                record.opening,
+                resume,
+                start,
+            );
         }
+        if start > 0 {
+            clip.seek(start as f64 / 1000.0);
+        }
+        self.result_position_ms = 0;
         if !self.player_from_live {
             self.load_danmaku(source);
         }
