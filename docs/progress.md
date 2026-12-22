@@ -67,6 +67,7 @@
 | --- | --- | --- | --- |
 | 2.1 | `pholix-spider` ABI trait、运行时判定与无插件站点 HTTP 协议 | 完成 | `plain` 构造 home/category/detail/search 请求并解析 `Result`；type 0 XML 结果由 `xml_result` 解析为分类/影片/线路；首页/搜索列表无封面时 `fetch_pic` 批量补抓；10 个测试；wasm check 通过；封面补抓差异见 PORTING |
 | 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 完成 | `browse.rs`：历史/剧集/搜索/直播 id 与 `wrap_index`/`page_bounds`；6 个测试；Media3 构造留在 feature |
+| 2.3a | 应用内配置地址 | 完成（桌面/移动，Web 仅远程地址） | 设置页第 14 行「配置地址」打开单行输入页（设置行压缩到 32pt，14 行在 960×600 首屏完整可见；新增 headless `config` 场景），Enter 保存到 `settings.json` 的 `config_url` 并立即重载；`load_config_preferring` 优先级 `PHOLIX_CONFIG` > 设置地址 > `config.json`/沙盒路径；http(s) 当作单候选 Depot 进选择页，本地路径直接读文件解析；留空恢复默认查找；地址栏摘要只显示 host；1 个根测试 + 1 个 settings 测试 |
 | 2.3 | `features/home` + `features/browse` 首屏 | 完成 | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；headless CPU 快照与 `packaging/golden/home.png` 已纳入 `verify` |
 | 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |

@@ -24,6 +24,8 @@ pub struct Settings {
     pub incognito: bool,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
+    /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
+    pub config_url: String,
     /// DLNA 渲染器 UDN；空串表示首次启动时生成。
     pub dlna_uuid: String,
 }
@@ -40,6 +42,7 @@ impl Default for Settings {
             subsource_key: String::new(),
             incognito: false,
             remote_enabled: false,
+            config_url: String::new(),
             dlna_uuid: String::new(),
         }
     }
@@ -61,10 +64,12 @@ pub enum SettingsAction {
     ImportBackup,
     /// 编辑需 Token 的字幕站密钥。
     SubtitleKeys,
+    /// 编辑配置地址。
+    ConfigUrl,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 13;
+const ROWS: usize = 14;
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -126,6 +131,11 @@ impl SettingsState {
     /// 起停失败时回写网页遥控开关。
     pub fn set_remote_enabled(&mut self, enabled: bool) {
         self.settings.remote_enabled = enabled;
+    }
+
+    /// 保存配置地址；空串恢复默认查找。
+    pub fn set_config_url(&mut self, url: String) {
+        self.settings.config_url = url;
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -199,6 +209,10 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Changed);
                 true
             }
+            13 => {
+                self.action = Some(SettingsAction::ConfigUrl);
+                true
+            }
             _ => false,
         }
     }
@@ -253,21 +267,23 @@ impl SettingsState {
             ("字幕站点密钥", key_summary(&self.settings)),
             ("无痕播放", on_off(self.settings.incognito)),
             ("网页遥控", on_off(self.settings.remote_enabled)),
+            ("配置地址", config_summary(&self.settings)),
         ];
-        let mut body = col().w_full().gap(4.0);
+        let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
             let label = if value.is_empty() {
                 name.to_owned()
             } else {
                 format!("{name}    {value}")
             };
-            body = body.child(pholix_ui::tap_row(
+            body = body.child(pholix_ui::tap_row_h(
                 &label,
                 row == index,
                 format!("setting-{row}"),
                 dark,
                 taps,
                 pholix_ui::Tap::Settings(row),
+                32.0,
             ));
         }
         body = body.child(
@@ -286,6 +302,22 @@ impl SettingsState {
         }
         pholix_ui::page("设置", dark, body)
     }
+}
+
+/// 配置地址摘要：只显示 host，避免设置页被长 URL 撑开。
+fn config_summary(settings: &Settings) -> String {
+    let url = settings.config_url.trim();
+    if url.is_empty() {
+        return String::new();
+    }
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    format!("已配置 {host}")
 }
 
 /// 已配置的付费字幕站数量。
@@ -408,6 +440,69 @@ impl SubtitleKeysState {
     }
 }
 
+/// 配置地址编辑页：单行输入，Enter 保存。
+#[derive(Debug)]
+pub struct ConfigUrlState {
+    edit: TextEdit,
+    saved: bool,
+}
+
+impl ConfigUrlState {
+    #[must_use]
+    pub fn new(url: &str) -> Self {
+        Self {
+            edit: TextEdit::new(url.trim()),
+            saved: false,
+        }
+    }
+
+    /// 用户已按 Enter 提交；宿主读取 `value` 后丢弃本页。
+    #[must_use]
+    pub fn value(&self) -> String {
+        self.edit.text.trim().to_owned()
+    }
+
+    #[must_use]
+    pub const fn saved(&self) -> bool {
+        self.saved
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let body = col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                text("http(s) 地址或本地文件；留空恢复按 PHOLIX_CONFIG 与默认路径查找。")
+                    .key("config-help")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            )
+            .child(
+                text_input(&self.edit, type_::BODY.lh(24.0))
+                    .key("config-field")
+                    .w_full()
+                    .color(t.text)
+                    .on_edit(|state: &mut Self| &mut state.edit)
+                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                        if event.key == Key::Enter {
+                            state.saved = true;
+                            return true;
+                        }
+                        false
+                    }),
+            )
+            .child(
+                text("Enter 保存并重载 · Esc 返回")
+                    .key("config-footer")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        pholix_ui::page("配置地址", dark, body)
+    }
+}
+
 fn on_off(value: bool) -> String {
     if value {
         "开".to_owned()
@@ -431,6 +526,20 @@ mod tests {
         assert!(state.settings().remote_enabled);
         assert!(state.cycle(0));
         assert!(!state.settings().remote_enabled);
+    }
+
+    #[test]
+    fn config_row_opens_editor_and_summarizes_the_host() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(13));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::ConfigUrl));
+        assert_eq!(config_summary(&state.settings()), "");
+        state.set_config_url("https://example.com/config.json".to_owned());
+        assert_eq!(config_summary(&state.settings()), "已配置 example.com");
+        let editor = ConfigUrlState::new("  https://example.com/a.json ");
+        assert_eq!(editor.value(), "https://example.com/a.json");
+        assert!(!editor.saved());
     }
 
     #[test]

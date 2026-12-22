@@ -19,7 +19,9 @@ use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
 use pholix_feature_search::{SearchAction, SearchState};
-use pholix_feature_settings::{Settings, SettingsAction, SettingsState, SubtitleKeysState};
+use pholix_feature_settings::{
+    ConfigUrlState, Settings, SettingsAction, SettingsState, SubtitleKeysState,
+};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
@@ -1366,6 +1368,7 @@ pub struct AppState {
     search: Option<SearchState>,
     settings: SettingsState,
     keys: Option<SubtitleKeysState>,
+    config_edit: Option<ConfigUrlState>,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -2064,6 +2067,7 @@ impl AppState {
             search: None,
             settings: SettingsState::new(prefs),
             keys: None,
+            config_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -2587,6 +2591,9 @@ impl AppState {
     }
 
     fn back(&mut self) -> bool {
+        if self.screen == Screen::Settings && self.config_edit.take().is_some() {
+            return true;
+        }
         self.error = None;
         if self.screen == Screen::Home && self.home_menu.take().is_some() {
             return true;
@@ -2800,6 +2807,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
+    dirty |= state.poll_config_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
     dirty |= state.poll_dialog();
@@ -3018,11 +3026,39 @@ fn remote_depot(value: &str) -> Option<Depot> {
     })
 }
 
+/// 读本地配置；HTTP(S) 已在 `remote_depot` 处理。
+fn read_config_file(value: &str) -> Option<String> {
+    let path = value.strip_prefix("file://").unwrap_or(value);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::read_to_string(path).ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
+}
+
 fn load_config() -> ConfigDocument {
+    load_config_preferring(&load_settings().config_url)
+}
+
+/// 按给定地址优先加载配置；`PHOLIX_CONFIG` 仍然最优先。
+fn load_config_preferring(config_url: &str) -> ConfigDocument {
     if let Ok(value) = std::env::var("PHOLIX_CONFIG")
         && let Some(depot) = remote_depot(&value)
     {
         return ConfigDocument::Depot(vec![depot]);
+    }
+    let url = config_url.trim();
+    if !url.is_empty() {
+        if let Some(depot) = remote_depot(url) {
+            return ConfigDocument::Depot(vec![depot]);
+        }
+        if let Some(text) = read_config_file(url) {
+            return parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()));
+        }
     }
     let Some(text) = config_candidates()
         .into_iter()
@@ -4087,7 +4123,42 @@ impl AppState {
 
     fn open_settings(&mut self) -> bool {
         self.screen = Screen::Settings;
+        self.config_edit = None;
         true
+    }
+
+    /// 重新读取配置并切到对应入口；清掉旧站点状态。
+    fn reload_config(&mut self) -> bool {
+        self.depot = None;
+        self.config_edit = None;
+        let config_url = self.settings.settings().config_url;
+        match load_config_preferring(&config_url) {
+            ConfigDocument::Vod(config) => {
+                self.adopt_config(*config);
+            }
+            ConfigDocument::Depot(entries) => {
+                self.depot = Some(DepotState::new(entries));
+                self.home = HomeState::new(Vec::new());
+                self.screen = Screen::Home;
+                self.error = None;
+            }
+        }
+        true
+    }
+
+    /// 配置地址页按 Enter 保存：写偏好并立即重载配置。
+    fn poll_config_edit(&mut self) -> bool {
+        let Some(config) = self.config_edit.as_ref() else {
+            return false;
+        };
+        if !config.saved() {
+            return false;
+        }
+        let url = config.value();
+        self.config_edit = None;
+        self.settings.set_config_url(url);
+        save_settings(self.settings.settings());
+        self.reload_config()
     }
 
     /// 执行设置页动作；返回状态是否变化。
@@ -4108,15 +4179,9 @@ impl AppState {
                 self.sync_cast_receive();
                 self.pump_cast_receive();
             }
-            SettingsAction::ReloadConfig => match load_config() {
-                ConfigDocument::Vod(config) => self.adopt_config(*config),
-                ConfigDocument::Depot(entries) => {
-                    self.depot = Some(DepotState::new(entries));
-                    self.home = HomeState::new(Vec::new());
-                    self.screen = Screen::Home;
-                    self.error = None;
-                }
-            },
+            SettingsAction::ReloadConfig => {
+                self.reload_config();
+            }
             SettingsAction::ClearHistory => {
                 self.history_db.clear_history();
                 self.history_state = None;
@@ -4134,6 +4199,9 @@ impl AppState {
             SettingsAction::SubtitleKeys => {
                 self.keys = Some(SubtitleKeysState::new(&self.settings.settings()));
                 self.screen = Screen::Keys;
+            }
+            SettingsAction::ConfigUrl => {
+                self.config_edit = Some(ConfigUrlState::new(&self.settings.settings().config_url));
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -4774,7 +4842,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             || SearchState::default().view(dark, &state.taps),
             |search| search.view(dark, &state.taps),
         ),
-        Screen::Settings => state.settings.view(dark, &state.taps),
+        Screen::Settings => state.config_edit.as_ref().map_or_else(
+            || state.settings.view(dark, &state.taps),
+            |config| config.view(dark),
+        ),
         Screen::Keys => state.keys.as_ref().map_or_else(
             || status_page(dark, "字幕站点密钥", "", "keys-empty"),
             |keys| keys.view(dark),
@@ -5673,6 +5744,12 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("settings", |s: &mut AppState| {
                 s.open_settings();
+            }),
+            ("config", |s: &mut AppState| {
+                s.open_settings();
+                s.settings.select(13);
+                s.settings.activate();
+                s.handle_settings_action();
             }),
             ("keys", |s: &mut AppState| {
                 s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
@@ -7046,5 +7123,14 @@ mod tests {
         assert!(state.apply_tap(pholix_ui::Tap::WebClose));
         assert_eq!(state.screen, Screen::Home);
         assert!(state.web.is_none());
+    }
+    #[test]
+    fn configured_remote_url_loads_as_a_depot() {
+        let config = load_config_preferring("https://example.com/config.json");
+        assert!(
+            matches!(config, ConfigDocument::Depot(entries) if entries.len() == 1 && entries[0].url.contains("example.com"))
+        );
+        let local = load_config_preferring("definitely-missing-config.json");
+        assert!(matches!(local, ConfigDocument::Vod(_)));
     }
 }
