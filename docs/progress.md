@@ -92,7 +92,7 @@
 | 2.8 | 触屏/鼠标点击 | 完成（无 E2E） | `pholix_ui::{Taps,Tap,tap_row}`：列表行安装 `TxHandler::any` 点击处理器，只把 `Tap` 入队；`AppState::poll` 统一消费并复用 `activate()`（与 Enter 同一路径），筛选行点击循环取值；首页/分类/列表/详情/直播/历史/收藏/搜索全部可点；23 个根测试 + 15 个 feature 测试 |
 | 3.7c | 片头/广告/片尾跳过 | 完成（无开关） | `pholix-playback::skip` 复刻 `SkipSegment` 校验与 `VodSkipPolicy` 命中规则；播放载荷 `skips` 载入后每 0.5s 检查并 seek 到区间终点，`ending` 无终点时 seek 到片尾触发下一集；3 个 crate 测试 + 21 个根测试 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，视频下方显示当前句，`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；3 个 crate 测试 + 21 个根测试 |
-| 3.7a | 弹幕（B 站） | 完成（其它 fetcher 未移植） | `pholix-danmaku`：`cid_from_html`、评论地址/请求头、`<d p>` 解析并按时间排序；起播按 bilibili.com 自动拉取；播放页视频上叠加弹幕层：滚动弹幕 8 秒横穿、顶部/底部弹幕居中、按时间散列 7 条轨道、原色与字号；有弹幕时播放页重绘提高到 30fps，`D` 开关；3 个 crate 测试 + 30 个根测试；Android 模拟器播放页回归通过 |
+| 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |
 | 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
 
 ## M4 任务表
