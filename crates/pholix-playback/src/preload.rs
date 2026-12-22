@@ -2,7 +2,7 @@
 //!
 //! 只负责「累计播放 15 秒后允许预取」与下一集筛选；下载与播放器调用留在 app。
 
-use pholix_core::model::Episode;
+use pholix_core::model::{Episode, Flag};
 
 use crate::{SourceUrl, skip::TIME_UNSET, state::State};
 
@@ -79,11 +79,21 @@ impl Preloader {
 /// 下一集：反向播放取上一集；已选中或已是解析地址的剧集不预取。
 #[must_use]
 pub fn next_episode(state: &State, rev_play: bool) -> Option<&Episode> {
-    if !state.has_episode() {
-        return None;
-    }
-    let offset = if rev_play { -1 } else { 1 };
-    let episode = state.relative_episode(offset)?;
+    next_episode_at(state.flags(), state.flag_position(), rev_play)
+}
+
+/// 指定线路下标的下一集；越界下标返回 `None`。
+///
+/// 页面状态在 UI 光标里保存选中线路，不一定回写 `Flag.selected`，因此调用方
+/// 直接传线路下标，避免猜测。
+#[must_use]
+pub fn next_episode_at(flags: &[Flag], position: usize, rev_play: bool) -> Option<&Episode> {
+    let flag = flags.get(position)?;
+    let last = flag.episodes.len().checked_sub(1)?;
+    let offset = i64::from(if rev_play { -1 } else { 1 });
+    let current = i64::from(flag.position);
+    let target = usize::try_from((current + offset).clamp(0, i64::try_from(last).ok()?)).ok()?;
+    let episode = flag.episodes.get(target)?;
     if episode.selected || SourceUrl::is_resolved(&episode.url) {
         return None;
     }
@@ -145,6 +155,28 @@ mod tests {
         }]);
         state.set_sources(vec![Vod::default()]);
         state
+    }
+
+    #[test]
+    fn next_episode_at_uses_the_given_line_and_clamps() {
+        let flags = vec![
+            Flag {
+                flag: "a".to_owned(),
+                episodes: vec![episode("a1"), episode("a2")],
+                position: 0,
+                ..Flag::default()
+            },
+            Flag {
+                flag: "b".to_owned(),
+                episodes: vec![episode("b1"), episode("b2")],
+                position: 1,
+                ..Flag::default()
+            },
+        ];
+        assert_eq!(next_episode_at(&flags, 0, false).unwrap().url, "a2");
+        assert_eq!(next_episode_at(&flags, 1, false).unwrap().url, "b2");
+        assert_eq!(next_episode_at(&flags, 1, true).unwrap().url, "b1");
+        assert_eq!(next_episode_at(&flags, 2, false), None);
     }
 
     #[test]

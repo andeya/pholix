@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
-use pholix_core::model::{Category, Danmaku, Parse, Site};
+use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::DetailState;
 use pholix_feature_home::HomeState;
@@ -1570,6 +1570,27 @@ struct CoverJob {
 /// 下载代次 + 目标 + 字节接收端；代次不匹配说明结果已过期。
 type CoverPending = (u64, CoverSlot, Receiver<Result<Vec<u8>, String>>);
 
+/// 已解析并解码首帧的下一集；换集时直接接管，避免再次请求与冷启动解码。
+#[derive(Debug)]
+struct PreloadedVod {
+    episode_url: String,
+    flag: String,
+    source: String,
+    header: std::collections::BTreeMap<String, String>,
+    /// type 4 站点的 `playerContent` 载荷；直链为空。
+    result: Option<Box<VodResult>>,
+    clip: Player,
+}
+
+/// 正在向 type 4 站点解析下一集；代次变化后结果丢弃。
+#[derive(Debug)]
+struct PreloadJob {
+    epoch: u64,
+    episode_url: String,
+    flag: String,
+    rx: Receiver<Loaded>,
+}
+
 /// 根状态：路由、各 feature 状态与自检播放器。
 #[derive(Debug)]
 pub struct AppState {
@@ -1638,6 +1659,11 @@ pub struct AppState {
     tick: f64,
     wake: Wake,
     media: Option<Player>,
+    /// 累计播放 15 秒后预取下一集。
+    preloader: pholix_playback::preload::Preloader,
+    preload_epoch: u64,
+    preload_target: Option<PreloadedVod>,
+    preload_job: Option<PreloadJob>,
     history_db: LocalDb,
     history_state: Option<HistoryState>,
     favorites_state: Option<FavoritesState>,
@@ -2277,6 +2303,15 @@ impl Default for AppState {
     }
 }
 
+/// 按地址与请求头创建视频播放器；预取与正常起播共用。
+fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -> Player {
+    let mut request = Player::request(source);
+    for (name, value) in header {
+        request = request.header(name.clone(), value.clone());
+    }
+    request.video()
+}
+
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
@@ -2345,6 +2380,10 @@ impl AppState {
             tick: 0.0,
             wake: Wake::default(),
             media: None,
+            preloader: pholix_playback::preload::Preloader::new(),
+            preload_epoch: 0,
+            preload_target: None,
+            preload_job: None,
             history_db: LocalDb::open(),
             history_state: None,
             favorites_state: None,
@@ -3006,6 +3045,7 @@ impl AppState {
                 self.finish_dialog();
             }
             Screen::Player => {
+                self.clear_preload();
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
@@ -3099,9 +3139,6 @@ impl AppState {
                     self.error = Some("播放地址为空".to_owned());
                     return true;
                 };
-                self.finish_playback_report();
-                self.report_item = play.playback_report.clone();
-                self.report_site = self.current_site.clone();
                 let index = usize::try_from(url.position).unwrap_or_default();
                 let source = url
                     .values
@@ -3113,8 +3150,11 @@ impl AppState {
                     self.error = Some("播放地址为空".to_owned());
                     return true;
                 }
-                self.load_subtitles(&play.subs);
                 if play.parse == Some(1) {
+                    self.finish_playback_report();
+                    self.report_item = play.playback_report.clone();
+                    self.report_site = self.current_site.clone();
+                    self.load_subtitles(&play.subs);
                     let parse = self
                         .parses
                         .iter()
@@ -3136,16 +3176,8 @@ impl AppState {
                     );
                     return true;
                 }
-                self.skip_segments = play
-                    .skip_segments
-                    .iter()
-                    .filter_map(pholix_playback::skip::Segment::from_model)
-                    .collect();
-                if !play.danmaku.is_empty() {
-                    self.danmaku_sources.clone_from(&play.danmaku);
-                }
-                self.result_position_ms = play.position.unwrap_or(0).max(0);
-                self.start_player(&source, &play.header);
+                self.apply_play_metadata(&play);
+                self.start_player(&source, &play.header, true);
                 true
             }
             Loaded::Parsed { url, header } => {
@@ -3153,7 +3185,7 @@ impl AppState {
                     return false;
                 }
                 self.skip_segments.clear();
-                self.start_player(&url, &header);
+                self.start_player(&url, &header, false);
                 true
             }
             Loaded::Search(hits) => {
@@ -3312,6 +3344,9 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if state.poll_preload_job() {
+        dirty = true;
+    }
     // 直播页每分钟重算“正在播”，跨零点的节目名也会更新。
     if state.screen == Screen::Live && now - state.epg_tick >= 60.0 {
         state.epg_tick = now;
@@ -3333,11 +3368,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         dirty = true;
     }
     if state.screen == Screen::Player
-        && let Some((time, duration, ended)) = state.media.as_ref().map(|clip| {
+        && let Some((time, duration, ended, playing)) = state.media.as_ref().map(|clip| {
             (
                 clip.time(),
                 clip.duration(),
                 matches!(clip.state(), rune::PlayerState::Ended),
+                clip.is_playing(),
             )
         })
     {
@@ -3357,6 +3393,9 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 time = target;
                 dirty = true;
             }
+        }
+        if state.preload_tick(now, playing) {
+            dirty = true;
         }
         state.save_history(time, duration, ended, now);
         if ended && state.play_next_episode() {
@@ -3789,6 +3828,13 @@ impl AppState {
         if episode.url.is_empty() {
             return false;
         }
+        let flag = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag)
+            .map_or_else(String::new, |flag| flag.flag.clone());
+        let preloaded = self.take_preloaded(&episode.url, &flag);
+        self.clear_preload();
         if let Some(old) = self.media.take() {
             old.pause();
         }
@@ -3806,14 +3852,12 @@ impl AppState {
             .map_or_else(String::new, |(site, detail)| {
                 pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0)
             });
+        if let Some(preloaded) = preloaded {
+            return self.start_preloaded(preloaded);
+        }
         if let Some(site) = self.current_site.clone()
             && site.kind == Some(4)
         {
-            let flag = self
-                .detail
-                .as_ref()
-                .and_then(DetailState::selected_flag)
-                .map_or_else(String::new, |flag| flag.flag.clone());
             self.pending = catalog::player(site, flag, episode.url.clone(), None);
             if self.pending.is_some() {
                 return true;
@@ -3823,7 +3867,7 @@ impl AppState {
             .current_site
             .as_ref()
             .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
-        self.start_player(&episode.url, &header);
+        self.start_player(&episode.url, &header, true);
         true
     }
 
@@ -4175,7 +4219,24 @@ impl AppState {
     fn fetch_subtitle_zip(&mut self, _url: String) {}
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
-    fn start_player(&mut self, source: &str, header: &std::collections::BTreeMap<String, String>) {
+    fn start_player(
+        &mut self,
+        source: &str,
+        header: &std::collections::BTreeMap<String, String>,
+        preloadable: bool,
+    ) {
+        let clip = new_clip(source, header);
+        self.start_player_clip(source, clip, header);
+        self.begin_preload_watch(preloadable);
+    }
+
+    /// 接管已有播放器（预取命中或新建）；起播位置与偏好在这里统一应用。
+    fn start_player_clip(
+        &mut self,
+        source: &str,
+        clip: Player,
+        header: &std::collections::BTreeMap<String, String>,
+    ) {
         self.playback_failed = false;
         self.subtitle_note.clear();
         self.subtitle_more = None;
@@ -4184,11 +4245,6 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
-        let mut request = Player::request(source);
-        for (name, value) in header {
-            request = request.header(name.clone(), value.clone());
-        }
-        let clip = request.video();
         clip.set_muted(false);
         clip.set_rate(self.play_rate);
         clip.play();
@@ -4218,6 +4274,224 @@ impl AppState {
         }
         self.media = Some(clip);
         self.error = None;
+    }
+
+    /// 清空预取：递增代次让在途结果失效，并释放已解码的播放器。
+    fn clear_preload(&mut self) {
+        self.preload_epoch = self.preload_epoch.wrapping_add(1);
+        self.preloader.clear();
+        self.preload_target = None;
+        self.preload_job = None;
+    }
+
+    /// 下一集（线路名 + 地址）；直播、解析路径、末集与已选中地址不预取。
+    fn next_preload_episode(&self) -> Option<(String, String)> {
+        let detail = self.detail.as_ref()?;
+        if self.player_from_live {
+            return None;
+        }
+        let flag = detail.selected_flag()?.flag.clone();
+        let current = detail.selected_episode()?;
+        let next = detail.adjacent_episode(true)?;
+        if next.url.is_empty()
+            || next.url == current.url
+            || next.selected
+            || pholix_playback::SourceUrl::is_resolved(&next.url)
+        {
+            return None;
+        }
+        Some((next.url.clone(), flag))
+    }
+
+    /// 起播后开始 15 秒计时；`preloadable=false` 表示解析路径不能预取。
+    fn begin_preload_watch(&mut self, preloadable: bool) {
+        self.clear_preload();
+        if !preloadable
+            || self.player_from_live
+            || !self.settings.settings().preload_next
+            || self.next_preload_episode().is_none()
+        {
+            return;
+        }
+        self.preloader.update(false);
+    }
+
+    /// 播放进度推进；累计满 15 秒时触发一次预取。
+    fn preload_tick(&mut self, now: f64, playing: bool) -> bool {
+        if !self.preloader.is_waiting() {
+            return false;
+        }
+        if !self.settings.settings().preload_next {
+            self.clear_preload();
+            return false;
+        }
+        let now_ms = (now * 1000.0) as i64;
+        if !self.preloader.on_time_changed(playing, now_ms) {
+            return false;
+        }
+        self.start_preload_next();
+        true
+    }
+
+    /// 解析并预解码下一集：type 4 先请求 `playerContent`，其余直接建播放器。
+    fn start_preload_next(&mut self) {
+        let Some((episode_url, flag)) = self.next_preload_episode() else {
+            self.preloader.clear();
+            return;
+        };
+        let Some(site) = self.current_site.clone() else {
+            self.preloader.clear();
+            return;
+        };
+        if site.kind == Some(4) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let Some(rx) =
+                    catalog::player(site, flag.clone(), episode_url.clone(), self.wake.0.clone())
+                else {
+                    self.preloader.clear();
+                    return;
+                };
+                self.preload_job = Some(PreloadJob {
+                    epoch: self.preload_epoch,
+                    episode_url,
+                    flag,
+                    rx,
+                });
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (flag, episode_url);
+                self.preloader.clear();
+            }
+            return;
+        }
+        let clip = new_clip(&episode_url, &site.header);
+        clip.preload();
+        self.preload_target = Some(PreloadedVod {
+            source: episode_url.clone(),
+            episode_url,
+            flag,
+            header: site.header,
+            result: None,
+            clip,
+        });
+    }
+
+    /// 收取 type 4 预取请求；代次不符或连接断开时丢弃。
+    fn poll_preload_job(&mut self) -> bool {
+        let Some(job) = self.preload_job.take() else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Ok(Loaded::Play(play)) => {
+                self.accept_preload(*play, job.epoch, &job.episode_url, &job.flag);
+                true
+            }
+            Ok(_) => {
+                if job.epoch == self.preload_epoch {
+                    self.clear_preload();
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.preload_job = Some(job);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if job.epoch == self.preload_epoch {
+                    self.clear_preload();
+                }
+                true
+            }
+        }
+    }
+
+    /// type 4 的预取结果：拒绝需要二次解析/空地址的载荷。
+    fn accept_preload(&mut self, play: VodResult, epoch: u64, episode_url: &str, flag: &str) {
+        if epoch != self.preload_epoch
+            || self.screen != Screen::Player
+            || !self.settings.settings().preload_next
+        {
+            return;
+        }
+        let Some((expected_url, expected_flag)) = self.next_preload_episode() else {
+            self.clear_preload();
+            return;
+        };
+        if expected_url != episode_url
+            || expected_flag != flag
+            || play.parse == Some(1)
+            || !play.msg.is_empty()
+        {
+            self.clear_preload();
+            return;
+        }
+        let Some(url) = play.url.as_ref() else {
+            self.clear_preload();
+            return;
+        };
+        let index = usize::try_from(url.position).unwrap_or_default();
+        let source = url
+            .values
+            .get(index)
+            .or_else(|| url.values.first())
+            .map(|value| value.v.clone())
+            .unwrap_or_default();
+        if source.is_empty() {
+            self.clear_preload();
+            return;
+        }
+        let clip = new_clip(&source, &play.header);
+        clip.preload();
+        self.preload_target = Some(PreloadedVod {
+            episode_url: episode_url.to_owned(),
+            flag: flag.to_owned(),
+            source,
+            header: play.header.clone(),
+            result: Some(Box::new(play)),
+            clip,
+        });
+    }
+
+    /// 取走与目标剧集/线路匹配且未失败的预取。
+    fn take_preloaded(&mut self, episode_url: &str, flag: &str) -> Option<PreloadedVod> {
+        let target = self.preload_target.take()?;
+        if target.episode_url == episode_url
+            && target.flag == flag
+            && !matches!(target.clip.state(), rune::PlayerState::Failed(_))
+        {
+            Some(target)
+        } else {
+            None
+        }
+    }
+
+    /// 接管预取播放器；type 4 载荷里的字幕/弹幕/跳过一并应用。
+    fn start_preloaded(&mut self, preloaded: PreloadedVod) -> bool {
+        if let Some(play) = preloaded.result.as_deref() {
+            self.apply_play_metadata(play);
+        }
+        self.start_player_clip(&preloaded.source, preloaded.clip, &preloaded.header);
+        self.begin_preload_watch(true);
+        true
+    }
+
+    /// 播放载荷里与当前会话有关的字段。
+    fn apply_play_metadata(&mut self, play: &VodResult) {
+        self.finish_playback_report();
+        self.report_item = play.playback_report.clone();
+        self.report_site = self.current_site.clone();
+        self.load_subtitles(&play.subs);
+        self.skip_segments = play
+            .skip_segments
+            .iter()
+            .filter_map(pholix_playback::skip::Segment::from_model)
+            .collect();
+        if !play.danmaku.is_empty() {
+            self.danmaku_sources.clone_from(&play.danmaku);
+        }
+        self.result_position_ms = play.position.unwrap_or(0).max(0);
     }
 
     /// 起播时拉弹幕；优先用插件下发的弹幕源，其次按播放地址识别平台。
@@ -4390,7 +4664,7 @@ impl AppState {
                 self.history_key.clear();
                 self.episode_url.clear();
                 self.skip_segments.clear();
-                self.start_player(&uri, &std::collections::BTreeMap::new());
+                self.start_player(&uri, &std::collections::BTreeMap::new(), false);
             }
             dirty = true;
         }
@@ -4825,7 +5099,7 @@ impl AppState {
         self.player_from_live = true;
         self.player_back = Screen::Live;
         self.screen = Screen::Player;
-        self.start_player(&url, &header);
+        self.start_player(&url, &header, false);
         true
     }
 
@@ -4880,7 +5154,7 @@ impl AppState {
         self.player_from_live = true;
         self.player_back = Screen::Epg;
         self.screen = Screen::Player;
-        self.start_player(&url, &header);
+        self.start_player(&url, &header, false);
         true
     }
 
@@ -4998,7 +5272,7 @@ impl AppState {
             .current_site
             .as_ref()
             .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
-        self.start_player(&url, &header);
+        self.start_player(&url, &header, true);
         true
     }
 
@@ -7493,6 +7767,50 @@ mod tests {
         );
         state.taps.push(pholix_ui::Tap::Flag(0));
         assert_eq!(state.taps.drain(), vec![pholix_ui::Tap::Flag(0)]);
+    }
+
+    #[test]
+    fn preload_waits_for_the_setting_and_targets_the_adjacent_episode() {
+        let vod = pholix_core::model::Vod {
+            vod_name: "测试剧".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8#第2集$https://a/2.m3u8".to_owned(),
+            ..pholix_core::model::Vod::default()
+        };
+        let mut state = AppState {
+            detail: Some(DetailState::new(vod)),
+            current_site: Some(Site::default()),
+            ..AppState::default()
+        };
+        assert_eq!(
+            state.next_preload_episode(),
+            Some(("https://a/2.m3u8".to_owned(), "线路A".to_owned()))
+        );
+        state.begin_preload_watch(true);
+        assert!(!state.preloader.is_waiting(), "默认关闭预取");
+        assert!(state.settings.select(14));
+        assert!(state.settings.activate());
+        assert_eq!(
+            state.settings.take_action(),
+            Some(SettingsAction::Changed),
+            "预取开关应落盘"
+        );
+        state.begin_preload_watch(true);
+        assert!(state.preloader.is_waiting());
+        assert!(!state.preload_tick(0.0, true));
+        assert!(!state.preload_tick(14.0, true), "未满 15 秒不触发");
+        assert!(state.preload_tick(15.5, true), "累计满 15 秒触发");
+        assert!(state.preload_target.is_some());
+        assert!(state.preload_job.is_none());
+        assert!(
+            state.take_preloaded("https://a/2.m3u8", "线路A").is_none(),
+            "解码失败的预取必须丢弃，回退到正常请求"
+        );
+        assert!(state.preload_target.is_none());
+        state.detail.as_mut().unwrap().select_episode(1);
+        assert!(state.next_preload_episode().is_none(), "末集没有下一集");
+        state.clear_preload();
+        assert!(!state.preloader.is_waiting());
     }
 
     #[test]
