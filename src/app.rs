@@ -4109,14 +4109,20 @@ fn backup_prefs(settings: Settings) -> std::collections::BTreeMap<String, serde_
     prefs
 }
 
-/// Web 启动时从 `?config=<URL>` 读配置地址；其它平台没有浏览器地址栏。
+/// 浏览器地址栏里的查询参数；其它平台没有地址栏。
 #[cfg(target_arch = "wasm32")]
-fn web_config_url() -> Option<String> {
+fn web_query_param(name: &str) -> Option<String> {
     let href = web_sys::window()?.location().href().ok()?;
     let url = web_sys::Url::new(&href).ok()?;
     url.search_params()
-        .get("config")
+        .get(name)
         .filter(|value| !value.trim().is_empty())
+}
+
+/// Web 启动时从 `?config=<URL>` 读配置地址。
+#[cfg(target_arch = "wasm32")]
+fn web_config_url() -> Option<String> {
+    web_query_param("config")
 }
 
 /// 浏览器 `localStorage` 键；Web 宿主没有文件系统。
@@ -4184,6 +4190,10 @@ fn save_settings(settings: Settings) {
 fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {
     let mut sources = Vec::new();
     if let Ok(source) = std::env::var("PHOLIX_LIVE") {
+        sources.push(source);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(source) = web_query_param("live") {
         sources.push(source);
     }
     if !config_url.trim().is_empty() {
@@ -4299,9 +4309,20 @@ fn load_epg(urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
     rx
 }
 
+/// 浏览器单线程：就地解析后放进已完成的 channel。
 #[cfg(target_arch = "wasm32")]
-fn load_epg(_urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
-    let (_tx, rx) = std::sync::mpsc::channel();
+fn load_epg(urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
+    let offset = pholix_live::epg::local_offset_minutes();
+    let mut channels = Vec::new();
+    for url in urls {
+        if let Some(xml) = catalog::fetch_text(&url)
+            && let Some(mut parsed) = pholix_live::epg::parse(&xml, offset)
+        {
+            channels.append(&mut parsed);
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(channels);
     rx
 }
 
