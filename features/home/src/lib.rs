@@ -3,7 +3,7 @@
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, row, text};
+use rune::{El, col, text};
 
 /// 首页状态。
 #[derive(Debug, Default)]
@@ -86,32 +86,21 @@ impl HomeState {
     }
 }
 
-/// 首页动作条：方向键聚焦后左右选择，Enter 进入；触屏可直接点。
+/// 首页动作条：五项固定入口，进入后上下移动，触屏可直接点。
 fn menu_bar(dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
-    let t = rune::tok::theme(dark);
-    let mut bar = row().w_full().gap(4.0).key("home-menu");
+    let mut bar = col().w_full().gap(4.0).key("home-menu");
     for (index, label) in ["直播", "历史", "搜索", "收藏", "设置"]
         .into_iter()
         .enumerate()
     {
-        let selected = menu == Some(index);
-        let fill = if selected { t.indicator } else { t.bg };
-        let color = if selected { t.bg } else { t.text_secondary };
-        let taps = taps.clone();
-        bar = bar.child(
-            col()
-                .key(format!("home-menu-{index}"))
-                .h(32.0)
-                .grow(1.0)
-                .radius(6.0)
-                .fill(fill)
-                .center()
-                .child(text(label).font(type_::LABEL).color(color))
-                .on_press(rune::TxHandler::any(move |tx| {
-                    taps.push(pholix_ui::Tap::HomeMenu(index));
-                    tx.request_poll();
-                })),
-        );
+        bar = bar.child(pholix_ui::tap_row(
+            label,
+            menu == Some(index),
+            format!("home-menu-{index}"),
+            dark,
+            taps,
+            pholix_ui::Tap::HomeMenu(index),
+        ));
     }
     bar
 }
