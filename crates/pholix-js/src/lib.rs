@@ -115,6 +115,11 @@ impl JsEngine {
             pholix_net::http::HttpStream,
         >::new()));
         let next_stream = Rc::new(std::cell::Cell::new(0_u64));
+        let sessions = Rc::new(RefCell::new(std::collections::HashMap::<
+            u64,
+            pholix_net::http::HttpClient,
+        >::new()));
+        let next_session = Rc::new(std::cell::Cell::new(0_u64));
         context
             .with(|ctx| {
                 let log = Function::new(ctx.clone(), move |line: String| {
@@ -126,9 +131,15 @@ impl JsEngine {
                 })?;
                 ctx.globals().set("__pholix_log", log)?;
                 let stream_client = client.clone();
+                let download_client = client.clone();
+                let cookie_client = client.clone();
+                let set_cookie_client = client.clone();
+                let request_client = client.clone();
+                let request_sessions = Rc::clone(&sessions);
                 let request = Function::new(
                     ctx.clone(),
                     move |url: String, options: String| -> String {
+                        let client = session_client(&request_client, &request_sessions, &options);
                         match send(&client, &url, &options) {
                             Ok(body) => body,
                             Err(error) => {
@@ -149,21 +160,25 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_req", request)?;
-                let download_client = stream_client.clone();
+                let download_sessions = Rc::clone(&sessions);
                 let download = Function::new(
                     ctx.clone(),
                     move |url: String, path: String, options: String| -> Option<String> {
-                        download_file(&download_client, &url, &path, &options).err()
+                        let client =
+                            session_client(&download_client, &download_sessions, &options);
+                        download_file(&client, &url, &path, &options).err()
                     },
                 )?;
                 ctx.globals().set("__pholix_download", download)?;
                 let stream_table = Rc::clone(&streams);
                 let stream_ids = Rc::clone(&next_stream);
+                let stream_sessions = Rc::clone(&sessions);
                 let open_stream = Function::new(
                     ctx.clone(),
                     move |url: String, options: String| -> String {
-                        match open_stream(&stream_client, &stream_table, &stream_ids, &url, &options)
-                        {
+                        let client =
+                            session_client(&stream_client, &stream_sessions, &options);
+                        match open_stream(&client, &stream_table, &stream_ids, &url, &options) {
                             Ok(body) => body,
                             Err(error) => serde_json::json!({ "error": error }).to_string(),
                         }
@@ -195,6 +210,47 @@ impl JsEngine {
                         close_table.borrow_mut().remove(&token).is_some()
                     })?;
                 ctx.globals().set("__pholix_stream_close", stream_close)?;
+                let open_sessions = Rc::clone(&sessions);
+                let session_ids = Rc::clone(&next_session);
+                let session_open = Function::new(ctx.clone(), move || -> u64 {
+                    let Ok(client) = pholix_net::http::HttpClient::new(
+                        &pholix_net::http::ClientConfig::default(),
+                    ) else {
+                        return 0;
+                    };
+                    let id = session_ids.get() + 1;
+                    session_ids.set(id);
+                    open_sessions.borrow_mut().insert(id, client);
+                    id
+                })?;
+                ctx.globals().set("__pholix_session_open", session_open)?;
+                let close_sessions = Rc::clone(&sessions);
+                let session_close = Function::new(ctx.clone(), move |id: u64| -> bool {
+                    close_sessions.borrow_mut().remove(&id).is_some()
+                })?;
+                ctx.globals().set("__pholix_session_close", session_close)?;
+                let cookie_sessions = Rc::clone(&sessions);
+                let get_cookie = Function::new(
+                    ctx.clone(),
+                    move |url: String, id: Option<u64>| -> String {
+                        let client = id
+                            .and_then(|id| cookie_sessions.borrow().get(&id).cloned())
+                            .unwrap_or_else(|| cookie_client.clone());
+                        client.cookies(&url)
+                    },
+                )?;
+                ctx.globals().set("__pholix_get_cookie", get_cookie)?;
+                let set_cookie_sessions = Rc::clone(&sessions);
+                let set_cookie = Function::new(
+                    ctx.clone(),
+                    move |url: String, cookie: String, id: Option<u64>| -> bool {
+                        let client = id
+                            .and_then(|id| set_cookie_sessions.borrow().get(&id).cloned())
+                            .unwrap_or_else(|| set_cookie_client.clone());
+                        client.add_cookie(&url, &cookie)
+                    },
+                )?;
+                ctx.globals().set("__pholix_set_cookie", set_cookie)?;
                 let base64_encode = Function::new(ctx.clone(), |input: String| {
                     BASE64.encode(input.as_bytes())
                 })?;
@@ -485,11 +541,12 @@ impl JsEngine {
                         emitDanmaku() {},
                         req: hostReq,
                         local: (operation, key, value) => __pholix_local(String(operation), String(key), value == null ? "" : String(value)),
-                        getCookie: () => "",
-                        setCookie: () => {},
+                        getCookie: (url, id) => __pholix_get_cookie(String(url), id ?? null),
+                        setCookie: (url, cookie, id) => __pholix_set_cookie(String(url), String(cookie), id ?? null),
                         getUserAgent: () => "okhttp/3.15",
                         sleep: () => Promise.resolve(),
-                        session: () => 0,
+                        session: () => __pholix_session_open(),
+                        closeSession: (id) => __pholix_session_close(id),
                         closeSession: () => {},
                         reqUrl: hostReq,
                         s2t: (text) => __pholix_s2t(String(text)),
@@ -833,6 +890,18 @@ fn send(
     .to_string())
 }
 
+fn session_client(
+    default: &pholix_net::http::HttpClient,
+    sessions: &Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpClient>>>,
+    options_text: &str,
+) -> pholix_net::http::HttpClient {
+    let id = serde_json::from_str::<serde_json::Value>(options_text)
+        .ok()
+        .and_then(|value| value.get("netId").and_then(serde_json::Value::as_u64));
+    id.and_then(|id| sessions.borrow().get(&id).cloned())
+        .unwrap_or_else(|| default.clone())
+}
+
 fn download_file(
     client: &pholix_net::http::HttpClient,
     url: &str,
@@ -1055,6 +1124,66 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], false);
+    }
+
+    #[test]
+    fn keeps_cookies_apart_in_network_sessions() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                requests.push(String::from_utf8_lossy(&request).to_ascii_lowercase());
+                let response: &[u8] = if index == 0 {
+                    b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=A; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(response).unwrap();
+            }
+            requests
+        });
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                &format!(
+                    r#"import {{net}} from "catvod";
+                    globalThis.sessionRun = async () => {{
+                        const a = net.session();
+                        const b = net.session();
+                        const base = "http://{address}";
+                        await a.req(base + "/login");
+                        const cookie = a.getCookie(base);
+                        await a.req(base + "/check");
+                        await b.req(base + "/check");
+                        a.setCookie(base, "sid=manual");
+                        const manual = a.getCookie(base);
+                        a.close();
+                        b.close();
+                        return {{ cookie, manual }};
+                    }}"#
+                ),
+                "session-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("sessionRun", "[]").unwrap(),
+            r#"{"cookie":"sid=A","manual":"sid=manual"}"#
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains("cookie: sid=a"), "{}", requests[1]);
+        assert!(!requests[2].contains("cookie:"), "{}", requests[2]);
     }
 
     #[test]
