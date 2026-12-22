@@ -6192,6 +6192,13 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     }
 }
 
+/// 字幕字号百分比到 Rune 文本样式；TV `SubtitleSetting` 的缩放档位。
+fn subtitle_style(size: u8) -> TextStyle {
+    let mut style = type_::BODY;
+    style.size *= f32::from(size.clamp(50, 200)) / 100.0;
+    style
+}
+
 /// TV `scale` 三种模式到 Rune 画面适配的映射。
 fn player_fit(mode: u8) -> SurfaceFit {
     match mode {
@@ -6251,6 +6258,11 @@ fn player_view(state: &AppState, dark: bool) -> El {
     };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
     let fit = player_fit(state.settings.scale_mode());
+    let subtitle_style = subtitle_style(state.settings.subtitle_size());
+    let subtitle_top = (PLAYER_STAGE_HEIGHT
+        - f32::from(state.settings.subtitle_bottom())
+        - subtitle_style.line_px())
+    .max(0.0);
     let picker_controls =
         (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail)
             .then(|| {
@@ -6286,13 +6298,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 .child(el().key("player-video").w_full().h_full().video(clip, fit))
                 .child(
                     el().key("player-subtitle-layer")
-                        .absolute(0.0, (PLAYER_STAGE_HEIGHT - 44.0).max(0.0))
+                        .absolute(0.0, subtitle_top)
                         .w_full()
                         .center()
                         .child(
                             text(subtitle)
                                 .key("player-subtitle")
-                                .font(type_::BODY)
+                                .font(subtitle_style)
                                 .color(t.text),
                         ),
                 )
@@ -7596,6 +7608,17 @@ mod tests {
         assert!(is_image_bytes(b"RIFF0000WEBP"));
         assert!(!is_image_bytes(b"<html>"));
         assert!(!is_image_bytes(&[]));
+    }
+
+    #[test]
+    fn subtitle_style_follows_the_size_setting() {
+        let normal = subtitle_style(100);
+        assert!((normal.size - type_::BODY.size).abs() < f32::EPSILON);
+        let large = subtitle_style(175);
+        assert!((large.size - type_::BODY.size * 1.75).abs() < 1e-6);
+        assert!((subtitle_style(200).size - type_::BODY.size * 2.0).abs() < 1e-6);
+        assert!((subtitle_style(0).size - type_::BODY.size * 0.5).abs() < 1e-6);
+        assert_eq!(large.weight, type_::BODY.weight);
     }
 
     #[test]

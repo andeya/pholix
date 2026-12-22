@@ -28,6 +28,10 @@ pub struct Settings {
     pub preload_next: bool,
     /// 画面比例：0 适应、1 拉伸、2 裁切（对应 TV `scale`）。
     pub scale_mode: u8,
+    /// 字幕字号百分比（80/100/125/150/175），对应 TV `SubtitleSetting` 的缩放。
+    pub subtitle_size: u8,
+    /// 字幕距底部像素（20/32/44/60/76）。
+    pub subtitle_bottom: u8,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -50,6 +54,8 @@ impl Default for Settings {
             incognito: false,
             preload_next: false,
             scale_mode: 0,
+            subtitle_size: 100,
+            subtitle_bottom: 44,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -78,7 +84,9 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 16;
+const ROWS: usize = 18;
+const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
+const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -143,6 +151,28 @@ impl SettingsState {
 
     pub fn set_scale_mode(&mut self, mode: u8) {
         self.settings.scale_mode = mode.min(2);
+    }
+
+    /// 字幕字号百分比，越界夹到 50..=200。
+    #[must_use]
+    pub fn subtitle_size(&self) -> u8 {
+        self.settings.subtitle_size.clamp(50, 200)
+    }
+
+    /// 字幕到画面底部的距离（像素）。
+    #[must_use]
+    pub fn subtitle_bottom(&self) -> u8 {
+        self.settings.subtitle_bottom.min(120)
+    }
+
+    /// 设置字幕字号；吸附到最近的档位。
+    pub fn set_subtitle_size(&mut self, size: u8) {
+        self.settings.subtitle_size = nearest(&SUBTITLE_SIZES, size);
+    }
+
+    /// 设置字幕底距；吸附到最近的档位。
+    pub fn set_subtitle_bottom(&mut self, bottom: u8) {
+        self.settings.subtitle_bottom = nearest(&SUBTITLE_BOTTOMS, bottom);
     }
 
     /// 持久化的 DLNA UDN；首次启动为空。
@@ -252,6 +282,8 @@ impl SettingsState {
                 true
             }
             15 => self.cycle_scale(1),
+            16 => self.cycle_subtitle_size(1),
+            17 => self.cycle_subtitle_bottom(1),
             _ => false,
         }
     }
@@ -259,8 +291,11 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 15 => self.activate(),
+            0 | 1 | 11 | 12 | 14 => self.activate(),
             2 => self.cycle_speed(step),
+            15 => self.cycle_scale(step),
+            16 => self.cycle_subtitle_size(step),
+            17 => self.cycle_subtitle_bottom(step),
             _ => false,
         }
     }
@@ -279,6 +314,19 @@ impl SettingsState {
 
     fn cycle_scale(&mut self, step: i32) -> bool {
         self.settings.scale_mode = (i32::from(self.settings.scale_mode) + step).rem_euclid(3) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_subtitle_size(&mut self, step: i32) -> bool {
+        self.settings.subtitle_size = cycle(&SUBTITLE_SIZES, self.settings.subtitle_size, step);
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_subtitle_bottom(&mut self, step: i32) -> bool {
+        self.settings.subtitle_bottom =
+            cycle(&SUBTITLE_BOTTOMS, self.settings.subtitle_bottom, step);
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -315,6 +363,11 @@ impl SettingsState {
             ("配置地址", config_summary(&self.settings)),
             ("预取下一集", on_off(self.settings.preload_next)),
             ("画面比例", scale_label(self.settings.scale_mode)),
+            (
+                "字幕大小",
+                format!("{}%", nearest(&SUBTITLE_SIZES, self.settings.subtitle_size)),
+            ),
+            ("字幕位置", bottom_label(self.settings.subtitle_bottom)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -554,6 +607,35 @@ impl ConfigUrlState {
     }
 }
 
+/// 吸附到最近档位。
+fn nearest(values: &[u8], value: u8) -> u8 {
+    values
+        .iter()
+        .copied()
+        .min_by_key(|candidate| candidate.abs_diff(value))
+        .unwrap_or(value)
+}
+
+/// 在档位表中循环。
+fn cycle(values: &[u8], value: u8, step: i32) -> u8 {
+    let index = values
+        .iter()
+        .position(|candidate| *candidate == nearest(values, value))
+        .unwrap_or(0);
+    values[(index as i32 + step).rem_euclid(values.len() as i32) as usize]
+}
+
+fn bottom_label(bottom: u8) -> String {
+    match nearest(&SUBTITLE_BOTTOMS, bottom) {
+        20 => "低",
+        32 => "较低",
+        44 => "默认",
+        60 => "较高",
+        _ => "高",
+    }
+    .to_owned()
+}
+
 /// TV `scale` 的三种模式。
 fn scale_label(mode: u8) -> String {
     match mode {
@@ -590,6 +672,36 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.scale_mode(), 0);
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+    }
+
+    #[test]
+    fn subtitle_rows_cycle_size_and_bottom() {
+        let mut state = SettingsState::new(Settings::default());
+        assert_eq!(state.subtitle_size(), 100);
+        assert_eq!(state.subtitle_bottom(), 44);
+        assert!(state.select(16));
+        assert!(state.activate());
+        assert_eq!(state.subtitle_size(), 125);
+        assert!(state.cycle(1));
+        assert_eq!(state.subtitle_size(), 150);
+        assert!(state.select(17));
+        assert!(state.activate());
+        assert_eq!(state.subtitle_bottom(), 60);
+        assert!(state.cycle(-1));
+        assert_eq!(state.subtitle_bottom(), 44);
+        state.set_subtitle_size(200);
+        assert_eq!(state.subtitle_size(), 175);
+        state.set_subtitle_bottom(0);
+        assert_eq!(state.subtitle_bottom(), 20);
+    }
+
+    #[test]
+    fn old_settings_json_gets_the_new_subtitle_defaults() {
+        let settings: Settings = serde_json::from_str(r#"{"speed":1.5,"danmaku":false}"#).unwrap();
+        assert_eq!(settings.subtitle_size, 100);
+        assert_eq!(settings.subtitle_bottom, 44);
+        assert!(!settings.danmaku);
+        assert!((settings.speed - 1.5).abs() < f32::EPSILON);
     }
 
     #[test]
