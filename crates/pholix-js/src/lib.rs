@@ -231,7 +231,13 @@ impl JsEngine {
                 let proxy_url = Function::new(
                     ctx.clone(),
                     move |params: String, local: bool| -> String {
-                        proxy_url(proxy_base(), &proxy_site, &params, local)
+                        proxy_url(
+                            proxy_local_base(),
+                            proxy_lan_base(),
+                            &proxy_site,
+                            &params,
+                            local,
+                        )
                     },
                 )?;
                 ctx.globals().set("__pholix_proxy_url", proxy_url)?;
@@ -921,20 +927,35 @@ pub fn web_url(options: &str) -> Option<String> {
     Some(url.to_owned())
 }
 
-static PROXY_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static PROXY_LOCAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static PROXY_LAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// 设置本地代理服务的基址（由宿主在启动时调用一次）。
-pub fn set_proxy_base(base: impl Into<String>) {
-    let _ = PROXY_BASE.set(base.into());
+/// 设置代理服务基址（由宿主在启动时调用一次）：`local` 为回环地址，`lan` 为局域网地址。
+pub fn set_proxy_bases(local: impl Into<String>, lan: impl Into<String>) {
+    let _ = PROXY_LOCAL.set(local.into());
+    let _ = PROXY_LAN.set(lan.into());
 }
 
-/// 当前代理基址；未启动服务时为空串。
+/// 当前回环代理基址；未启动服务时为空串。
 #[must_use]
-pub fn proxy_base() -> &'static str {
-    PROXY_BASE.get().map_or("", String::as_str)
+pub fn proxy_local_base() -> &'static str {
+    PROXY_LOCAL.get().map_or("", String::as_str)
 }
 
-fn proxy_url(base: &str, site_key: &str, params: &str, local: bool) -> String {
+/// 当前局域网代理基址；未启动服务时为空串。
+#[must_use]
+pub fn proxy_lan_base() -> &'static str {
+    PROXY_LAN.get().map_or("", String::as_str)
+}
+
+fn proxy_url(
+    local_base: &str,
+    lan_base: &str,
+    site_key: &str,
+    params: &str,
+    local: bool,
+) -> String {
+    let base = if local { local_base } else { lan_base };
     if base.is_empty() {
         return String::new();
     }
@@ -943,7 +964,6 @@ fn proxy_url(base: &str, site_key: &str, params: &str, local: bool) -> String {
         base.trim_end_matches('/'),
         percent_encode(site_key)
     );
-    let _ = local;
     if let Ok(serde_json::Value::Object(values)) = serde_json::from_str::<serde_json::Value>(params)
     {
         for (name, value) in values {
@@ -1621,15 +1641,26 @@ mod tests {
 
     #[test]
     fn proxy_urls_encode_the_site_and_parameters() {
-        assert_eq!(proxy_url("", "site", "{}", true), "");
+        assert_eq!(proxy_url("", "", "site", "{}", true), "");
         assert_eq!(
             proxy_url(
                 "http://127.0.0.1:9/",
+                "http://192.168.1.2:9/",
                 "a b",
                 r#"{"url":"x&y","do":"bad"}"#,
                 true
             ),
             "http://127.0.0.1:9/proxy?do=js&siteKey=a%20b&url=x%26y"
+        );
+        assert_eq!(
+            proxy_url(
+                "http://127.0.0.1:9/",
+                "http://192.168.1.2:9/",
+                "s",
+                "{}",
+                false
+            ),
+            "http://192.168.1.2:9/proxy?do=js&siteKey=s"
         );
     }
 
