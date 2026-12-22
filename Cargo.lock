@@ -1673,6 +1673,7 @@ dependencies = [
  "pholix-ui",
  "rune",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
