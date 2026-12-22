@@ -263,8 +263,33 @@ impl JsEngine {
                     r#"globalThis.console = {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
                     };
-                    globalThis.req = (url, options) =>
-                        JSON.parse(__pholix_req(url, options == null ? "" : JSON.stringify(options)));
+                    const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                    globalThis.__pholix_bytes = (data) => {
+                        const text = String(data).replace(/[\s=]/g, "");
+                        const bytes = new Uint8Array((text.length * 3) >> 2);
+                        let buffer = 0, bits = 0, index = 0;
+                        for (const char of text) {
+                            const value = digits.indexOf(char);
+                            if (value < 0) throw new Error("Invalid base64");
+                            buffer = (buffer << 6) | value;
+                            bits += 6;
+                            if (bits >= 8) {
+                                bits -= 8;
+                                bytes[index++] = (buffer >> bits) & 255;
+                            }
+                        }
+                        return bytes.buffer;
+                    };
+                    const decodeReq = (result) => {
+                        if (result.base64 === true) {
+                            result.content = globalThis.__pholix_bytes(result.content);
+                            delete result.base64;
+                        }
+                        return result;
+                    };
+                    const hostReq = (url, options) =>
+                        decodeReq(JSON.parse(__pholix_req(String(url), options == null ? "" : JSON.stringify(options))));
+                    globalThis.req = hostReq;
                     globalThis.base64 = globalThis.base64Encode = (input) => __pholix_base64(String(input));
                     globalThis.base64Decode = (input) => __pholix_base64_decode(String(input));
                     globalThis.md5 = (input) => __pholix_md5(String(input));
@@ -303,8 +328,6 @@ impl JsEngine {
                             if (result.error) throw new Error(result.error);
                         },
                     };
-                    const hostReq = (url, options) =>
-                        JSON.parse(__pholix_req(String(url), options == null ? "" : JSON.stringify(options)));
                     const hostHtml = (html, plan) => {
                         const text = plan == null ? "" : (typeof plan === "string" ? plan : JSON.stringify(plan));
                         const result = JSON.parse(__pholix_html_query(String(html), text));
@@ -694,13 +717,21 @@ impl LocalStore {
 
 /// CatVod `req(url, options)`：同步 HTTP，返回 `{code, headers, content, error}`；
 /// 网络失败按 CatVod 契约给 `code: ""`、空 `content` 与非空 `error`。
-fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Result<String, String> {
-    let options = pholix_net::options::RequestOptions::from_json(options)
+fn send(
+    client: &pholix_net::http::HttpClient,
+    url: &str,
+    options_text: &str,
+) -> Result<String, String> {
+    let options = pholix_net::options::RequestOptions::from_json(options_text)
         .map_err(|error| error.to_string())?;
     let request = pholix_net::http::Request {
         url: url.to_owned(),
         options,
     };
+    let buffer = serde_json::from_str::<serde_json::Value>(options_text)
+        .ok()
+        .and_then(|value| value.get("buffer").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
     let response = client
         .execute(&request)
         .map_err(|error| error.to_string())?;
@@ -709,10 +740,16 @@ fn send(client: &pholix_net::http::HttpClient, url: &str, options: &str) -> Resu
         .iter()
         .map(|(name, values)| (name.clone(), values.join(", ")))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let content = if buffer {
+        BASE64.encode(&response.body)
+    } else {
+        response.text()
+    };
     Ok(serde_json::json!({
         "code": response.status,
         "headers": headers,
-        "content": response.text(),
+        "content": content,
+        "base64": buffer,
         "error": "",
     })
     .to_string())
@@ -760,6 +797,56 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn decodes_base64_buffers_in_the_host_req_wrapper() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import host from "catvod:host";
+                globalThis.bufferRun = () => {
+                    const old = __pholix_req;
+                    __pholix_req = () => JSON.stringify({ base64: true, content: "AQID", code: 200, headers: {}, error: "" });
+                    try {
+                        const result = host.req("https://example.com/x", {});
+                        return { bytes: Array.from(new Uint8Array(result.content)), base64: result.base64 };
+                    } finally {
+                        __pholix_req = old;
+                    }
+                }"#,
+                "buffer-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("bufferRun", "[]").unwrap(),
+            r#"{"bytes":[1,2,3]}"#
+        );
+    }
+
+    #[test]
+    fn send_returns_base64_for_buffer_requests() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\x01\x02\x03")
+                .unwrap();
+        });
+        let client =
+            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()).unwrap();
+        let result = send(
+            &client,
+            &format!("http://{address}/bytes"),
+            r#"{"buffer":true}"#,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(value["content"], "AQID");
+        assert_eq!(value["base64"], true);
+    }
 
     #[test]
     fn caches_module_loader_results_and_clears_them() {
