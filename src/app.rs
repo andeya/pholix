@@ -616,6 +616,10 @@ fn fetch_online_subtitles(
                 Box::new(|query| one_page(search_gestdown(query))),
             ),
             ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
+            (
+                "ASSRT",
+                Box::new(|query| one_page(search_assrt_mirror(query))),
+            ),
         ];
         if !subdl_key.trim().is_empty() {
             let key = subdl_key.trim().to_owned();
@@ -767,6 +771,26 @@ fn search_sub_source(
     let (status, text) =
         send_subtitle_request(&client, &service::sub_source_list_request(key, &movie_id))?;
     Ok(service::parse_sub_source(status, &text, query)?.items)
+}
+
+/// ASSRT 镜像站：按 host 顺序尝试，拿到第一条结果即停。
+#[cfg(not(target_arch = "wasm32"))]
+fn search_assrt_mirror(
+    query: &pholix_subtitle::service::Query,
+) -> Result<Vec<pholix_subtitle::service::Item>, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let mut error = "未找到 ASSRT 字幕".to_owned();
+    for request in service::assrt_mirror_search_requests(&query.title) {
+        match send_subtitle_request(&client, &request)
+            .and_then(|(status, text)| service::parse_assrt_mirror(status, &text, &request.url))
+        {
+            Ok(page) if !page.items.is_empty() => return Ok(page.items),
+            Ok(_) => {}
+            Err(message) => error = message,
+        }
+    }
+    Err(error)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
