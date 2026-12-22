@@ -2193,9 +2193,43 @@ struct DialogField {
     selected: usize,
     /// `MultiSelect` 的勾选状态，与 `options` 等长。
     checked: Vec<bool>,
+    required: bool,
+    /// 文本按码点、多选按项数；`0`/`usize::MAX` 表示不限。
+    min: usize,
+    max: usize,
+    enabled: bool,
 }
 
 impl DialogField {
+    /// 复刻 TV `Input.validate`：必填优先，再查上下限；0 长度不触发上下限。
+    fn validation_error(&self) -> Option<String> {
+        let (length, empty) = match self.kind {
+            DialogKind::MultiSelect => (
+                self.checked.iter().filter(|checked| **checked).count(),
+                !self.checked.iter().any(|checked| *checked),
+            ),
+            _ => (
+                self.edit.text.chars().count(),
+                self.edit.text.trim().is_empty(),
+            ),
+        };
+        if self.required && empty {
+            return Some(format!("{}：必填", self.label));
+        }
+        if self.max < self.min || length == 0 {
+            return None;
+        }
+        let unit = if self.kind == DialogKind::MultiSelect {
+            "项"
+        } else {
+            "字"
+        };
+        if length < self.min {
+            return Some(format!("{}：至少 {} {}", self.label, self.min, unit));
+        }
+        (length > self.max).then(|| format!("{}：最多 {} {}", self.label, self.max, unit))
+    }
+
     fn value_json(&self) -> serde_json::Value {
         match self.kind {
             DialogKind::Select => self
@@ -2215,7 +2249,8 @@ impl DialogField {
     }
 
     fn cycle(&mut self, delta: isize) -> bool {
-        if !matches!(self.kind, DialogKind::Select | DialogKind::MultiSelect)
+        if !self.enabled
+            || !matches!(self.kind, DialogKind::Select | DialogKind::MultiSelect)
             || self.options.is_empty()
         {
             return false;
@@ -2227,7 +2262,7 @@ impl DialogField {
 
     /// 多选行 Enter：翻转当前高亮项。
     fn toggle(&mut self) -> bool {
-        if self.kind != DialogKind::MultiSelect || self.options.is_empty() {
+        if !self.enabled || self.kind != DialogKind::MultiSelect || self.options.is_empty() {
             return false;
         }
         if let Some(checked) = self.checked.get_mut(self.selected) {
@@ -2242,6 +2277,7 @@ impl DialogField {
 struct DialogButton {
     id: String,
     label: String,
+    enabled: bool,
 }
 
 /// 插件 `host.dialog` 的界面状态；按钮提交后把 JSON 送回插件线程。
@@ -2252,6 +2288,8 @@ struct DialogState {
     buttons: Vec<DialogButton>,
     cursor: usize,
     previous: Screen,
+    cancelable: bool,
+    error: Option<String>,
     reply: Option<std::sync::mpsc::Sender<Option<String>>>,
 }
 
@@ -2303,29 +2341,50 @@ impl DialogState {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("text")
                 {
+                    "text" => DialogKind::Text,
                     "textarea" => DialogKind::TextArea,
                     "password" => DialogKind::Password,
                     "number" | "phone" => DialogKind::Number,
                     "select" => DialogKind::Select,
                     "multiselect" => DialogKind::MultiSelect,
-                    _ => DialogKind::Text,
+                    other => return Err(format!("不支持的对话框输入类型：{other}")),
                 };
+                let (min_key, max_key) = if kind == DialogKind::MultiSelect {
+                    ("minItems", "maxItems")
+                } else {
+                    ("minLength", "maxLength")
+                };
+                let min = dialog_limit(item, min_key, 0)?;
+                let max = dialog_limit(item, max_key, usize::MAX)?;
+                if max < min {
+                    return Err(format!("对话框输入项 {name} 的上下限无效"));
+                }
                 let mut options = Vec::new();
                 if matches!(kind, DialogKind::Select | DialogKind::MultiSelect) {
-                    for option in item
+                    let items = item
                         .get("options")
                         .and_then(serde_json::Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let Some(value) = option.get("value").and_then(serde_json::Value::as_str)
-                        else {
-                            return Err("对话框选项缺少 value".to_owned());
-                        };
+                        .ok_or_else(|| format!("对话框输入项 {name} 缺少选项"))?;
+                    if items.is_empty() {
+                        return Err("对话框选项至少需要一个".to_owned());
+                    }
+                    let mut values = std::collections::BTreeSet::new();
+                    for option in items {
+                        let value = option
+                            .get("value")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|value| !value.is_empty())
+                            .ok_or_else(|| "对话框选项缺少 value".to_owned())?;
+                        if !values.insert(value) {
+                            return Err(format!("对话框选项 value 重复：{value}"));
+                        }
                         let label = option
                             .get("label")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or(value);
+                        if label.is_empty() {
+                            return Err("对话框选项 label 不能为空".to_owned());
+                        }
                         options.push((value.to_owned(), label.to_owned()));
                     }
                 }
@@ -2345,15 +2404,23 @@ impl DialogState {
                             .iter()
                             .position(|(option, _)| option == value)
                             .ok_or_else(|| format!("未知的多选值：{value}"))?;
+                        if checked[index] {
+                            return Err(format!("多选值重复：{value}"));
+                        }
                         checked[index] = true;
                     }
                     0
                 } else {
-                    let initial = initial.as_str().unwrap_or_default();
-                    options
-                        .iter()
-                        .position(|(value, _)| value == initial)
-                        .unwrap_or(0)
+                    let initial = match &initial {
+                        serde_json::Value::Null => "",
+                        serde_json::Value::String(value) => value.as_str(),
+                        _ => return Err("对话框输入项的 value 必须是字符串".to_owned()),
+                    };
+                    let index = options.iter().position(|(value, _)| value == initial);
+                    if index.is_none() && !initial.is_empty() && !options.is_empty() {
+                        return Err(format!("未知的选项值：{initial}"));
+                    }
+                    index.unwrap_or(0)
                 };
                 let initial = initial.as_str().unwrap_or_default();
                 let mut edit = TextEdit::new(initial);
@@ -2368,14 +2435,24 @@ impl DialogState {
                     options,
                     selected,
                     checked,
+                    required: dialog_flag(item, "required", false)?,
+                    min,
+                    max,
+                    enabled: dialog_flag(item, "enabled", true)?,
                 });
             }
         }
         let buttons = match object.get("buttons").and_then(serde_json::Value::as_array) {
-            Some(items) if !items.is_empty() => {
+            Some(items) => {
+                if !(1..=3).contains(&items.len()) {
+                    return Err("对话框按钮数量必须是 1 到 3 个".to_owned());
+                }
                 let mut buttons = Vec::new();
                 let mut ids = std::collections::BTreeSet::new();
                 for item in items {
+                    let item = item
+                        .as_object()
+                        .ok_or_else(|| "对话框按钮必须是对象".to_owned())?;
                     let id = item
                         .get("id")
                         .and_then(serde_json::Value::as_str)
@@ -2389,18 +2466,27 @@ impl DialogState {
                     if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
                         return Err("对话框按钮 id/label 必须非空且 id 唯一".to_owned());
                     }
-                    buttons.push(DialogButton { id, label });
+                    if !dialog_flag(item, "close", true)? {
+                        return Err("不关闭的对话框按钮需要回调支持".to_owned());
+                    }
+                    buttons.push(DialogButton {
+                        id,
+                        label,
+                        enabled: dialog_flag(item, "enabled", true)?,
+                    });
                 }
                 buttons
             }
-            _ => vec![
+            None => vec![
                 DialogButton {
                     id: "ok".to_owned(),
                     label: "确定".to_owned(),
+                    enabled: true,
                 },
                 DialogButton {
                     id: "cancel".to_owned(),
                     label: "取消".to_owned(),
+                    enabled: true,
                 },
             ],
         };
@@ -2419,6 +2505,8 @@ impl DialogState {
             buttons,
             cursor: 0,
             previous,
+            cancelable: dialog_flag(object, "cancelable", true)?,
+            error: None,
             reply: Some(reply),
         })
     }
@@ -2444,6 +2532,7 @@ impl DialogState {
         self.cursor = index;
         if let Some(field) = self.fields.get_mut(index)
             && field.kind == DialogKind::Select
+            && field.enabled
         {
             return field.cycle(1);
         }
@@ -2469,15 +2558,45 @@ impl DialogState {
         else {
             return false;
         };
-        let result = if button.id == "cancel" {
+        if !button.enabled {
+            return true;
+        }
+        let id = button.id.clone();
+        if id != "cancel" && !self.validate() {
+            return true;
+        }
+        let result = if id == "cancel" {
             None
         } else {
-            Some(self.result_json(button.id.clone()))
+            Some(self.result_json(id))
         };
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(result);
         }
         true
+    }
+
+    /// 校验可编辑输入项；失败时聚焦第一个错误并返回 `false`。
+    fn validate(&mut self) -> bool {
+        self.error = None;
+        let mut first = None;
+        for (index, field) in self.fields.iter().enumerate() {
+            if !field.enabled {
+                continue;
+            }
+            if let Some(message) = field.validation_error()
+                && first.is_none()
+            {
+                first = Some(index);
+                self.error = Some(message);
+            }
+        }
+        if let Some(index) = first {
+            self.cursor = index;
+            false
+        } else {
+            true
+        }
     }
 
     fn cancel(&mut self) -> bool {
@@ -2509,7 +2628,20 @@ impl DialogState {
                     .color(t.text),
             );
         }
+        if let Some(error) = &self.error {
+            body = body.child(
+                text(error.clone())
+                    .key("dialog-error")
+                    .font(type_::LABEL)
+                    .color(t.indicator),
+            );
+        }
         for (index, field) in self.fields.iter().enumerate() {
+            let label = if field.enabled {
+                field.label.clone()
+            } else {
+                format!("{}（禁用）", field.label)
+            };
             if field.kind == DialogKind::MultiSelect {
                 let choices = field
                     .options
@@ -2527,7 +2659,7 @@ impl DialogState {
                     .collect::<Vec<_>>()
                     .join(" ");
                 body = body.child(pholix_ui::tap_row(
-                    &format!("{}：{choices}", field.label),
+                    &format!("{label}：{choices}"),
                     self.cursor == index,
                     format!("dialog-field-{index}"),
                     dark,
@@ -2538,8 +2670,7 @@ impl DialogState {
             }
             if field.kind == DialogKind::Select {
                 let label = format!(
-                    "{}：{}",
-                    field.label,
+                    "{label}：{}",
                     field
                         .options
                         .get(field.selected)
@@ -2556,7 +2687,7 @@ impl DialogState {
                 continue;
             }
             body = body.child(
-                text(field.label.clone())
+                text(label)
                     .key(format!("dialog-label-{index}"))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -2580,8 +2711,13 @@ impl DialogState {
             body = body.child(input);
         }
         for (index, button) in self.buttons.iter().enumerate() {
+            let label = if button.enabled {
+                button.label.clone()
+            } else {
+                format!("{}（禁用）", button.label)
+            };
             body = body.child(pholix_ui::tap_row(
-                &button.label,
+                &label,
                 self.cursor == self.fields.len() + index,
                 format!("dialog-button-{index}"),
                 dark,
@@ -2596,6 +2732,34 @@ impl DialogState {
                 .color(t.text_secondary),
         );
         pholix_ui::page(&self.title, dark, body)
+    }
+}
+
+/// 对话框布尔字段：缺省取 `fallback`，非布尔值报错。
+fn dialog_flag(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    fallback: bool,
+) -> Result<bool, String> {
+    match object.get(name) {
+        None | Some(serde_json::Value::Null) => Ok(fallback),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(format!("对话框 {name} 必须是布尔值")),
+    }
+}
+
+/// 对话框长度上限：缺省取 `fallback`，必须是 >= 0 的整数。
+fn dialog_limit(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    fallback: usize,
+) -> Result<usize, String> {
+    match object.get(name) {
+        None => Ok(fallback),
+        Some(value) => value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| format!("对话框输入项 {name} 必须是非负整数")),
     }
 }
 
@@ -3552,6 +3716,9 @@ impl AppState {
             }
             Screen::Dialog => {
                 if let Some(dialog) = self.dialog.as_mut() {
+                    if !dialog.cancelable {
+                        return false;
+                    }
                     dialog.cancel();
                 }
                 self.finish_dialog();
@@ -8055,6 +8222,90 @@ mod tests {
         assert!(dialog.move_focus(1));
         assert!(dialog.submit());
         assert!(rx.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn dialog_rejects_invalid_buttons_types_and_limits() {
+        for options in [
+            r#"{"buttons":[{"id":"a","label":"1"},{"id":"b","label":"2"},{"id":"c","label":"3"},{"id":"d","label":"4"}]}"#,
+            r#"{"buttons":[]}"#,
+            r#"{"inputs":[{"name":"x","type":"color"}]}"#,
+            r#"{"inputs":[{"name":"x","minLength":3,"maxLength":2}]}"#,
+            r#"{"inputs":[{"name":"x","type":"select","value":"z","options":[{"value":"a","label":"甲"}]}]}"#,
+            r#"{"inputs":[{"name":"x","type":"select","options":[]}]}"#,
+            r#"{"inputs":[{"name":"x","required":"yes"}]}"#,
+            r#"{"buttons":[{"id":"ok","label":"确定","close":false}]}"#,
+        ] {
+            let (tx, _rx) = mpsc::channel();
+            assert!(
+                DialogState::parse(options, Screen::Home, tx).is_err(),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
+    fn dialog_validation_blocks_submit_until_limits_are_met() {
+        let (tx, rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(
+            r#"{"inputs":[{"name":"user","label":"账号","required":true,"minLength":3,"maxLength":5},{"name":"tags","label":"标签","type":"multiselect","required":true,"minItems":2,"maxItems":2,"options":[{"value":"a","label":"甲"},{"value":"b","label":"乙"},{"value":"c","label":"丙"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(dialog.cursor, 0);
+        assert_eq!(dialog.error.as_deref(), Some("账号：必填"));
+        dialog.fields[0].edit = TextEdit::new("ab");
+        assert!(dialog.submit());
+        assert_eq!(dialog.error.as_deref(), Some("账号：至少 3 字"));
+        dialog.fields[0].edit = TextEdit::new("bob");
+        assert!(dialog.submit());
+        assert_eq!(dialog.error.as_deref(), Some("标签：必填"));
+        dialog.fields[1].checked = vec![true, false, false];
+        assert!(dialog.submit());
+        assert_eq!(dialog.error.as_deref(), Some("标签：至少 2 项"));
+        dialog.fields[1].checked = vec![true, true, true];
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        assert_eq!(dialog.error.as_deref(), Some("标签：最多 2 项"));
+        dialog.fields[1].checked = vec![true, true, false];
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+        assert_eq!(result["values"]["user"], "bob");
+        assert_eq!(result["values"]["tags"], serde_json::json!(["a", "b"]));
+    }
+
+    #[test]
+    fn dialog_disabled_button_and_field_are_inert() {
+        let (tx, rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(
+            r#"{"inputs":[{"name":"user","label":"账号","value":"a","enabled":false},{"name":"quality","type":"select","enabled":false,"options":[{"value":"720p","label":"高清"},{"value":"1080p","label":"超清"}]}],"buttons":[{"id":"ok","label":"确定","enabled":false},{"id":"cancel","label":"取消"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert!(!dialog.fields[0].enabled);
+        assert!(!dialog.fields[0].toggle());
+        assert!(!dialog.fields[1].cycle(1));
+        assert_eq!(dialog.fields[1].value_json(), "720p");
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        assert!(rx.try_recv().is_err());
+        dialog.cursor = dialog.fields.len() + 1;
+        assert!(dialog.submit());
+        assert!(rx.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn dialog_cancelable_false_is_recorded() {
+        let (tx, _rx) = mpsc::channel();
+        let dialog =
+            DialogState::parse(r#"{"title":"确认","cancelable":false}"#, Screen::Home, tx).unwrap();
+        assert!(!dialog.cancelable);
     }
 
     #[test]
