@@ -4,6 +4,8 @@
 //! 输出可 Base64；任何不支持的模式或非法输入返回空串。
 
 use aes::{Aes128, Aes192, Aes256};
+use aes_gcm::aead::{Aead, KeyInit as AeadKeyInit, Payload};
+use aes_gcm::{Aes128Gcm, Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cipher::block_padding::Pkcs7;
@@ -27,6 +29,9 @@ pub fn aes(
     iv: &str,
     output_base64: bool,
 ) -> String {
+    if mode.contains("GCM") {
+        return aes_gcm_string(encrypt, input, input_base64, key, iv, output_base64);
+    }
     aes_impl(mode, encrypt, input, input_base64, key, iv)
         .map(|bytes| encode(&bytes, output_base64))
         .unwrap_or_default()
@@ -128,6 +133,106 @@ where
         let cipher = ecb::Decryptor::<C>::new_from_slice(key).ok()?;
         cipher.decrypt_padded_vec_mut::<Pkcs7>(data).ok()
     }
+}
+
+/// AES-GCM：密钥与 IV 都是十六进制；密文尾部带 16 字节 tag。
+///
+/// Java `GCMParameterSpec` 允许任意 IV 长度，这里只实现最常见的 12 字节；
+/// 其它长度返回空串（见 `PORTING.md`）。加密默认输出十六进制，解密默认输出原文，
+/// 与 TV 的 `aesGcm` 一致（区别于 CBC 的默认 UTF-8 输出）。
+fn aes_gcm_string(
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+    output_base64: bool,
+) -> String {
+    let Some(bytes) = aes_gcm_impl(encrypt, input, input_base64, key, iv) else {
+        return String::new();
+    };
+    if output_base64 {
+        return BASE64.encode(bytes);
+    }
+    if encrypt {
+        crate::hex(&bytes)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+fn aes_gcm_impl(
+    encrypt: bool,
+    input: &str,
+    input_base64: bool,
+    key: &str,
+    iv: &str,
+) -> Option<Vec<u8>> {
+    let key = from_hex(key)?;
+    let iv = from_hex(iv)?;
+    if iv.len() != 12 {
+        return None;
+    }
+    let data = if decrypt_hex(encrypt, input_base64) {
+        from_hex(input)?
+    } else {
+        decode(input, input_base64)?
+    };
+    if !encrypt && data.len() < 16 {
+        return None;
+    }
+    match key.len() {
+        16 => run_gcm::<Aes128Gcm>(&key, &iv, encrypt, &data),
+        32 => run_gcm::<Aes256Gcm>(&key, &iv, encrypt, &data),
+        _ => None,
+    }
+}
+
+fn decrypt_hex(encrypt: bool, input_base64: bool) -> bool {
+    !encrypt && !input_base64
+}
+
+fn run_gcm<C>(key: &[u8], iv: &[u8], encrypt: bool, data: &[u8]) -> Option<Vec<u8>>
+where
+    C: AeadKeyInit + Aead,
+{
+    let cipher = C::new_from_slice(key).ok()?;
+    let nonce = Nonce::from_slice(iv);
+    if encrypt {
+        cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: data,
+                    aad: &[],
+                },
+            )
+            .ok()
+    } else {
+        cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: data,
+                    aad: &[],
+                },
+            )
+            .ok()
+    }
+}
+
+fn from_hex(value: &str) -> Option<Vec<u8>> {
+    if value.is_empty() || !value.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    let raw = value.as_bytes();
+    for pair in raw.as_chunks::<2>().0 {
+        let high = (pair[0] as char).to_digit(16)?;
+        let low = (pair[1] as char).to_digit(16)?;
+        bytes.push(((high << 4) | low) as u8);
+    }
+    Some(bytes)
 }
 
 fn des_impl(
@@ -390,6 +495,35 @@ mod tests {
             false,
         );
         assert_eq!(plain, "secret");
+    }
+
+    #[test]
+    fn aes_gcm_matches_the_nist_vector_and_round_trips() {
+        let key = "00000000000000000000000000000000";
+        let iv = "000000000000000000000000";
+        assert_eq!(
+            aes("AES/GCM/NoPadding", true, "", false, key, iv, false),
+            "58e2fccefa7e3061367f1d57a4e7455a"
+        );
+        let cipher = aes("AES/GCM/NoPadding", true, "hello", false, key, iv, true);
+        assert!(!cipher.is_empty());
+        assert_eq!(
+            aes("AES/GCM/NoPadding", false, &cipher, true, key, iv, false),
+            "hello"
+        );
+        assert!(
+            aes(
+                "AES/GCM/NoPadding",
+                true,
+                "hello",
+                false,
+                key,
+                "00000000000000000000000000000000",
+                true
+            )
+            .is_empty()
+        );
+        assert!(aes("AES/GCM/NoPadding", false, "00", false, key, iv, false).is_empty());
     }
 
     #[test]

@@ -16,7 +16,7 @@
 5. `req(url, options)`：同步 HTTP，`options` 复用 `pholix_net::options::RequestOptions`（method/headers/body/timeout/redirect）；返回 CatVod 契约对象 `{code, headers, content, error}`（非 2xx 保留状态码与正文，网络失败给 `code: ""`、空 `content` 与非空 `error`，同时写一条日志）。`buffer`（ArrayBuffer）与 `postType` 尚未接入。
 6. wasm32 不编译 quickjs 依赖；浏览器侧按计划改用 Web Worker。
 7. `htmlQuery(html, plan)`：严格校验 plan（`queries` 1..16、`selector`/`fields` 1..32/`maxRows` 1..1024、未知键报错），字段支持 `selector`/`attribute`/`all`，文本保留原始空白并包含 `script`/`style` 内容，输入 2 MiB、输出 1 MiB 上限；`joinUrl(base, ref)` 复刻 `UriUtil.resolve` 的 RFC 3986 点段解析；`s2t`/`t2s` 使用 TV 内置 2528 字对照表；`md5X`/`sha256X` 为 `md5`/`sha256` 别名。测试覆盖选择器/属性/数组/空值、`maxRows` 与输入上限、RFC 3986 样例与简繁往返。
-8. `base64`/`base64Encode`（标准字母表编码）、`base64Decode`（容忍首尾空白，非法输入返回空串）、`md5`/`sha256`（UTF-8 输入、小写十六进制）、`aes`/`des`/`rsa`/`random`（`randomX`）与 TV `Crypto` 同名同义：密钥/IV 不足块长补零、输入可 Base64、输出可 Base64，不支持的模式与非法输入返回空串。AES 支持 16/24/32 字节密钥的 CBC/ECB + PKCS7；DESede 16 字节密钥按 K1|K2|K1 扩展；RSA 支持 `RSA/PKCS1`、`RSA/None/OAEPPadding` 与 `RSA/None/NoPadding`（X509 公钥 / PKCS8 私钥，按模长分块；NoPadding 用模幂并左补零到块长，支持公钥加密与私钥签名两个方向）；`random` 返回 URL-safe Base64（无 padding，1..1024 字节）。AES-GCM 未移植。测试覆盖已知向量、CBC/ECB 往返、RSA 往返与随机串长度。
+8. `base64`/`base64Encode`（标准字母表编码）、`base64Decode`（容忍首尾空白，非法输入返回空串）、`md5`/`sha256`（UTF-8 输入、小写十六进制）、`aes`/`des`/`rsa`/`random`（`randomX`）与 TV `Crypto` 同名同义：密钥/IV 不足块长补零、输入可 Base64、输出可 Base64，不支持的模式与非法输入返回空串。AES 支持 16/24/32 字节密钥的 CBC/ECB + PKCS7；DESede 16 字节密钥按 K1|K2|K1 扩展；RSA 支持 `RSA/PKCS1`、`RSA/None/OAEPPadding` 与 `RSA/None/NoPadding`（X509 公钥 / PKCS8 私钥，按模长分块；NoPadding 用模幂并左补零到块长，支持公钥加密与私钥签名两个方向）；`random` 返回 URL-safe Base64（无 padding，1..1024 字节）。AES-GCM 支持 16/32 字节密钥、12 字节 IV（密钥与 IV 为十六进制，密文含 16 字节 tag；加密默认输出十六进制、解密默认输出原文）。Java 允许任意 IV 长度，非 12 字节的 IV 返回空串。测试覆盖已知向量、CBC/ECB 往返、RSA 往返与随机串长度。
 9. `local`（catvod `Local` + `Cache.local`）：`get(key, fallback)`/`set(key, value)`/`delete(key)`，值按 JSON 存储；`JsEngine::open(site_key, dir)` 写到 `spider-local-<sha256(site_key)>.json`（先写 `.tmp` 再 rename），重启后可读；`JsEngine::new()` 只保留在内存。测试覆盖跨实例持久化、站点隔离、删除与 fallback。
 
 10. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。仅支持经典全局函数插件，`import` / `class extends Spider` / `catvod:host` 桥不在范围。
@@ -26,6 +26,6 @@
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`assets`（TV 新版走 `assets://` 模块解析，本项目尚无资产目录）、`dialog`/`toast`、`cache`、`proxy`、`socket`、`openWeb`、AES-GCM。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
+1. CatVod Host API：`assets`（TV 新版走 `assets://` 模块解析，本项目尚无资产目录）、`dialog`/`toast`、`cache`、`proxy`、`socket`、`openWeb`。`htmlQuery` 支持标准 CSS3，Jsoup 扩展伪类（`:contains` 等）未覆盖。
 2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
 3. ES 模块插件与 `catvod:host` async 桥。
