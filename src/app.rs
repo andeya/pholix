@@ -3258,7 +3258,9 @@ impl AppState {
             }
             dirty = true;
         }
-        if let Some(clip) = self.media.as_ref() {
+        if !uri.is_empty()
+            && let Some(clip) = self.media.as_ref()
+        {
             match transport {
                 pholix_dlna::renderer::TransportState::Playing if !clip.is_playing() => {
                     clip.play();
