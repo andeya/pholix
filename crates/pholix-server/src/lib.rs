@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
 const MAX_HEAD: usize = 64 * 1024;
@@ -59,7 +59,29 @@ impl Server {
 /// # Errors
 /// 监听端口失败或线程创建失败。
 pub fn serve(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Result<Server, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+    serve_on(("127.0.0.1", 0), handler)
+}
+
+/// 在指定地址上启动服务。
+///
+/// # Errors
+/// 监听端口失败或线程创建失败。
+pub fn serve_on(
+    addr: impl ToSocketAddrs,
+    handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
+) -> Result<Server, String> {
+    let listener = TcpListener::bind(addr).map_err(|error| error.to_string())?;
+    serve_listener(listener, handler)
+}
+
+/// 在已绑定的监听器上启动服务；调用方可先读取端口再构造响应。
+///
+/// # Errors
+/// 读取本地地址或线程创建失败。
+pub fn serve_listener(
+    listener: TcpListener,
+    handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
+) -> Result<Server, String> {
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     std::thread::Builder::new()
         .name("pholix-server".to_owned())
