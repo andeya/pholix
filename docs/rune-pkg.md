@@ -60,6 +60,9 @@ bash scripts/rune-pkg.sh size --out-dir dist
 - `headless --list`：`home`、`live`、`media`。
 - `headless --scene home`：产出 `target/dev/headless/home-dark.png`（2.3MB）与
   `home-dark.json`（47 个实例、首帧 26.76ms）。
+- `verify`：`cargo test --workspace` + `home` 场景 `960x600` 截图，与
+  `packaging/golden/home.png` 逐字节比较；重跑通过（12s，测试已缓存）。golden
+  受字体与 UI 文案影响，改界面后用 `verify --bless` 刷新并随改动提交。
 - `app::tests::home_renders_sites_and_opens_browse` 用 `Runtime::click("site-0")`
   驱动真实的 `on_press` 处理器，`poll` 消费点击后 `screen == Browse`；这是点击
   链路在无模拟器环境下的固定回归。
