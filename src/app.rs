@@ -21,7 +21,7 @@ use pholix_feature_settings::{Settings, SettingsAction, SettingsState};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaStream, Phase, Player, SurfaceFit,
-    TextEdit, TextStyle, Tx, Waker, col, el, text, text_input,
+    TextEdit, TextStyle, Tx, Waker, col, el, row, text, text_input,
 };
 
 use crate::catalog::{self, Loaded};
@@ -3130,8 +3130,9 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .child(
             el().key("player-stage")
                 .w_full()
-                .h(420.0)
+                .h(300.0)
                 .radius(8.0)
+                .fill(Color::BLACK)
                 .child(
                     el().key("player-video")
                         .w_full()
@@ -3144,34 +3145,37 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     el().key("player-danmaku-layer")
                 }),
         )
-        .child(pholix_ui::tap_row(
-            if clip.state() == rune::PlayerState::Playing {
-                "暂停"
-            } else {
-                "继续"
-            },
-            false,
-            "player-toggle".to_owned(),
-            dark,
-            &state.taps,
-            pholix_ui::Tap::PlayerToggle,
-        ))
-        .child(pholix_ui::tap_row(
-            "上一集",
-            false,
-            "player-prev".to_owned(),
-            dark,
-            &state.taps,
-            pholix_ui::Tap::PlayerPrev,
-        ))
-        .child(pholix_ui::tap_row(
-            "下一集",
-            false,
-            "player-next".to_owned(),
-            dark,
-            &state.taps,
-            pholix_ui::Tap::PlayerNext,
-        ))
+        .child(
+            row()
+                .key("player-controls")
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    "⏮ 上一集",
+                    "player-prev".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerPrev,
+                ))
+                .child(pholix_ui::tap_button(
+                    if clip.state() == rune::PlayerState::Playing {
+                        "⏸ 暂停"
+                    } else {
+                        "▶ 继续"
+                    },
+                    "player-toggle".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerToggle,
+                ))
+                .child(pholix_ui::tap_button(
+                    "下一集 ⏭",
+                    "player-next".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerNext,
+                )),
+        )
         .child(
             text(subtitle)
                 .key("player-subtitle")
@@ -3453,6 +3457,10 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("media", |s: &mut AppState| {
                 s.ensure_media();
+            }),
+            ("player", |s: &mut AppState| {
+                s.ensure_media();
+                s.screen = Screen::Player;
             }),
             ("settings", |s: &mut AppState| {
                 s.open_settings();
@@ -4157,6 +4165,30 @@ mod tests {
         assert!(state.apply_tap(pholix_ui::Tap::PlayerToggle));
         let clip = state.media.as_ref().unwrap();
         assert_ne!(clip.state(), rune::PlayerState::Ready, "再次点击继续播放");
+    }
+
+    #[test]
+    fn player_controls_sit_inside_the_first_viewport() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "player-stage",
+            "player-controls",
+            "player-prev",
+            "player-toggle",
+            "player-next",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        for key in ["player-prev", "player-toggle", "player-next"] {
+            let (_, y) = rt.find(key).unwrap();
+            assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
+        }
     }
 
     #[test]

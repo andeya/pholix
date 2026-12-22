@@ -82,6 +82,7 @@
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
+| 3.6d | 播放页首屏控件 | 完成 | 视频区改为 300pt 黑底（不再用白底原生表面占满 420pt），「⏮ 上一集 / ⏸ 暂停 / 下一集 ⏭」合并为一排 36pt 紧凑按钮，默认 960×600 首屏可见；新增 `player` 场景与 `player_controls_sit_inside_the_first_viewport` Runtime 断言（控件可定位且 y<600）。Rune `Player` 是真实媒体组件，但 Rune 不提供播放器 UI 组件，控制层需自建 |
 | 3.6c | 播放页触屏手势 | 完成 | 播放页根节点 `on_drag`：水平拖动换算目标时间（满宽最多 180s，松手才 seek，状态行显示 `→ Ns`），垂直拖动按高度调音量（0–100%，取消时还原）；直播无总时长只支持音量；画面下方「暂停/继续」「上一集」「下一集」触屏按钮（视频原生表面吞掉画面内点按，按钮放在画面外）；2 个纯函数测试 + 2 个 Runtime 测试；Android 实测「暂停」→`Ready`、「继续」→`Playing`，垂直拖动音量 100%→94%，截图 `docs/evidence/android-player-buttons.png`、`docs/evidence/android-player-drag.png` |
 | 3.6b | 线路回退 | 完成 | 播放状态为 `Failed` 时自动切下一条线路重试当前集（每集只回退一次），全部失败则保留错误提示；21 个根测试 |
 | 2.7a | 历史/收藏删除 | 完成 | 历史页与收藏页 `Del` 删除当前项，底部「删除当前项」也可点；写库 `delete_history(cid=0)` / `delete_keep`，光标夹到新长度；23 个根测试 |
