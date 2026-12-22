@@ -11,6 +11,7 @@
 | `Download` | `download::download` | `.part` + `Range` 续传、大小上限、SHA-256、重试 3 次 |
 | `OkHttp` 客户端 | `http::HttpClient` | reqwest blocking + rustls + cookie_store；重定向开/关两个连接池 |
 | `OkDns` | `doh::HostResolver` | 精确 > 包含 > 整串正则，未命中走 `doh::DohConfig`（RFC 8484），无 DoH 退回系统 DNS |
+| `OkProxySelector` | `http::ClientConfig::proxies` | 按 host 匹配 `ProxyRule`，命中后轮流使用 `urls` 中的代理客户端 |
 
 ## 行为清单
 
@@ -21,11 +22,14 @@
 - 缓存键包含正文 SHA-256；空正文不追加哈希。
 - 磁盘缓存先用 SHA-256(key) 作文件名，元数据 `{key,time,etag,last_modified}` 单独存 `.json`。
 - 下载先在 `.part` 写入，完整校验后 rename；续传请求 `Range: bytes=N-`，206 追加、200 截断重写。
+- 代理规则按 `Util.containOrMatch`（包含或正则）匹配 host；含 `*` 的规则排在最后；`127.0.0.1`/`localhost` 始终直连。
+- 一条规则的多个 `urls` 每次请求轮询；`socks://` 归一为 `socks5h://`；非法地址/未知 scheme 跳过而不报错。
+- 代理认证沿用 URL 内嵌的 `user:pass@`；`ProxyAuthenticator` 的质询式认证未复刻。
 
 ## 有意差异
 
-1. 不复制 OkHttp 的连接池、拦截器与重试语义；请求日志、代理选择器、认证器留到平台层。
-2. `NetOptions` 的 `buffer`/`ping`/`idle`/`reconnect`/`maxBytes`/`size`/`threads` 及 `proxy` 尚未进入请求模型；解析到这些键会忽略（不是错误），由下载器参数承接大小/线程。
+1. 不复制 OkHttp 的连接池、拦截器与重试语义；请求日志与代理认证器留到平台层。
+2. `NetOptions` 的 `buffer`/`ping`/`idle`/`reconnect`/`maxBytes`/`size`/`threads` 及单请求 `proxy` 尚未进入请求模型；解析到这些键会忽略（不是错误），由下载器参数承接大小/线程。配置级代理见上表。
 3. HTTP 缓存按 ETag 条件请求、分片并发下载未在 1.3 落地。
 4. DoH 自己实现 DNS 报文（A/AAAA），不复用 OkHttp 的 `DnsOverHttps`；`doh.ips` 只作端点域名的 bootstrap，与 TV 一致。`catalog::configure` 从配置的 `hosts`/`doh` 取首条有效 DoH。
 5. wasm 目标暂不提供 `http`/`download` 模块，Web 里程碑用浏览器 `fetch` 实现同一接口。

@@ -13,7 +13,7 @@ url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # 原生宿主用阻塞客户端；wasm 走浏览器 fetch（后续里程碑）。
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies", "http2", "gzip", "brotli", "deflate", "charset"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies", "http2", "gzip", "brotli", "deflate", "charset", "socks"] }
 encoding_rs = "0.8"
 regex = "1"
 tokio = { version = "1", features = ["net"] }
