@@ -77,6 +77,7 @@
 | 2.4d | 直播频道台标 | 完成（本地图床 E2E） | 直播页每行按 `tvg-logo` 下载 28×28 台标，`SurfaceFit::Fit` 保持比例；复用封面串行队列与 `@Headers=`/`@Referer=`/`@User-Agent=` 后缀，换组递增 epoch 丢弃旧结果；空地址与无图频道不占位；`data:image/*;base64,` 内嵌台标/封面直接解码（上限 8 MiB），无需图床；7 个 live 测试 + 1 个 data URI 测试；headless `docs/evidence/live-logo.png`（HTTP 图床）与 `docs/evidence/live-logo-inline.png`（内嵌图，图标矩形均为 `[32,116.25,28,28]`，像素采样为黄心红边） |
 
 | 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏、无痕播放、预取下一集（默认关）；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`；15 行 headless 截图 `docs/evidence/settings-preload.png`，预取行在 532pt 未出首屏）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；画面比例（适应/拉伸/裁切）第 16 行，`docs/evidence/settings-scale.png` 中 `setting-15` 位于 `[24,566.25,912,32]`；14 个 feature 测试 + 74 个根测试 |
+| 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏、无痕播放、预取下一集（默认关）；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`；旧 15 行截图 `docs/evidence/settings-preload.png` 中预取行在 532pt）；现 16 行，画面比例（适应/拉伸/裁切）第 16 行，`docs/evidence/settings-scale.png` 中 `setting-15` 位于 `[24,566.25,912,32]`；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D`/`A` 变更即落盘；14 个 feature 测试 + 76 个根测试 |
 
 | 1.2a | 网络/规则配置类型与匹配 | 完成 | `pholix-core::config`：`Header`/`Proxy`/`Rule`/`Doh` 强类型，单对象与数组都接受；`CompiledRule` 复刻 `Util.containOrMatch`（先 contains 再整串正则），无效正则忽略；`Doh` 按 url、`Rule` 按 name 比较；`typed_network_lists_round_trip_and_tolerate_single_objects`、`compiled_rule_matches_hosts_with_contains_or_full_regex`、`rule_and_doh_equality_follow_tv_fields` |
 | 2.5b | 多直播源配置解析 | 完成（解析层） | `pholix-live::config::LiveConfig`：`lives` 单对象/数组、空 `jar` 回填 `spider`、按 name 去重、`select_home`/`selected`/`require_home`、`from_text` 复用 M3U/TXT 解析；`Live` 补齐 TV 字段与 `headers()`/`sync_from()`；4 个测试；Config 下载、Depot 与 RuleConfig 合并未接 |
@@ -90,7 +91,7 @@
 | --- | --- | --- | --- |
 | 3.1 | 详情页起播直链（RuneEngine） | 完成 | 详情 Enter → `Player::url`；播放页显示状态/时间/音量，Enter 暂停，←→ ±60s，↑↓ 音量；Android 模拟器 `Playing 0s / 1s`，截图 `docs/evidence/android-player.png`；6 个根测试 |
 | 3.1a | iOS 媒体播放 | 阻塞 | iOS 16.2 模拟器详情页起播报 `video playback isn't supported on this platform yet`（Rune 媒体后端暂无 iOS 实现）；页面/JS/详情链路不受影响 |
-| 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；7 个根测试 |
+| 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页标题带当前节目（`player_title · player_artist`，有 EPG 时取 `now_label`），网页遥控 `title` 同步带节目；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；9 个根测试 |
 | 3.3 | `playerContent`（type 4 JSON 站点） | 完成 | 详情 Enter 后台请求 `api?play=&flag=`，解析字符串/数组/对象三种 `url` 形态并带 `header` 起播；Android 模拟器请求命中 mock，`Playing 0s / 1s`，截图 `docs/evidence/android-play-content.png` |
 | 3.4 | JX/网页解析与引擎选择 | 完成（type 1 与 type 3；网页解析阻塞） | `parse=1` 走 JX 服务；type 3 插件站点由 `catalog::player` 调 `playerContent`；type 0/2/4 网页解析仍见 3.4b |
 | 3.5a | 点播请求/状态/预取纯逻辑 | 完成 | `pholix-playback::{request,state,preload}`：`Request` 匹配/换集/回放/线路兼容与 YouTube 画质选择；`State` 失败集合、线路/剧集选择与夹取、请求转移、详情请求、预取条目与内置/解析/自动回退开关；`Preloader` 累计播放 15 秒（暂停不计）与按指定线路取下一集（越界夹取、选中/已解析地址跳过）；38 个 crate 测试；媒体句柄与 SABR 播放未移植 |
