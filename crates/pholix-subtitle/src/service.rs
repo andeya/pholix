@@ -1269,6 +1269,265 @@ mod tests {
     }
 }
 
+const ASSRT_API_HOSTS: [&str; 2] = ["https://api.assrt.net", "https://api.makedie.me"];
+
+/// ASSRT 搜索请求（`filelist=1` 一次带回文件列表）；按 host 顺序重试。
+#[must_use]
+pub fn assrt_search_requests(token: &str, query: &Query, pos: u32) -> Vec<Request> {
+    ASSRT_API_HOSTS
+        .iter()
+        .filter_map(|host| {
+            let mut url = Url::parse(host).ok()?;
+            url.set_path("v1/sub/search");
+            url.query_pairs_mut()
+                .append_pair("q", &query.title)
+                .append_pair("cnt", "15")
+                .append_pair("pos", &pos.to_string())
+                .append_pair("filelist", "1");
+            Some(assrt_request(token, url))
+        })
+        .collect()
+}
+
+/// ASSRT 详情请求；用于搜索页只给 id、没有文件列表时补齐下载地址。
+#[must_use]
+pub fn assrt_detail_requests(token: &str, id: u64) -> Vec<Request> {
+    ASSRT_API_HOSTS
+        .iter()
+        .filter_map(|host| {
+            let mut url = Url::parse(host).ok()?;
+            url.set_path("v1/sub/detail");
+            url.query_pairs_mut().append_pair("id", &id.to_string());
+            Some(assrt_request(token, url))
+        })
+        .collect()
+}
+
+fn assrt_request(token: &str, url: Url) -> Request {
+    Request {
+        method: Method::Get,
+        url: url.to_string(),
+        headers: vec![
+            (
+                "Authorization".to_owned(),
+                format!("Bearer {}", token.trim()),
+            ),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ],
+        body: None,
+    }
+}
+
+/// 解析 ASSRT 搜索 `{status:"0",sub:{subs:[...]}}`；`next_offset` 按 15 条分页。
+///
+/// # Errors
+/// 状态码非 2xx、响应不是对象、HTML 文档、空体或 `status` 非 `"0"`。
+pub fn parse_assrt_search(status: u16, body: &str, pos: u32) -> Result<Page, String> {
+    check(status)?;
+    let body = body.trim();
+    if body.is_empty() || body.starts_with('<') {
+        return Err("ASSRT 返回不可用内容".to_owned());
+    }
+    let root = object(body)?;
+    let status = text(&root, "status");
+    if !status.is_empty() && status != "0" {
+        return Err(assrt_error(&root));
+    }
+    let subs = root
+        .pointer("/sub/subs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let count = subs.len();
+    let mut items = Vec::new();
+    for sub in &subs {
+        let Ok(id) = text(sub, "id").parse::<u64>() else {
+            continue;
+        };
+        if id == 0 {
+            continue;
+        }
+        let name = assrt_name(sub);
+        let language = assrt_language(sub);
+        let mut files = Vec::new();
+        for file in array(sub, "filelist") {
+            let Some(url) = assrt_download_url(&text(file, "url")).ok() else {
+                continue;
+            };
+            let file_name = first(file, "filename", &first(file, "f", &name));
+            let file_name = if file_name.is_empty() {
+                name.clone()
+            } else {
+                file_name
+            };
+            files.push(Item::result(
+                Service::Assrt,
+                id,
+                file_name,
+                url,
+                language.clone(),
+            ));
+        }
+        if files.is_empty() {
+            items.push(Item::result(
+                Service::Assrt,
+                id,
+                name,
+                String::new(),
+                language,
+            ));
+        } else {
+            items.extend(files);
+        }
+    }
+    Ok(Page {
+        items,
+        next_offset: if count >= 15 {
+            pos.saturating_add(u32::try_from(count).unwrap_or(u32::MAX))
+        } else {
+            0
+        },
+    })
+}
+
+/// 解析 ASSRT 详情并把文件地址填回条目；搜索页没有文件列表时调用。
+///
+/// # Errors
+/// 状态码非 2xx、响应不是对象、HTML 文档或 `status` 非 `"0"`。
+pub fn parse_assrt_detail(
+    status: u16,
+    body: &str,
+    id: u64,
+    fallback_name: &str,
+) -> Result<Page, String> {
+    check(status)?;
+    let body = body.trim();
+    if body.is_empty() || body.starts_with('<') {
+        return Err("ASSRT 返回不可用内容".to_owned());
+    }
+    let root = object(body)?;
+    let status = text(&root, "status");
+    if !status.is_empty() && status != "0" {
+        return Err(assrt_error(&root));
+    }
+    let Some(sub) = root
+        .pointer("/sub/subs")
+        .and_then(Value::as_array)
+        .and_then(|subs| {
+            subs.iter()
+                .find(|sub| text(sub, "id").parse::<u64>() == Ok(id))
+                .or_else(|| subs.first())
+        })
+    else {
+        return Err("ASSRT 详情为空".to_owned());
+    };
+    let name = if assrt_name(sub).is_empty() {
+        fallback_name.to_owned()
+    } else {
+        assrt_name(sub)
+    };
+    let language = assrt_language(sub);
+    let mut items = Vec::new();
+    for file in array(sub, "files") {
+        let Some(url) = assrt_download_url(&text(file, "url")).ok() else {
+            continue;
+        };
+        let file_name = first(file, "filename", &name);
+        items.push(Item::result(
+            Service::Assrt,
+            id,
+            if file_name.is_empty() {
+                name.clone()
+            } else {
+                file_name
+            },
+            url,
+            language.clone(),
+        ));
+    }
+    if (items.is_empty() || items.iter().all(Item::is_zip))
+        && let Some(url) = assrt_download_url(&text(sub, "url")).ok()
+    {
+        items.push(Item::result(Service::Assrt, id, name, url, language));
+    }
+    Ok(Page {
+        items,
+        next_offset: 0,
+    })
+}
+
+fn assrt_error(root: &Value) -> String {
+    let message = first(root, "errmsg", &text(root, "message"));
+    if message.is_empty() {
+        "ASSRT 接口返回错误".to_owned()
+    } else {
+        message
+    }
+}
+
+fn assrt_name(sub: &Value) -> String {
+    ["native_name", "title", "filename", "videoname"]
+        .into_iter()
+        .map(|key| text(sub, key))
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or_default()
+}
+
+fn assrt_language(sub: &Value) -> String {
+    match sub.get("lang") {
+        Some(Value::String(text)) => text.clone(),
+        Some(value @ Value::Object(_)) => text(value, "desc"),
+        _ => String::new(),
+    }
+}
+
+/// ASSRT 下载地址白名单：站点 host 只接受 `/download/<id>/<file>`，
+/// 文件 host 接受 `/download/...` 或 `/onthefly/...`；强制 https、禁止端口与 userinfo。
+///
+/// # Errors
+/// 地址不是 HTTPS、带端口/userinfo，或路径不在白名单。
+pub fn assrt_download_url(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("ASSRT 下载地址为空".to_owned());
+    }
+    // 站点分页里可能出现省略协议的地址，统一补 https 后再校验。
+    let value = if value.starts_with("//") {
+        format!("https:{value}")
+    } else {
+        value.to_owned()
+    };
+    let mut url = Url::parse(&value).map_err(|error| error.to_string())?;
+    if url.scheme() != "https"
+        || url.port().is_some_and(|port| port != 443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("ASSRT 下载地址不安全".to_owned());
+    }
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let path = url.path();
+    let allowed = match host.as_str() {
+        "secure.assrt.net" | "assrt.net" | "2.assrt.net" => {
+            let mut segments = path.trim_start_matches('/').split('/');
+            segments.next() == Some("download")
+                && segments
+                    .next()
+                    .is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit()))
+                && segments.next().is_some_and(|file| !file.is_empty())
+        }
+        "file0.assrt.net" | "file1.assrt.net" => {
+            path.starts_with("/download/") || path.starts_with("/onthefly/")
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Err("ASSRT 下载地址不在白名单".to_owned());
+    }
+    let _ = url.set_port(Some(443));
+    Ok(url.to_string())
+}
+
 /// ASSRT 镜像站首页；按顺序尝试。
 const ASSRT_MIRRORS: [&str; 3] = [
     "https://secure.assrt.net/",
@@ -1391,6 +1650,86 @@ mod assrt_tests {
             assrt_mirror_search_requests("片名")[0].url,
             "https://secure.assrt.net/sub/?searchword=%E7%89%87%E5%90%8D"
         );
+    }
+
+    #[test]
+    fn api_search_pages_and_reads_filelist() {
+        let query = Query::from_keyword("流浪地球 S01E02");
+        let requests = assrt_search_requests("token", &query, 30);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].url,
+            "https://api.assrt.net/v1/sub/search?q=%E6%B5%81%E6%B5%AA%E5%9C%B0%E7%90%83&cnt=15&pos=30&filelist=1"
+        );
+        assert_eq!(
+            requests[1].url,
+            requests[0].url.replace("api.assrt.net", "api.makedie.me")
+        );
+        assert_eq!(
+            requests[0]
+                .headers
+                .iter()
+                .find(|(name, _)| name == "Authorization")
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer token")
+        );
+        let detail = assrt_detail_requests("token", 42);
+        assert!(detail[0].url.ends_with("/v1/sub/detail?id=42"));
+        let mut subs = Vec::new();
+        for index in 1..=15 {
+            subs.push(format!(
+                r#"{{"id":{index},"native_name":"片名 {index}","lang":{{"desc":"简体"}},"filelist":[{{"filename":"s{index}.srt","url":"https://file0.assrt.net/download/{index}/s{index}.srt?t=1"}}]}}"#
+            ));
+        }
+        let body = format!(r#"{{"status":"0","sub":{{"subs":[{}]}}}}"#, subs.join(","));
+        let page = parse_assrt_search(200, &body, 30).unwrap();
+        assert_eq!(page.items.len(), 15);
+        assert_eq!(page.items[0].language, "简体");
+        assert_eq!(page.items[0].id, 1);
+        assert_eq!(page.next_offset, 45);
+        let empty = r#"{"status":"0","sub":{"subs":[{"id":7,"title":"无文件"}]}}"#;
+        let page = parse_assrt_search(200, empty, 0).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].name, "无文件");
+        assert!(page.items[0].url.is_empty());
+        assert_eq!(page.next_offset, 0);
+        assert!(parse_assrt_search(200, "<html>busy</html>", 0).is_err());
+        assert!(parse_assrt_search(200, r#"{"status":"30000","errmsg":"busy"}"#, 0).is_err());
+        assert!(parse_assrt_search(200, "", 0).is_err());
+    }
+
+    #[test]
+    fn detail_falls_back_to_subtitle_url_for_zip_only() {
+        let body = r#"{"status":"0","sub":{"subs":[
+          {"id":42,"title":"Movie","lang":"zh","url":"https://file0.assrt.net/onthefly/movie.zip","files":[{"filename":"a.zip","url":"https://file1.assrt.net/download/a.zip"}]},
+          {"id":43,"title":"Other","files":[]}]}}"#;
+        let page = parse_assrt_detail(200, body, 42, "fallback").unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].name, "a.zip");
+        assert_eq!(page.items[0].id, 42);
+        assert_eq!(
+            page.items[1].url,
+            "https://file0.assrt.net/onthefly/movie.zip"
+        );
+        assert!(parse_assrt_detail(200, "<html></html>", 42, "x").is_err());
+    }
+
+    #[test]
+    fn download_urls_are_whitelisted_and_force_https() {
+        assert_eq!(
+            assrt_download_url("https://secure.assrt.net/download/12/a.srt").unwrap(),
+            "https://secure.assrt.net/download/12/a.srt"
+        );
+        assert_eq!(
+            assrt_download_url("//file0.assrt.net/onthefly/abc.srt").unwrap(),
+            "https://file0.assrt.net/onthefly/abc.srt"
+        );
+        assert!(assrt_download_url("http://secure.assrt.net/download/12/a.srt").is_err());
+        assert!(assrt_download_url("https://secure.assrt.net:8443/download/12/a.srt").is_err());
+        assert!(assrt_download_url("https://user@secure.assrt.net/download/12/a.srt").is_err());
+        assert!(assrt_download_url("https://secure.assrt.net/other/12/a.srt").is_err());
+        assert!(assrt_download_url("https://evil.example/download/12/a.srt").is_err());
+        assert!(assrt_download_url("https://file0.assrt.net/other/a.srt").is_err());
     }
 
     #[test]

@@ -20,6 +20,8 @@ pub struct Settings {
     pub opensubtitles_key: String,
     /// SubSource API key；空串表示不启用该站。
     pub subsource_key: String,
+    /// ASSRT API token；空串时只抓免密镜像页。
+    pub assrt_token: String,
     /// 无痕播放：不写观看历史。
     pub incognito: bool,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
@@ -40,6 +42,7 @@ impl Default for Settings {
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
             subsource_key: String::new(),
+            assrt_token: String::new(),
             incognito: false,
             remote_enabled: false,
             config_url: String::new(),
@@ -104,10 +107,17 @@ impl SettingsState {
     }
 
     /// 保存字幕站密钥；空串表示停用该站。
-    pub fn set_subtitle_keys(&mut self, subdl: String, opensubtitles: String, subsource: String) {
+    pub fn set_subtitle_keys(
+        &mut self,
+        subdl: String,
+        opensubtitles: String,
+        subsource: String,
+        assrt: String,
+    ) {
         self.settings.subdl_key = subdl;
         self.settings.opensubtitles_key = opensubtitles;
         self.settings.subsource_key = subsource;
+        self.settings.assrt_token = assrt;
     }
 
     pub fn set_playing(&mut self, danmaku: bool, subtitle: bool) {
@@ -333,6 +343,7 @@ pub fn key_count(settings: &Settings) -> usize {
     usize::from(!settings.subdl_key.trim().is_empty())
         + usize::from(!settings.opensubtitles_key.trim().is_empty())
         + usize::from(!settings.subsource_key.trim().is_empty())
+        + usize::from(!settings.assrt_token.trim().is_empty())
 }
 
 fn key_summary(settings: &Settings) -> String {
@@ -342,10 +353,10 @@ fn key_summary(settings: &Settings) -> String {
     }
 }
 
-/// 字幕站密钥编辑页：三个文本输入，Enter 下一项/保存。
+/// 字幕站密钥编辑页：四个文本输入，Enter 下一项/保存。
 #[derive(Debug)]
 pub struct SubtitleKeysState {
-    edits: [TextEdit; 3],
+    edits: [TextEdit; 4],
     focus: usize,
     saved: bool,
 }
@@ -358,19 +369,21 @@ impl SubtitleKeysState {
                 TextEdit::new(settings.subdl_key.trim()),
                 TextEdit::new(settings.opensubtitles_key.trim()),
                 TextEdit::new(settings.subsource_key.trim()),
+                TextEdit::new(settings.assrt_token.trim()),
             ],
             focus: 0,
             saved: false,
         }
     }
 
-    /// 保存后的三个密钥（SubDL、OpenSubtitles、SubSource）。
+    /// 保存后的四个密钥（SubDL、OpenSubtitles、SubSource、ASSRT）。
     #[must_use]
-    pub fn values(&self) -> (String, String, String) {
+    pub fn values(&self) -> (String, String, String, String) {
         (
             self.edits[0].text.trim().to_owned(),
             self.edits[1].text.trim().to_owned(),
             self.edits[2].text.trim().to_owned(),
+            self.edits[3].text.trim().to_owned(),
         )
     }
 
@@ -381,7 +394,7 @@ impl SubtitleKeysState {
     }
 
     fn move_focus(&mut self, delta: isize) -> bool {
-        let next = (self.focus as isize + delta).rem_euclid(3) as usize;
+        let next = (self.focus as isize + delta).rem_euclid(self.edits.len() as isize) as usize;
         if next == self.focus {
             return false;
         }
@@ -405,6 +418,7 @@ impl SubtitleKeysState {
             "SubDL API key",
             "OpenSubtitles API key",
             "SubSource API key",
+            "ASSRT API token",
         ];
         let mut body = col().w_full().gap(8.0);
         body = body.child(
@@ -617,10 +631,27 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleKeys));
         assert_eq!(key_count(&state.settings()), 0);
-        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned(), String::new());
+        state.set_subtitle_keys(
+            "subdl".to_owned(),
+            "os".to_owned(),
+            String::new(),
+            String::new(),
+        );
         assert_eq!(key_count(&state.settings()), 2);
-        state.set_subtitle_keys("subdl".to_owned(), "os".to_owned(), "ss".to_owned());
+        state.set_subtitle_keys(
+            "subdl".to_owned(),
+            "os".to_owned(),
+            "ss".to_owned(),
+            String::new(),
+        );
         assert_eq!(key_count(&state.settings()), 3);
+        state.set_subtitle_keys(
+            "subdl".to_owned(),
+            "os".to_owned(),
+            "ss".to_owned(),
+            "token".to_owned(),
+        );
+        assert_eq!(key_count(&state.settings()), 4);
     }
 
     #[test]
@@ -644,23 +675,29 @@ mod tests {
     }
 
     #[test]
-    fn keys_editor_saves_after_the_second_field() {
+    fn keys_editor_saves_after_the_last_field() {
         let settings = Settings {
             subdl_key: " a ".to_owned(),
             opensubtitles_key: "b".to_owned(),
             subsource_key: "c".to_owned(),
+            assrt_token: "d".to_owned(),
             ..Settings::default()
         };
         let mut keys = SubtitleKeysState::new(&settings);
         assert_eq!(
             keys.values(),
-            ("a".to_owned(), "b".to_owned(), "c".to_owned())
+            (
+                "a".to_owned(),
+                "b".to_owned(),
+                "c".to_owned(),
+                "d".to_owned()
+            )
         );
         assert!(!keys.saved());
-        assert!(keys.activate());
-        assert!(!keys.saved());
-        assert!(keys.activate());
-        assert!(!keys.saved());
+        for _ in 0..3 {
+            assert!(keys.activate());
+            assert!(!keys.saved());
+        }
         assert!(keys.activate());
         assert!(keys.saved());
     }

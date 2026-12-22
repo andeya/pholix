@@ -595,8 +595,14 @@ type SubtitleSearch = Box<
         + Send,
 >;
 
-/// SubtitleDB 的下一页；`None` 表示没有更多。
-type SubtitleMore = Option<(pholix_subtitle::service::Query, u32)>;
+/// 有分页的字幕站游标；`None` 表示没有更多。
+#[derive(Debug, Clone)]
+enum SubtitleCursor {
+    SubtitleDb(pholix_subtitle::service::Query, u32),
+    Assrt(pholix_subtitle::service::Query, u32),
+}
+
+type SubtitleMore = Option<SubtitleCursor>;
 
 /// 一次在线字幕搜索的结果：字幕轨 + 下一页。
 type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String>;
@@ -617,6 +623,7 @@ fn fetch_online_subtitles(
     subdl_key: &str,
     opensubtitles_key: &str,
     subsource_key: &str,
+    assrt_token: &str,
 ) -> SubtitleBatch {
     use pholix_subtitle::service;
 
@@ -634,11 +641,19 @@ fn fetch_online_subtitles(
                 Box::new(|query| one_page(search_gestdown(query))),
             ),
             ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
-            (
+        ];
+        if !assrt_token.trim().is_empty() {
+            let token = assrt_token.trim().to_owned();
+            searches.push((
+                "ASSRT",
+                Box::new(move |query| search_assrt_page(query, &token, 0)),
+            ));
+        } else {
+            searches.push((
                 "ASSRT",
                 Box::new(|query| one_page(search_assrt_mirror(query))),
-            ),
-        ];
+            ));
+        }
         if !subdl_key.trim().is_empty() {
             let key = subdl_key.trim().to_owned();
             searches.push((
@@ -683,7 +698,10 @@ fn fetch_online_subtitles(
         match outcome {
             Ok((items, next)) => {
                 if let Some(offset) = next {
-                    more = Some((query.clone(), offset));
+                    more = Some(match name {
+                        "ASSRT" => SubtitleCursor::Assrt(query.clone(), offset),
+                        _ => SubtitleCursor::SubtitleDb(query.clone(), offset),
+                    });
                 }
                 for item in items {
                     if item.url.is_empty() || !seen.insert(item.url.clone()) {
@@ -809,6 +827,77 @@ fn search_assrt_mirror(
         }
     }
     Err(error)
+}
+
+/// 有 token 时走 ASSRT API：搜索页缺文件地址的条目再查详情补齐。
+#[cfg(not(target_arch = "wasm32"))]
+fn search_assrt_page(
+    query: &pholix_subtitle::service::Query,
+    token: &str,
+    offset: u32,
+) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let mut last_error = "未找到 ASSRT 字幕".to_owned();
+    for request in service::assrt_search_requests(token, query, offset) {
+        match send_subtitle_request(&client, &request)
+            .and_then(|(status, text)| service::parse_assrt_search(status, &text, offset))
+        {
+            Ok(mut page) => {
+                for index in 0..page.items.len().min(8) {
+                    if !page.items[index].url.is_empty() {
+                        continue;
+                    }
+                    if let Ok(detail) = fetch_assrt_detail(
+                        &client,
+                        token,
+                        page.items[index].id,
+                        &page.items[index].name,
+                    ) {
+                        page.items[index] = detail;
+                    }
+                }
+                page.items.retain(|item| !item.url.is_empty());
+                let next = (page.next_offset > 0).then_some(page.next_offset);
+                return Ok((page.items, next));
+            }
+            Err(message) => last_error = message,
+        }
+    }
+    // API 不可达时退回免密镜像页，至少还能拿到可直接下载的条目。
+    search_assrt_mirror(query)
+        .map(|items| (items, None))
+        .map_err(|mirror| {
+            if mirror.is_empty() {
+                last_error
+            } else {
+                mirror
+            }
+        })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_assrt_detail(
+    client: &pholix_net::http::HttpClient,
+    token: &str,
+    id: u64,
+    fallback_name: &str,
+) -> Result<pholix_subtitle::service::Item, String> {
+    use pholix_subtitle::service;
+    let mut last_error = "ASSRT 详情为空".to_owned();
+    for request in service::assrt_detail_requests(token, id) {
+        match send_subtitle_request(client, &request).and_then(|(status, text)| {
+            service::parse_assrt_detail(status, &text, id, fallback_name)
+        }) {
+            Ok(page) => {
+                if let Some(item) = page.items.into_iter().next() {
+                    return Ok(item);
+                }
+            }
+            Err(message) => last_error = message,
+        }
+    }
+    Err(last_error)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2247,10 +2336,10 @@ impl AppState {
         if !keys.saved() {
             return false;
         }
-        let (subdl, opensubtitles, subsource) = keys.values();
+        let (subdl, opensubtitles, subsource, assrt) = keys.values();
         self.keys = None;
         self.settings
-            .set_subtitle_keys(subdl, opensubtitles, subsource);
+            .set_subtitle_keys(subdl, opensubtitles, subsource, assrt);
         save_settings(self.settings.settings());
         self.settings.set_note(format!(
             "已保存字幕站点密钥：{} 个",
@@ -3670,25 +3759,41 @@ impl AppState {
         if self.subtitle_search.is_some() {
             return;
         }
-        let Some((query, offset)) = self.subtitle_more.take() else {
+        let Some(cursor) = self.subtitle_more.take() else {
             self.subtitle_note = "没有更多在线字幕".to_owned();
             return;
         };
+        let offset = match &cursor {
+            SubtitleCursor::SubtitleDb(_, offset) | SubtitleCursor::Assrt(_, offset) => *offset,
+        };
         self.subtitle_note = format!("正在加载更多字幕（offset {offset}）…");
-        self.search_more_subtitles_async(query, offset);
+        self.search_more_subtitles_async(cursor);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn search_more_subtitles_async(&mut self, query: pholix_subtitle::service::Query, offset: u32) {
+    fn search_more_subtitles_async(&mut self, cursor: SubtitleCursor) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
+        let assrt_token = self.settings.settings().assrt_token;
         std::thread::spawn(move || {
-            let outcome = search_subtitle_db_page(&query, offset).map(|(items, next)| {
-                (
-                    items.into_iter().map(sub_from_item).collect(),
-                    next.map(|next| (query, next)),
-                )
-            });
+            let outcome = match cursor {
+                SubtitleCursor::SubtitleDb(query, offset) => {
+                    search_subtitle_db_page(&query, offset).map(|(items, next)| {
+                        (
+                            items.into_iter().map(sub_from_item).collect(),
+                            next.map(|next| SubtitleCursor::SubtitleDb(query, next)),
+                        )
+                    })
+                }
+                SubtitleCursor::Assrt(query, offset) => {
+                    search_assrt_page(&query, &assrt_token, offset).map(|(items, next)| {
+                        (
+                            items.into_iter().map(sub_from_item).collect(),
+                            next.map(|next| SubtitleCursor::Assrt(query, next)),
+                        )
+                    })
+                }
+            };
             let _ = tx.send(outcome);
             if let Some(waker) = waker {
                 waker();
@@ -3698,11 +3803,7 @@ impl AppState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn search_more_subtitles_async(
-        &mut self,
-        _query: pholix_subtitle::service::Query,
-        _offset: u32,
-    ) {
+    fn search_more_subtitles_async(&mut self, _cursor: SubtitleCursor) {
         self.subtitle_note = "Web 暂不支持在线字幕".to_owned();
     }
 
@@ -3717,6 +3818,7 @@ impl AppState {
                 &settings.subdl_key,
                 &settings.opensubtitles_key,
                 &settings.subsource_key,
+                &settings.assrt_token,
             ));
             if let Some(waker) = waker {
                 waker();
@@ -7114,7 +7216,10 @@ mod tests {
     fn online_subtitle_note_points_at_the_next_page() {
         use pholix_core::model::Sub;
         let mut state = AppState::with_home(HomeState::new(Vec::new()));
-        state.subtitle_more = Some((pholix_subtitle::service::Query::from_keyword("片名"), 30));
+        state.subtitle_more = Some(SubtitleCursor::SubtitleDb(
+            pholix_subtitle::service::Query::from_keyword("片名"),
+            30,
+        ));
         state.accept_online_subtitles(Vec::new());
         assert!(state.subtitle_note.contains("N 下一页"));
         state.accept_online_subtitles(vec![Sub {
