@@ -36,6 +36,8 @@ pub struct Settings {
     pub danmaku_scale: u8,
     /// 弹幕不透明度百分比（40/60/80/100）。
     pub danmaku_alpha: u8,
+    /// 主题：0 跟随系统、1 深色、2 浅色。
+    pub theme: u8,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -62,6 +64,7 @@ impl Default for Settings {
             subtitle_bottom: 44,
             danmaku_scale: 100,
             danmaku_alpha: 100,
+            theme: 0,
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -90,7 +93,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 20;
+const ROWS: usize = 21;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -183,6 +186,12 @@ impl SettingsState {
     #[must_use]
     pub fn danmaku_alpha(&self) -> u8 {
         self.settings.danmaku_alpha.clamp(20, 100)
+    }
+
+    /// 主题，越界回落到跟随系统。
+    #[must_use]
+    pub fn theme(&self) -> u8 {
+        self.settings.theme.min(2)
     }
 
     /// 设置字幕字号；吸附到最近的档位。
@@ -316,6 +325,7 @@ impl SettingsState {
             17 => self.cycle_subtitle_bottom(1),
             18 => self.cycle_danmaku_scale(1),
             19 => self.cycle_danmaku_alpha(1),
+            20 => self.cycle_theme(1),
             _ => false,
         }
     }
@@ -330,6 +340,7 @@ impl SettingsState {
             17 => self.cycle_subtitle_bottom(step),
             18 => self.cycle_danmaku_scale(step),
             19 => self.cycle_danmaku_alpha(step),
+            20 => self.cycle_theme(step),
             _ => false,
         }
     }
@@ -348,6 +359,16 @@ impl SettingsState {
 
     fn cycle_scale(&mut self, step: i32) -> bool {
         self.settings.scale_mode = (i32::from(self.settings.scale_mode) + step).rem_euclid(3) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_theme(&mut self, step: i32) -> bool {
+        self.settings.theme = match (self.theme() as i32 + step).rem_euclid(3) {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        };
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -422,6 +443,7 @@ impl SettingsState {
                 "弹幕不透明度",
                 format!("{}%", nearest(&DANMAKU_ALPHAS, self.settings.danmaku_alpha)),
             ),
+            ("主题", theme_label(self.theme()).to_owned()),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -662,6 +684,14 @@ impl ConfigUrlState {
 }
 
 /// 吸附到最近档位。
+fn theme_label(theme: u8) -> &'static str {
+    match theme {
+        1 => "深色",
+        2 => "浅色",
+        _ => "跟随系统",
+    }
+}
+
 fn nearest(values: &[u8], value: u8) -> u8 {
     values
         .iter()
@@ -761,6 +791,15 @@ mod tests {
         assert_eq!(state.danmaku_scale(), 150);
         state.set_danmaku_alpha(0);
         assert_eq!(state.danmaku_alpha(), 40);
+        assert!(state.select(20));
+        assert!(state.activate());
+        assert_eq!(state.theme(), 1);
+        assert!(state.cycle(1));
+        assert_eq!(state.theme(), 2);
+        assert!(state.cycle(1));
+        assert_eq!(state.theme(), 0);
+        assert!(state.cycle(-1));
+        assert_eq!(state.theme(), 2);
     }
 
     #[test]
@@ -770,6 +809,7 @@ mod tests {
         assert_eq!(settings.subtitle_bottom, 44);
         assert_eq!(settings.danmaku_scale, 100);
         assert_eq!(settings.danmaku_alpha, 100);
+        assert_eq!(settings.theme, 0);
         assert!(!settings.danmaku);
         assert!((settings.speed - 1.5).abs() < f32::EPSILON);
     }

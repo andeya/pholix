@@ -5958,12 +5958,21 @@ fn status_page(dark: bool, title: &str, message: &str, key: &str) -> El {
     )
 }
 
+/// 主题设置：0 跟随系统、1 深色、2 浅色。
+fn theme_dark(theme: u8, system_dark: bool) -> bool {
+    match theme {
+        1 => true,
+        2 => false,
+        _ => system_dark,
+    }
+}
+
 fn loading(dark: bool, title: &str) -> El {
     status_page(dark, title, "正在加载…", "loading")
 }
 
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = cx.system_dark();
+    let dark = theme_dark(state.settings.theme(), cx.system_dark());
     let t = tok::theme(dark);
     if let Some(dialog) = &state.dialog {
         return dialog.view(dark, &state.taps);
@@ -7891,6 +7900,15 @@ mod tests {
         assert!((subtitle_style(200).size - type_::BODY.size * 2.0).abs() < 1e-6);
         assert!((subtitle_style(0).size - type_::BODY.size * 0.5).abs() < 1e-6);
         assert_eq!(large.weight, type_::BODY.weight);
+    }
+
+    #[test]
+    fn theme_setting_overrides_the_system_theme() {
+        assert!(theme_dark(0, true));
+        assert!(!theme_dark(0, false));
+        assert!(theme_dark(1, false));
+        assert!(!theme_dark(2, true));
+        assert!(!theme_dark(9, false));
     }
 
     #[test]
