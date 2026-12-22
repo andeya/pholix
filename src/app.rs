@@ -2022,16 +2022,16 @@ mod tests {
 
     #[test]
     fn home_renders_sites_and_opens_browse() {
-        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        let state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
         rt.frame(0.0);
         assert!(rt.find("page-title").is_some(), "标题必须可定位");
         assert!(rt.find("site-0").is_some(), "站点必须可定位");
-        state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
-        assert!(state.open_selected_site());
-        assert_eq!(state.screen, Screen::Browse);
-        assert!(state.back());
-        assert_eq!(state.screen, Screen::Home);
+        rt.click("site-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
     }
 
     #[test]

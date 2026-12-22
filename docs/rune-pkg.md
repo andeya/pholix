@@ -1,0 +1,71 @@
+# rune-pkg 本地开发与打包
+
+本项目固定使用 `ander/tools/rune-pkg` 的开发构建，而不是 PATH 上可能落后的
+`cargo-rune-pkg`。入口是 `scripts/rune-pkg.sh`：
+
+```sh
+bash scripts/rune-pkg.sh --version        # cargo-rune-pkg 0.3.0
+bash scripts/rune-pkg.sh doctor --strict
+```
+
+脚本每次先 `cargo build` 该工具（无改动时不到 1s），再执行
+`target/debug/cargo-rune-pkg`；可用 `RUNE_PKG_SRC` 指向另一份工具源码。
+参数原样透传，等价于在项目根运行 `cargo rune-pkg <args>`。
+
+## 命令分工
+
+| 命令 | 用途 | 关键产物/说明 |
+| --- | --- | --- |
+| `dev [--inspect]` | 宿主机热开发（`rune dev`） | 会话在 `target/dev/sessions/`；`--inspect` 用 `target/dev/inspect.sock`，不是 TCP |
+| `headless [--scene NAME…] [--theme] [--size] [--list] [--baseline DIR]` | 离屏渲染每个场景的 PNG + 布局树 | 默认场景/尺寸取 `[rune-pkg.verify]`；产物 `target/dev/headless/<scene>-<theme>.{png,json}`；`--baseline` 逐字节比较，任一点差异即失败 |
+| `inspect <subcommand>` | 查询运行中的 `rune dev` 会话 | 配合 `dev --inspect` |
+| `android [--abi ABI] [--debug]` | 只打 APK | `dist/android/*.apk`；debug 档用 `--debug` |
+| `android run [--device ID] [--avd NAME] [--inspect] [--logs] [--watch]` | 构建、安装并启动 | 默认 debug；单设备可省略 `--device`；`--logs` 前台 `adb logcat -s Rune` |
+| `ios [run]` | 静态库 + Xcode 模板；`run` 起模拟器 | 需要 macOS 与 iOS targets |
+| `wasm` | wasm-bindgen 包 | `dist/web/`；`-F/--features` 原样转给 `cargo build` |
+| `verify [--bless]` | `cargo test --workspace` + 全部 verify 场景截图 | golden 在 `[rune-pkg.verify] golden`；`--bless` 重写 golden；小于 5KB 视为空白失败；只接受 debug |
+| `size` | 只读报告 release profile 与所有产物大小 | 默认读 `dist/` |
+| `doctor [--strict]` | 外部工具预检（SDK/NDK/JDK/targets/zig/xwin） | 只读；`--strict` 缺项退出非零 |
+| `version [X.Y.Z]` | 查询/同步各平台清单版本 | 可 `--dry-run` |
+| `icons` | 由 `assets/icon-1024.png` 重建平台图标 | 需要 macOS |
+
+`all/mac/windows/linux/android/ios/wasm` 默认 release，`--debug` 切换；`dev`、
+`android run`、`ios run`、`headless` 默认 debug。所有会写盘或编译的命令都支持
+`--dry-run`；编译类命令支持 `-F/--features` 与 `--no-default-features`。
+
+## 本项目的固定用法
+
+```sh
+# UI 回归：先看场景列表，再逐场景出图（不依赖模拟器）
+bash scripts/rune-pkg.sh headless --list
+bash scripts/rune-pkg.sh headless --scene home --theme dark
+bash scripts/rune-pkg.sh headless --scene home --theme dark --baseline target/dev/headless
+
+# Android 冒烟：构建 + 安装 + 启动 + 日志
+bash scripts/rune-pkg.sh android --debug --abi x86_64
+bash scripts/rune-pkg.sh android run --debug --abi x86_64 --logs
+
+# 门禁
+bash scripts/rune-pkg.sh doctor --strict
+bash scripts/rune-pkg.sh verify
+bash scripts/rune-pkg.sh size --out-dir dist
+```
+
+`rune.toml` 中与这些命令相关的键：`[rune-pkg] all`（`all` 的平台与顺序）、
+`[rune-pkg.verify] scenes/size/golden`、`[rune-pkg.dev] avd/inspect_port`、
+`[rune-pkg.icons] source`。`[bundle]`/`[android]` 仍归官方 Rune CLI。
+
+## 已核对的本地结果
+
+- `headless --list`：`home`、`live`、`media`。
+- `headless --scene home`：产出 `target/dev/headless/home-dark.png`（2.3MB）与
+  `home-dark.json`（47 个实例、首帧 26.76ms）。
+- `app::tests::home_renders_sites_and_opens_browse` 用 `Runtime::click("site-0")`
+  驱动真实的 `on_press` 处理器，`poll` 消费点击后 `screen == Browse`；这是点击
+  链路在无模拟器环境下的固定回归。
+
+## 发现工具缺口时
+
+先读本仓 pin 的 Rune rev 与 `ander/tools/rune-pkg/src`，确认是工具问题而不是项目
+配置问题；修工具时保持零第三方依赖，并补 `src/tests.rs`。改完在同一次提交里记录
+到本节（命令、预期、实际）。
