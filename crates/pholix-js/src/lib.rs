@@ -239,6 +239,10 @@ impl JsEngine {
                     url::resolve(Some(&parent), Some(&child))
                 })?;
                 ctx.globals().set("__pholix_join_url", join_url)?;
+                let to_traditional = Function::new(ctx.clone(), |text: String| trans::s2t(&text))?;
+                ctx.globals().set("__pholix_s2t", to_traditional)?;
+                let to_simplified = Function::new(ctx.clone(), |text: String| trans::t2s(&text))?;
+                ctx.globals().set("__pholix_t2s", to_simplified)?;
                 let local_sink = Rc::clone(&local);
                 let local = Function::new(
                     ctx.clone(),
@@ -269,6 +273,12 @@ impl JsEngine {
                     globalThis.t2s = (text) => __pholix_t2s(String(text));
                     globalThis.md5X = globalThis.md5;
                     globalThis.sha256X = globalThis.sha256;
+                    globalThis.htmlQuery = (html, plan) => {
+                        const text = plan == null ? "" : (typeof plan === "string" ? plan : JSON.stringify(plan));
+                        const result = JSON.parse(__pholix_html_query(String(html), text));
+                        if (result.err !== undefined) throw new Error(result.err);
+                        return result.ok;
+                    };
                     globalThis.local = {
                         get(key, fallback = null) {
                             const result = JSON.parse(__pholix_local("get", String(key), ""));
