@@ -148,7 +148,11 @@ pub enum Tap {
     LiveGroup,
     Search(usize),
     History(usize),
+    /// 历史页底部的「删除当前项」。
+    HistoryDelete,
     Favorite(usize),
+    /// 收藏页底部的「删除当前项」。
+    FavoriteDelete,
     Settings(usize),
 }
 
