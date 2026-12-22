@@ -148,6 +148,10 @@ impl JsEngine {
                     answer.unwrap_or_else(|| "null".to_owned())
                 })?;
                 ctx.globals().set("__pholix_dialog", dialog)?;
+                let open_web = Function::new(ctx.clone(), move |options: String| -> bool {
+                    web_handler().is_some_and(|handler| handler(&options))
+                })?;
+                ctx.globals().set("__pholix_open_web", open_web)?;
                 let stream_client = client.clone();
                 let download_client = client.clone();
                 let cookie_client = client.clone();
@@ -657,6 +661,9 @@ impl JsEngine {
                         desX: (...args) => globalThis.des(...args),
                         rsaX: (...args) => globalThis.rsa(...args),
                         openWeb: () => false,
+                        openWeb: (options) => __pholix_open_web(
+                            typeof options === "string" ? options : JSON.stringify(options || {}),
+                        ),
                         danmakuUrl: (id) => {
                             const siteKey = globalThis.__pholix_site_key || "";
                             const value = String(id ?? "");
@@ -873,6 +880,46 @@ fn dialog_handler() -> Option<Arc<DialogHandler>> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// CatVod `host.openWeb` 的宿主实现：收到 options JSON 后打开登录页；`true` 表示已受理。
+pub type WebHandler = dyn Fn(&str) -> bool + Send + Sync;
+
+static WEB_HANDLER: std::sync::RwLock<Option<Arc<WebHandler>>> = std::sync::RwLock::new(None);
+
+/// 安装（或清除）`openWeb` 处理器；由 UI 宿主在启动时调用一次。
+pub fn set_web_handler(handler: Option<Arc<WebHandler>>) {
+    let mut slot = WEB_HANDLER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = handler;
+}
+
+fn web_handler() -> Option<Arc<WebHandler>> {
+    WEB_HANDLER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// 校验 CatVod `openWeb` 的 options，返回可打开的 http(s) URL。
+///
+/// TV 的 `Web.isValid` 只接受 http/https，`mode` 缺省、`browser` 或 `view`；Cookie 组
+/// 校验属于 WebView 抓取阶段，这里先保留给未来的宿主实现。
+#[must_use]
+pub fn web_url(options: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(options).ok()?;
+    let url = value.get("url")?.as_str()?.trim();
+    let parsed = ::url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    if let Some(mode) = value.get("mode").and_then(serde_json::Value::as_str)
+        && !matches!(mode, "browser" | "view")
+    {
+        return None;
+    }
+    Some(url.to_owned())
 }
 
 static PROXY_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -2090,6 +2137,56 @@ mod tests {
             "null"
         );
         set_dialog_handler(None);
+    }
+
+    #[test]
+    fn open_web_validates_the_catvod_options() {
+        assert_eq!(
+            web_url(r#"{"url":"https://example.com/login"}"#).as_deref(),
+            Some("https://example.com/login")
+        );
+        assert_eq!(
+            web_url(r#"{"url":"http://example.com","mode":"view"}"#).as_deref(),
+            Some("http://example.com")
+        );
+        assert_eq!(
+            web_url(r#"{"url":"https://example.com","mode":"browser"}"#).as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(web_url(r#"{"url":"file:///etc/passwd"}"#), None);
+        assert_eq!(
+            web_url(r#"{"url":"https://example.com","mode":"other"}"#),
+            None
+        );
+        assert_eq!(web_url(r#"{"mode":"view"}"#), None);
+        assert_eq!(web_url("not json"), None);
+    }
+
+    #[test]
+    fn open_web_round_trips_through_the_host_handler() {
+        set_web_handler(Some(Arc::new(|options: &str| {
+            options.contains("https://example.com")
+        })));
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.openWeb({url:"https://example.com/login"})"#)
+                .unwrap(),
+            "true"
+        );
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.openWeb({url:"https://other.example"})"#)
+                .unwrap(),
+            "false"
+        );
+        set_web_handler(None);
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.openWeb({url:"https://example.com"})"#)
+                .unwrap(),
+            "false"
+        );
     }
 
     #[test]
