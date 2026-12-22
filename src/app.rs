@@ -2083,7 +2083,7 @@ impl CastState {
     }
 }
 
-/// 插件对话框的输入类型；`multiselect` 暂按单值下拉处理。
+/// 插件对话框的输入类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     Text,
@@ -2091,6 +2091,8 @@ enum DialogKind {
     Password,
     Number,
     Select,
+    /// 多选：←→ 移动当前选项，Enter 勾选/取消；提交为字符串数组。
+    MultiSelect,
 }
 
 /// 对话框里的一个输入项。
@@ -2101,26 +2103,50 @@ struct DialogField {
     kind: DialogKind,
     edit: TextEdit,
     options: Vec<(String, String)>,
+    /// `Select` 的当前值下标；`MultiSelect` 的当前高亮项。
     selected: usize,
+    /// `MultiSelect` 的勾选状态，与 `options` 等长。
+    checked: Vec<bool>,
 }
 
 impl DialogField {
-    fn value(&self) -> String {
-        if self.kind == DialogKind::Select {
-            self.options
+    fn value_json(&self) -> serde_json::Value {
+        match self.kind {
+            DialogKind::Select => self
+                .options
                 .get(self.selected)
                 .map_or_else(String::new, |(value, _)| value.clone())
-        } else {
-            self.edit.text.clone()
+                .into(),
+            DialogKind::MultiSelect => self
+                .options
+                .iter()
+                .zip(&self.checked)
+                .filter(|(_, checked)| **checked)
+                .map(|((value, _), _)| serde_json::Value::String(value.clone()))
+                .collect(),
+            _ => self.edit.text.clone().into(),
         }
     }
 
     fn cycle(&mut self, delta: isize) -> bool {
-        if self.kind != DialogKind::Select || self.options.is_empty() {
+        if !matches!(self.kind, DialogKind::Select | DialogKind::MultiSelect)
+            || self.options.is_empty()
+        {
             return false;
         }
         let len = self.options.len();
         self.selected = (self.selected + len).wrapping_add_signed(delta) % len;
+        true
+    }
+
+    /// 多选行 Enter：翻转当前高亮项。
+    fn toggle(&mut self) -> bool {
+        if self.kind != DialogKind::MultiSelect || self.options.is_empty() {
+            return false;
+        }
+        if let Some(checked) = self.checked.get_mut(self.selected) {
+            *checked = !*checked;
+        }
         true
     }
 }
@@ -2194,11 +2220,12 @@ impl DialogState {
                     "textarea" => DialogKind::TextArea,
                     "password" => DialogKind::Password,
                     "number" | "phone" => DialogKind::Number,
-                    "select" | "multiselect" => DialogKind::Select,
+                    "select" => DialogKind::Select,
+                    "multiselect" => DialogKind::MultiSelect,
                     _ => DialogKind::Text,
                 };
                 let mut options = Vec::new();
-                if kind == DialogKind::Select {
+                if matches!(kind, DialogKind::Select | DialogKind::MultiSelect) {
                     for option in item
                         .get("options")
                         .and_then(serde_json::Value::as_array)
@@ -2216,18 +2243,36 @@ impl DialogState {
                         options.push((value.to_owned(), label.to_owned()));
                     }
                 }
-                let initial = item
-                    .get("value")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let selected = options
-                    .iter()
-                    .position(|(value, _)| *value == initial)
-                    .unwrap_or(0);
-                let mut edit = TextEdit::new(&initial);
+                let initial = item.get("value").cloned().unwrap_or_default();
+                let mut checked = vec![false; options.len()];
+                let selected = if kind == DialogKind::MultiSelect {
+                    let values = match &initial {
+                        serde_json::Value::Null => &[][..],
+                        serde_json::Value::Array(values) => values.as_slice(),
+                        _ => return Err("multiselect 的 value 必须是字符串数组".to_owned()),
+                    };
+                    for value in values {
+                        let value = value
+                            .as_str()
+                            .ok_or_else(|| "multiselect 的 value 必须是字符串数组".to_owned())?;
+                        let index = options
+                            .iter()
+                            .position(|(option, _)| option == value)
+                            .ok_or_else(|| format!("未知的多选值：{value}"))?;
+                        checked[index] = true;
+                    }
+                    0
+                } else {
+                    let initial = initial.as_str().unwrap_or_default();
+                    options
+                        .iter()
+                        .position(|(value, _)| value == initial)
+                        .unwrap_or(0)
+                };
+                let initial = initial.as_str().unwrap_or_default();
+                let mut edit = TextEdit::new(initial);
                 if kind == DialogKind::Password {
-                    edit = TextEdit::new(&initial).secure();
+                    edit = TextEdit::new(initial).secure();
                 }
                 fields.push(DialogField {
                     name,
@@ -2236,6 +2281,7 @@ impl DialogState {
                     edit,
                     options,
                     selected,
+                    checked,
                 });
             }
         }
@@ -2321,6 +2367,9 @@ impl DialogState {
     /// Enter 在输入项上前进，在按钮上提交。
     fn activate(&mut self) -> bool {
         if self.cursor < self.fields.len() {
+            if self.fields[self.cursor].kind == DialogKind::MultiSelect {
+                return self.fields[self.cursor].toggle();
+            }
             self.move_focus(1)
         } else {
             self.submit()
@@ -2355,7 +2404,7 @@ impl DialogState {
     fn result_json(&self, button: String) -> String {
         let mut values = serde_json::Map::new();
         for field in &self.fields {
-            values.insert(field.name.clone(), serde_json::Value::String(field.value()));
+            values.insert(field.name.clone(), field.value_json());
         }
         let mut result = serde_json::Map::new();
         result.insert("button".to_owned(), serde_json::Value::String(button));
@@ -2375,6 +2424,32 @@ impl DialogState {
             );
         }
         for (index, field) in self.fields.iter().enumerate() {
+            if field.kind == DialogKind::MultiSelect {
+                let choices = field
+                    .options
+                    .iter()
+                    .zip(&field.checked)
+                    .enumerate()
+                    .map(|(option, ((_, label), checked))| {
+                        let mark = if *checked { "☑" } else { "☐" };
+                        if option == field.selected {
+                            format!("▸{mark}{label}")
+                        } else {
+                            format!("{mark}{label}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                body = body.child(pholix_ui::tap_row(
+                    &format!("{}：{choices}", field.label),
+                    self.cursor == index,
+                    format!("dialog-field-{index}"),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::DialogField(index),
+                ));
+                continue;
+            }
             if field.kind == DialogKind::Select {
                 let label = format!(
                     "{}：{}",
@@ -2429,7 +2504,7 @@ impl DialogState {
             ));
         }
         body = body.child(
-            text("Enter 确定 · ↑↓ 切换 · Esc 取消")
+            text("Enter 勾选/确定 · ←→ 选项 · ↑↓ 切换 · Esc 取消")
                 .key("dialog-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -7607,13 +7682,48 @@ mod tests {
         )
         .unwrap();
         dialog.fields[0].edit = TextEdit::new("bob");
-        assert_eq!(dialog.fields[1].value(), "720p");
+        assert_eq!(dialog.fields[1].value_json(), "720p");
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
         let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
         assert_eq!(result["button"], "ok");
         assert_eq!(result["values"]["user"], "bob");
         assert_eq!(result["values"]["quality"], "720p");
+    }
+
+    #[test]
+    fn dialog_multiselect_toggles_and_submits_an_array() {
+        let (tx, rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(
+            r#"{"inputs":[{"name":"tags","label":"标签","type":"multiselect","value":["a"],"options":[{"value":"a","label":"甲"},{"value":"b","label":"乙"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert_eq!(dialog.fields[0].checked, [true, false]);
+        dialog.cursor = 0;
+        assert!(dialog.activate());
+        assert_eq!(dialog.fields[0].checked, [false, false]);
+        dialog.fields[0].selected = 1;
+        assert!(dialog.activate());
+        assert_eq!(dialog.fields[0].checked, [false, true]);
+        assert_eq!(dialog.fields[0].value_json(), serde_json::json!(["b"]));
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+        assert_eq!(result["values"]["tags"], serde_json::json!(["b"]));
+    }
+
+    #[test]
+    fn dialog_custom_buttons_are_not_duplicated() {
+        let (tx, _rx) = mpsc::channel();
+        let dialog = DialogState::parse(
+            r#"{"buttons":[{"id":"ok","label":"确定"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert_eq!(dialog.buttons.len(), 1);
     }
 
     #[test]
