@@ -3,7 +3,7 @@
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, col, row, text};
 
 /// 首页状态。
 #[derive(Debug, Default)]
@@ -51,19 +51,22 @@ impl HomeState {
 
     /// 空列表也要有明确提示，不能只渲染标题。
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
         let t = rune::tok::theme(dark);
+        let bar = menu_bar(dark, taps, menu);
         if self.sites.is_empty() {
             return pholix_ui::page(
                 "Pholix · 首页",
                 dark,
-                text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
-                    .key("home-empty")
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                col().w_full().gap(8.0).child(bar).child(
+                    text("未找到点播配置（设置 PHOLIX_CONFIG 指向 config.json）")
+                        .key("home-empty")
+                        .font(type_::BODY)
+                        .color(t.text_secondary),
+                ),
             );
         }
-        let mut rows = col().w_full().gap(4.0);
+        let mut rows = col().w_full().gap(4.0).child(bar);
         for (index, site) in self.sites.iter().enumerate() {
             let label = if site.name.is_empty() {
                 &site.key
@@ -81,6 +84,36 @@ impl HomeState {
         }
         pholix_ui::page("Pholix · 首页", dark, rows)
     }
+}
+
+/// 首页动作条：方向键聚焦后左右选择，Enter 进入；触屏可直接点。
+fn menu_bar(dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
+    let t = rune::tok::theme(dark);
+    let mut bar = row().w_full().gap(4.0).key("home-menu");
+    for (index, label) in ["直播", "历史", "搜索", "收藏", "设置"]
+        .into_iter()
+        .enumerate()
+    {
+        let selected = menu == Some(index);
+        let fill = if selected { t.indicator } else { t.bg };
+        let color = if selected { t.bg } else { t.text_secondary };
+        let taps = taps.clone();
+        bar = bar.child(
+            col()
+                .key(format!("home-menu-{index}"))
+                .h(32.0)
+                .grow(1.0)
+                .radius(6.0)
+                .fill(fill)
+                .center()
+                .child(text(label).font(type_::LABEL).color(color))
+                .on_press(rune::TxHandler::any(move |tx| {
+                    taps.push(pholix_ui::Tap::HomeMenu(index));
+                    tx.request_poll();
+                })),
+        );
+    }
+    bar
 }
 
 #[cfg(test)]
