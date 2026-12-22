@@ -55,6 +55,7 @@ enum Screen {
     Settings,
     Cast,
     Dialog,
+    Web,
     Player,
 }
 
@@ -667,6 +668,11 @@ pub struct AppState {
     seek_preview: Option<f64>,
     cast: CastState,
     cast_rx: Option<Receiver<CastMsg>>,
+    web: Option<WebState>,
+    web_back: Screen,
+    web_rx: Receiver<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    web_tx: mpsc::Sender<String>,
     dialog: Option<DialogState>,
     dialog_queue: std::collections::VecDeque<DialogRequest>,
     dialog_rx: Receiver<DialogRequest>,
@@ -686,6 +692,12 @@ struct CastDevice {
 enum CastMsg {
     Devices(Vec<CastDevice>),
     Status(String),
+}
+
+/// 插件 `openWeb` 打开的登录页；当前平台没有内嵌 WebView，只提供外部浏览器入口。
+#[derive(Debug, Clone)]
+struct WebState {
+    url: String,
 }
 
 /// 投屏页状态。
@@ -1160,6 +1172,10 @@ impl AppState {
         let (dialog_tx, dialog_rx) = mpsc::channel();
         #[cfg(target_arch = "wasm32")]
         let (_, dialog_rx) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (web_tx, web_rx) = mpsc::channel();
+        #[cfg(target_arch = "wasm32")]
+        let (_, web_rx) = mpsc::channel();
         Self {
             screen: Screen::Home,
             home,
@@ -1212,12 +1228,52 @@ impl AppState {
             seek_preview: None,
             cast: CastState::default(),
             cast_rx: None,
+            web: None,
+            web_back: Screen::Home,
+            web_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            web_tx,
             dialog: None,
             dialog_queue: std::collections::VecDeque::new(),
             dialog_rx,
             #[cfg(not(target_arch = "wasm32"))]
             dialog_tx,
         }
+    }
+
+    /// 收下插件 `openWeb` 请求并打开登录页；同一时间只显示一个，后者覆盖前者。
+    fn poll_web(&mut self) -> bool {
+        let mut dirty = false;
+        while let Ok(url) = self.web_rx.try_recv() {
+            if self.screen != Screen::Web {
+                self.web_back = self.screen;
+            }
+            self.web = Some(WebState { url });
+            self.screen = Screen::Web;
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// 关闭网页登录页并回到来源页面。
+    fn close_web(&mut self) -> bool {
+        if self.screen != Screen::Web {
+            return false;
+        }
+        self.web = None;
+        self.screen = self.web_back;
+        true
+    }
+
+    /// 用系统默认浏览器打开当前登录页。
+    fn open_external_web(&mut self, tx: &mut Tx) -> bool {
+        let Some(url) = self.web.as_ref().map(|web| web.url.clone()) else {
+            return false;
+        };
+        if let Err(error) = tx.open_url(&url) {
+            self.error = Some(format!("无法打开浏览器：{error}"));
+        }
+        true
     }
 
     /// 收下插件线程的对话框请求；同一时间只显示一个，其余排队。
@@ -1546,6 +1602,7 @@ impl AppState {
                 self.screen = Screen::Home;
             }
             Screen::Cast => self.screen = Screen::Settings,
+            Screen::Web => return self.close_web(),
             Screen::Dialog => {
                 if let Some(dialog) = self.dialog.as_mut() {
                     dialog.cancel();
@@ -1716,13 +1773,18 @@ impl AppState {
     }
 }
 
-fn poll(state: &mut AppState, now: f64, _tx: &mut Tx) -> bool {
+fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
     let taps = state.taps.drain();
     for tap in taps {
-        dirty |= state.apply_tap(tap);
+        if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
+            dirty |= state.open_external_web(tx);
+        } else {
+            dirty |= state.apply_tap(tap);
+        }
     }
     dirty |= state.poll_depot();
+    dirty |= state.poll_web();
     dirty |= state.poll_dialog();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
@@ -2073,6 +2135,7 @@ impl AppState {
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
             Screen::Cast => self.cast_selected(),
+            Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
             Screen::Search => false,
         }
@@ -2147,6 +2210,7 @@ impl AppState {
                 self.cast.select(index) && self.cast_selected()
             }
             (Screen::Dialog, pholix_ui::Tap::DialogField(index)) => self.dialog_select(index),
+            (Screen::Web, pholix_ui::Tap::WebClose) => self.close_web(),
             (Screen::Dialog, pholix_ui::Tap::DialogButton(index)) => {
                 self.dialog_select(
                     self.dialog
@@ -2829,6 +2893,46 @@ impl AppState {
     }
 }
 
+fn web_view(web: &WebState, dark: bool, taps: &pholix_ui::Taps) -> El {
+    let t = tok::theme(dark);
+    let body = col()
+        .key("web")
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(web.url.clone())
+                .key("web-url")
+                .font(type_::BODY)
+                .color(t.text),
+        )
+        .child(
+            text("当前平台没有内嵌 WebView，登录页只能用系统浏览器打开；Cookie 需手动回填。")
+                .key("web-hint")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
+        .child(
+            row()
+                .key("web-actions")
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    "在外部浏览器打开",
+                    "web-external".to_owned(),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::WebExternal,
+                ))
+                .child(pholix_ui::tap_button(
+                    "返回",
+                    "web-close".to_owned(),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::WebClose,
+                )),
+        );
+    pholix_ui::page("网页登录", dark, body)
+}
+
 fn status_page(dark: bool, title: &str, message: &str, key: &str) -> El {
     let t = tok::theme(dark);
     pholix_ui::page(
@@ -2887,6 +2991,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ),
         Screen::Settings => state.settings.view(dark, &state.taps),
         Screen::Cast => state.cast.view(dark, &state.taps),
+        Screen::Web => state.web.as_ref().map_or_else(
+            || status_page(dark, "网页登录", "", "web-empty"),
+            |web| web_view(web, dark, &state.taps),
+        ),
         Screen::Dialog => state.dialog.as_ref().map_or_else(
             || status_page(dark, "插件对话框", "", "dialog-empty"),
             |dialog| dialog.view(dark, &state.taps),
@@ -3236,6 +3344,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Settings => state.settings.move_down(),
             Screen::Cast => state.cast.move_down(),
+            Screen::Web => false,
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -3268,6 +3377,7 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Settings => state.settings.move_up(),
             Screen::Cast => state.cast.move_up(),
+            Screen::Web => false,
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -3401,6 +3511,7 @@ fn setup(state: &mut AppState, waker: Waker) {
     {
         ensure_proxy_server();
         install_dialog_handler(state.dialog_tx.clone(), waker.clone());
+        install_web_handler(state.web_tx.clone(), waker.clone());
     }
     state.wake = Wake(Some(waker));
 }
@@ -3425,6 +3536,24 @@ fn install_dialog_handler(tx: mpsc::Sender<DialogRequest>, waker: Waker) {
         }
         waker();
         response.recv().ok().flatten()
+    })));
+}
+
+/// 把插件线程的 `host.openWeb` 接到 UI：校验并投递登录页，立即返回是否受理。
+#[cfg(not(target_arch = "wasm32"))]
+fn install_web_handler(tx: mpsc::Sender<String>, waker: Waker) {
+    let tx = Arc::new(std::sync::Mutex::new(tx));
+    pholix_js::set_web_handler(Some(Arc::new(move |options: &str| {
+        let Some(url) = pholix_js::web_url(options) else {
+            return false;
+        };
+        let tx = tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tx.send(url).is_err() {
+            return false;
+        }
+        drop(tx);
+        waker();
+        true
     })));
 }
 
@@ -3464,6 +3593,13 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("settings", |s: &mut AppState| {
                 s.open_settings();
+            }),
+            ("web", |s: &mut AppState| {
+                s.web = Some(WebState {
+                    url: "https://example.com/login".to_owned(),
+                });
+                s.web_back = Screen::Home;
+                s.screen = Screen::Web;
             }),
         ],
         setup: Some(setup),
@@ -4414,5 +4550,46 @@ mod tests {
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("episode-0").is_some());
+    }
+    #[test]
+    fn open_web_bridge_accepts_valid_options_and_rejects_others() {
+        let (tx, rx) = mpsc::channel();
+        install_web_handler(tx, Arc::new(|| {}));
+        let engine = pholix_js::JsEngine::new().unwrap();
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.openWeb({url:"https://example.com/login"})"#)
+                .unwrap(),
+            "true"
+        );
+        assert_eq!(
+            rx.try_recv().ok().as_deref(),
+            Some("https://example.com/login")
+        );
+        assert_eq!(
+            engine
+                .eval_json(r#"__pholix_host.openWeb({url:"file:///tmp/x"})"#)
+                .unwrap(),
+            "false"
+        );
+        pholix_js::set_web_handler(None);
+    }
+
+    #[test]
+    fn open_web_request_opens_the_login_page_and_closes_back_home() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state
+            .web_tx
+            .send("https://example.com/login".to_owned())
+            .unwrap();
+        assert!(state.poll_web());
+        assert_eq!(state.screen, Screen::Web);
+        assert_eq!(
+            state.web.as_ref().map(|web| web.url.as_str()),
+            Some("https://example.com/login")
+        );
+        assert!(state.apply_tap(pholix_ui::Tap::WebClose));
+        assert_eq!(state.screen, Screen::Home);
+        assert!(state.web.is_none());
     }
 }

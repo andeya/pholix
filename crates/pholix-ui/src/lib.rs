@@ -153,6 +153,10 @@ pub enum Tap {
     DialogField(usize),
     /// 插件对话框里第几个按钮。
     DialogButton(usize),
+    /// 网页登录页的「在外部浏览器打开」。
+    WebExternal,
+    /// 网页登录页的「返回」。
+    WebClose,
     Flag(usize),
     Episode(usize),
     Live(usize),
