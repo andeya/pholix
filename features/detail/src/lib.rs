@@ -141,6 +141,32 @@ impl DetailState {
                     .color(t.text_secondary),
             );
         }
+        let people = [
+            ("导演", self.vod.vod_director.as_str()),
+            ("主演", self.vod.vod_actor.as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(label, value)| format!("{label} {value}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if !people.is_empty() {
+            body = body.child(
+                text(people)
+                    .key("detail-people")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        let plot = collapse_plot(&self.vod.vod_content, 160);
+        if !plot.is_empty() {
+            body = body.child(
+                text(plot)
+                    .key("detail-plot")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         for (index, flag) in self.flags.iter().enumerate() {
             body = body.child(pholix_ui::tap_row(
                 flag.show_or_flag(),
@@ -181,6 +207,18 @@ impl DetailState {
     }
 }
 
+/// 简介压成一行并限长：详情页没有滚动容器，长简介会把剧集挤出首屏。
+fn collapse_plot(content: &str, max_chars: usize) -> String {
+    let joined = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= max_chars {
+        joined
+    } else {
+        let mut out: String = joined.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -207,6 +245,30 @@ mod tests {
         assert!(state.move_flag(true));
         assert_eq!(state.selected_flag().unwrap().flag, "线路B");
         assert_eq!(state.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn plot_and_people_are_shortened_into_one_line() {
+        assert_eq!(collapse_plot("  a\n b  ", 10), "a b");
+        assert_eq!(
+            collapse_plot("一二三四五六", 4),
+            "一二三四…",
+            "按字符截断，不能切坏多字节"
+        );
+        let mut value = vod();
+        value.vod_director = "张三".to_owned();
+        value.vod_content = "长简介\n第二行".to_owned();
+        let mut rt = rune::Runtime::new(
+            DetailState::new(value),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(true, &pholix_ui::Taps::new())
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-people").is_some());
+        assert!(rt.find("detail-plot").is_some());
     }
 
     #[test]

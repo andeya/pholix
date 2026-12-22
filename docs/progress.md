@@ -70,7 +70,7 @@
 | 2.3a | 应用内配置地址 | 完成（桌面/移动，Web 仅远程地址） | 设置页第 14 行「配置地址」打开单行输入页（设置行压缩到 32pt，14 行在 960×600 首屏完整可见；新增 headless `config` 场景），Enter 保存到 `settings.json` 的 `config_url` 并立即重载；`load_config_preferring` 优先级 `PHOLIX_CONFIG` > 设置地址 > `config.json`/沙盒路径；http(s) 当作单候选 Depot 进选择页，本地路径直接读文件解析；留空恢复默认查找；地址栏摘要只显示 host；1 个根测试 + 1 个 settings 测试 |
 | 2.3 | `features/home` + `features/browse` 首屏 | 完成 | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；headless CPU 快照与 `packaging/golden/home.png` 已纳入 `verify` |
 | 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
-| 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
+| 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情（导演/主演一行，简介压成单行限 160 字，避免把剧集挤出首屏）；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
 | 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；设备点击链路截图 `docs/evidence/android-tap-{home,browse,detail,player}.png`（播放器状态 `Playing 1s / 1s`）；旧页面入队的点击由 `apply_tap` 按当前 `Screen` 丢弃；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
 
 | 2.10 | 设置页与播放偏好持久化 | 完成 | 首页 `G` 打开设置；`pholix-feature-settings`：弹幕/字幕开关、默认倍速（0.25–4x 十档）、重新加载配置、清空历史、清空收藏、无痕播放（不写观看历史）；↑↓ 选择、←→/Enter 切换、行可点击（Android 实测 `docs/evidence/android-settings.png`）；`settings.json` 与数据库同目录（`PHOLIX_SETTINGS` 可覆盖），启动读取、播放页 `[`/`]`/`V`/`D` 变更即落盘；10 个 feature 测试 + 64 个根测试 |
