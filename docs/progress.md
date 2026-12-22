@@ -54,10 +54,10 @@
 | --- | --- | --- | --- |
 | 2.1 | `pholix-spider` ABI trait、运行时判定与无插件站点 HTTP 协议 | 完成 | `plain` 构造 home/category/detail/search 请求并解析 `Result`；type 0 XML 结果由 `xml_result` 解析为分类/影片/线路；首页/搜索列表无封面时 `fetch_pic` 批量补抓；10 个测试；wasm check 通过；封面补抓差异见 PORTING |
 | 2.2 | `pholix-core::browse`（树/详情/搜索的分页与 id 规则） | 完成 | `browse.rs`：历史/剧集/搜索/直播 id 与 `wrap_index`/`page_bounds`；6 个测试；Media3 构造留在 feature |
-| 2.3 | `features/home` + `features/browse` 首屏 | 完成（无 golden） | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；本机 macOS 12 无法起 GPU 快照 |
+| 2.3 | `features/home` + `features/browse` 首屏 | 完成 | 启动读 `PHOLIX_CONFIG`/`config.json`；站点→分类、上下/Enter/Esc；3 个根测试；headless CPU 快照与 `packaging/golden/home.png` 已纳入 `verify` |
 | 2.4a | `pholix-live` M3U/TXT + 时移；`pholix-core::detail` 线路/剧集 | 完成 | 9 + 2 个测试；映射见 `crates/pholix-live/PORTING.md` |
 | 2.4b | `features/{detail,live,list}` 与首页→分类→列表→详情、直播入口 | 完成（无 E2E） | 首页 Enter 拉首页，分类 Enter 拉第一页，列表 Enter 拉详情；`PHOLIX_LIVE` 本地源；`cargo test -p pholix-app` 5 passed |
-| 2.4c | 遥控器/触屏 E2E 与 golden | Android E2E 完成；headless 点击回归已加；桌面 golden 受 macOS 12 阻塞 | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
+| 2.4c | 遥控器/触屏 E2E 与 golden | 完成（GPU 窗口受 macOS 12 限制，headless 不受影响） | Pixel x86_64 模拟器：首页→分类→列表→详情→直播；截图 `docs/evidence/android-{home,browse,list,detail,live}.png`；`Runtime::click("site-0")` 走真实 `on_press`+`poll`，断言进入 Browse；`rune-pkg headless` 产物见 `docs/rune-pkg.md` |
 
 ## M3 任务表
 
