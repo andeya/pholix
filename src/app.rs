@@ -2451,7 +2451,45 @@ fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn setup(state: &mut AppState, waker: Waker) {
+    #[cfg(not(target_arch = "wasm32"))]
+    ensure_proxy_server();
     state.wake = Wake(Some(waker));
+}
+
+/// 启动 `/proxy` 服务并把基址交给 JS 宿主；进程内只启动一次。
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_proxy_server() {
+    use std::sync::{Arc, OnceLock};
+
+    static SERVER: OnceLock<pholix_server::Server> = OnceLock::new();
+    if SERVER.get().is_some() || !pholix_js::proxy_base().is_empty() {
+        return;
+    }
+    let handler = Arc::new(
+        |request: pholix_server::Request| -> pholix_server::Response {
+            if request.path != "/proxy" {
+                return pholix_server::Response::text(404, "text/plain", "not found");
+            }
+            let Some(site_key) = request.query.get("siteKey").cloned() else {
+                return pholix_server::Response::text(400, "text/plain", "missing siteKey");
+            };
+            let mut params = request.query.clone();
+            params.extend(request.headers.clone());
+            match catalog::proxy(&site_key, &params) {
+                Ok(response) => pholix_server::Response {
+                    status: response.status,
+                    content_type: response.content_type,
+                    headers: response.headers,
+                    body: response.body,
+                },
+                Err(error) => pholix_server::Response::text(502, "text/plain", error),
+            }
+        },
+    );
+    if let Ok(server) = pholix_server::serve(handler) {
+        pholix_js::set_proxy_base(format!("http://{}/", server.addr()));
+        let _ = SERVER.set(server);
+    }
 }
 
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
