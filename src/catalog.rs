@@ -255,6 +255,40 @@ pub fn player(
     })
 }
 
+/// 把播放回报交给 type 3 插件的 `action`；返回响应里的 `code`。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn report(
+    site: Site,
+    payload: String,
+    tx: mpsc::Sender<Result<i32, String>>,
+    wake: Option<Waker>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("pholix-report".to_owned())
+        .spawn(move || {
+            let result = js_spider::action(&site, &payload).map_err(|error| error.to_string());
+            let _ = tx.send(result.and_then(|text| response_code(&text)));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+}
+
+/// 读取插件 `action` 响应里的 `code`；数字或字符串均可。
+#[cfg(not(target_arch = "wasm32"))]
+fn response_code(text: &str) -> Result<i32, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("播放回报响应不是 JSON：{error}"))?;
+    value
+        .get("code")
+        .and_then(|code| {
+            code.as_i64()
+                .map(|code| code as i32)
+                .or_else(|| code.as_str().and_then(|code| code.parse().ok()))
+        })
+        .ok_or_else(|| "播放回报响应缺少 code".to_owned())
+}
+
 /// 无 rquickjs 绑定的平台占位：报明确的平台缺口而不是静默失败。
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -300,6 +334,10 @@ mod js_spider {
     }
 
     pub fn player(_site: &Site, _flag: &str, _id: &str) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn action(_site: &Site, _action: &str) -> Result<String, SpiderError> {
         unavailable()
     }
 }
@@ -463,6 +501,10 @@ mod js_spider {
 
     pub fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
         run(site, |spider| spider.player_content(flag, id, &[])).and_then(parse)
+    }
+
+    pub fn action(site: &Site, action: &str) -> Result<String, SpiderError> {
+        run(site, |spider| spider.action(action))
     }
 }
 
