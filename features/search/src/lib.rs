@@ -74,7 +74,14 @@ impl SearchState {
         &self.hits
     }
 
+    /// 当前选中结果行的元素键。
     #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("search-{index}"))
+    }
+
     pub fn selected(&self) -> Option<&SearchHit> {
         self.cursor
             .selected()

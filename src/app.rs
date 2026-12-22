@@ -93,6 +93,12 @@ impl HistoryState {
             .and_then(|index| self.records.get(index))
     }
 
+    fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("history-{index}"))
+    }
+
     /// 删除当前项并返回其 key。
     fn remove_selected(&mut self) -> Option<String> {
         let index = self.cursor.selected()?;
@@ -153,6 +159,12 @@ struct FavoritesState {
 }
 
 impl FavoritesState {
+    fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("favorite-{index}"))
+    }
+
     fn new(records: Vec<pholix_store::model::KeepRecord>) -> Self {
         let cursor = pholix_ui::ListCursor::new(records.len());
         Self { records, cursor }
@@ -256,6 +268,10 @@ struct EpgRow {
 }
 
 impl EpgState {
+    fn selection_key(&self) -> Option<String> {
+        self.cursor.selected().map(|index| format!("epg-{index}"))
+    }
+
     fn new(
         channel: pholix_live::model::Channel,
         catchup: Option<pholix_live::model::Catchup>,
@@ -1461,6 +1477,10 @@ struct CastState {
 }
 
 impl CastState {
+    fn selection_key(&self) -> Option<String> {
+        self.cursor.selected().map(|index| format!("cast-{index}"))
+    }
+
     fn move_down(&mut self) -> bool {
         self.cursor.move_next()
     }
@@ -5387,7 +5407,49 @@ fn player_view(state: &AppState, dark: bool) -> El {
     pholix_ui::page("播放", dark, body)
 }
 
-fn on_key(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
+fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let handled = on_key_inner(state, event, tx);
+    if handled {
+        reveal_selection(state, tx);
+    }
+    handled
+}
+
+/// 遥控器移动选中项后把它滚进视口；列表超过一屏时仍能看到焦点。
+fn reveal_selection(state: &AppState, tx: &mut Tx) {
+    let key = match state.screen {
+        Screen::Home => match state.home_menu {
+            Some(index) => Some(format!("home-menu-{index}")),
+            None => state
+                .home
+                .cursor()
+                .selected()
+                .map(|index| format!("site-{index}")),
+        },
+        Screen::Browse => state.browse.selection_key(),
+        Screen::List => state.list.as_ref().and_then(ListState::selection_key),
+        Screen::Detail => state.detail.as_ref().and_then(DetailState::selection_key),
+        Screen::Live => state.live.as_ref().and_then(LiveState::selection_key),
+        Screen::Epg => state.epg_state.as_ref().and_then(EpgState::selection_key),
+        Screen::History => state
+            .history_state
+            .as_ref()
+            .and_then(HistoryState::selection_key),
+        Screen::Favorites => state
+            .favorites_state
+            .as_ref()
+            .and_then(FavoritesState::selection_key),
+        Screen::Search => state.search.as_ref().and_then(SearchState::selection_key),
+        Screen::Settings => state.settings.selection_key(),
+        Screen::Cast => state.cast.selection_key(),
+        _ => None,
+    };
+    if let Some(key) = key {
+        tx.scroll_into_view(key);
+    }
+}
+
+fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
     if state.screen == Screen::Home && state.depot.is_some() {
         match event.key {
             Key::Down => return state.depot.as_mut().is_some_and(DepotState::move_down),
@@ -6679,6 +6741,50 @@ mod tests {
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.player_title, "CCTV-1");
         assert!(state.player_from_live);
+    }
+
+    #[test]
+    fn moving_down_a_long_episode_list_scrolls_the_selection_into_view() {
+        let episodes = (0..30)
+            .map(|index| format!("第{index}集$https://a/{index}"))
+            .collect::<Vec<_>>()
+            .join("#");
+        let mut state = AppState {
+            screen: Screen::Detail,
+            detail: Some(DetailState::new(pholix_core::model::Vod {
+                vod_name: "长剧".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: episodes,
+                ..pholix_core::model::Vod::default()
+            })),
+            ..AppState::default()
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for step in 0..19 {
+            rt.update(|state: &mut AppState, tx: &mut Tx| {
+                on_key(
+                    state,
+                    &KeyEvent {
+                        key: Key::Down,
+                        mods: Default::default(),
+                    },
+                    tx,
+                );
+            });
+            rt.frame(0.5 + f64::from(step) * 0.05);
+        }
+        let (_, y) = rt.find("episode-19").unwrap();
+        assert!(y > 0.0 && y < 600.0, "选中剧集必须滚进首屏，实际 y={y}");
+        state = rt.state;
+        assert_eq!(
+            state
+                .detail
+                .as_ref()
+                .and_then(DetailState::selected_episode)
+                .map(|episode| episode.name.as_str()),
+            Some("第19集")
+        );
     }
 
     #[test]

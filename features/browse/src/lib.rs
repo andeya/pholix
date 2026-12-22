@@ -148,7 +148,20 @@ impl BrowseState {
         self.on_filters = false;
     }
 
+    /// 当前焦点行的元素键（筛选行或分类行）。
     #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        if self.on_filters {
+            return self
+                .filter_cursor
+                .selected()
+                .map(|index| format!("filter-{index}"));
+        }
+        self.cursor
+            .selected()
+            .map(|index| format!("category-{index}"))
+    }
+
     pub fn selected(&self) -> Option<&Category> {
         self.cursor
             .selected()

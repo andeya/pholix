@@ -91,7 +91,14 @@ impl SettingsState {
         }
     }
 
+    /// 当前设置行的元素键。
     #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("setting-{index}"))
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.clone()
     }
