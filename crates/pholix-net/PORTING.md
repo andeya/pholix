@@ -34,7 +34,7 @@
 2. `NetOptions` 的 `buffer`/`ping`/`idle`/`reconnect`/`maxBytes`/`size`/`threads` 及单请求 `proxy` 尚未进入请求模型；解析到这些键会忽略（不是错误），由下载器参数承接大小/线程。配置级代理见上表。
 3. HTTP 缓存按 ETag 条件请求、分片并发下载未在 1.3 落地。
 4. DoH 自己实现 DNS 报文（A/AAAA），不复用 OkHttp 的 `DnsOverHttps`；`doh.ips` 只作端点域名的 bootstrap，与 TV 一致。`catalog::configure` 从配置的 `hosts`/`doh` 取首条有效 DoH。
-5. wasm 目标暂不提供 `http`/`download` 模块，Web 里程碑用浏览器 `fetch` 实现同一接口。
+5. wasm 目标用同步 `XMLHttpRequest` 提供同一 `http` 模块签名（`ClientConfig`/`Request`/`HttpResponse`/`HttpClient`）：网页主线程没有并发线程，`catalog` 的同步调用点因此无需改协议。浏览器接管 DNS、DoH、代理、重定向与 Cookie 罐，配置里的 `hosts`/`doh`/`proxies` 保留但不生效；`cookies` 返回空、`add_cookie` 返回 `false`、`open_stream` 报不支持。跨域仍受 CORS 约束，`download`/`socket`/`ws` 仅原生目标提供。
 
 ## 验证
 

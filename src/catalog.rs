@@ -2,7 +2,6 @@
 //!
 //! 浏览器目标在 M6 接入 `fetch` 前返回不可用，不阻塞编译。
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 
@@ -34,11 +33,19 @@ pub enum Loaded {
 }
 
 /// 首页：分类与推荐列表。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         if pholix_spider::plain::is_spider(&site) {
-            return js_spider::home(&site).map(|result| Loaded::Page(Box::new(result)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return js_spider::home(&site).map(|result| Loaded::Page(Box::new(result)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(pholix_spider::SpiderError::new(
+                    "Web 宿主暂不支持 JS 插件站点",
+                ));
+            }
         }
         let query = pholix_spider::plain::home_query(&site)?;
         let result = with_client(|client| {
@@ -50,7 +57,6 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
 }
 
 /// 分类第一页。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn category(
     site: Site,
     tid: String,
@@ -60,8 +66,17 @@ pub fn category(
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         if pholix_spider::plain::is_spider(&site) {
-            return js_spider::category(&site, &tid, &page, &extend)
-                .map(|result| Loaded::Page(Box::new(result)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return js_spider::category(&site, &tid, &page, &extend)
+                    .map(|result| Loaded::Page(Box::new(result)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(pholix_spider::SpiderError::new(
+                    "Web 宿主暂不支持 JS 插件站点",
+                ));
+            }
         }
         let query = pholix_spider::plain::category_query(&site, &tid, &page, &extend)?;
         let result =
@@ -71,11 +86,19 @@ pub fn category(
 }
 
 /// 详情；载荷里没有 `list` 时返回空详情错误。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         let result = if pholix_spider::plain::is_spider(&site) {
-            js_spider::detail(&site, &id)?
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                js_spider::detail(&site, &id)?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(pholix_spider::SpiderError::new(
+                    "Web 宿主暂不支持 JS 插件站点",
+                ));
+            }
         } else {
             let query = pholix_spider::plain::detail_query(&site, &id)?;
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?
@@ -149,20 +172,41 @@ pub fn search_all(
     })
 }
 
+/// 浏览器目标按站点顺序搜索：单线程 wasm 无法开并发线程。
 #[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
 pub fn search_all(
-    _sites: Vec<Site>,
-    _keyword: String,
-    _wake: Option<Waker>,
+    sites: Vec<Site>,
+    keyword: String,
+    wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
-    None
+    spawn(wake, move || {
+        let mut hits: Vec<SearchHit> = Vec::new();
+        for site in sites.into_iter().filter(|site| site.searchable != Some(0)) {
+            if pholix_spider::plain::is_spider(&site) {
+                continue;
+            }
+            let Some(query) = pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()
+            else {
+                continue;
+            };
+            let Ok(result) = with_client(|client| {
+                let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+                pholix_spider::plain::fetch_pic(client, &site, result)
+            }) else {
+                continue;
+            };
+            hits.extend(result.list.into_iter().map(|vod| SearchHit {
+                site: site.clone(),
+                vod,
+            }));
+        }
+        Ok(Loaded::Search(hits))
+    })
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
 ///
 /// 请求头优先级与 TV 一致：响应里的 `header` → 解析器 `ext.header` → 站点请求头。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_json(
     parse: pholix_core::model::Parse,
     web_url: String,
@@ -223,19 +267,7 @@ pub fn parse_json(
     })
 }
 
-#[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
-pub fn parse_json(
-    _parse: pholix_core::model::Parse,
-    _web_url: String,
-    _headers: std::collections::BTreeMap<String, String>,
-    _wake: Option<Waker>,
-) -> Option<Receiver<Loaded>> {
-    None
-}
-
 /// type 4 站点的 `playerContent`；其它类型由调用方直接播放剧集地址。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn player(
     site: Site,
     flag: String,
@@ -244,8 +276,17 @@ pub fn player(
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         if pholix_spider::plain::is_spider(&site) {
-            return js_spider::player(&site, &flag, &id)
-                .map(|result| Loaded::Play(Box::new(result)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return js_spider::player(&site, &flag, &id)
+                    .map(|result| Loaded::Play(Box::new(result)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(pholix_spider::SpiderError::new(
+                    "Web 宿主暂不支持 JS 插件站点",
+                ));
+            }
         }
         let query = pholix_spider::plain::player_query(&site, &flag, &id)?
             .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
@@ -527,31 +568,60 @@ fn spawn(
     Some(rx)
 }
 
-/// 拉取 B 站/腾讯/优酷/芒果/爱奇艺弹幕；未知平台返回 `None`。
-#[cfg(not(target_arch = "wasm32"))]
-pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_danmaku::Entry>>> {
-    pholix_danmaku::Source::for_url(&url)?;
+/// 浏览器单线程：就地执行后把结果放进已完成的 channel。
+#[cfg(target_arch = "wasm32")]
+fn spawn(
+    wake: Option<Waker>,
+    job: impl FnOnce() -> Result<Loaded, pholix_spider::SpiderError> + Send + 'static,
+) -> Option<Receiver<Loaded>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("pholix-danmaku".to_owned())
-        .spawn(move || {
-            let entries = with_client(|client| {
-                pholix_danmaku::fetch::fetch(&url, 0, client)
-                    .map_err(pholix_spider::SpiderError::new)
-            })
-            .unwrap_or_default();
-            let _ = tx.send(entries);
-            if let Some(wake) = wake {
-                wake();
-            }
-        })
-        .ok()?;
+    let result = job().unwrap_or_else(|error| Loaded::Failed(error.to_string()));
+    tx.send(result).ok()?;
+    if let Some(wake) = wake {
+        wake();
+    }
     Some(rx)
 }
 
+/// 拉取 B 站/腾讯/优酷/芒果/爱奇艺弹幕；未知平台返回 `None`。
+pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_danmaku::Entry>>> {
+    pholix_danmaku::Source::for_url(&url)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("pholix-danmaku".to_owned())
+            .spawn(move || {
+                let entries = with_client(|client| {
+                    pholix_danmaku::fetch::fetch(&url, 0, client)
+                        .map_err(pholix_spider::SpiderError::new)
+                })
+                .unwrap_or_default();
+                let _ = tx.send(entries);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            })
+            .ok()?;
+        Some(rx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let entries = with_client(|client| {
+            pholix_danmaku::fetch::fetch(&url, 0, client).map_err(pholix_spider::SpiderError::new)
+        })
+        .unwrap_or_default();
+        let (tx, rx) = mpsc::channel();
+        tx.send(entries).ok()?;
+        if let Some(wake) = wake {
+            wake();
+        }
+        Some(rx)
+    }
+}
+
 /// 原生目标的通用 GET 二进制；wasm 暂无 `fetch`。
-/// 原生目标的通用 GET；wasm 暂无 `fetch`。
-#[cfg(not(target_arch = "wasm32"))]
+/// 通用 GET 文本。
 pub fn fetch_text(url: &str) -> Option<String> {
     with_client(|client| {
         client
@@ -561,9 +631,33 @@ pub fn fetch_text(url: &str) -> Option<String> {
     .ok()
 }
 
+/// 浏览器只保留配置级请求头；DNS/代理/DoH 由浏览器接管。
 #[cfg(target_arch = "wasm32")]
-pub fn fetch_text(_url: &str) -> Option<String> {
-    None
+pub fn configure(config: &pholix_core::config::VodConfig) {
+    let headers = config
+        .headers
+        .iter()
+        .filter_map(|header| {
+            let values = header.header.as_ref()?.as_object()?;
+            let values = values
+                .iter()
+                .map(|(name, value)| {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (name.clone(), value)
+                })
+                .collect();
+            Some(pholix_net::http::HeaderRule {
+                host: header.host.clone(),
+                headers: values,
+            })
+        })
+        .collect();
+    let _ = network_config().set(pholix_net::http::ClientConfig {
+        headers,
+        ..pholix_net::http::ClientConfig::default()
+    });
 }
 
 /// 网络配置（TV `initList` 的 `hosts`/`doh`）；需在首次请求前调用。
@@ -736,14 +830,12 @@ fn parse_proxy(json: &str) -> Result<ProxyResponse, String> {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn network_config() -> &'static std::sync::OnceLock<pholix_net::http::ClientConfig> {
     static NETWORK: std::sync::OnceLock<pholix_net::http::ClientConfig> =
         std::sync::OnceLock::new();
     &NETWORK
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn with_client<T>(
     run: impl FnOnce(&pholix_net::http::HttpClient) -> Result<T, pholix_spider::SpiderError>,
 ) -> Result<T, pholix_spider::SpiderError> {
@@ -758,50 +850,6 @@ fn with_client<T>(
         Ok(client) => run(client),
         Err(error) => Err(pholix_spider::SpiderError::new(error.clone())),
     }
-}
-
-#[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
-pub fn home(_site: Site, _wake: Option<Waker>) -> Option<Receiver<Loaded>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
-pub fn category(
-    _site: Site,
-    _tid: String,
-    _extend: std::collections::BTreeMap<String, String>,
-    _page: String,
-    _wake: Option<Waker>,
-) -> Option<Receiver<Loaded>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
-pub fn detail(_site: Site, _id: String, _wake: Option<Waker>) -> Option<Receiver<Loaded>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-/// 浏览器目标尚未接入 `fetch`。
-pub fn player(
-    _site: Site,
-    _flag: String,
-    _id: String,
-    _wake: Option<Waker>,
-) -> Option<Receiver<Loaded>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(dead_code)]
-fn spawn(
-    _wake: Option<Waker>,
-    _job: impl FnOnce() -> Result<Loaded, pholix_spider::SpiderError> + Send + 'static,
-) -> Option<Receiver<Loaded>> {
-    None
 }
 
 #[cfg(all(

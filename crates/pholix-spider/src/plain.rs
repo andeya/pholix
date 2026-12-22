@@ -9,9 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pholix_core::model::Result as VodResult;
 use pholix_core::model::Site;
-#[cfg(not(target_arch = "wasm32"))]
 use pholix_net::http::{HttpClient, Request};
-#[cfg(not(target_arch = "wasm32"))]
 use pholix_net::options::RequestOptions;
 
 use crate::SpiderError;
@@ -203,7 +201,6 @@ pub fn player_query(
     }))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn options(site: &Site) -> RequestOptions {
     RequestOptions {
         headers: site.header.clone(),
@@ -212,7 +209,6 @@ fn options(site: &Site) -> RequestOptions {
 }
 
 /// 执行请求并返回正文；非 2xx 也返回正文，交给 JSON 解析报错。
-#[cfg(not(target_arch = "wasm32"))]
 ///
 /// # Errors
 /// 无 api 或网络失败。
@@ -225,7 +221,6 @@ pub fn fetch(
 }
 
 /// 执行请求并保留响应（含重定向后的最终 URL）。
-#[cfg(not(target_arch = "wasm32"))]
 ///
 /// # Errors
 /// 无 api 或网络失败。
@@ -244,7 +239,6 @@ pub fn fetch_response(
 }
 
 /// 执行请求并解析 TV `Result`。
-#[cfg(not(target_arch = "wasm32"))]
 ///
 /// # Errors
 /// 无 api、网络失败或正文不是 JSON 对象。
@@ -316,7 +310,6 @@ fn has_scheme(value: &str) -> bool {
 ///
 /// # Errors
 /// 详情请求失败或响应无法解析。
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_pic(
     client: &HttpClient,
     site: &Site,
@@ -335,7 +328,6 @@ pub fn fetch_pic(
 }
 
 /// `fetch_pic` 需要补封面的 id；`None` 表示无需请求。
-#[cfg(not(target_arch = "wasm32"))]
 fn pic_ids(site: &Site, result: &VodResult) -> Option<String> {
     if site_type(site) > 2
         || result.list.is_empty()

@@ -997,7 +997,6 @@ fn prune_cover_cache(recent: &std::path::Path) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn fetch_cover_bytes(
     url: &str,
     mut headers: std::collections::BTreeMap<String, String>,
@@ -1032,11 +1031,17 @@ fn fetch_cover_bytes(
 
 #[cfg(target_arch = "wasm32")]
 fn spawn_cover(
-    _url: String,
-    _headers: std::collections::BTreeMap<String, String>,
-    _wake: Option<Waker>,
+    url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
 ) -> Option<Receiver<Result<Vec<u8>, String>>> {
-    None
+    let (tx, rx) = mpsc::channel();
+    let result = fetch_cover_bytes(&url, headers);
+    tx.send(result).ok()?;
+    if let Some(wake) = wake {
+        wake();
+    }
+    Some(rx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2554,7 +2559,6 @@ impl Default for AppState {
     fn default() -> Self {
         match load_config() {
             ConfigDocument::Vod(config) => {
-                #[cfg(not(target_arch = "wasm32"))]
                 catalog::configure(&config);
                 let mut home = HomeState::new(config.sites.clone());
                 home.set_notice(&config.notice);
@@ -3196,7 +3200,6 @@ impl AppState {
     }
 
     fn adopt_config(&mut self, config: VodConfig) {
-        #[cfg(not(target_arch = "wasm32"))]
         catalog::configure(&config);
         self.remember_config(&config);
         self.parses = config.parses;
@@ -5211,12 +5214,7 @@ impl AppState {
         self.danmaku_lanes.clear();
         self.danmaku_pending = None;
         let target = danmaku_target(&self.danmaku_sources, source);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.danmaku_pending = catalog::danmaku(target.to_owned(), self.wake.0.clone());
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = target;
+        self.danmaku_pending = catalog::danmaku(target.to_owned(), self.wake.0.clone());
     }
 
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。

@@ -217,7 +217,7 @@ console_error_panic_hook = "0.1"
 | UI 组件 | `rune-kit-core`：List/TabStrip/NavigationStack/Dialog/Sheet/Toast、`virtual_rows`、`directional_focus/autofocus/on_key` | `crates/rune-kit-core` | TV 焦点与海报墙不需要自造 |
 | 国际化 | `rune-i18n` | crate | 三语目录直接使用 |
 | 存储 | 无 SQLite | — | `pholix-store` 必须自建；Web 用 IndexedDB |
-| HTTP | `rune-http` 极简，无 TLS/重定向 | crate | 统一用 reqwest |
+| HTTP | `rune-http` 极简，无 TLS/重定向 | crate | 原生用 reqwest blocking；wasm 用同步 XHR，跨域受 CORS 约束 |
 | Android 构建 | `rune android build` 支持 `--source/--res/--manifest/--min-sdk/--abi/-F` | `crates/rune-cli/src/android/cli.rs:36-38,155` | 该参数只用于上游或第三方 Kotlin 资产，本项目不新增 Kotlin |
 | iOS 入口 | `rune::ios::view_app(app)` 返回 UIView | `ander/src/lib.rs:53` | 宿主壳由上游 Template 提供，项目不写 Swift |
 | Web 入口 | `#[wasm_bindgen(start)]` + `App::try_run`；`web-browser`/`web-video` 特性 | `ander/src/lib.rs:32-39`；`crates/rune/Cargo.toml:260-276` | Web 是一等目标，不是 demo |
