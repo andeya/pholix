@@ -251,6 +251,10 @@ impl JsEngine {
                     },
                 )?;
                 ctx.globals().set("__pholix_set_cookie", set_cookie)?;
+                let sleep = Function::new(ctx.clone(), |millis: u64| {
+                    std::thread::sleep(Duration::from_millis(millis.min(60_000)));
+                })?;
+                ctx.globals().set("__pholix_sleep", sleep)?;
                 let base64_encode = Function::new(ctx.clone(), |input: String| {
                     BASE64.encode(input.as_bytes())
                 })?;
@@ -544,7 +548,10 @@ impl JsEngine {
                         getCookie: (url, id) => __pholix_get_cookie(String(url), id ?? null),
                         setCookie: (url, cookie, id) => __pholix_set_cookie(String(url), String(cookie), id ?? null),
                         getUserAgent: () => "okhttp/3.15",
-                        sleep: () => Promise.resolve(),
+                        sleep: (millis) => {
+                            __pholix_sleep(Math.floor(Math.max(0, Number(millis) || 0)));
+                            return Promise.resolve();
+                        },
                         session: () => __pholix_session_open(),
                         closeSession: (id) => __pholix_session_close(id),
                         closeSession: () => {},
@@ -564,7 +571,7 @@ impl JsEngine {
                         proxyUrl: () => "",
                         wasm: {},
                         dialog: () => "{}",
-                        toast: () => {},
+                        toast: (message) => console.log("[toast] " + String(message)),
                         eval: (source) => globalThis.eval(String(source)),
                         cached: (key, settings, id, loader, complete, background) =>
                             hostCache.cached(key, settings, id, loader, complete, background),
@@ -1124,6 +1131,44 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(value["content"], "AQID");
         assert_eq!(value["base64"], false);
+    }
+
+    #[test]
+    fn toast_writes_to_the_captured_log() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import host from "catvod:host";
+                globalThis.toastRun = () => { host.toast("saved"); return 1; };"#,
+                "toast-test",
+            )
+            .unwrap();
+        engine.call_json("toastRun", "[]").unwrap();
+        assert!(
+            engine
+                .take_logs()
+                .iter()
+                .any(|line| line.contains("[toast] saved"))
+        );
+    }
+
+    #[test]
+    fn sleeps_for_the_requested_duration() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import {net} from "catvod";
+                globalThis.sleepRun = async () => {
+                    const started = Date.now();
+                    await net.sleep(25);
+                    return Date.now() - started;
+                }"#,
+                "sleep-test",
+            )
+            .unwrap();
+        let elapsed: u64 =
+            serde_json::from_str(&engine.call_json("sleepRun", "[]").unwrap()).unwrap();
+        assert!(elapsed >= 20, "{elapsed}");
     }
 
     #[test]
