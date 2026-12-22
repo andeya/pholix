@@ -36,7 +36,10 @@ const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
 /// 可解析的字幕轨格式：URL 必须是 http(s)，格式取 `format` 或扩展名。
 fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format> {
-    if !(sub.url.starts_with("http://") || sub.url.starts_with("https://")) {
+    if !(sub.url.starts_with("http://")
+        || sub.url.starts_with("https://")
+        || sub.url.starts_with("local:"))
+    {
         return None;
     }
     pholix_subtitle::Format::detect(if sub.format.is_empty() {
@@ -44,6 +47,23 @@ fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format
     } else {
         &sub.format
     })
+}
+
+/// 本地字幕上限；超过视为误选文件。
+const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 解析本地字幕文件：按扩展名选格式，BOM/UTF-8/GBK 解码。
+fn local_subtitle(name: &str, bytes: &[u8]) -> Result<Vec<pholix_subtitle::Cue>, String> {
+    let format = pholix_subtitle::Format::detect(name)
+        .ok_or_else(|| "不支持的字幕格式（SRT/VTT/ASS）".to_owned())?;
+    if bytes.len() > MAX_LOCAL_SUBTITLE_BYTES {
+        return Err("字幕文件超过 8 MiB".to_owned());
+    }
+    let cues = pholix_subtitle::parse(&pholix_subtitle::decode(bytes), format)?;
+    if cues.is_empty() {
+        return Err("字幕为空或格式不匹配".to_owned());
+    }
+    Ok(cues)
 }
 
 /// 当前页面。
@@ -1802,6 +1822,8 @@ pub struct AppState {
     /// SubtitleDB 的下一页：查询条件 + offset。
     subtitle_more: SubtitleMore,
     subtitle_note: String,
+    /// 本地载入的字幕：文件名与解析结果，供轨道切换复用。
+    local_subtitle: Option<(String, Vec<pholix_subtitle::Cue>)>,
     /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
     subtitle_delay: f64,
     subtitle_on: bool,
@@ -2625,6 +2647,7 @@ impl AppState {
             subtitle_search: None,
             subtitle_more: None,
             subtitle_note: String::new(),
+            local_subtitle: None,
             subtitle_delay: 0.0,
             subtitle_on: prefs.subtitle,
             playback_report: None,
@@ -3658,6 +3681,8 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     for tap in taps {
         if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
             dirty |= state.open_external_web(tx);
+        } else if matches!(tap, pholix_ui::Tap::PlayerLocalSubtitle) {
+            state.pick_local_subtitle(tx);
         } else {
             dirty |= state.apply_tap(tap);
         }
@@ -4261,6 +4286,14 @@ impl AppState {
             }
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
+            (Screen::Player, pholix_ui::Tap::PlayerSubtitleEarlier) => {
+                self.adjust_subtitle_delay(-0.5);
+                true
+            }
+            (Screen::Player, pholix_ui::Tap::PlayerSubtitleLater) => {
+                self.adjust_subtitle_delay(0.5);
+                true
+            }
             (Screen::Player, pholix_ui::Tap::PlayerMute) => {
                 self.media.as_ref().is_some_and(|clip| {
                     clip.set_muted(!clip.muted());
@@ -4484,6 +4517,7 @@ impl AppState {
 
     /// 记录播放载荷里的字幕轨，并拉取第一条受支持的；失败静默。
     fn load_subtitles(&mut self, subs: &[pholix_core::model::Sub]) {
+        self.local_subtitle = None;
         self.sub_tracks = subs.to_vec();
         self.sub_index = self
             .sub_tracks
@@ -4529,6 +4563,57 @@ impl AppState {
         true
     }
 
+    /// 从本地文件载入字幕：解析后作为最后一条轨道，并立即启用。
+    fn pick_local_subtitle(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "选择字幕".to_owned(),
+            ..Default::default()
+        }
+        .filter("字幕", &["srt", "vtt", "ass", "ssa"]);
+        tx.pick_file(options, |state: &mut Self, result, _tx: &mut Tx| {
+            let handle = match result {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return,
+                Err(error) => {
+                    state.subtitle_note = format!("无法打开文件选择器：{error}");
+                    return;
+                }
+            };
+            let name = handle.name().to_owned();
+            let bytes = match handle.read_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    state.subtitle_note = format!("读取字幕失败：{error}");
+                    return;
+                }
+            };
+            match local_subtitle(&name, &bytes) {
+                Ok(cues) => state.apply_local_subtitle(name, cues),
+                Err(error) => state.subtitle_note = error,
+            }
+        });
+    }
+
+    /// 把解析好的本地字幕挂到轨道末尾；同名旧轨先移除。
+    fn apply_local_subtitle(&mut self, name: String, cues: Vec<pholix_subtitle::Cue>) {
+        let url = format!("local:{name}");
+        self.sub_tracks.retain(|sub| !sub.url.starts_with("local:"));
+        self.sub_tracks.push(pholix_core::model::Sub {
+            url,
+            name: name.clone(),
+            format: String::new(),
+            ..Default::default()
+        });
+        self.sub_index = self.sub_tracks.len() - 1;
+        self.local_subtitle = Some((name.clone(), cues.clone()));
+        self.subtitles = cues;
+        self.subtitle_pending = None;
+        self.subtitle_on = true;
+        self.subtitle_delay = 0.0;
+        self.subtitle_note = format!("已载入本地字幕 {name}");
+        self.persist_play_prefs();
+    }
+
     /// 拉取当前字幕轨；结果由 `poll` 收下。
     fn fetch_subtitle(&mut self) {
         self.subtitles.clear();
@@ -4536,6 +4621,14 @@ impl AppState {
         let Some(sub) = self.sub_tracks.get(self.sub_index) else {
             return;
         };
+        if let Some(name) = sub.url.strip_prefix("local:") {
+            if let Some((stored, cues)) = &self.local_subtitle
+                && stored == name
+            {
+                self.subtitles = cues.clone();
+            }
+            return;
+        }
         if is_zip_track(sub) {
             self.fetch_subtitle_zip(sub.url.clone());
             return;
@@ -6985,6 +7078,33 @@ fn player_view(state: &AppState, dark: bool) -> El {
         )
         .child(
             row()
+                .key("player-subtitle-controls")
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    "本地字幕",
+                    "player-local-subtitle".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerLocalSubtitle,
+                ))
+                .child(pholix_ui::tap_button(
+                    "字幕 −0.5s",
+                    "player-subtitle-earlier".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitleEarlier,
+                ))
+                .child(pholix_ui::tap_button(
+                    "字幕 +0.5s",
+                    "player-subtitle-later".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitleLater,
+                )),
+        )
+        .child(
+            row()
                 .key("player-frame-controls")
                 .w_full()
                 .gap(8.0)
@@ -8961,6 +9081,10 @@ mod tests {
             "player-switch-controls",
             "player-subtitle-toggle",
             "player-subtitle-track",
+            "player-subtitle-controls",
+            "player-local-subtitle",
+            "player-subtitle-earlier",
+            "player-subtitle-later",
             "player-danmaku-toggle",
             "player-scale-toggle",
             "player-slower",
@@ -8969,7 +9093,12 @@ mod tests {
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }
-        for key in ["player-prev", "player-toggle", "player-next"] {
+        for key in [
+            "player-prev",
+            "player-toggle",
+            "player-next",
+            "player-local-subtitle",
+        ] {
             let (_, y) = rt.find(key).unwrap();
             assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
         }
@@ -9237,6 +9366,66 @@ mod tests {
     }
 
     #[test]
+    fn local_subtitles_decode_gbk_and_parse() {
+        let srt = b"1\n00:00:01,000 --> 00:00:02,000\n\xc4\xe3\xba\xc3\n";
+        let cues = local_subtitle("a.srt", srt).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "你好");
+        assert!(local_subtitle("a.bin", srt).is_err(), "未知扩展名必须拒绝");
+        let mut huge = Vec::new();
+        huge.resize(MAX_LOCAL_SUBTITLE_BYTES + 1, b' ');
+        assert!(local_subtitle("a.srt", &huge).is_err(), "超大文件必须拒绝");
+    }
+
+    #[test]
+    fn picking_a_local_subtitle_attaches_and_enables_it() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.state.taps.push(pholix_ui::Tap::PlayerLocalSubtitle);
+        rt.frame(0.1);
+        assert!(rt.file_dialog_handles(), "必须弹出文件选择器");
+        let srt = b"1\n00:00:01,000 --> 00:00:02,000\nlocal\n".to_vec();
+        rt.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes("local.srt", srt)))
+            .unwrap();
+        rt.frame(0.2);
+        assert_eq!(rt.state.subtitles.len(), 1);
+        assert_eq!(rt.state.subtitles[0].text, "local");
+        assert!(rt.state.subtitle_on);
+        assert_eq!(rt.state.sub_tracks.last().unwrap().url, "local:local.srt");
+    }
+
+    #[test]
+    fn switching_to_a_local_track_reuses_parsed_cues() {
+        use pholix_core::model::Sub;
+        use pholix_subtitle::Cue;
+        let cues = vec![Cue {
+            start: 1.0,
+            end: 2.0,
+            text: "本地".to_owned(),
+        }];
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        state.local_subtitle = Some(("a.srt".to_owned(), cues.clone()));
+        state.sub_tracks = vec![Sub {
+            url: "local:a.srt".to_owned(),
+            name: "a.srt".to_owned(),
+            ..Sub::default()
+        }];
+        state.sub_index = 0;
+        state.fetch_subtitle();
+        assert_eq!(state.subtitles, cues);
+        assert_eq!(
+            track_format(&state.sub_tracks[0]),
+            Some(pholix_subtitle::Format::Srt)
+        );
+    }
+
+    #[test]
     fn track_format_requires_http_and_a_known_extension() {
         use pholix_core::model::Sub;
         let mut sub = Sub {
@@ -9249,6 +9438,8 @@ mod tests {
         sub.url = "file:///a.srt".to_owned();
         sub.format.clear();
         assert_eq!(track_format(&sub), None);
+        sub.url = "local:a.srt".to_owned();
+        assert_eq!(track_format(&sub), Some(pholix_subtitle::Format::Srt));
         sub.url = "https://s/a.bin".to_owned();
         assert_eq!(track_format(&sub), None);
     }
