@@ -147,6 +147,8 @@ pub enum Tap {
     PlayerPrev,
     /// 播放页下方的「下一集」。
     PlayerNext,
+    /// 播放页下方的逐帧步进（负数为后退）。
+    PlayerStep(i32),
     /// 投屏页的设备行。
     Cast(usize),
     /// 投屏控制：音量 -10。
