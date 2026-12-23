@@ -11,7 +11,7 @@
 
 ## rust-anything 审查（2026-12-22）
 
-> 2026-12-24 复核：`rust-anything map /path/to/TV` 仍显示 0/48 单元有 Rust 录制（本仓库手写移植无 `.rust-anything/`）；`rust-anything analyze --whole-app --json --detail summary` 仍为 15 包 / 756 文件 / 96,767 行 / 48 单元（22 ready / 26 caution / 2 parse error）。按 analyze 推荐顺序，首个 ready 单元 `player/effect/video/` 已手写移植到 `pholix-playback::effect`（见 3.5b；本机缺 `java`/`javac`，未录制）。
+> 2026-12-24 复核：`rust-anything map /path/to/TV` 仍显示 0/48 单元有 Rust 录制（本仓库手写移植无 `.rust-anything/`）；`rust-anything analyze --whole-app --json --detail summary` 仍为 15 包 / 756 文件 / 96,767 行 / 48 单元（22 ready / 26 caution / 2 parse error）；`--detail complete` 列出 48 单元，按优先级前列为 `player/effect/video/`、`thunder/.../android/`、`leanback/.../utils/`、`hook/`、`server/impl/`。按推荐顺序，首个 ready 单元 `player/effect/video/` 已手写移植到 `pholix-playback::effect`（见 3.5b）；本机 PATH 无 `java`/`javac`（Android Studio 自带 JBR 21 可用），且 `record` 会编译整个 TV 源码树，`PartUtil.java` 的 bridge 虽能生成（`rust-anything bridge ... -o /tmp/ra-part --end-state replace`），`record` 仍因整树 Android `Parcel`/`Html` 等依赖失败，按 `AGENTS.md` §6.2 不录制。
 
 | 检查 | 结果 |
 | --- | --- |
