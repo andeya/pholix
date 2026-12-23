@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 use rune::tok::{self, type_};
 use rune::{El, SurfaceFit, TxHandler, col, el, row, text};
 
+pub mod i18n;
+
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ListCursor {

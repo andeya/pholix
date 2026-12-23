@@ -7,6 +7,10 @@ publish = false
 
 [dependencies]
 rune = { workspace = true }
+rune-i18n = { workspace = true, features = ["runtime"] }
+
+[build-dependencies]
+rune-i18n = { workspace = true, features = ["codegen"] }
 
 [lints]
 workspace = true

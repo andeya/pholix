@@ -34,7 +34,7 @@ check_manifest() {
     while IFS=$'\t' read -r dep line; do
         [ -n "$dep" ] || continue
 
-        if { [ "$dep" = rune ] || [ "$dep" = rune-kit ]; } &&
+        if { [ "$dep" = rune ] || [ "$dep" = rune-kit ] || [ "$dep" = rune-i18n ]; } &&
             [ "$rel" != "crates/pholix-ui" ] &&
             [ "$rel" != "crates/pholix-platform" ] &&
             [[ "$rel" != features/* ]]; then

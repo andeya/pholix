@@ -1843,6 +1843,7 @@ name = "pholix-ui"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-i18n",
 ]
 
 [[package]]
@@ -2495,6 +2496,21 @@ dependencies = [
  "rune-wayland",
  "rune-win32",
  "rune-window",
+ "web-sys",
+]
+
+[[package]]
+name = "rune-i18n"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-json",
+ "rune-objc",
+ "rune-time",
+ "rune-win32",
+ "wasm-bindgen",
  "web-sys",
 ]
 
