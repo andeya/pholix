@@ -75,7 +75,27 @@ impl Service {
         )
     }
 
-    /// 全部字幕站（TV `SubtitleServiceSetting.Service` 枚举顺序）。
+    /// 显示名是否含汉字（TV `SubtitleServiceSetting.hasChineseName`）。
+    #[must_use]
+    pub const fn has_chinese_label(self) -> bool {
+        matches!(self, Self::Shooter | Self::Assrt | Self::Xunlei)
+    }
+
+    /// 设置列表与搜索顺序（TV `SubtitleServiceSetting.getOptions`）：中文名在前，
+    /// 免密站在前，同类按显示名排序；pholix 显示名固定，中文名按拼音序、英文名按 ASCII 序。
+    pub const ORDERED: [Self; 9] = [
+        Self::Shooter,
+        Self::Assrt,
+        Self::Xunlei,
+        Self::Gestdown,
+        Self::Subtis,
+        Self::SubtitleDb,
+        Self::OpenSubtitles,
+        Self::Subdl,
+        Self::SubSource,
+    ];
+
+    /// 全部字幕站（TV `SubtitleServiceSetting.Service` 枚举顺序，用于按 key 查找）。
     pub const ALL: [Self; 9] = [
         Self::Xunlei,
         Self::Shooter,
@@ -1826,6 +1846,43 @@ mod assrt_tests {
 #[cfg(test)]
 mod preference_tests {
     use super::Service;
+
+    #[test]
+    fn ordered_services_follow_tv_sorting_rules() {
+        let labels: Vec<&str> = Service::ORDERED
+            .iter()
+            .map(|service| service.label())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "射手网",
+                "伪射手网",
+                "迅雷",
+                "Gestdown",
+                "Subtis",
+                "SubtitleDB",
+                "OpenSubtitles",
+                "SubDL",
+                "SubSource"
+            ]
+        );
+        let mut sorted = Service::ORDERED;
+        sorted.sort_by_key(|service| service.key());
+        let mut all = Service::ALL;
+        all.sort_by_key(|service| service.key());
+        assert_eq!(sorted, all, "ORDERED 必须覆盖全部字幕站");
+        let mut seen_paid = false;
+        for service in Service::ORDERED {
+            if service.has_chinese_label() {
+                assert!(!seen_paid, "中文站必须排在最前");
+            } else if service.needs_token() {
+                seen_paid = true;
+            } else {
+                assert!(!seen_paid, "免密站必须排在付费站之前");
+            }
+        }
+    }
 
     #[test]
     fn service_keys_labels_and_token_rules_follow_tv() {

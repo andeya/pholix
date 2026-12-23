@@ -802,32 +802,14 @@ fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::servic
         .unwrap_or_else(|_| query.clone())
 }
 
-/// 字幕站清单：按设置里的启用开关筛选；免密站默认启用，付费站配置有效 token 才启用。
-/// ASSRT 有 token 走 API，没有 token 时退回免密镜像页。
+/// 字幕站清单：按 TV 排序（中文名、免密优先）与设置里的启用开关筛选；免密站默认启用，
+/// 付费站配置有效 token 才启用。ASSRT 有 token 走 API，没有 token 时退回免密镜像页。
 fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)> {
     use pholix_subtitle::service::Service;
 
     let mut searches: Vec<(&'static str, SubtitleSearch)> = Vec::new();
     if settings.subtitle_service_enabled(Service::Shooter) {
         searches.push(("Shooter", Box::new(|query| one_page(search_shooter(query)))));
-    }
-    if settings.subtitle_service_enabled(Service::Xunlei) {
-        searches.push(("迅雷", Box::new(|query| one_page(search_xunlei(query)))));
-    }
-    if settings.subtitle_service_enabled(Service::SubtitleDb) {
-        searches.push((
-            "SubtitleDB",
-            Box::new(|query| search_subtitle_db_page(query, 0)),
-        ));
-    }
-    if settings.subtitle_service_enabled(Service::Gestdown) {
-        searches.push((
-            "Gestdown",
-            Box::new(|query| one_page(search_gestdown(query))),
-        ));
-    }
-    if settings.subtitle_service_enabled(Service::Subtis) {
-        searches.push(("Subtis", Box::new(|query| one_page(search_subtis(query)))));
     }
     if settings.subtitle_service_enabled(Service::Assrt) {
         let token = settings.assrt_token.trim().to_owned();
@@ -843,11 +825,22 @@ fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)>
             ));
         }
     }
-    if settings.subtitle_service_enabled(Service::Subdl) && !settings.subdl_key.trim().is_empty() {
-        let key = settings.subdl_key.trim().to_owned();
+    if settings.subtitle_service_enabled(Service::Xunlei) {
+        searches.push(("迅雷", Box::new(|query| one_page(search_xunlei(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::Gestdown) {
         searches.push((
-            "SubDL",
-            Box::new(move |query| one_page(search_subdl(query, &key))),
+            "Gestdown",
+            Box::new(|query| one_page(search_gestdown(query))),
+        ));
+    }
+    if settings.subtitle_service_enabled(Service::Subtis) {
+        searches.push(("Subtis", Box::new(|query| one_page(search_subtis(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::SubtitleDb) {
+        searches.push((
+            "SubtitleDB",
+            Box::new(|query| search_subtitle_db_page(query, 0)),
         ));
     }
     if settings.subtitle_service_ready(Service::OpenSubtitles) {
@@ -855,6 +848,13 @@ fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)>
         searches.push((
             "OpenSubtitles",
             Box::new(move |query| one_page(search_open_subtitles(query, &key))),
+        ));
+    }
+    if settings.subtitle_service_enabled(Service::Subdl) && !settings.subdl_key.trim().is_empty() {
+        let key = settings.subdl_key.trim().to_owned();
+        searches.push((
+            "SubDL",
+            Box::new(move |query| one_page(search_subdl(query, &key))),
         ));
     }
     if settings.subtitle_service_ready(Service::SubSource) {
@@ -11340,12 +11340,12 @@ mod tests {
         let mut settings = Settings::default();
         assert_eq!(
             names(&settings),
-            ["Shooter", "迅雷", "SubtitleDB", "Gestdown", "Subtis"]
+            ["Shooter", "迅雷", "Gestdown", "Subtis", "SubtitleDB"]
         );
         settings.set_subtitle_service(Service::Shooter, false);
         assert_eq!(
             names(&settings),
-            ["迅雷", "SubtitleDB", "Gestdown", "Subtis"]
+            ["迅雷", "Gestdown", "Subtis", "SubtitleDB"]
         );
         settings.subdl_key = "key".to_owned();
         assert!(names(&settings).contains(&"SubDL"));
