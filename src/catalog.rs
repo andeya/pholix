@@ -303,11 +303,11 @@ pub fn player(
     wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        if pholix_spider::plain::is_spider(&site) {
+        let site_header = site.header.clone();
+        let mut result = if pholix_spider::plain::is_spider(&site) {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                return js_spider::player(&site, &flag, &id)
-                    .map(|result| Loaded::Play(Box::new(result)));
+                js_spider::player(&site, &flag, &id)?
             }
             #[cfg(target_arch = "wasm32")]
             {
@@ -315,12 +315,16 @@ pub fn player(
                     "Web 宿主暂不支持 JS 插件站点",
                 ));
             }
+        } else {
+            let site = request_site(site);
+            let query = pholix_spider::plain::player_query(&site, &flag, &id)?
+                .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
+            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?
+        };
+        // TV `Result.setHeader(site.getHeader())`：载荷没有请求头时回退站点头。
+        if result.header.is_empty() {
+            result.header = site_header;
         }
-        let site = request_site(site);
-        let query = pholix_spider::plain::player_query(&site, &flag, &id)?
-            .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
-        let result =
-            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
         Ok(Loaded::Play(Box::new(result)))
     })
 }
@@ -1570,6 +1574,9 @@ mod tests {
         };
         assert_eq!(detail.vod_name, "JS详情");
 
+        let mut site = site;
+        site.header
+            .insert("Referer".to_owned(), "https://r.example/".to_owned());
         let play = match player(site, "线路A".to_owned(), "http://x/a.mp4".to_owned(), None)
             .unwrap()
             .recv_timeout(Duration::from_secs(10))
@@ -1580,6 +1587,10 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(play.url.unwrap().values[0].v, "http://x/a.mp4");
+        assert_eq!(
+            play.header.get("Referer").map(String::as_str),
+            Some("https://r.example/")
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
