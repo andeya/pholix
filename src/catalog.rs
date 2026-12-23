@@ -1274,6 +1274,7 @@ pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response
             headers: response.headers,
             body: response.body,
             file: None,
+            upgrade: None,
         },
         Err(error) => pholix_server::Response::text(502, "text/plain", error),
     };

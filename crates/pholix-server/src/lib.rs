@@ -8,6 +8,7 @@ pub mod local;
 pub mod parse;
 pub mod upload;
 pub mod url;
+pub mod ws;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -35,14 +36,30 @@ pub struct FileBody {
     pub length: u64,
 }
 
+/// 连接升级回调（WebSocket 等）：101 响应头写完后在连接线程里接管流。
+pub type UpgradeHandler = Arc<dyn Fn(TcpStream) + Send + Sync>;
+
 /// 响应；小正文读入内存，文件用 `file` 流式写回。
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
-    pub file: Option<FileBody>,
+    pub file: Option<Box<FileBody>>,
+    pub upgrade: Option<UpgradeHandler>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("content_type", &self.content_type)
+            .field("headers", &self.headers)
+            .field("body_len", &self.body.len())
+            .field("file", &self.file)
+            .field("upgrade", &self.upgrade.is_some())
+            .finish()
+    }
 }
 
 impl Response {
@@ -59,6 +76,7 @@ impl Response {
             headers: BTreeMap::new(),
             body,
             file: None,
+            upgrade: None,
         }
     }
 
@@ -76,11 +94,12 @@ impl Response {
             content_type: content_type.to_owned(),
             headers: BTreeMap::new(),
             body: Vec::new(),
-            file: Some(FileBody {
+            file: Some(Box::new(FileBody {
                 path,
                 offset,
                 length,
-            }),
+            })),
+            upgrade: None,
         }
     }
 
@@ -155,7 +174,11 @@ fn handle(mut stream: TcpStream, handler: &(dyn Fn(Request) -> Response + Send +
     };
     let head_only = request.method.eq_ignore_ascii_case("HEAD");
     let response = handler(request);
+    let upgrade = response.upgrade.clone();
     let _ = write_response(&mut stream, &response, head_only);
+    if let Some(upgrade) = upgrade {
+        upgrade(stream);
+    }
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
@@ -235,6 +258,22 @@ fn write_response(
     response: &Response,
     head_only: bool,
 ) -> Result<(), String> {
+    if response.status == 101 {
+        let mut head = String::from("HTTP/1.1 101 Switching Protocols\r\n");
+        for (name, value) in &response.headers {
+            if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                continue;
+            }
+            head.push_str(name);
+            head.push_str(": ");
+            head.push_str(value);
+            head.push_str("\r\n");
+        }
+        head.push_str("\r\n");
+        return stream
+            .write_all(head.as_bytes())
+            .map_err(|error| error.to_string());
+    }
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
