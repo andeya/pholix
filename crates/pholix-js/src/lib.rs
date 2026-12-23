@@ -24,6 +24,7 @@ mod module;
 pub use module::embedded_assets;
 mod url;
 use md5::{Digest as _, Md5};
+use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::trans;
 use rquickjs::{Context, Function, Module, Runtime, Value};
 use sha2::Sha256;
@@ -153,13 +154,19 @@ impl JsEngine {
                     lines.push(line);
                 })?;
                 ctx.globals().set("__pholix_log", log)?;
-                let dialog = Function::new(ctx.clone(), move |options: String| -> String {
-                    // 对话框等待用户输入，可能远超脚本超时；期间暂停中断处理器。
-                    let previous = dialog_deadline.swap(0, Ordering::Relaxed);
-                    let answer = dialog_handler().and_then(|handler| handler(&options));
-                    dialog_deadline.store(previous, Ordering::Relaxed);
-                    answer.unwrap_or_else(|| "null".to_owned())
-                })?;
+                let dialog = Function::new(
+                    ctx.clone(),
+                    move |ctx: rquickjs::Ctx,
+                          options: String,
+                          id: String|
+                          -> Result<String, rquickjs::Error> {
+                        // 对话框等待用户输入，可能远超脚本超时；期间暂停中断处理器。
+                        let previous = dialog_deadline.swap(0, Ordering::Relaxed);
+                        let answer = run_dialog(&ctx, &options, &id);
+                        dialog_deadline.store(previous, Ordering::Relaxed);
+                        answer
+                    },
+                )?;
                 ctx.globals().set("__pholix_dialog", dialog)?;
                 let user_agent = Function::new(ctx.clone(), || {
                     user_agent_handler()
@@ -495,6 +502,13 @@ impl JsEngine {
                         }
                         return bytes.buffer;
                     };
+                    globalThis.__pholix_dialog_dispatch = (id, event) => {
+                        const actions = globalThis.__pholix_dialog_actions;
+                        if (actions == null || typeof actions.action !== "function") {
+                            return Promise.reject(new Error("Dialog callback is not available"));
+                        }
+                        return actions.action(String(id), JSON.parse(String(event)));
+                    };
                     const socketCallbacks = new Map();
                     globalThis.__pholix_socket_pump = () => {
                         for (const [id, callback] of Array.from(socketCallbacks)) {
@@ -663,7 +677,10 @@ impl JsEngine {
                     })();
                     globalThis.__pholix_host = {
                         get siteKey() { return globalThis.__pholix_site_key ?? ""; },
-                        attach(spider) { globalThis.__pholix_attached = spider; },
+                        attach(spider, actions) {
+                            globalThis.__pholix_attached = spider;
+                            globalThis.__pholix_dialog_actions = actions ?? null;
+                        },
                         emitDanmaku: (token, item) => __pholix_emit_danmaku(token, JSON.stringify(item)),
                         req: hostReq,
                         local: (operation, key, value) => __pholix_local(String(operation), String(key), value == null ? "" : String(value)),
@@ -710,7 +727,8 @@ impl JsEngine {
                         proxyUrl: (params, local) => __pholix_proxy_url(JSON.stringify(params || {}), !!local),
                         wasm: {},
                         dialog: (options, id) => {
-                            const text = __pholix_dialog(JSON.stringify(options || {}));
+                            const key = id == null ? "" : String(id);
+                            const text = __pholix_dialog(JSON.stringify(options || {}), key);
                             return text === "null" ? null : JSON.parse(text);
                         },
                         toast: (message) => console.log("[toast] " + String(message)),
@@ -932,6 +950,124 @@ fn dialog_handler() -> Option<Arc<DialogHandler>> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// 回调式 `host.dialog(options, id)` 的宿主实现：`options` 是选项 JSON，`id` 是回调 id，
+/// `session` 是 UI 与插件线程的双向通道；返回 `false` 表示宿主未受理（按取消处理）。
+pub type DialogSessionHandler = dyn Fn(&str, &str, DialogSession) -> bool + Send + Sync;
+
+static DIALOG_SESSION_HANDLER: std::sync::RwLock<Option<Arc<DialogSessionHandler>>> =
+    std::sync::RwLock::new(None);
+
+/// 安装（或清除）回调式插件对话框处理器；由 UI 宿主在启动时调用一次。
+pub fn set_dialog_session_handler(handler: Option<Arc<DialogSessionHandler>>) {
+    let mut slot = DIALOG_SESSION_HANDLER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = handler;
+}
+
+fn dialog_session_handler() -> Option<Arc<DialogSessionHandler>> {
+    DIALOG_SESSION_HANDLER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// 执行一次 `host.dialog`：无回调 id 走同步处理器，有回调 id 走会话通道。
+fn run_dialog(ctx: &rquickjs::Ctx<'_>, options: &str, id: &str) -> Result<String, rquickjs::Error> {
+    let plain = || {
+        dialog_handler()
+            .and_then(|handler| handler(options))
+            .unwrap_or_else(|| "null".to_owned())
+    };
+    if id.is_empty() {
+        return Ok(plain());
+    }
+    let Some(handler) = dialog_session_handler() else {
+        return Ok(plain());
+    };
+    let (command_tx, command_rx) = std::sync::mpsc::channel();
+    let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
+    if !handler(
+        options,
+        id,
+        DialogSession {
+            commands: command_tx,
+            outcomes: outcome_rx,
+        },
+    ) {
+        return Ok("null".to_owned());
+    }
+    loop {
+        match command_rx.recv() {
+            Ok(DialogCommand::Close(result)) => {
+                return Ok(result.unwrap_or_else(|| "null".to_owned()));
+            }
+            Ok(DialogCommand::Fail(message)) => {
+                return Err(rquickjs::Error::new_from_js_message(
+                    "dialog", "patch", message,
+                ));
+            }
+            Ok(DialogCommand::Action(event)) => match dispatch_dialog_action(ctx, id, &event) {
+                Ok(patch) => {
+                    if outcome_tx.send(DialogOutcome::Patch(patch)).is_err() {
+                        // UI 已关闭对话框：按取消处理。
+                        return Ok("null".to_owned());
+                    }
+                }
+                Err(message) => {
+                    let _ = outcome_tx.send(DialogOutcome::Failed(message.clone()));
+                    return Err(rquickjs::Error::new_from_js_message(
+                        "dialog", "action", message,
+                    ));
+                }
+            },
+            Err(_) => {
+                // UI 丢弃了会话（参数无效或应用退出）。
+                return Err(rquickjs::Error::new_from_js_message(
+                    "dialog",
+                    "session",
+                    "对话框已关闭",
+                ));
+            }
+        }
+    }
+}
+
+/// 调用 JS 侧 `__pholix_dialog_dispatch(id, event)` 并抽干 Promise，返回补丁 JSON 文本。
+fn dispatch_dialog_action(
+    ctx: &rquickjs::Ctx<'_>,
+    id: &str,
+    event: &str,
+) -> Result<String, String> {
+    let dispatch = ctx
+        .globals()
+        .get::<_, Function>("__pholix_dialog_dispatch")
+        .map_err(|error| format!("对话框回调不可用：{error:?}"))?;
+    let value = dispatch
+        .call::<_, Value>((id, event))
+        .map_err(|error| dialog_error(ctx, error))?;
+    let value = settle(ctx, value).map_err(|error| dialog_error(ctx, error))?;
+    let text = value
+        .get::<String>()
+        .map_err(|_| "对话框回调必须返回对象".to_owned())?;
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("对话框回调返回了非法 JSON：{error}"))?;
+    if !parsed.is_object() {
+        return Err("对话框回调必须返回对象".to_owned());
+    }
+    Ok(text)
+}
+
+/// 取出 JS 异常的文本，便于回传 UI 与错误信息。
+fn dialog_error(ctx: &rquickjs::Ctx<'_>, error: rquickjs::Error) -> String {
+    let caught = ctx.catch();
+    let detail = caught
+        .as_exception()
+        .and_then(rquickjs::Exception::message)
+        .unwrap_or_else(|| format!("{caught:?}"));
+    format!("{error:?}: {detail}")
 }
 
 /// 所有 JS 引擎共用的插件日志环形队列；宿主每帧取走显示/转发。
@@ -2285,6 +2421,104 @@ mod tests {
             "null"
         );
         set_dialog_handler(None);
+    }
+
+    #[test]
+    fn dialog_callbacks_round_trip_through_the_session_handler() {
+        set_dialog_session_handler(Some(Arc::new(
+            |options: &str, id: &str, session: DialogSession| {
+                if id != "1" || !options.contains(r#""title":"t""#) {
+                    return false;
+                }
+                std::thread::spawn(move || {
+                    let DialogSession { commands, outcomes } = session;
+                    // 第一次点击「刷新」：回调返回补丁，对话框保持打开。
+                    commands
+                        .send(DialogCommand::Action(
+                            r#"{"button":"refresh","values":{"code":"1"}}"#.to_owned(),
+                        ))
+                        .unwrap();
+                    match outcomes.recv().unwrap() {
+                        DialogOutcome::Patch(patch) => {
+                            let value: serde_json::Value = serde_json::from_str(&patch).unwrap();
+                            assert_eq!(value["message"], "已刷新");
+                            assert_eq!(value["values"]["code"], "42");
+                            assert_eq!(value["close"], false);
+                        }
+                        other => panic!("unexpected outcome: {other:?}"),
+                    }
+                    // 第二次点击「确定」：回调返回空补丁，宿主关闭并带回当前值。
+                    commands
+                        .send(DialogCommand::Action(
+                            r#"{"button":"ok","values":{"code":"42"}}"#.to_owned(),
+                        ))
+                        .unwrap();
+                    match outcomes.recv().unwrap() {
+                        DialogOutcome::Patch(patch) => assert_eq!(patch, "{}"),
+                        other => panic!("unexpected outcome: {other:?}"),
+                    }
+                    commands
+                        .send(DialogCommand::Close(Some(
+                            r#"{"button":"ok","values":{"code":"42"}}"#.to_owned(),
+                        )))
+                        .unwrap();
+                });
+                true
+            },
+        )));
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import host from "catvod:host";
+                import {dialog, dialogActions} from "assets://js/lib/dialog.js";
+                host.attach({}, dialogActions);
+                globalThis.runDialog = async () => {
+                    const result = await dialog(
+                        {title: "t", buttons: [{id: "refresh", label: "刷新", close: false}, {id: "ok", label: "确定"}]},
+                        async (event) => {
+                            await Promise.resolve();
+                            if (event.button === "refresh") return { message: "已刷新", values: { code: "42" }, close: false };
+                            return {};
+                        },
+                    );
+                    return JSON.stringify(result);
+                };"#,
+                "dialog-callback",
+            )
+            .unwrap();
+        let answer = engine.call_json("runDialog", "[]").unwrap();
+        assert!(answer.contains(r#""code":"42""#), "{answer}");
+        assert!(answer.contains(r#""button":"ok""#), "{answer}");
+
+        // 回调抛错：插件收到异常，宿主按失败处理。
+        set_dialog_session_handler(Some(Arc::new(
+            |_options: &str, _id: &str, session: DialogSession| {
+                std::thread::spawn(move || {
+                    let DialogSession { commands, outcomes } = session;
+                    commands
+                        .send(DialogCommand::Action(
+                            r#"{"button":"ok","values":{}}"#.to_owned(),
+                        ))
+                        .unwrap();
+                    assert!(matches!(outcomes.recv().unwrap(), DialogOutcome::Failed(_)));
+                });
+                true
+            },
+        )));
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import host from "catvod:host";
+                import {dialog, dialogActions} from "assets://js/lib/dialog.js";
+                host.attach({}, dialogActions);
+                globalThis.runBroken = async () => {
+                    await dialog({title: "t"}, async () => { throw new Error("回调失败"); });
+                };"#,
+                "dialog-broken",
+            )
+            .unwrap();
+        assert!(engine.call_json("runBroken", "[]").is_err());
+        set_dialog_session_handler(None);
     }
 
     #[test]

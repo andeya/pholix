@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
+use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
@@ -2467,9 +2468,69 @@ struct DialogField {
     min: usize,
     max: usize,
     enabled: bool,
+    /// 插件回调补丁写入的错误（TV `errors`）；空表示无错。
+    error: Option<String>,
+}
+
+/// 补丁 `values` 解析后的新值。
+enum DialogPatchValue {
+    Text(String),
+    Select(usize),
+    Checked(Vec<bool>),
 }
 
 impl DialogField {
+    /// 校验并解析补丁 `values` 里的一个值（TV `Input.checkValue`）。
+    fn parse_patch_value(&self, value: &serde_json::Value) -> Result<DialogPatchValue, String> {
+        match self.kind {
+            DialogKind::MultiSelect => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| "multiselect 的 value 必须是字符串数组".to_owned())?;
+                let mut values = std::collections::BTreeSet::new();
+                for item in items {
+                    let id = item
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| "multiselect 的 value 必须是唯一选项字符串".to_owned())?;
+                    if !values.insert(id) {
+                        return Err(format!("多选值重复：{id}"));
+                    }
+                    if !self.options.iter().any(|(option, _)| option == id) {
+                        return Err(format!("未知的多选值：{id}"));
+                    }
+                }
+                Ok(DialogPatchValue::Checked(
+                    self.options
+                        .iter()
+                        .map(|(option, _)| values.contains(option.as_str()))
+                        .collect(),
+                ))
+            }
+            DialogKind::Select => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| "对话框输入项的 value 必须是字符串".to_owned())?;
+                if text.is_empty() {
+                    // TV 允许把下拉清空；pholix 的下拉始终选中一项，空值回到第一项。
+                    return Ok(DialogPatchValue::Select(0));
+                }
+                let index = self
+                    .options
+                    .iter()
+                    .position(|(option, _)| option == text)
+                    .ok_or_else(|| format!("未知的选项值：{text}"))?;
+                Ok(DialogPatchValue::Select(index))
+            }
+            _ => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| "对话框输入项的 value 必须是字符串".to_owned())?;
+                Ok(DialogPatchValue::Text(text.to_owned()))
+            }
+        }
+    }
+
     /// 复刻 TV `Input.validate`：必填优先，再查上下限；0 长度不触发上下限。
     fn validation_error(&self) -> Option<String> {
         let (length, empty) = match self.kind {
@@ -2547,6 +2608,36 @@ struct DialogButton {
     id: String,
     label: String,
     enabled: bool,
+    /// 回调返回后是否关闭对话框（TV `button.close`，缺省 `true`）。
+    close: bool,
+    /// 点击前校验的输入项名单；`None` 表示全部启用输入项（TV 缺省）。
+    validate: Option<Vec<String>>,
+    /// 缺省「取消」按钮：直接以 `null` 结束，不校验也不回调（TV 负按钮）。
+    dismiss: bool,
+}
+
+/// 回调式对话框的会话端。
+struct DialogSessionState {
+    commands: std::sync::mpsc::Sender<DialogCommand>,
+    outcomes: std::sync::mpsc::Receiver<DialogOutcome>,
+}
+
+/// 对话框与插件线程的连接方式。
+enum DialogLink {
+    /// 无回调：提交后把结果直接发回插件线程（`None` 为取消）。
+    Reply(std::sync::mpsc::Sender<Option<String>>),
+    /// 回调式：按钮事件交给插件回调，补丁回写界面。
+    Session(DialogSessionState),
+}
+
+/// `poll_session` 的进展。
+enum DialogPoll {
+    /// 没有新回执。
+    Idle,
+    /// 收到补丁并已应用，界面需要重绘。
+    Updated,
+    /// 对话框已关闭，恢复来源页面。
+    Closed,
 }
 
 /// 插件 `host.dialog` 的界面状态；按钮提交后把 JSON 送回插件线程。
@@ -2557,6 +2648,8 @@ struct DialogState {
     image: Option<rune::Image>,
     /// 顶层的二维码内容（TV `dialog.qrcode`）；空表示不显示。
     qrcode: Option<rune::Image>,
+    /// 二维码尺寸（TV `dialog.qrcodeSize`），补丁更新二维码时沿用。
+    qrcode_size: u32,
     /// 消息是否附带「复制」按钮（TV `dialog.copyable`）。
     copyable: bool,
     fields: Vec<DialogField>,
@@ -2565,7 +2658,10 @@ struct DialogState {
     previous: Screen,
     cancelable: bool,
     error: Option<String>,
-    reply: Option<std::sync::mpsc::Sender<Option<String>>>,
+    /// `None` 表示对话框已结束（等待 UI 收起）。
+    link: Option<DialogLink>,
+    /// 正在等待插件回调的按钮下标（TV `action != null`）；期间禁用输入与按钮。
+    action: Option<usize>,
 }
 
 impl fmt::Debug for DialogState {
@@ -2575,6 +2671,7 @@ impl fmt::Debug for DialogState {
             .field("fields", &self.fields.len())
             .field("buttons", &self.buttons.len())
             .field("cursor", &self.cursor)
+            .field("busy", &self.action.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -2620,21 +2717,32 @@ fn qr_image(text: &str, size: u32) -> Result<rune::Image, String> {
     Ok(cache.rgba(pixels, pixels, rgba))
 }
 
+/// TV `dialog.image`：空串清空图片，否则必须是 base64 图片 data URI。
+fn dialog_image(source: &str) -> Result<Option<rune::Image>, String> {
+    if source.is_empty() {
+        return Ok(None);
+    }
+    if !source.starts_with("data:image/") {
+        return Err("Dialog image 必须是 base64 图片 data URI".to_owned());
+    }
+    let bytes = decode_data_uri(source).ok_or_else(|| "Dialog image 无法解码".to_owned())?;
+    Ok(Some(
+        rune::ImageCache::new(Arc::new(|| {})).load(&bytes[..]),
+    ))
+}
+
 impl DialogState {
-    /// TV 的「复制」：把消息正文写入系统剪贴板。
+    /// TV 的「复制」：把消息正文写入系统剪贴板；回调处理中禁用。
     fn copy_message(&mut self, tx: &mut Tx) {
-        if !self.copyable || self.message.is_empty() {
+        if !self.copyable || self.message.is_empty() || self.action.is_some() {
             return;
         }
         tx.copy(self.message.clone());
     }
 
     /// 解析 CatVod dialog 选项；字段名必须非空且唯一。
-    fn parse(
-        options: &str,
-        previous: Screen,
-        reply: std::sync::mpsc::Sender<Option<String>>,
-    ) -> Result<Self, String> {
+    /// `callback` 表示对话框带插件回调（允许 `close: false` 按钮）。
+    fn parse(options: &str, previous: Screen, callback: bool) -> Result<Self, String> {
         let value: serde_json::Value = serde_json::from_str(options)
             .map_err(|error| format!("对话框参数不是 JSON：{error}"))?;
         let object = value
@@ -2763,6 +2871,7 @@ impl DialogState {
                     min,
                     max,
                     enabled: dialog_flag(item, "enabled", true)?,
+                    error: None,
                 });
             }
         }
@@ -2790,13 +2899,38 @@ impl DialogState {
                     if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
                         return Err("对话框按钮 id/label 必须非空且 id 唯一".to_owned());
                     }
-                    if !dialog_flag(item, "close", true)? {
+                    let close = dialog_flag(item, "close", true)?;
+                    if !close && !callback {
                         return Err("不关闭的对话框按钮需要回调支持".to_owned());
                     }
+                    let validate = match item.get("validate") {
+                        None => None,
+                        Some(value) => {
+                            let entries = value
+                                .as_array()
+                                .ok_or_else(|| "对话框按钮 validate 必须是字符串数组".to_owned())?;
+                            let mut list = Vec::with_capacity(entries.len());
+                            for entry in entries {
+                                let name = entry.as_str().ok_or_else(|| {
+                                    "对话框按钮 validate 必须是字符串数组".to_owned()
+                                })?;
+                                if !names.contains(name) {
+                                    return Err(format!(
+                                        "对话框按钮 validate 引用了未知输入项：{name}"
+                                    ));
+                                }
+                                list.push(name.to_owned());
+                            }
+                            Some(list)
+                        }
+                    };
                     buttons.push(DialogButton {
                         id,
                         label,
                         enabled: dialog_flag(item, "enabled", true)?,
+                        close,
+                        validate,
+                        dismiss: false,
                     });
                 }
                 buttons
@@ -2806,31 +2940,29 @@ impl DialogState {
                     id: "ok".to_owned(),
                     label: "确定".to_owned(),
                     enabled: true,
+                    close: true,
+                    validate: None,
+                    dismiss: false,
                 },
                 DialogButton {
                     id: "cancel".to_owned(),
                     label: "取消".to_owned(),
                     enabled: true,
+                    close: true,
+                    validate: None,
+                    dismiss: true,
                 },
             ],
         };
         let copyable = dialog_flag(object, "copyable", false)?;
         let image = match object.get("image").and_then(serde_json::Value::as_str) {
             None => None,
-            Some("") => None,
-            Some(value) => {
-                if !value.starts_with("data:image/") {
-                    return Err("Dialog image 必须是 base64 图片 data URI".to_owned());
-                }
-                let bytes =
-                    decode_data_uri(value).ok_or_else(|| "Dialog image 无法解码".to_owned())?;
-                Some(rune::ImageCache::new(Arc::new(|| {})).load(&bytes[..]))
-            }
+            Some(value) => dialog_image(value)?,
         };
+        let qrcode_size = dialog_qr_size(object)?;
         let qrcode = match object.get("qrcode").and_then(serde_json::Value::as_str) {
-            None => None,
-            Some("") => None,
-            Some(text) => Some(qr_image(text, dialog_qr_size(object)?)?),
+            None | Some("") => None,
+            Some(text) => Some(qr_image(text, qrcode_size)?),
         };
         Ok(Self {
             title: object
@@ -2845,6 +2977,7 @@ impl DialogState {
                 .to_owned(),
             image,
             qrcode,
+            qrcode_size,
             copyable,
             fields,
             buttons,
@@ -2852,7 +2985,8 @@ impl DialogState {
             previous,
             cancelable: dialog_flag(object, "cancelable", true)?,
             error: None,
-            reply: Some(reply),
+            link: None,
+            action: None,
         })
     }
 
@@ -2870,11 +3004,23 @@ impl DialogState {
         true
     }
 
+    fn busy(&self) -> bool {
+        self.action.is_some()
+    }
+
+    /// 对话框已结束（等待 UI 收起）。
+    fn finished(&self) -> bool {
+        self.link.is_none()
+    }
+
     fn select(&mut self, index: usize) -> bool {
         if index >= self.total() {
             return false;
         }
         self.cursor = index;
+        if self.busy() {
+            return true;
+        }
         if let Some(field) = self.fields.get_mut(index)
             && field.kind == DialogKind::Select
             && field.enabled
@@ -2886,6 +3032,9 @@ impl DialogState {
 
     /// Enter 在输入项上前进，在按钮上提交。
     fn activate(&mut self) -> bool {
+        if self.busy() {
+            return true;
+        }
         if self.cursor < self.fields.len() {
             if self.fields[self.cursor].kind == DialogKind::MultiSelect {
                 return self.fields[self.cursor].toggle();
@@ -2897,36 +3046,58 @@ impl DialogState {
     }
 
     fn submit(&mut self) -> bool {
-        let Some(button) = self
-            .buttons
-            .get(self.cursor.saturating_sub(self.fields.len()))
-        else {
+        if self.busy() {
+            return true;
+        }
+        let Some(index) = self.cursor.checked_sub(self.fields.len()) else {
+            return false;
+        };
+        let Some(button) = self.buttons.get(index).cloned() else {
             return false;
         };
         if !button.enabled {
             return true;
         }
-        let id = button.id.clone();
-        if id != "cancel" && !self.validate() {
+        if button.dismiss {
+            self.close_link(None);
             return true;
         }
-        let result = if id == "cancel" {
-            None
-        } else {
-            Some(self.result_json(id))
-        };
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(result);
+        if !self.validate_fields(button.validate.as_deref()) {
+            return true;
+        }
+        let event = self.result_json(button.id.clone());
+        let callback = matches!(self.link, Some(DialogLink::Session(_)));
+        if callback {
+            let sent = match self.link.as_ref() {
+                Some(DialogLink::Session(session)) => {
+                    session.commands.send(DialogCommand::Action(event)).is_ok()
+                }
+                _ => false,
+            };
+            if !sent {
+                // 插件线程已退出：直接收起对话框。
+                self.link = None;
+                return true;
+            }
+            self.action = Some(index);
+        } else if self.link.is_some() {
+            self.close_link(Some(event));
         }
         true
     }
 
-    /// 校验可编辑输入项；失败时聚焦第一个错误并返回 `false`。
-    fn validate(&mut self) -> bool {
+    /// 按按钮的 `validate` 名单校验启用输入项；失败时聚焦第一个错误并返回 `false`。
+    fn validate_fields(&mut self, names: Option<&[String]>) -> bool {
         self.error = None;
         let mut first = None;
-        for (index, field) in self.fields.iter().enumerate() {
+        for (index, field) in self.fields.iter_mut().enumerate() {
+            field.error = None;
             if !field.enabled {
+                continue;
+            }
+            if let Some(names) = names
+                && !names.iter().any(|name| name == &field.name)
+            {
                 continue;
             }
             if let Some(message) = field.validation_error()
@@ -2945,10 +3116,270 @@ impl DialogState {
     }
 
     fn cancel(&mut self) -> bool {
-        if let Some(reply) = self.reply.take() {
-            let _ = reply.send(None);
-        }
+        self.close_link(None);
         true
+    }
+
+    /// 结束对话框：有回调则发 `Close`，否则把结果回传插件线程。
+    fn close_link(&mut self, result: Option<String>) {
+        match self.link.take() {
+            Some(DialogLink::Reply(reply)) => {
+                let _ = reply.send(result);
+            }
+            Some(DialogLink::Session(session)) => {
+                let _ = session.commands.send(DialogCommand::Close(result));
+            }
+            None => {}
+        }
+        self.action = None;
+    }
+
+    /// 宿主判定对话框失败：把错误交给插件线程。
+    fn fail_link(&mut self, message: String) {
+        match self.link.take() {
+            Some(DialogLink::Reply(reply)) => {
+                let _ = reply.send(None);
+            }
+            Some(DialogLink::Session(session)) => {
+                let _ = session.commands.send(DialogCommand::Fail(message));
+            }
+            None => {}
+        }
+        self.action = None;
+    }
+
+    /// 收下插件回调的回执并应用补丁。
+    fn poll_session(&mut self) -> DialogPoll {
+        loop {
+            let outcome = match self.link.as_ref() {
+                Some(DialogLink::Session(session)) => session.outcomes.try_recv(),
+                _ => return DialogPoll::Idle,
+            };
+            match outcome {
+                Ok(DialogOutcome::Patch(patch)) => {
+                    let Some(index) = self.action else {
+                        continue;
+                    };
+                    let Some(button) = self.buttons.get(index).cloned() else {
+                        continue;
+                    };
+                    match self.apply_patch(&button, &patch) {
+                        Ok(true) => return DialogPoll::Closed,
+                        Ok(false) => return DialogPoll::Updated,
+                        Err(message) => {
+                            self.fail_link(message);
+                            return DialogPoll::Closed;
+                        }
+                    }
+                }
+                Ok(DialogOutcome::Failed(_)) => {
+                    // 插件回调抛错：插件线程已以异常结束，UI 只需收起对话框。
+                    self.link = None;
+                    self.action = None;
+                    return DialogPoll::Closed;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return DialogPoll::Idle,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.link = None;
+                    self.action = None;
+                    return DialogPoll::Closed;
+                }
+            }
+        }
+    }
+
+    /// 复刻 TV `SpiderDialog.applyUpdate`：应用插件回调补丁；返回 `true` 表示已关闭。
+    fn apply_patch(&mut self, button: &DialogButton, patch: &str) -> Result<bool, String> {
+        let value: serde_json::Value = serde_json::from_str(patch)
+            .map_err(|error| format!("对话框回调返回的补丁不是 JSON：{error}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "对话框回调返回的补丁必须是对象".to_owned())?;
+        if let Some(qrcode) = object.get("qrcode") {
+            let text = qrcode
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| "Dialog qrcode 必须是非空字符串".to_owned())?;
+            self.qrcode = Some(qr_image(text, self.qrcode_size)?);
+        }
+        if let Some(message) = object.get("message") {
+            let text = message
+                .as_str()
+                .ok_or_else(|| "Dialog message 必须是字符串".to_owned())?;
+            self.message = text.to_owned();
+        }
+        if let Some(image) = object.get("image") {
+            let source = image
+                .as_str()
+                .ok_or_else(|| "Dialog image 必须是字符串".to_owned())?;
+            self.image = dialog_image(source)?;
+        }
+        if let Some(values) = object.get("values") {
+            self.apply_values(values)?;
+        }
+        if let Some(inputs) = object.get("inputs") {
+            self.apply_input_states(inputs)?;
+        }
+        if let Some(buttons) = object.get("buttons") {
+            self.apply_button_states(buttons)?;
+        }
+        self.action = None;
+        let invalid = match object.get("errors") {
+            Some(errors) => self.apply_errors(errors)?,
+            None => false,
+        };
+        let close = match object.get("close") {
+            None => button.close,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "Dialog close 必须是布尔值".to_owned())?,
+        };
+        if close && !invalid {
+            let result = self.result_json(button.id.clone());
+            self.close_link(Some(result));
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// 补丁 `values`：先全部校验再写入，写入的输入项清空错误。
+    fn apply_values(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "Dialog values 必须是对象".to_owned())?;
+        let mut updates = Vec::with_capacity(object.len());
+        for (name, value) in object {
+            let index = self
+                .fields
+                .iter()
+                .position(|field| field.name == *name)
+                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+            let parsed = self.fields[index].parse_patch_value(value)?;
+            updates.push((index, parsed));
+        }
+        for (index, parsed) in updates {
+            let field = &mut self.fields[index];
+            match parsed {
+                DialogPatchValue::Text(text) => field.edit.replace_text(text),
+                DialogPatchValue::Select(selected) => field.selected = selected,
+                DialogPatchValue::Checked(checked) => field.checked = checked,
+            }
+            field.error = None;
+        }
+        Ok(())
+    }
+
+    /// 补丁 `inputs`：启用/禁用输入项；未知或重复报错。
+    fn apply_input_states(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let items = value
+            .as_array()
+            .ok_or_else(|| "Dialog inputs 必须是数组".to_owned())?;
+        let mut updates = Vec::with_capacity(items.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            let object = item
+                .as_object()
+                .ok_or_else(|| "Dialog inputs 项必须是对象".to_owned())?;
+            let name = object
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Dialog inputs 项缺少 name".to_owned())?;
+            let index = self
+                .fields
+                .iter()
+                .position(|field| field.name == name)
+                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+            if !seen.insert(name.to_owned()) {
+                return Err(format!("对话框输入项更新重复：{name}"));
+            }
+            let enabled = dialog_flag(object, "enabled", self.fields[index].enabled)?;
+            updates.push((index, enabled));
+        }
+        for (index, enabled) in updates {
+            self.fields[index].enabled = enabled;
+        }
+        Ok(())
+    }
+
+    /// 补丁 `buttons`：启用/禁用按钮；未知或重复报错。
+    fn apply_button_states(&mut self, value: &serde_json::Value) -> Result<(), String> {
+        let items = value
+            .as_array()
+            .ok_or_else(|| "Dialog buttons 必须是数组".to_owned())?;
+        let mut updates = Vec::with_capacity(items.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            let object = item
+                .as_object()
+                .ok_or_else(|| "Dialog buttons 项必须是对象".to_owned())?;
+            let id = object
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Dialog buttons 项缺少 id".to_owned())?;
+            let index = self
+                .buttons
+                .iter()
+                .position(|button| button.id == id)
+                .ok_or_else(|| format!("未知的对话框按钮：{id}"))?;
+            if !seen.insert(id.to_owned()) {
+                return Err(format!("对话框按钮更新重复：{id}"));
+            }
+            let enabled = dialog_flag(object, "enabled", self.buttons[index].enabled)?;
+            updates.push((index, enabled));
+        }
+        for (index, enabled) in updates {
+            self.buttons[index].enabled = enabled;
+        }
+        Ok(())
+    }
+
+    /// 补丁 `errors`：写入输入项错误并聚焦第一个启用项；返回是否仍有错误。
+    fn apply_errors(&mut self, value: &serde_json::Value) -> Result<bool, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| "Dialog errors 必须是对象".to_owned())?;
+        let mut updates = Vec::with_capacity(object.len());
+        let mut first = None;
+        let mut invalid = false;
+        for (name, value) in object {
+            let index = self
+                .fields
+                .iter()
+                .position(|field| field.name == *name)
+                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+            let message = match value {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(text) if text.is_empty() => None,
+                serde_json::Value::String(text) => Some(text.clone()),
+                _ => return Err(format!("对话框输入项 {name} 的错误必须是字符串或 null")),
+            };
+            if message.is_some() {
+                invalid = true;
+                if self.fields[index].enabled && first.is_none() {
+                    first = Some(index);
+                }
+            }
+            updates.push((index, message));
+        }
+        for (index, message) in updates {
+            self.fields[index].error = message;
+        }
+        if let Some(index) = first {
+            self.cursor = index;
+        }
+        Ok(invalid)
+    }
+
+    /// ←→ 在聚焦的下拉/多选上移动选项；回调处理中禁用。
+    fn cycle_focused(&mut self, delta: isize) -> bool {
+        if self.busy() {
+            return false;
+        }
+        let index = self.cursor;
+        self.fields
+            .get_mut(index)
+            .is_some_and(|field| field.cycle(delta))
     }
 
     fn result_json(&self, button: String) -> String {
@@ -3039,6 +3470,14 @@ impl DialogState {
                     taps,
                     pholix_ui::Tap::DialogField(index),
                 ));
+                if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
+                    body = body.child(
+                        text(error.to_owned())
+                            .key(format!("dialog-field-error-{index}"))
+                            .font(type_::LABEL)
+                            .color(t.indicator),
+                    );
+                }
                 continue;
             }
             if field.kind == DialogKind::Select {
@@ -3057,6 +3496,14 @@ impl DialogState {
                     taps,
                     pholix_ui::Tap::DialogField(index),
                 ));
+                if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
+                    body = body.child(
+                        text(error.to_owned())
+                            .key(format!("dialog-field-error-{index}"))
+                            .font(type_::LABEL)
+                            .color(t.indicator),
+                    );
+                }
                 continue;
             }
             body = body.child(
@@ -3068,6 +3515,7 @@ impl DialogState {
             let input = text_input(&field.edit, type_::BODY.lh(24.0))
                 .key(format!("dialog-field-{index}"))
                 .w_full()
+                .disabled(self.busy())
                 .color(t.text)
                 .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
                 .on_input_key(
@@ -3082,9 +3530,19 @@ impl DialogState {
                     state.activate();
                 });
             body = body.child(input);
+            if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
+                body = body.child(
+                    text(error.to_owned())
+                        .key(format!("dialog-field-error-{index}"))
+                        .font(type_::LABEL)
+                        .color(t.indicator),
+                );
+            }
         }
         for (index, button) in self.buttons.iter().enumerate() {
-            let label = if button.enabled {
+            let label = if self.action == Some(index) {
+                "处理中…".to_owned()
+            } else if button.enabled {
                 button.label.clone()
             } else {
                 format!("{}（禁用）", button.label)
@@ -3136,11 +3594,12 @@ fn dialog_limit(
     }
 }
 
-/// 插件线程发来的对话框请求；`reply` 回传结果 JSON 或取消。
+/// 插件线程发来的对话框请求；非回调对话框用 `reply` 回传结果，回调式对话框携带 `session`。
 #[derive(Debug)]
 struct DialogRequest {
     options: String,
-    reply: std::sync::mpsc::Sender<Option<String>>,
+    reply: Option<std::sync::mpsc::Sender<Option<String>>>,
+    session: Option<DialogSession>,
 }
 
 /// 播放页拖动方向：一次手势只认一个轴。
@@ -3858,11 +4317,16 @@ impl AppState {
     /// 收下插件线程的对话框请求；同一时间只显示一个，其余排队。
     fn poll_dialog(&mut self) -> bool {
         let mut dirty = false;
-        if self
+        let polled = self
             .dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.reply.is_none())
-        {
+            .as_mut()
+            .map_or(DialogPoll::Idle, DialogState::poll_session);
+        match polled {
+            DialogPoll::Idle => {}
+            DialogPoll::Updated => dirty = true,
+            DialogPoll::Closed => dirty |= self.finish_dialog(),
+        }
+        if self.dialog.as_ref().is_some_and(DialogState::finished) {
             dirty |= self.finish_dialog();
         }
         while let Ok(request) = self.dialog_rx.try_recv() {
@@ -3876,14 +4340,37 @@ impl AppState {
             return false;
         }
         while let Some(request) = self.dialog_queue.pop_front() {
-            match DialogState::parse(&request.options, self.screen, request.reply) {
-                Ok(dialog) => {
+            let DialogRequest {
+                options,
+                reply,
+                session,
+            } = request;
+            let link = match (reply, session) {
+                (Some(reply), None) => DialogLink::Reply(reply),
+                (None, Some(session)) => DialogLink::Session(DialogSessionState {
+                    commands: session.commands,
+                    outcomes: session.outcomes,
+                }),
+                _ => continue,
+            };
+            let callback = matches!(link, DialogLink::Session(_));
+            match DialogState::parse(&options, self.screen, callback) {
+                Ok(mut dialog) => {
+                    dialog.link = Some(link);
                     self.dialog = Some(dialog);
                     self.screen = Screen::Dialog;
                     return true;
                 }
-                Err(_) => {
-                    // 解析失败等价于用户取消；插件收到 null。
+                Err(error) => {
+                    // 解析失败：无回调对话框按取消回 null；回调式对话框把错误抛回插件线程。
+                    match link {
+                        DialogLink::Reply(reply) => {
+                            let _ = reply.send(None);
+                        }
+                        DialogLink::Session(session) => {
+                            let _ = session.commands.send(DialogCommand::Fail(error));
+                        }
+                    }
                 }
             }
         }
@@ -3900,16 +4387,12 @@ impl AppState {
         true
     }
 
-    /// 对话框里的 Enter：提交按钮后立即关闭。
+    /// 对话框里的 Enter：无回调对话框提交后立即关闭；回调式对话框等补丁决定。
     fn dialog_activate(&mut self) -> bool {
         if !self.dialog.as_mut().is_some_and(DialogState::activate) {
             return false;
         }
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.reply.is_none())
-        {
+        if self.dialog.as_ref().is_some_and(DialogState::finished) {
             return self.finish_dialog();
         }
         true
@@ -3924,10 +4407,7 @@ impl AppState {
             return false;
         }
         if index >= self.dialog.as_ref().map_or(0, |dialog| dialog.fields.len())
-            && self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| dialog.reply.is_none())
+            && self.dialog.as_ref().is_some_and(DialogState::finished)
         {
             return self.finish_dialog();
         }
@@ -10242,13 +10722,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
-            Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
-                let index = dialog.cursor;
-                dialog
-                    .fields
-                    .get_mut(index)
-                    .is_some_and(|field| field.cycle(1))
-            }),
+            Screen::Dialog => state
+                .dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.cycle_focused(1)),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 if !clip.is_playing() && !clip.is_audio() {
                     clip.step(1);
@@ -10284,13 +10761,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
-            Screen::Dialog => state.dialog.as_mut().is_some_and(|dialog| {
-                let index = dialog.cursor;
-                dialog
-                    .fields
-                    .get_mut(index)
-                    .is_some_and(|field| field.cycle(-1))
-            }),
+            Screen::Dialog => state
+                .dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.cycle_focused(-1)),
             Screen::Player => state.media.as_ref().is_some_and(|clip| {
                 if !clip.is_playing() && !clip.is_audio() {
                     clip.step(-1);
@@ -10459,27 +10933,50 @@ fn apply_user_agent(value: &str) {
     }
 }
 
-/// 把插件线程的 `host.dialog` 接到 UI：请求进队列，线程阻塞等待用户结果。
+/// 把插件线程的 `host.dialog` 接到 UI：请求进队列，线程阻塞等待用户结果或回调指令。
 #[cfg(not(target_arch = "wasm32"))]
 fn install_dialog_handler(tx: mpsc::Sender<DialogRequest>, waker: Waker) {
     let tx = Arc::new(std::sync::Mutex::new(tx));
+    let plain_tx = Arc::clone(&tx);
+    let plain_waker = waker.clone();
     pholix_js::set_dialog_handler(Some(Arc::new(move |options: &str| {
         let (reply, response) = mpsc::channel();
         {
-            let tx = tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let tx = plain_tx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if tx
                 .send(DialogRequest {
                     options: options.to_owned(),
-                    reply,
+                    reply: Some(reply),
+                    session: None,
                 })
                 .is_err()
             {
                 return None;
             }
         }
-        waker();
+        plain_waker();
         response.recv().ok().flatten()
     })));
+    pholix_js::set_dialog_session_handler(Some(Arc::new(
+        move |options: &str, _id: &str, session: DialogSession| {
+            let tx = tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tx
+                .send(DialogRequest {
+                    options: options.to_owned(),
+                    reply: None,
+                    session: Some(session),
+                })
+                .is_err()
+            {
+                return false;
+            }
+            drop(tx);
+            waker();
+            true
+        },
+    )));
 }
 
 /// 把插件线程的 `host.openWeb` 接到 UI：校验并投递登录页，立即返回是否受理。
@@ -10824,12 +11321,39 @@ mod tests {
         }
     }
 
+    /// 无回调对话框：把 `tx` 接成 Reply 通道。
+    fn parse_dialog(
+        options: &str,
+        tx: mpsc::Sender<Option<String>>,
+    ) -> Result<DialogState, String> {
+        let mut dialog = DialogState::parse(options, Screen::Home, false)?;
+        dialog.link = Some(DialogLink::Reply(tx));
+        Ok(dialog)
+    }
+
+    /// 回调式对话框：返回对话框与 UI 侧通道（指令发送端、回执发送端）。
+    fn session_dialog(
+        options: &str,
+    ) -> (
+        DialogState,
+        mpsc::Receiver<DialogCommand>,
+        mpsc::Sender<DialogOutcome>,
+    ) {
+        let (command_tx, command_rx) = mpsc::channel();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        let mut dialog = DialogState::parse(options, Screen::Home, true).unwrap();
+        dialog.link = Some(DialogLink::Session(DialogSessionState {
+            commands: command_tx,
+            outcomes: outcome_rx,
+        }));
+        (dialog, command_rx, outcome_tx)
+    }
+
     #[test]
     fn dialog_collects_field_values_into_the_button_result() {
         let (tx, rx) = mpsc::channel();
-        let mut dialog = DialogState::parse(
+        let mut dialog = parse_dialog(
             r#"{"title":"登录","message":"输入账号","inputs":[{"name":"user","label":"账号","value":"a"},{"name":"quality","type":"select","value":"720p","options":[{"value":"720p","label":"高清"},{"value":"1080p","label":"超清"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -10846,9 +11370,8 @@ mod tests {
     #[test]
     fn dialog_multiselect_toggles_and_submits_an_array() {
         let (tx, rx) = mpsc::channel();
-        let mut dialog = DialogState::parse(
+        let mut dialog = parse_dialog(
             r#"{"inputs":[{"name":"tags","label":"标签","type":"multiselect","value":["a"],"options":[{"value":"a","label":"甲"},{"value":"b","label":"乙"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -10869,12 +11392,7 @@ mod tests {
     #[test]
     fn dialog_custom_buttons_are_not_duplicated() {
         let (tx, _rx) = mpsc::channel();
-        let dialog = DialogState::parse(
-            r#"{"buttons":[{"id":"ok","label":"确定"}]}"#,
-            Screen::Home,
-            tx,
-        )
-        .unwrap();
+        let dialog = parse_dialog(r#"{"buttons":[{"id":"ok","label":"确定"}]}"#, tx).unwrap();
         assert_eq!(dialog.buttons.len(), 1);
     }
 
@@ -10891,12 +11409,8 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(PNG)
         );
         let (tx, _rx) = mpsc::channel();
-        let dialog = DialogState::parse(
-            &format!(r#"{{"title":"扫码","image":"{inline}"}}"#),
-            Screen::Home,
-            tx,
-        )
-        .unwrap();
+        let dialog =
+            parse_dialog(&format!(r#"{{"title":"扫码","image":"{inline}"}}"#), tx).unwrap();
         assert!(dialog.image.is_some());
         let mut state = AppState::with_home(HomeState::new(Vec::new()));
         state.dialog = Some(dialog);
@@ -10907,26 +11421,20 @@ mod tests {
         for bad in ["https://img/1.png", "data:image/svg+xml,<svg/>"] {
             let (tx, _rx) = mpsc::channel();
             assert!(
-                DialogState::parse(
-                    &format!(r#"{{"title":"扫码","image":"{bad}"}}"#),
-                    Screen::Home,
-                    tx
-                )
-                .is_err(),
+                parse_dialog(&format!(r#"{{"title":"扫码","image":"{bad}"}}"#), tx).is_err(),
                 "{bad}"
             );
         }
         let (tx, _rx) = mpsc::channel();
-        let empty = DialogState::parse(r#"{"image":""}"#, Screen::Home, tx).unwrap();
+        let empty = parse_dialog(r#"{"image":""}"#, tx).unwrap();
         assert!(empty.image.is_none());
     }
 
     #[test]
     fn dialog_copyable_copies_the_message() {
         let (tx, _rx) = mpsc::channel();
-        let dialog = DialogState::parse(
+        let dialog = parse_dialog(
             r#"{"message":"口令 ABC123","copyable":true,"buttons":[{"id":"ok","label":"确定"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -10951,13 +11459,10 @@ mod tests {
             r#"{"message":"x","copyable":1}"#,
         ] {
             let (tx, _rx) = mpsc::channel();
-            assert!(
-                DialogState::parse(options, Screen::Home, tx).is_err(),
-                "{options}"
-            );
+            assert!(parse_dialog(options, tx).is_err(), "{options}");
         }
         let (tx, _rx) = mpsc::channel();
-        let no_message = DialogState::parse(r#"{"copyable":true}"#, Screen::Home, tx).unwrap();
+        let no_message = parse_dialog(r#"{"copyable":true}"#, tx).unwrap();
         assert!(no_message.copyable);
         let mut state = AppState::with_home(HomeState::new(Vec::new()));
         state.dialog = Some(no_message);
@@ -10970,9 +11475,8 @@ mod tests {
     #[test]
     fn dialog_renders_qrcode_with_tv_limits() {
         let (tx, _rx) = mpsc::channel();
-        let dialog = DialogState::parse(
+        let dialog = parse_dialog(
             r#"{"title":"扫码登录","qrcode":"https://example.com/login"}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -10987,23 +11491,22 @@ mod tests {
             let (tx, _rx) = mpsc::channel();
             let options = format!(r#"{{"qrcode":"a","qrcodeSize":{size}}}"#);
             assert!(
-                DialogState::parse(&options, Screen::Home, tx).is_err(),
+                parse_dialog(&options, tx).is_err(),
                 "qrcodeSize={size} 必须拒绝"
             );
         }
         let (tx, _rx) = mpsc::channel();
-        let small =
-            DialogState::parse(r#"{"qrcode":"a","qrcodeSize":1}"#, Screen::Home, tx).unwrap();
+        let small = parse_dialog(r#"{"qrcode":"a","qrcodeSize":1}"#, tx).unwrap();
         assert!(small.qrcode.is_some(), "1 也合法");
         let (tx, _rx) = mpsc::channel();
-        let empty = DialogState::parse(r#"{"qrcode":""}"#, Screen::Home, tx).unwrap();
+        let empty = parse_dialog(r#"{"qrcode":""}"#, tx).unwrap();
         assert!(empty.qrcode.is_none());
     }
 
     #[test]
     fn dialog_cancel_button_returns_null() {
         let (tx, rx) = mpsc::channel();
-        let mut dialog = DialogState::parse(r#"{"title":"确认"}"#, Screen::Home, tx).unwrap();
+        let mut dialog = parse_dialog(r#"{"title":"确认"}"#, tx).unwrap();
         assert!(dialog.move_focus(1));
         assert!(dialog.submit());
         assert!(rx.recv().unwrap().is_none());
@@ -11022,19 +11525,15 @@ mod tests {
             r#"{"buttons":[{"id":"ok","label":"确定","close":false}]}"#,
         ] {
             let (tx, _rx) = mpsc::channel();
-            assert!(
-                DialogState::parse(options, Screen::Home, tx).is_err(),
-                "{options}"
-            );
+            assert!(parse_dialog(options, tx).is_err(), "{options}");
         }
     }
 
     #[test]
     fn dialog_validation_blocks_submit_until_limits_are_met() {
         let (tx, rx) = mpsc::channel();
-        let mut dialog = DialogState::parse(
+        let mut dialog = parse_dialog(
             r#"{"inputs":[{"name":"user","label":"账号","required":true,"minLength":3,"maxLength":5},{"name":"tags","label":"标签","type":"multiselect","required":true,"minItems":2,"maxItems":2,"options":[{"value":"a","label":"甲"},{"value":"b","label":"乙"},{"value":"c","label":"丙"}]}],"buttons":[{"id":"ok","label":"确定"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -11044,12 +11543,15 @@ mod tests {
         assert_eq!(dialog.cursor, 0);
         assert_eq!(dialog.error.as_deref(), Some("账号：必填"));
         dialog.fields[0].edit = TextEdit::new("ab");
+        dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
         assert_eq!(dialog.error.as_deref(), Some("账号：至少 3 字"));
         dialog.fields[0].edit = TextEdit::new("bob");
+        dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
         assert_eq!(dialog.error.as_deref(), Some("标签：必填"));
         dialog.fields[1].checked = vec![true, false, false];
+        dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
         assert_eq!(dialog.error.as_deref(), Some("标签：至少 2 项"));
         dialog.fields[1].checked = vec![true, true, true];
@@ -11067,9 +11569,8 @@ mod tests {
     #[test]
     fn dialog_disabled_button_and_field_are_inert() {
         let (tx, rx) = mpsc::channel();
-        let mut dialog = DialogState::parse(
+        let mut dialog = parse_dialog(
             r#"{"inputs":[{"name":"user","label":"账号","value":"a","enabled":false},{"name":"quality","type":"select","enabled":false,"options":[{"value":"720p","label":"高清"},{"value":"1080p","label":"超清"}]}],"buttons":[{"id":"ok","label":"确定","enabled":false},{"id":"cancel","label":"取消"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
@@ -11082,23 +11583,171 @@ mod tests {
         assert!(rx.try_recv().is_err());
         dialog.cursor = dialog.fields.len() + 1;
         assert!(dialog.submit());
-        assert!(rx.recv().unwrap().is_none());
+        // TV 里自定义按钮都走正常提交，只有缺省「取消」直接返回 null。
+        let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
+        assert_eq!(result["button"], "cancel");
+    }
+
+    #[test]
+    fn dialog_nonclosing_button_requires_callback_and_validates_a_subset() {
+        let options = r#"{"inputs":[{"name":"code","label":"验证码","required":true}],"buttons":[{"id":"refresh","label":"刷新","close":false,"validate":[]},{"id":"ok","label":"确定"}]}"#;
+        assert!(DialogState::parse(options, Screen::Home, false).is_err());
+        let (mut dialog, commands, _outcomes) = session_dialog(options);
+        // 刷新按钮的 validate 为空：不校验必填项，直接发事件。
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        let DialogCommand::Action(event) = commands.try_recv().unwrap() else {
+            panic!("expected action");
+        };
+        let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["button"], "refresh");
+        assert!(dialog.busy());
+        // 处理中重复提交无效，也不重复发事件。
+        assert!(dialog.submit());
+        assert!(commands.try_recv().is_err());
+        // 确定按钮仍校验必填项。
+        let (mut dialog, commands, _outcomes) = session_dialog(options);
+        dialog.cursor = dialog.fields.len() + 1;
+        assert!(dialog.submit());
+        assert!(commands.try_recv().is_err());
+        assert_eq!(dialog.cursor, 0);
+        assert_eq!(dialog.error.as_deref(), Some("验证码：必填"));
+        // validate 引用未知输入项在解析时报错。
+        let bad = r#"{"inputs":[{"name":"code"}],"buttons":[{"id":"ok","label":"确定","validate":["missing"]}]}"#;
+        assert!(DialogState::parse(bad, Screen::Home, true).is_err());
+    }
+
+    #[test]
+    fn dialog_callback_patch_updates_fields_and_closes_on_request() {
+        let (mut dialog, commands, outcomes) = session_dialog(
+            r#"{"title":"验证码","inputs":[{"name":"code","label":"验证码","required":true}],"buttons":[{"id":"refresh","label":"刷新","close":false,"validate":[]},{"id":"ok","label":"确定"}]}"#,
+        );
+        dialog.cursor = dialog.fields.len();
+        assert!(dialog.submit());
+        let DialogCommand::Action(event) = commands.try_recv().unwrap() else {
+            panic!("expected action");
+        };
+        assert!(event.contains("refresh"));
+        outcomes
+            .send(DialogOutcome::Patch(
+                r#"{"message":"已刷新","values":{"code":"1234"},"errors":{"code":null},"inputs":[{"name":"code","enabled":false}],"buttons":[{"id":"refresh","enabled":false}],"close":false}"#.to_owned(),
+            ))
+            .unwrap();
+        assert!(matches!(dialog.poll_session(), DialogPoll::Updated));
+        assert_eq!(dialog.message, "已刷新");
+        assert_eq!(dialog.fields[0].edit.text, "1234");
+        assert!(!dialog.fields[0].enabled);
+        assert!(!dialog.buttons[0].enabled);
+        assert!(!dialog.busy());
+        assert!(!dialog.finished());
+        // 确定：回调返回补丁，默认 close 关闭并带回当前值。
+        dialog.cursor = dialog.fields.len() + 1;
+        assert!(dialog.submit());
+        let DialogCommand::Action(event) = commands.try_recv().unwrap() else {
+            panic!("expected action");
+        };
+        let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["button"], "ok");
+        assert_eq!(event["values"]["code"], "1234");
+        outcomes
+            .send(DialogOutcome::Patch("{}".to_owned()))
+            .unwrap();
+        assert!(matches!(dialog.poll_session(), DialogPoll::Closed));
+        let DialogCommand::Close(Some(result)) = commands.try_recv().unwrap() else {
+            panic!("expected close with result");
+        };
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["button"], "ok");
+        assert_eq!(result["values"]["code"], "1234");
+        assert!(dialog.finished());
+    }
+
+    #[test]
+    fn dialog_callback_errors_keep_the_dialog_open_and_bad_patches_fail() {
+        let (mut dialog, commands, outcomes) = session_dialog(
+            r#"{"inputs":[{"name":"code","label":"验证码","required":true}],"buttons":[{"id":"ok","label":"确定"}]}"#,
+        );
+        dialog.fields[0].edit = TextEdit::new("12");
+        dialog.cursor = 1;
+        assert!(dialog.submit());
+        let _ = commands.try_recv().unwrap();
+        outcomes
+            .send(DialogOutcome::Patch(
+                r#"{"errors":{"code":"验证码错误"},"close":true}"#.to_owned(),
+            ))
+            .unwrap();
+        assert!(matches!(dialog.poll_session(), DialogPoll::Updated));
+        assert_eq!(dialog.fields[0].error.as_deref(), Some("验证码错误"));
+        assert_eq!(dialog.cursor, 0);
+        assert!(!dialog.finished());
+        // 补丁引用未知输入项：把错误交回插件并关闭对话框。
+        dialog.cursor = 1;
+        assert!(dialog.submit());
+        let _ = commands.try_recv().unwrap();
+        outcomes
+            .send(DialogOutcome::Patch(
+                r#"{"values":{"missing":"x"}}"#.to_owned(),
+            ))
+            .unwrap();
+        assert!(matches!(dialog.poll_session(), DialogPoll::Closed));
+        let DialogCommand::Fail(message) = commands.try_recv().unwrap() else {
+            panic!("expected fail");
+        };
+        assert!(message.contains("未知的对话框输入项"), "{message}");
+        assert!(dialog.finished());
+    }
+
+    #[test]
+    fn dialog_callback_failure_and_cancel_close_the_session() {
+        let (mut dialog, commands, outcomes) =
+            session_dialog(r#"{"buttons":[{"id":"ok","label":"确定"}]}"#);
+        dialog.cursor = 0;
+        assert!(dialog.submit());
+        let _ = commands.try_recv().unwrap();
+        outcomes
+            .send(DialogOutcome::Failed("boom".to_owned()))
+            .unwrap();
+        assert!(matches!(dialog.poll_session(), DialogPoll::Closed));
+        assert!(dialog.finished());
+
+        let (mut dialog, commands, _outcomes) =
+            session_dialog(r#"{"buttons":[{"id":"ok","label":"确定"}]}"#);
+        assert!(dialog.cancel());
+        let DialogCommand::Close(None) = commands.try_recv().unwrap() else {
+            panic!("expected cancel");
+        };
+        assert!(dialog.finished());
+    }
+
+    #[test]
+    fn callback_dialog_patch_close_restores_the_previous_screen() {
+        let (dialog, _commands, outcomes) =
+            session_dialog(r#"{"buttons":[{"id":"ok","label":"确定"}]}"#);
+        let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+        state.dialog = Some(dialog);
+        state.screen = Screen::Dialog;
+        assert!(state.dialog_activate());
+        assert_eq!(state.screen, Screen::Dialog);
+        outcomes
+            .send(DialogOutcome::Patch("{}".to_owned()))
+            .unwrap();
+        assert!(state.poll_dialog());
+        assert_eq!(state.screen, Screen::Home);
+        assert!(state.dialog.is_none());
     }
 
     #[test]
     fn dialog_cancelable_false_is_recorded() {
         let (tx, _rx) = mpsc::channel();
-        let dialog =
-            DialogState::parse(r#"{"title":"确认","cancelable":false}"#, Screen::Home, tx).unwrap();
+        let dialog = parse_dialog(r#"{"title":"确认","cancelable":false}"#, tx).unwrap();
         assert!(!dialog.cancelable);
     }
 
     #[test]
     fn clicking_a_dialog_button_closes_it_and_restores_the_previous_screen() {
         let (tx, _rx) = mpsc::channel();
-        let dialog = DialogState::parse(
+        let dialog = parse_dialog(
             r#"{"title":"确认","message":"继续吗","buttons":[{"id":"ok","label":"继续"}]}"#,
-            Screen::Home,
             tx,
         )
         .unwrap();
