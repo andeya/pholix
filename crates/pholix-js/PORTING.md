@@ -9,7 +9,7 @@
 
 ## 已完成
 
-1. 每个 `JsEngine` 一个 quickjs `Runtime` + `Context`；不跨线程，调用方放在工作线程。
+1. 每个 `JsEngine` 一个 quickjs `Runtime` + `Context`；不跨线程，调用方放在工作线程。运行时堆上限 128 MiB（`Runtime::set_memory_limit`），超限分配抛 JS 异常。
 2. `eval_json(source)`：求值并返回 `JSON.stringify` 结果，`undefined` 映射 `"null"`。
 3. `call_json(name, args_json)`：`args_json` 必须是数组，元素逐个展开为参数；函数名限定 JS 标识符，参数以全局字符串注入后 `JSON.parse`，不拼接进源码。调用包在 `async` IIFE 里，返回值是 Promise 时抽干微任务队列（最多 10 000 次 `drain_jobs`）直到落定；拒绝转成 `JsError` 并保留异常文本。
 4. `console.log` 捕获到环形缓冲（最多 200 行），`take_logs` 取走。
@@ -20,12 +20,12 @@
 9. `local`（catvod `Local` + `Cache.local`）：`get(key, fallback)`/`set(key, value)`/`delete(key)`，值按 JSON 存储；`JsEngine::open(site_key, dir)` 写到 `spider-local-<sha256(site_key)>.json`（先写 `.tmp` 再 rename），重启后可读；`JsEngine::new()` 只保留在内存。测试覆盖跨实例持久化、站点隔离、删除与 fallback。
 
 10. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`、`export default class extends Spider`、`catvod:host` 桥）均支持。
-11. `catalog` 的 type 3 分支：下载 `.js` 源码（按 `api` 缓存）、按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 在 Android 上用 bindgen 生成绑定（`scripts/rune-pkg.sh` 注入 `LIBCLANG_PATH` 与 NDK sysroot 头文件），iOS 同样由脚本注入 iPhoneOS SDK 后 bindgen（`rune-pkg ios --debug` 已产出 xcframework）。
+11. `catalog` 的 type 3 分支：下载 `.js` 源码并按 `api` 进程内缓存；同时落盘 `<data>/spider/<sha256(api)>/{source.js,manifest.json}`（url/siteKey/sha256/size/fetchedAt），读取时重算哈希，24 小时内直接命中，过期后网络失败回退旧副本；加载失败与「需重建实例」追加 `<data>/spider/spider-crash.log`；按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 在 Android 上用 bindgen 生成绑定（`scripts/rune-pkg.sh` 注入 `LIBCLANG_PATH` 与 NDK sysroot 头文件），iOS 同样由脚本注入 iPhoneOS SDK 后 bindgen（`rune-pkg ios --debug` 已产出 xcframework）。
 
 12. 超时：`JsSpiderOptions::timeout`（默认 30s）在求值插件源码、`init` 和每次插件调用前设置 quickjs 中断截止时间；超时抛「JS 插件 … 超时」并把实例标记为不可复用（中断可能破坏 quickjs 引用计数）。`catalog` 收到「需重建实例」后从缓存表删除，下次点击重新启动插件。
 
 ## 未移植（按优先级）
 
 1. CatVod Host API：`dialog` 已接入 App（同步阻塞插件线程，UI 提交后返回 `{button, values}`；`multiselect` 已支持（←→ 选项、Enter 勾选、提交字符串数组）；`min/max`、`required` 输入校验、`cancelable`、顶层 `image`（base64 data URI）与 `qrcode`（`qrcodeSize` 1..=220）已实现；回调式 `onDialogAction` 未实现）、`openWeb`（按 `Web.isValid` 校验 `url`/`mode`，投递 `Screen::Web`，无内嵌 WebView 时降级为外部浏览器按钮并立即返回 `true`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3 与常用 Jsoup 后缀伪类；写在 `:not(...)`/`:has(...)` 内部的 `:contains` 等仍不支持。
-2. 插件生命周期：安装/更新/哈希校验、manifest、内存上限、`spider-crash.log`（超时已做，见第 11 条）。
+2. 插件生命周期：安装/更新/哈希/manifest 与 `spider-crash.log` 已做（见第 11 条），运行时堆上限 128 MiB；缺插件管理 UI 与按插件配额。
 3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`proxyUrl` 由宿主启动的 `/proxy` 服务提供基址（未启动时返回空串；`local=true` 用 `127.0.0.1`，`false` 用局域网地址；服务监听 `0.0.0.0`，与 TV 一样暴露给局域网）；`dialog` 见上，`openWeb` 已按 `Web.isValid` 校验并投递登录页；`getUserAgent` 优先调用 `set_user_agent_handler` 安装的处理器，未安装时回退 `pholix-net` 的默认 UA。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。

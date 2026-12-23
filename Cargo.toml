@@ -41,6 +41,7 @@ pholix-store = { path = "crates/pholix-store" }
 pholix-subtitle = { path = "crates/pholix-subtitle" }
 base64 = "0.22"
 qrcodegen = "1"
+sha2 = "0.10"
 serde = "1"
 serde_json = "1"
 
