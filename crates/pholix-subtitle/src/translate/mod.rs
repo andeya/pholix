@@ -10,6 +10,8 @@ use url::Url;
 
 use crate::service::{Method, Request, RequestBody};
 
+pub mod models;
+
 const DEEPL_FREE_URL: &str = "https://api-free.deepl.com/v2/translate";
 const DEEPL_PRO_URL: &str = "https://api.deepl.com/v2/translate";
 const MYMEMORY_URL: &str = "https://api.mymemory.translated.net/get";
