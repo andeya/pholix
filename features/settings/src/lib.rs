@@ -62,6 +62,8 @@ pub struct Settings {
     pub live_change: bool,
     /// 直播上下台方向反转（TV `LiveSetting.isInvert`，默认关）。
     pub live_invert: bool,
+    /// 启动后直接进入直播页（TV `LiveSetting.isBoot`，默认关）。
+    pub boot_live: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             live_across: true,
             live_change: true,
             live_invert: false,
+            boot_live: false,
         }
     }
 }
@@ -124,7 +127,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 30;
+const ROWS: usize = 31;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -431,6 +434,11 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Changed);
                 true
             }
+            30 => {
+                self.settings.boot_live = !self.settings.boot_live;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             _ => false,
         }
     }
@@ -438,7 +446,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 => self.activate(),
+            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 => self.activate(),
             2 => self.cycle_speed(step),
             15 => self.cycle_scale(step),
             16 => self.cycle_subtitle_size(step),
@@ -590,6 +598,7 @@ impl SettingsState {
             ("直播跨分组", on_off(self.settings.live_across)),
             ("直播失败换线", on_off(self.settings.live_change)),
             ("直播上下台反转", on_off(self.settings.live_invert)),
+            ("启动进入直播", on_off(self.settings.boot_live)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -1240,6 +1249,9 @@ mod tests {
         assert!(state.select(29));
         assert!(state.activate());
         assert!(state.settings().live_invert);
+        assert!(state.select(30));
+        assert!(state.activate());
+        assert!(state.settings().boot_live);
     }
 
     #[test]

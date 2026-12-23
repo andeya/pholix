@@ -3216,7 +3216,22 @@ impl AppState {
             dialog_tx,
         };
         state.sync_remote();
+        state.apply_boot_live();
         state
+    }
+
+    /// 启动进入直播（TV `ConfigEvent.boot`）：全局设置或当前直播源的 `boot` 为真。
+    fn apply_boot_live(&mut self) -> bool {
+        let boot = self.settings.settings().boot_live
+            || self
+                .live_sources
+                .get(self.live_source)
+                .is_some_and(|live| live.boot);
+        if boot && self.live.is_some() {
+            self.open_live()
+        } else {
+            false
+        }
     }
 
     /// 换页后旧封面必须失效：同一序号可能指向另一部影片。
@@ -11627,6 +11642,48 @@ mod tests {
         });
         assert!(state.step_episode(true), "不跨组时组内环绕");
         assert_eq!(state.player_title, "CCTV1");
+    }
+
+    #[test]
+    fn boot_live_opens_the_live_screen_from_setting_or_source_flag() {
+        use pholix_live::model::{Channel, Group, Live};
+        let make_live = |boot: bool| Live {
+            name: "源".to_owned(),
+            boot,
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec!["https://example.com/live.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                ..Group::default()
+            }],
+            ..Live::default()
+        };
+        let mut state = AppState {
+            live_sources: vec![make_live(false)],
+            live_source: 0,
+            live: Some(LiveState::new(make_live(false))),
+            ..AppState::default()
+        };
+        assert!(!state.apply_boot_live());
+        assert_eq!(state.screen, Screen::Home);
+        state.settings = SettingsState::new(Settings {
+            boot_live: true,
+            ..Settings::default()
+        });
+        assert!(state.apply_boot_live());
+        assert_eq!(state.screen, Screen::Live);
+
+        let mut state = AppState {
+            live_sources: vec![make_live(true)],
+            live_source: 0,
+            live: Some(LiveState::new(make_live(true))),
+            ..AppState::default()
+        };
+        assert!(state.apply_boot_live(), "直播源 boot 标志也应进入直播页");
+        assert_eq!(state.screen, Screen::Live);
     }
 
     #[test]
