@@ -124,6 +124,7 @@
 | 2.3c | 搜索词按站点语言转换 | 完成 | 复刻 TV `Trans.convert`：`pholix_core::trans::for_lang` 空语言转简体、`zh-tw`/`zh-hk`/`zh-mo`/`zh-hant` 转繁体、`zh-cn`/`zh-sg`/`zh-hans` 转简体、其它原样；`plain::search_query` 用站点 `lang` 转换 `wd`，JS 插件路径由 `js_spider::search` 在调用 `searchContent` 前转换；1 个 core 测试 + 1 个 spider 测试 + 扩展 type3 插件搜索断言 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；15 个根测试 + 6 个 store 测试 |
 | 2.5 | XMLTV / HTTP 直播源 | 完成（每分钟刷新） | `pholix-live::epg` 解析 channel/display-name/icon/programme，按 `tvgId` 或显示名找当前节目；直播页后台拉 EPG 并在频道行显示节目名；`PHOLIX_LIVE` 支持 http(s) URL；13 个 live 测试；直播页停留时每 60s 重算“正在播”，跨零点自动换节目名 |
+| 2.5i | 直播源 JSON 分组数组 | 完成 | 复刻 TV `LiveParser.start` 的 `Json.isArray` 分支：`pholix_live::parser::parse_source` 在文本为 JSON 分组数组时按 `Group.arrayFrom` 直接解析分组并执行编号/默认值继承，否则回退 M3U/TXT；`load_live` 内联源与 `switch_live_source` 改用 `parse_source`；1 个 live 测试 |
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
 | 2.6a | 列表分页 | 完成 | 列表页 `PageDown` 追加下一页并保留光标；标题显示 `当前页/总页数`（`pagecount` 未知时不显示，追加空页即视为结束）；列表底部「加载下一页」可点（`Tap::ListMore`），最后一页自动隐藏；19 个根测试 + 4 个 list 测试 |
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
