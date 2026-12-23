@@ -261,6 +261,8 @@ pub enum Tap {
     TranslationModel(usize),
     /// 翻译服务编辑页的「测试连接」按钮。
     TranslationTest,
+    /// 翻译服务列表页的「自动排序」按钮。
+    TranslationAutoSort,
     /// 弹幕搜索页的「搜索」按钮。
     DanmakuSearchSubmit,
     /// 弹幕搜索页的「弹幕库地址」按钮。
