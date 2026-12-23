@@ -2293,6 +2293,8 @@ struct DialogState {
     image: Option<rune::Image>,
     /// 顶层的二维码内容（TV `dialog.qrcode`）；空表示不显示。
     qrcode: Option<rune::Image>,
+    /// 消息是否附带「复制」按钮（TV `dialog.copyable`）。
+    copyable: bool,
     fields: Vec<DialogField>,
     buttons: Vec<DialogButton>,
     cursor: usize,
@@ -2355,6 +2357,14 @@ fn qr_image(text: &str, size: u32) -> Result<rune::Image, String> {
 }
 
 impl DialogState {
+    /// TV 的「复制」：把消息正文写入系统剪贴板。
+    fn copy_message(&mut self, tx: &mut Tx) {
+        if !self.copyable || self.message.is_empty() {
+            return;
+        }
+        tx.copy(self.message.clone());
+    }
+
     /// 解析 CatVod dialog 选项；字段名必须非空且唯一。
     fn parse(
         options: &str,
@@ -2540,6 +2550,7 @@ impl DialogState {
                 },
             ],
         };
+        let copyable = dialog_flag(object, "copyable", false)?;
         let image = match object.get("image").and_then(serde_json::Value::as_str) {
             None => None,
             Some("") => None,
@@ -2570,6 +2581,7 @@ impl DialogState {
                 .to_owned(),
             image,
             qrcode,
+            copyable,
             fields,
             buttons,
             cursor: 0,
@@ -2696,6 +2708,16 @@ impl DialogState {
                     .font(type_::BODY)
                     .color(t.text),
             );
+        }
+        if self.copyable && !self.message.is_empty() {
+            body = body.child(pholix_ui::tap_row(
+                "复制",
+                false,
+                "dialog-copy".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::DialogCopy,
+            ));
         }
         if let Some(qrcode) = &self.qrcode {
             body = body.child(
@@ -4012,6 +4034,10 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     for tap in taps {
         if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
             dirty |= state.open_external_web(tx);
+        } else if state.screen == Screen::Dialog && matches!(tap, pholix_ui::Tap::DialogCopy) {
+            if let Some(dialog) = state.dialog.as_mut() {
+                dialog.copy_message(tx);
+            }
         } else if matches!(tap, pholix_ui::Tap::PlayerLocalSubtitle) {
             state.pick_local_subtitle(tx);
         } else {
@@ -4792,6 +4818,7 @@ impl AppState {
             (Screen::Cast, pholix_ui::Tap::CastSeekBack) => self.cast_seek(-10),
             (Screen::Cast, pholix_ui::Tap::CastSeekForward) => self.cast_seek(10),
             (Screen::Cast, pholix_ui::Tap::CastStop) => self.cast_stop(),
+            (Screen::Dialog, pholix_ui::Tap::DialogCopy) => false,
             (Screen::Dialog, pholix_ui::Tap::DialogField(index)) => self.dialog_select(index),
             (Screen::Web, pholix_ui::Tap::WebClose) => self.close_web(),
             (Screen::Dialog, pholix_ui::Tap::DialogButton(index)) => {
@@ -8471,6 +8498,52 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let empty = DialogState::parse(r#"{"image":""}"#, Screen::Home, tx).unwrap();
         assert!(empty.image.is_none());
+    }
+
+    #[test]
+    fn dialog_copyable_copies_the_message() {
+        let (tx, _rx) = mpsc::channel();
+        let dialog = DialogState::parse(
+            r#"{"message":"口令 ABC123","copyable":true,"buttons":[{"id":"ok","label":"确定"}]}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert!(dialog.copyable);
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.dialog = Some(dialog);
+        state.screen = Screen::Dialog;
+        let clipboard = rune::clipboard::memory();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.use_clipboard(&clipboard);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert!(rt.find("dialog-copy").is_some(), "copyable 应显示复制按钮");
+        rt.click("dialog-copy");
+        rt.frame(0.1);
+        assert_eq!(
+            clipboard.text().map(|text| text.to_string()).as_deref(),
+            Some("口令 ABC123")
+        );
+        for options in [
+            r#"{"message":"x","copyable":"yes"}"#,
+            r#"{"message":"x","copyable":1}"#,
+        ] {
+            let (tx, _rx) = mpsc::channel();
+            assert!(
+                DialogState::parse(options, Screen::Home, tx).is_err(),
+                "{options}"
+            );
+        }
+        let (tx, _rx) = mpsc::channel();
+        let no_message = DialogState::parse(r#"{"copyable":true}"#, Screen::Home, tx).unwrap();
+        assert!(no_message.copyable);
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.dialog = Some(no_message);
+        state.screen = Screen::Dialog;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("dialog-copy").is_none(), "无消息不显示复制按钮");
     }
 
     #[test]
