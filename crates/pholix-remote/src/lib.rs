@@ -18,7 +18,12 @@ pub enum Command {
     Right,
     Enter,
     Back,
+    Play,
+    Pause,
     PlayPause,
+    Stop,
+    /// 回到片头并继续播放。
+    Replay,
     Next,
     Previous,
     FastForward,
@@ -66,9 +71,15 @@ impl Command {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     pub title: String,
+    /// 剧集名；与片名相同时为空。
+    pub artist: String,
     pub screen: String,
     /// 当前影片海报；空表示没有可展示的图。
     pub artwork: String,
+    /// 当前起播地址；`/media` 使用。
+    pub url: String,
+    /// 是否有播放器实例；`/media` 无播放时返回 `{}`。
+    pub has_media: bool,
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
@@ -275,6 +286,8 @@ fn handle(
             );
             Response::text(200, "application/json", body)
         }
+        ("GET", "/media") => media_json(status),
+        ("GET", "/action") => action(request, commands),
         ("GET", "/remote/info") => {
             let body = format!(
                 r#"{{"name":"Pholix","version":{},"os":{},"arch":{}}}"#,
@@ -290,10 +303,13 @@ fn handle(
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"screen":{},"artwork":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{}}}"#,
+                r#"{{"title":{},"artist":{},"screen":{},"artwork":{},"url":{},"hasMedia":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{}}}"#,
                 json(&status.title),
+                json(&status.artist),
                 json(&status.screen),
                 json(&status.artwork),
+                json(&status.url),
+                status.has_media,
                 status.playing,
                 status.position,
                 status.duration,
@@ -308,6 +324,54 @@ fn handle(
             Response::text(200, "application/json", body)
         }
         _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
+    }
+}
+
+/// `/media`：TV 客户端读取的播放快照；没有播放器时返回空对象。
+fn media_json(status: &Mutex<Status>) -> Response {
+    let status = status
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default();
+    if !status.has_media {
+        return Response::text(200, "application/json", "{}");
+    }
+    let state = if status.playing { "playing" } else { "paused" };
+    let body = format!(
+        r#"{{"state":{},"speed":{},"duration":{},"position":{},"url":{},"title":{},"artist":{},"artwork":{}}}"#,
+        json(state),
+        status.speed,
+        status.duration,
+        status.position,
+        json(&status.url),
+        json(&status.title),
+        json(&status.artist),
+        json(&status.artwork)
+    );
+    Response::text(200, "application/json", body)
+}
+
+/// `/action?do=control&type=…`：只支持播放控制；其余动作明确回 501。
+fn action(request: &Request, commands: &Sender<Command>) -> Response {
+    if request.query.get("do").map(String::as_str) != Some("control") {
+        return Response::text(
+            501,
+            "application/json",
+            r#"{"ok":false,"error":"unsupported"}"#,
+        );
+    }
+    let command = match request.query.get("type").map(String::as_str) {
+        Some("play") => Command::Play,
+        Some("pause") => Command::Pause,
+        Some("stop") => Command::Stop,
+        Some("prev") => Command::Previous,
+        Some("next") => Command::Next,
+        Some("replay") => Command::Replay,
+        _ => return Response::text(400, "application/json", r#"{"ok":false}"#),
+    };
+    match commands.send(command) {
+        Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+        Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
     }
 }
 
@@ -654,8 +718,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status {
             title: "片名 \"A\"\n".to_owned(),
+            artist: "第1集".to_owned(),
             screen: "Player".to_owned(),
             artwork: "https://img/p.jpg".to_owned(),
+            url: "https://example.com/1.m3u8".to_owned(),
+            has_media: true,
             playing: true,
             position: 61.0,
             duration: 120.0,
@@ -680,7 +747,7 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":""}"#
+            r#"{"title":"片名 \"A\"\n","artist":"第1集","screen":"Player","artwork":"https://img/p.jpg","url":"https://example.com/1.m3u8","hasMedia":true,"playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":""}"#
         );
     }
 
@@ -844,5 +911,101 @@ mod tests {
         let response = page(r#"a"b<c&d"#);
         let body = String::from_utf8(response.body).unwrap();
         assert!(body.contains("const K=\"abcd\";"));
+    }
+
+    #[test]
+    fn media_route_reports_a_snapshot_and_is_empty_without_a_player() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let enabled = AtomicBool::new(true);
+        let status = Mutex::new(Status::default());
+        let empty = handle(
+            &request("/media", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(empty.status, 200);
+        assert_eq!(empty.body, b"{}");
+
+        let status = Mutex::new(Status {
+            title: "片名".to_owned(),
+            artist: "第2集".to_owned(),
+            url: "https://example.com/2.m3u8".to_owned(),
+            artwork: "https://img/2.jpg".to_owned(),
+            has_media: true,
+            playing: true,
+            speed: 1.25,
+            duration: 120.0,
+            position: 30.5,
+            ..Status::default()
+        });
+        let response = handle(
+            &request("/media", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            r#"{"state":"playing","speed":1.25,"duration":120,"position":30.5,"url":"https://example.com/2.m3u8","title":"片名","artist":"第2集","artwork":"https://img/2.jpg"}"#
+        );
+        assert_eq!(
+            handle(
+                &request("/media", &[("k", "x")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            403
+        );
+    }
+
+    #[test]
+    fn action_control_maps_to_commands_and_rejects_other_jobs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let cases = [
+            ("play", Command::Play),
+            ("pause", Command::Pause),
+            ("stop", Command::Stop),
+            ("prev", Command::Previous),
+            ("next", Command::Next),
+            ("replay", Command::Replay),
+        ];
+        for (kind, expected) in cases {
+            let response = handle(
+                &request("/action", &[("k", "t"), ("do", "control"), ("type", kind)]),
+                "t",
+                &enabled,
+                &tx,
+                &status,
+            );
+            assert_eq!(response.status, 200, "action {kind}");
+            assert_eq!(rx.try_recv().unwrap(), expected);
+        }
+        for (do_name, kind, status_code) in [
+            ("refresh", "home", 501),
+            ("control", "repeat", 400),
+            ("control", "", 400),
+        ] {
+            assert_eq!(
+                handle(
+                    &request("/action", &[("k", "t"), ("do", do_name), ("type", kind)]),
+                    "t",
+                    &enabled,
+                    &tx,
+                    &status
+                )
+                .status,
+                status_code,
+                "do={do_name} type={kind}"
+            );
+        }
     }
 }
