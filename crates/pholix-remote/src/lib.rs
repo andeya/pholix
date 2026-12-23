@@ -314,10 +314,20 @@ fn dispatch(
         ("GET", "/action") => action(request, commands, actions),
         ("GET", "/remote/info") => {
             let body = format!(
-                r#"{{"name":"Pholix","version":{},"os":{},"arch":{}}}"#,
+                r#"{{"name":"Pholix","version":{},"device":{},"os":{},"arch":{},"buildType":{}}}"#,
                 json(env!("CARGO_PKG_VERSION")),
+                json(&format!(
+                    "{} {}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )),
                 json(std::env::consts::OS),
-                json(std::env::consts::ARCH)
+                json(std::env::consts::ARCH),
+                json(if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                })
             );
             Response::text(200, "application/json", body)
         }
@@ -863,10 +873,17 @@ mod tests {
         assert_eq!(
             String::from_utf8(response.body).unwrap(),
             format!(
-                r#"{{"name":"Pholix","version":"{}","os":"{}","arch":"{}"}}"#,
+                r#"{{"name":"Pholix","version":"{}","device":"{} {}","os":"{}","arch":"{}","buildType":"{}"}}"#,
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
-                std::env::consts::ARCH
+                std::env::consts::ARCH,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                }
             )
         );
     }
