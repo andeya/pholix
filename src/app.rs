@@ -6246,7 +6246,27 @@ impl AppState {
                 self.screen = Screen::Search;
                 self.handle_search_action(SearchAction::Start(word))
             }
+            pholix_remote::Action::Danmaku(payload) => self.inject_danmaku(&payload),
         }
+    }
+
+    /// 把遥控端发来的弹幕立即插入当前播放时间；没有播放器或不在播放页时忽略。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn inject_danmaku(&mut self, payload: &str) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let Some(now) = self.media.as_ref().map(Player::time) else {
+            return false;
+        };
+        let Some(entry) = pholix_danmaku::parse_inline(payload) else {
+            return false;
+        };
+        self.push_log(format!("遥控：弹幕 {}", entry.text));
+        insert_inline_danmaku(&mut self.danmaku, entry, now);
+        self.danmaku_lanes =
+            danmaku_lane_plan(&self.danmaku, f64::from(self.settings.danmaku_seconds()));
+        true
     }
 
     /// 接管外部地址（投屏、遥控推送）：清掉上一部影片的剧集/历史状态后起播。
@@ -7496,6 +7516,29 @@ fn danmaku_x(age: f64, seconds: f64) -> f32 {
     DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
 }
 
+/// 反向滚动弹幕的横坐标：与 `danmaku_x` 镜像，从左向右。
+fn danmaku_reverse_x(age: f64, seconds: f64) -> f32 {
+    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
+    DANMAKU_TRAVEL.mul_add(progress, -DANMAKU_TRAVEL * 0.75)
+}
+
+/// 把即时弹幕按播放时间插入有序列表，裁掉 120 秒前与超出 2000 条的旧项。
+#[cfg(not(target_arch = "wasm32"))]
+fn insert_inline_danmaku(
+    entries: &mut Vec<pholix_danmaku::Entry>,
+    mut entry: pholix_danmaku::Entry,
+    now: f64,
+) {
+    entry.time = now;
+    let index = entries.partition_point(|existing| existing.time <= now);
+    entries.insert(index, entry);
+    entries.retain(|entry| entry.time >= now - 120.0);
+    if entries.len() > 2000 {
+        let drop = entries.len() - 2000;
+        entries.drain(..drop);
+    }
+}
+
 /// 滚动弹幕轨道数；舞台高 300pt，每行 30pt，留出顶部固定弹幕的空间。
 const DANMAKU_LANES: usize = 7;
 /// 两段滚动弹幕之间的最小水平间隔（逻辑像素）。
@@ -7523,7 +7566,7 @@ fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usi
     let speed = f64::from(DANMAKU_TRAVEL) / seconds.max(0.1);
     let mut lanes = Vec::with_capacity(entries.len());
     for entry in entries {
-        if entry.mode != 1 || entry.text.trim().is_empty() {
+        if !matches!(entry.mode, 1 | 6) || entry.text.trim().is_empty() {
             lanes.push(0);
             continue;
         }
@@ -7626,13 +7669,18 @@ fn danmaku_layer(
                 layer.child(el().absolute(0.0, y).w_full().center().child(line))
             }
             4 => layer,
-            _ if !show_scroll => layer,
-            _ => {
+            1 | 6 if show_scroll => {
                 let lane = lanes.get(start + offset).copied().unwrap_or_default();
                 let top = 12.0 + lane.min(DANMAKU_LANES - 1) as f32 * 30.0;
-                let left = danmaku_x(now - entry.time, seconds);
+                let age = now - entry.time;
+                let left = if entry.mode == 6 {
+                    danmaku_reverse_x(age, seconds)
+                } else {
+                    danmaku_x(age, seconds)
+                };
                 layer.child(line.absolute(left, top))
             }
+            _ => layer,
         };
     }
     layer
@@ -10641,6 +10689,41 @@ mod tests {
             -DANMAKU_TRAVEL * 0.25,
             "4 秒档在 4 秒时已完全离场"
         );
+    }
+
+    #[test]
+    fn reverse_danmaku_mirrors_the_forward_travel() {
+        assert_eq!(danmaku_reverse_x(0.0, 8.0), -DANMAKU_TRAVEL * 0.75);
+        assert_eq!(danmaku_reverse_x(4.0, 8.0), -DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_reverse_x(8.0, 8.0), DANMAKU_TRAVEL * 0.25);
+        assert_eq!(danmaku_reverse_x(100.0, 8.0), DANMAKU_TRAVEL * 0.25);
+    }
+
+    #[test]
+    fn inline_danmaku_inserts_at_playback_time_and_prunes_old_entries() {
+        let entry = |time: f64, text: &str| pholix_danmaku::Entry {
+            time,
+            mode: 1,
+            size: 25.0,
+            color: 0x00ff_ffff,
+            text: text.to_owned(),
+        };
+        let mut entries = vec![entry(1.0, "旧"), entry(200.0, "未来")];
+        let mut incoming = entry(0.0, "现在");
+        incoming.mode = 5;
+        insert_inline_danmaku(&mut entries, incoming, 130.0);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].text, "现在");
+        assert_eq!(entries[0].time, 130.0);
+        assert_eq!(entries[0].mode, 5);
+        assert_eq!(entries[1].text, "未来");
+
+        let mut many: Vec<_> = (0..2005)
+            .map(|index| entry(100.0 + f64::from(index) * 0.001, "旧"))
+            .collect();
+        insert_inline_danmaku(&mut many, entry(0.0, "新"), 200.0);
+        assert_eq!(many.len(), 2000);
+        assert_eq!(many.last().map(|entry| entry.text.as_str()), Some("新"));
     }
 
     #[test]

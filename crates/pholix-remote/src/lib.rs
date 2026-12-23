@@ -74,6 +74,8 @@ pub enum Action {
     Push(String),
     /// 打开搜索页并立即搜索该关键词。
     Search(String),
+    /// 在当前播放器上立即显示一条弹幕；载荷为 `[时间,模式,字号,颜色]文本` 或纯文本。
+    Danmaku(String),
 }
 
 /// 页面轮询的播放状态。
@@ -402,6 +404,16 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 .map(|word| word.trim())
                 .filter(|word| !word.is_empty() && word.chars().count() <= 100)
                 .map(|word| Action::Search(word.to_owned())),
+            Some("danmaku") => request
+                .query
+                .get("text")
+                .map(|text| text.trim())
+                .filter(|text| {
+                    !text.is_empty()
+                        && text.chars().count() <= 500
+                        && !text.chars().any(char::is_control)
+                })
+                .map(|text| Action::Danmaku(text.to_owned())),
             _ => None,
         };
         return match action {
@@ -409,7 +421,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
                 Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
             },
-            None if job.is_some_and(|job| job == "push" || job == "search") => {
+            None if job.is_some_and(|job| matches!(job, "push" | "search" | "danmaku")) => {
                 Response::text(400, "application/json", r#"{"ok":false}"#)
             }
             None => Response::text(
@@ -539,6 +551,10 @@ button:active{background:#333}
 #seek,#volume,#speed{width:calc(100% - 32px);margin:0 16px 10px;accent-color:#5a8}
 #volume{margin-bottom:4px}
 #seek:disabled{opacity:.35}
+#send{grid-column:span 3;display:flex;gap:8px}
+#send select,#send input{min-width:0;min-height:48px;border:0;border-radius:12px;background:#262626;color:#eee;font-size:16px;padding:0 10px}
+#send input{flex:1}
+#send button{min-height:48px;padding:0 16px;font-size:16px}
 #logs{margin:0 16px 16px;padding:10px;background:#1b1b1b;border-radius:10px;max-height:240px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#bbb;white-space:pre-wrap;word-break:break-all}
 #logs[hidden]{display:none}
 </style></head>
@@ -565,6 +581,12 @@ button:active{background:#333}
 <button id="scale" onclick="toggle('scale')">画面</button>
 <button id="subtitles" onclick="track('subtitle')">字幕轨</button>
 <button id="danmakus" onclick="track('danmaku')">弹幕源</button>
+<form id="send" onsubmit="sendDanmaku(event)">
+<select id="dm_mode" aria-label="弹幕模式"><option value="1">滚动</option><option value="5">顶部</option><option value="4">底部</option><option value="6">反向</option></select>
+<select id="dm_size" aria-label="弹幕大小"><option value="18">小</option><option value="25" selected>中</option><option value="36">大</option></select>
+<input id="dm_text" type="text" maxlength="100" placeholder="发送弹幕" aria-label="弹幕内容">
+<button type="submit">发送</button>
+</form>
 </main>
 <pre id="logs" hidden aria-label="日志"></pre>
 <script>
@@ -588,6 +610,15 @@ function toggle(what){
   if(what==="scale")q="mode="+((last.scale+1)%3);
   else q="on="+(last[what]?0:1);
   fetch("/remote/"+what+"?k="+encodeURIComponent(K)+"&"+q,{cache:"no-store"}).then(poll)
+}
+async function sendDanmaku(e){
+  e.preventDefault();
+  const input=document.getElementById("dm_text"),text=input.value.trim();
+  if(!text)return;
+  const mode=document.getElementById("dm_mode").value,size=document.getElementById("dm_size").value;
+  const payload="[0.0,"+mode+","+size+",16777215]"+text;
+  const r=await fetch("/action?k="+encodeURIComponent(K)+"&do=danmaku&text="+encodeURIComponent(payload),{cache:"no-store"});
+  if(r.ok){input.value="";pollLogs()}
 }
 async function poll(){try{
   const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
@@ -1059,6 +1090,18 @@ mod tests {
                 vec![("k", "t"), ("do", "search"), ("word", " 漫长的季节 ")],
                 Action::Search("漫长的季节".to_owned()),
             ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "danmaku"),
+                    ("text", " [0.0,5,25,16777215] 顶部弹幕 "),
+                ],
+                Action::Danmaku("[0.0,5,25,16777215] 顶部弹幕".to_owned()),
+            ),
+            (
+                vec![("k", "t"), ("do", "danmaku"), ("text", " 普通弹幕 ")],
+                Action::Danmaku("普通弹幕".to_owned()),
+            ),
         ] {
             let response = dispatch(
                 &request("/action", &query),
@@ -1076,6 +1119,10 @@ mod tests {
             vec![("k", "t"), ("do", "push"), ("url", "file:///etc/passwd")],
             vec![("k", "t"), ("do", "push"), ("url", "https://a/b c")],
             vec![("k", "t"), ("do", "search"), ("word", "  ")],
+            vec![("k", "t"), ("do", "danmaku")],
+            vec![("k", "t"), ("do", "danmaku"), ("text", "   ")],
+            vec![("k", "t"), ("do", "danmaku"), ("text", "a\nb")],
+            vec![("k", "t"), ("do", "danmaku"), ("text", &"弹".repeat(501))],
         ] {
             assert_eq!(
                 dispatch(
@@ -1092,6 +1139,23 @@ mod tests {
             );
         }
         assert!(action_rx.try_recv().is_err());
+
+        drop(action_rx);
+        assert_eq!(
+            dispatch(
+                &request(
+                    "/action",
+                    &[("k", "t"), ("do", "danmaku"), ("text", "断开")]
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status
+            )
+            .status,
+            503
+        );
     }
 
     #[test]
