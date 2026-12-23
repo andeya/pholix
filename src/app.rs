@@ -7422,6 +7422,31 @@ fn channel_epg_urls(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// TV `Channel.hasCatchup`：无时移配置且当前线路含 `/PLTV/` 时回退 PLTV 预设；
+/// 配置了 `regex` 时只有当前线路匹配才可用。
+fn live_catchup(
+    channel: &pholix_live::model::Channel,
+    live_catchup: Option<&pholix_live::model::Catchup>,
+    url: &str,
+) -> Option<pholix_live::model::Catchup> {
+    let mut catchup = pholix_live::model::Catchup::decide(
+        channel.catchup.clone().unwrap_or_default(),
+        live_catchup.cloned().unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    if catchup.is_empty() && url.contains("/PLTV/") {
+        catchup = pholix_live::model::Catchup::pltv();
+    }
+    if catchup.is_empty() {
+        return None;
+    }
+    if catchup.regex.is_empty() || catchup.matches(url) {
+        Some(catchup)
+    } else {
+        None
+    }
+}
+
 /// 下载并匹配频道级 EPG；JSON 节目单没有频道 id 时直接取唯一频道。
 #[cfg(not(target_arch = "wasm32"))]
 fn load_channel_epg(
@@ -12334,11 +12359,11 @@ impl AppState {
                 .position(|program| program.start_ms <= now && now < program.end_ms)?;
             epg.programs.get(current + 1).cloned()
         });
-        let catchup = pholix_live::model::Catchup::decide(
-            channel.catchup.clone().unwrap_or_default(),
-            live.live().catchup.clone().unwrap_or_default(),
-        )
-        .filter(|catchup| !catchup.is_empty());
+        let catchup = live_catchup(
+            &channel,
+            live.live().catchup.as_ref(),
+            current_url.as_deref().unwrap_or(""),
+        );
         if let (Some(next), Some(catchup), Some(url)) = (next, catchup, current_url.as_ref()) {
             let target = catchup.format(url, next.start_ms, next.end_ms);
             if !target.is_empty() {
@@ -12407,10 +12432,12 @@ impl AppState {
         let Some(channel) = live.selected_channel().cloned() else {
             return false;
         };
-        let catchup = pholix_live::model::Catchup::decide(
-            channel.catchup.clone().unwrap_or_default(),
-            live.live().catchup.clone().unwrap_or_default(),
-        );
+        let current_url = channel
+            .urls
+            .get(self.live_line)
+            .or_else(|| channel.urls.first())
+            .map_or("", String::as_str);
+        let catchup = live_catchup(&channel, live.live().catchup.as_ref(), current_url);
         let has_override = channel.epg.starts_with("http");
         let epg = if has_override {
             None
@@ -12423,6 +12450,9 @@ impl AppState {
             )
         };
         let mut state = EpgState::new(channel.clone(), catchup, epg, now_millis());
+        if !current_url.is_empty() {
+            state.live_url = current_url.to_owned();
+        }
         if has_override {
             let urls = channel_epg_urls(&channel.epg);
             if !urls.is_empty() {
@@ -16361,6 +16391,23 @@ mod tests {
         assert!(past.ends_with(&(epg.programs[0].start_ms / 1000).to_string()));
         let current = state.catchup_url(&state.rows[1]).unwrap();
         assert!(current.ends_with(&(epg.programs[1].start_ms / 1000).to_string()));
+    }
+
+    #[test]
+    fn live_catchup_falls_back_to_pltv_and_checks_regex() {
+        use pholix_live::model::{Catchup, Channel};
+        let channel = Channel::default();
+        let pltv = live_catchup(&channel, None, "http://x/PLTV/1.m3u8").unwrap();
+        assert_eq!(pltv.regex, "/PLTV/");
+        assert!(live_catchup(&channel, None, "http://x/live.m3u8").is_none());
+        let regex = Catchup {
+            kind: "append".to_owned(),
+            source: "?start={utc:1}".to_owned(),
+            regex: "/only/".to_owned(),
+            ..Catchup::default()
+        };
+        assert!(live_catchup(&channel, Some(&regex), "http://x/live.m3u8").is_none());
+        assert!(live_catchup(&channel, Some(&regex), "http://x/only/1.m3u8").is_some());
     }
 
     #[test]

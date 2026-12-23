@@ -26,6 +26,28 @@ impl Catchup {
         self.source.is_empty()
     }
 
+    /// TV `Catchup.PLTV()`：央视 `/PLTV/` 地址的默认回看预设。
+    #[must_use]
+    pub fn pltv() -> Self {
+        Self {
+            kind: "append".to_owned(),
+            days: "7".to_owned(),
+            regex: "/PLTV/".to_owned(),
+            source: "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}".to_owned(),
+            replace: "/PLTV/,/TVOD/".to_owned(),
+        }
+    }
+
+    /// TV `Catchup.match`：`regex` 为空恒真；否则先看字面量包含，再按正则搜索。
+    #[must_use]
+    pub fn matches(&self, url: &str) -> bool {
+        if self.regex.is_empty() {
+            return true;
+        }
+        url.contains(&self.regex)
+            || regex::Regex::new(&self.regex).is_ok_and(|pattern| pattern.is_match(url))
+    }
+
     /// 把 `{...}` token 展开成回看 URL；`default` 只返回 source。
     ///
     /// 支持 `{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`；
@@ -484,5 +506,32 @@ mod tests {
             catchup.format("http://x/PLTV/1.m3u8?token=a", 5_000, 9_000),
             "http://x/TVOD/1.m3u8?token=a&playseek=5"
         );
+    }
+    #[test]
+    fn pltv_preset_and_match_follow_tv() {
+        let pltv = Catchup::pltv();
+        assert_eq!(pltv.kind, "append");
+        assert_eq!(pltv.days, "7");
+        assert_eq!(pltv.regex, "/PLTV/");
+        assert_eq!(
+            pltv.source,
+            "?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}"
+        );
+        assert_eq!(pltv.replace, "/PLTV/,/TVOD/");
+        assert!(pltv.matches("http://x/PLTV/1.m3u8"));
+        assert!(!pltv.matches("http://x/live.m3u8"));
+        let regex = Catchup {
+            regex: r"^http://x/(a|b)/".to_owned(),
+            ..Catchup::default()
+        };
+        assert!(regex.matches("http://x/b/1.m3u8"));
+        assert!(!regex.matches("http://x/c/1.m3u8"));
+        assert!(Catchup::default().matches("anything"));
+        let invalid = Catchup {
+            regex: "[".to_owned(),
+            ..Catchup::default()
+        };
+        assert!(invalid.matches("http://x/[1]"));
+        assert!(!invalid.matches("http://x/1"));
     }
 }
