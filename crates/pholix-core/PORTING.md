@@ -104,3 +104,11 @@ cargo test -p pholix-core
 | `BrowseTree.page` | `page_bounds` | 返回区间，不分配列表 |
 
 媒体条目构造（`MediaItem`/`MediaMetadata`）留给 `features/browse`。
+
+## thunder（XLUtil）
+
+| TV | Rust | 行为 |
+| --- | --- | --- |
+| `thunder/src/main/java/com/xunlei/downloadlib/android/XLUtil.java` | `thunder::{mac, imei, guid, peer_id_from_uuid, generate_app_key}` | 随机取样通过调用方闭包注入；`mac` 从 `ABCDEF0123456` 取 12 位并大写，`imei` 从 `0123456` 取 15 位，`guid` 为 `imei_mac`；`peer_id_from_uuid` 去 `-` 取前 12 位大写加 `004V`（不足 12 位返回 `None`）；`generate_app_key` 拼 `text + NUL + s 小端 + b` 后按 Android `Base64.encode(bytes, 0)`（标准字母表、每 76 字符 LF、末尾 LF 后 `trim`）编码 |
+
+TV 仅在迅雷下载库初始化时调用这些工具；pholix 宿主尚未支持迅雷（`XLDownloadManager`/`InitParam` 未移植），本模块先作为纯逻辑 parity 工具并保留 3 个 Rust 测试。rust-anything 记录受阻原因同 §6.2（整树含 Android `Base64`/`SecureRandom` 依赖），未录制。
