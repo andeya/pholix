@@ -75,8 +75,9 @@ cargo test -p pholix-core
 | `ConfigDocument` | `config::ConfigDocument` | `urls` → `Depot`，其余 → `Vod` |
 | `Service.objectFrom` | `ServiceConfig::from_value` | 解析配置 `service`：`subtitle` 密钥按大写站名去空白（空值忽略），`translation.subtitle/audio` 的 `targetLanguage`、大写 `priority` 与各服务 `key/endpoint/accountId/model/customVocabulary`（去重、≤1000）；非对象回退空配置 |
 
-未移植：`UrlUtil.convert`（`assets:`/`proxy:`/`file:` 改写）、`Decoder` 远程加载、
-`Config.save`/DAO、NodeRuntime 与语言转换。`selected` 是 UI 状态，序列化时跳过。
+未移植：`Decoder` 远程加载（由 app/catalog 下载配置）、NodeRuntime（`pholix-node` 保持空壳）。
+`UrlUtil.convert`（`assets:`/`proxy:`/`file:` 改写）在 `pholix-server::url`；`Config.save`/DAO 在
+`pholix-store` 与 app；语言转换在 `pholix-core::trans`。`selected` 是 UI 状态，序列化时跳过。
 
 ## browse（M2）
 

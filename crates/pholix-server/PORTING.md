@@ -25,5 +25,5 @@
 1. 监听 `0.0.0.0`，与 TV 的局域网地址一致；没有鉴权，依赖局域网边界。
 2. 请求体仍要求 `Content-Length`，未实现分块请求体；`/upload` 受 8 MiB 正文上限约束（TV 的分块上传 `/upload/start|chunk|finish` 已另列实现）。
 3. `/file` 请求的错误码比 TV 统一 500 更精确（400/403/404/405/409/416）；目录列表与 `Local.java` 字段一致。
-4. Nano 的 `/media`、`/action`、`/screenshot`、`/device`、`/tvbus` 未移植（`/parse`、`/spider-api` 与分块上传已实现；`/media`、`/action` 在 `pholix-remote` 提供）；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。`/spider-api` 只支持 JS 插件：Python/Java/JAR 运行时（`/format`、`/spiders`）未移植；`/files` 只列目录与 `.js` 文件，`/file` 与 `/upload` 只接受 `.js` 文件。
+4. Nano 的 `/parse`、`/spider-api` 与分块上传已实现；`/media`、`/action`、`/screenshot`、`/device` 在 `pholix-remote` 提供；`/log`（Android logcat 日志会话）与 `/tvbus` 未移植（前者为平台日志缺口，遥控页日志走 `pholix-remote` 的 `/log/info`）。静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页（遥控页由 `pholix-remote` 内嵌提供）。`/spider-api` 只支持 JS 插件：Python/Java/JAR 运行时（`/format`、`/spiders`）未移植；`/files` 只列目录与 `.js` 文件，`/file` 与 `/upload` 只接受 `.js` 文件。
 5. `/download` 只做单连接 + Range 续传，没有 TV `Download` 的失败自动重试与多连接；暂停/取消在下一个数据块到达时生效（阻塞读不能立即打断）。

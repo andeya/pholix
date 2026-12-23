@@ -8,7 +8,7 @@
 | `utils/SubtitleArchive.java` | `archive::{extract, extract_all}`（zip 条目上限、全量解压并按格式/大小排序、BOM/UTF-8/GBK 解码） | 完成 |
 | media3 `SubtitleParser`（SRT/VTT/ASS/TTML 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `parse_ttml` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
-| `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
+| `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource/ASSRT） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
 | `api/AssrtMirrorSource.java` | `service::{assrt_mirror_search_requests,parse_assrt_mirror}` | 免密镜像搜索（HTML 正则；无详情/文件列表） |
 | `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（并发搜索 + SubtitleDB 分页；按启用开关过滤站点） |
 | `setting/SubtitleServiceSetting.java` | `service::Service::{ALL,ORDERED,label,from_key,token_valid,has_chinese_label}` + `Settings::subtitle_service_*` + 设置页「字幕站点」 | 完成 |
@@ -41,9 +41,9 @@
 
 ## 未移植
 
-- ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
+- ASSRT API 已实现 `assrt_search_requests`/`assrt_detail_requests`/`parse_assrt_search` 与 app 的分页、详情与下载；免密镜像搜索仍用 HTML 正则，站点改版会失效。
 - 字幕站排序按固定中文显示名拼音序与英文 ASCII 序，不用 Android `Collator`，英文系统语言下不随 TV 变成纯英文名排序；OpenSubtitles 只用 API Key（TV 亦无登录 JWT 刷新流程），不做跨进程配额持久化。
 - TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
-- ChatGPT 凭据以明文存 `<data>/chatgpt-account.json` 而非 Android Keystore（协议/校验/账号状态/流式解析/播放页接入见第 19 条与第 17 条）、在飞 HTTP 请求级取消与直播翻译时间预算（`TranslationCancellation` 的 call cancel/deadline）、ChatGPT 账号登录、流式输出与 AI 转写（`Speech*`/`GeminiAudioTranscription` 等）、OCR（`BitmapSubtitleOcr`）；请求/解析、模型列表与目录缓存、连通测试、优先级与手动排序、翻译缓存、去重与进度、配置 UI 见第 17、18 条。
+- ChatGPT 凭据以明文存 `<data>/chatgpt-account.json` 而非 Android Keystore（协议/校验/账号状态/流式解析/播放页接入见第 19 条与第 17 条）、在飞 HTTP 请求级取消与直播翻译时间预算（`TranslationCancellation` 的 call cancel/deadline）、AI 语音转写（`Speech*`/`GeminiAudioTranscription` 等）、OCR（`BitmapSubtitleOcr`）；请求/解析、模型列表与目录缓存、连通测试、优先级与手动排序、翻译缓存、去重与进度、配置 UI 见第 17、18 条。
 - 导出字幕（`SubtitleExport`）对齐：TV 把原始字幕文件复制到 Downloads/MediaStore；pholix 把当前已解析的 `Cue` 列表经 `format_srt` 重新序列化为 SRT，通过 Rune 保存对话框（`Tx::pick_save_file`）写出，默认文件名为片名（去路径/保留字符）+ `.srt`；Android 等无路径对话框平台会提示无法打开保存对话框。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。
