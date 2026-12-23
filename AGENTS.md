@@ -80,3 +80,10 @@
 `crates/units/json` 已尝试 `bridge`，但 `record` 因 Android `TextUtils`/Gson 无法在主机 JVM 编译而阻塞，`diff`/`gate` 未运行；该 unit 以 Rust 测试替代。后续 unit 默认先按 §6.2 判断，不预设可用。
 
 `crates/units/*` 仍须是 workspace 成员并通过 `scripts/arch-check.sh`；进入根包依赖前，必须有 `PORTING.md` 与行为测试。
+
+## 7. 只保留最终态（不做版本兼容）
+
+- 项目处于开发早期，不对任何历史版本做兼容保证：不写旧数据迁移、旧字段别名、旧协议分支、双写或旧行为开关，一切功能追求最佳，只保留最终态实现。
+- 破坏性调整直接修改当前格式/协议/字段，并同步更新 fixtures、测试与 `PORTING.md`/`docs/progress.md`。
+- 例外：TV 格式/协议兼容是移植目标本身（`Site`/`Flag`/`Episode`/`Vod`/`Result` 字段、TV 备份/同步 JSON、TV 远端 `/action`、TV 旧备份文件名迁移等），不属于旧版本兼容，必须保持。
+- 审查或改代码时发现 pholix 自身的旧版本兼容代码（旧字段读取、旧数据迁移、旧路径/旧格式回退等）直接删除，不留迁移函数。

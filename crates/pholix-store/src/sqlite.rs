@@ -69,7 +69,7 @@ impl std::fmt::Debug for Database {
 }
 
 impl Database {
-    /// 打开（或创建）并迁移到 v36。
+    /// 打开（或创建）v36 库。
     ///
     /// # Errors
     /// 文件无法打开、schema 更新失败或版本高于 36。
@@ -81,7 +81,7 @@ impl Database {
     /// 内存库，供测试与临时会话使用。
     ///
     /// # Errors
-    /// 建表或迁移失败。
+    /// 建表失败。
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
