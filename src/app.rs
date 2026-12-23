@@ -2086,6 +2086,24 @@ fn new_renderer_uuid() -> String {
     format!("uuid:{seed:016x}-{:016x}", second.finish())
 }
 
+/// TV 遥控 `/remote` 的播放会话 key：每次起播生成 32 位小写十六进制。
+#[cfg(not(target_arch = "wasm32"))]
+fn new_media_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut first = std::collections::hash_map::RandomState::new().build_hasher();
+    first.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos()),
+    );
+    first.write_u32(std::process::id());
+    let seed = first.finish();
+    let mut second = std::collections::hash_map::RandomState::new().build_hasher();
+    second.write_u64(seed);
+    format!("{seed:016x}{:016x}", second.finish())
+}
+
 /// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
 /// TV `Constant.HISTORY_TIME`：历史页只展示最近 60 天。
 const HISTORY_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1000;
@@ -2283,6 +2301,9 @@ pub struct AppState {
     /// Current poster for the web remote; empty when unknown.
     player_artwork: String,
     player_from_live: bool,
+    /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
+    #[cfg(not(target_arch = "wasm32"))]
+    media_key: String,
     epg: Vec<pholix_live::epg::EpgChannel>,
     epg_state: Option<EpgState>,
     epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
@@ -3901,6 +3922,8 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            media_key: String::new(),
             epg: Vec::new(),
             epg_state: None,
             epg_pending: None,
@@ -4376,6 +4399,8 @@ impl AppState {
                 pholix_remote::Command::Right => Key::Right,
                 pholix_remote::Command::Enter => Key::Enter,
                 pholix_remote::Command::Back => Key::Escape,
+                pholix_remote::Command::Menu => Key::ContextMenu,
+                pholix_remote::Command::Digit(digit) => Key::Text(digit.to_string()),
                 pholix_remote::Command::PlayPause => Key::Media(MediaKey::PlayPause),
                 pholix_remote::Command::Next => Key::Media(MediaKey::Next),
                 pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
@@ -4468,6 +4493,12 @@ impl AppState {
             subtitle_track: self.subtitle_track_label().unwrap_or_default(),
             danmaku_track: self.danmaku_track_label().unwrap_or_default(),
             logs: self.logs.iter().cloned().collect(),
+            media_key: if self.media.is_some() {
+                self.media_key.clone()
+            } else {
+                String::new()
+            },
+            live: self.player_from_live,
         }
     }
 
@@ -7307,6 +7338,10 @@ impl AppState {
         self.subtitle_more = None;
         self.subtitle_delay = 0.0;
         self.media_headers.clone_from(header);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.media_key = new_media_key();
+        }
         if let Some(old) = self.media.take() {
             old.pause();
         }
@@ -13287,6 +13322,41 @@ mod tests {
             state.remote_snapshot().logs.last().map(String::as_str),
             Some("错误：测试失败")
         );
+    }
+
+    #[test]
+    fn media_key_is_32_hex_and_follows_playback() {
+        use pholix_live::model::{Channel, Group, Live};
+        let first = new_media_key();
+        assert_eq!(first.len(), 32);
+        assert!(
+            first
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        assert_ne!(first, new_media_key());
+        let mut state = AppState::default();
+        assert_eq!(state.remote_snapshot().media_key, "");
+        let mut live = LiveState::new(Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec!["https://example.com/cctv1.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                pass: String::new(),
+            }],
+            ..Live::default()
+        });
+        live.set_now([("CCTV1".to_owned(), "新闻联播".to_owned())].into());
+        state.live = Some(live);
+        assert!(state.play_channel());
+        let snapshot = state.remote_snapshot();
+        assert_eq!(snapshot.media_key, state.media_key);
+        assert_eq!(snapshot.media_key.len(), 32);
+        assert!(snapshot.live);
+        assert!(snapshot.has_media);
     }
 
     #[test]

@@ -49,6 +49,10 @@ pub enum Command {
     NextSubtitle,
     /// 切到下一个弹幕源。
     NextDanmaku,
+    /// 菜单键（TV 遥控 `menu`）。
+    Menu,
+    /// 数字键 0–9（TV 遥控 `0`–`9`）。
+    Digit(u8),
 }
 
 impl Command {
@@ -189,6 +193,10 @@ pub struct Status {
     pub danmaku_track: String,
     /// 宿主最近日志（旧→新），供 `/log/info` 展示。
     pub logs: Vec<String>,
+    /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；无播放为空串。
+    pub media_key: String,
+    /// 是否直播播放；TV 遥控据此限制进度与倍速。
+    pub live: bool,
 }
 
 /// 遥控服务句柄。
@@ -229,10 +237,12 @@ pub fn start(
 ) -> Result<Remote, String> {
     let enabled = Arc::new(AtomicBool::new(true));
     let screenshot_busy = Arc::new(AtomicBool::new(false));
+    let keys = Arc::new(Mutex::new(KeyState::default()));
     let handler = {
         let token = token.clone();
         let enabled = Arc::clone(&enabled);
         let screenshot_busy = Arc::clone(&screenshot_busy);
+        let keys = Arc::clone(&keys);
         Arc::new(move |request: Request| -> Response {
             if request.method == "GET" && request.path == "/remote/ws" {
                 return websocket(request, &token, &enabled, &status);
@@ -245,6 +255,7 @@ pub fn start(
                 &actions,
                 &status,
                 &screenshot_busy,
+                &keys,
             )
         })
     };
@@ -269,7 +280,10 @@ fn handle(
 ) -> Response {
     let (actions, _rx) = std::sync::mpsc::channel();
     let busy = AtomicBool::new(false);
-    dispatch(request, token, enabled, commands, &actions, status, &busy)
+    let keys = Mutex::new(KeyState::default());
+    dispatch(
+        request, token, enabled, commands, &actions, status, &busy, &keys,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,28 +295,35 @@ fn dispatch(
     actions: &Sender<Action>,
     status: &Mutex<Status>,
     screenshot_busy: &AtomicBool,
+    keys: &Mutex<KeyState>,
 ) -> Response {
     if request.path == "/" && request.method == "GET" {
         return page(&request.query.get("k").cloned().unwrap_or_default());
     }
-    let merged =
-        if request.method == "POST" && request.path == "/action" && !request.body.is_empty() {
-            let form = request.headers.get("content-type").is_some_and(|value| {
-                value
-                    .to_ascii_lowercase()
-                    .starts_with("application/x-www-form-urlencoded")
-            });
-            if !form {
-                return Response::text(400, "application/json", r#"{"ok":false}"#);
-            }
-            let mut merged = request.clone();
-            for (key, value) in pholix_server::parse_form(&request.body) {
-                merged.query.insert(key, value);
-            }
-            Some(merged)
-        } else {
-            None
-        };
+    let merged = if request.method == "POST"
+        && matches!(request.path.as_str(), "/action" | "/remote" | "/remote/key")
+        && !request.body.is_empty()
+    {
+        let form = request.headers.get("content-type").is_some_and(|value| {
+            value
+                .to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
+        if !form {
+            return if request.path == "/action" {
+                Response::text(400, "application/json", r#"{"ok":false}"#)
+            } else {
+                remote_text(400, "Invalid form")
+            };
+        }
+        let mut merged = request.clone();
+        for (key, value) in pholix_server::parse_form(&request.body) {
+            merged.query.insert(key, value);
+        }
+        Some(merged)
+    } else {
+        None
+    };
     let request = merged.as_ref().unwrap_or(request);
     if request.query.get("k").map(String::as_str) != Some(token) {
         return Response::text(403, "text/plain; charset=utf-8", "forbidden");
@@ -314,6 +335,15 @@ fn dispatch(
         return screenshot(request, actions, screenshot_busy);
     }
     match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/remote") => {
+            let status = status
+                .lock()
+                .map(|status| status.clone())
+                .unwrap_or_default();
+            remote_json(200, &playback_json(&status))
+        }
+        ("POST", "/remote") => remote_control(request, commands, status),
+        ("POST", "/remote/key") => remote_key(request, commands, keys),
         ("GET", "/remote/key") => match request
             .query
             .get("code")
@@ -475,6 +505,288 @@ fn dispatch(
         }
         _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
     }
+}
+
+/// TV 遥控按键松开超时；超时后按住状态自动失效。
+const KEY_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// TV `/remote/key` 的按住状态机：同一时刻只允许一个按键按住。
+#[derive(Debug, Default)]
+struct KeyState {
+    pressed: Option<PressedKey>,
+}
+
+#[derive(Debug)]
+struct PressedKey {
+    key: Command,
+    id: String,
+    at: std::time::Instant,
+}
+
+impl KeyState {
+    fn expire(&mut self, now: std::time::Instant) {
+        if self
+            .pressed
+            .as_ref()
+            .is_some_and(|press| now.duration_since(press.at) >= KEY_RELEASE_TIMEOUT)
+        {
+            self.pressed = None;
+        }
+    }
+
+    /// 返回 `holding`；`None` 对应 TV 的 409（当前按键不可用）。
+    fn dispatch(&mut self, key: Command, action: &str, id: &str) -> Option<bool> {
+        let now = std::time::Instant::now();
+        self.expire(now);
+        match action {
+            "up" | "cancel" => {
+                if self
+                    .pressed
+                    .as_ref()
+                    .is_some_and(|press| press.key == key && press.id == id)
+                {
+                    self.pressed = None;
+                }
+                Some(self.pressed.as_ref().is_some_and(|press| press.id == id))
+            }
+            "repeat" => {
+                let press = self.pressed.as_mut()?;
+                if press.key != key || press.id != id {
+                    return None;
+                }
+                press.at = now;
+                Some(true)
+            }
+            "down" | "press" => {
+                if self.pressed.is_some() {
+                    return None;
+                }
+                if action == "press" {
+                    return Some(false);
+                }
+                self.pressed = Some(PressedKey {
+                    key,
+                    id: id.to_owned(),
+                    at: now,
+                });
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// TV 遥控键名 → 宿主命令。
+fn tv_key_command(key: &str) -> Option<Command> {
+    Some(match key {
+        "up" => Command::Up,
+        "down" => Command::Down,
+        "left" => Command::Left,
+        "right" => Command::Right,
+        "ok" => Command::Enter,
+        "back" => Command::Back,
+        "menu" => Command::Menu,
+        "0" => Command::Digit(0),
+        "1" => Command::Digit(1),
+        "2" => Command::Digit(2),
+        "3" => Command::Digit(3),
+        "4" => Command::Digit(4),
+        "5" => Command::Digit(5),
+        "6" => Command::Digit(6),
+        "7" => Command::Digit(7),
+        "8" => Command::Digit(8),
+        "9" => Command::Digit(9),
+        _ => return None,
+    })
+}
+
+/// TV 校验按住键 `id` 为 1–64 位字母数字或连字符。
+fn valid_key_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// `POST /remote`：TV 控制协议（表单 `type` + 32 位十六进制播放 `key`）。
+fn remote_control(
+    request: &Request,
+    commands: &Sender<Command>,
+    status: &Mutex<Status>,
+) -> Response {
+    if !same_origin(request) {
+        return remote_text(403, "Same origin required");
+    }
+    let kind = request
+        .query
+        .get("type")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if !matches!(
+        kind,
+        "play" | "pause" | "stop" | "prev" | "next" | "repeat_on" | "repeat_off" | "seek" | "speed"
+    ) {
+        return remote_text(400, "Invalid control");
+    }
+    let position = if kind == "seek" {
+        match request
+            .query
+            .get("position")
+            .and_then(|value| value.parse::<i64>().ok())
+        {
+            Some(position) if position >= 0 => position,
+            _ => return remote_text(400, "Invalid seek position"),
+        }
+    } else {
+        0
+    };
+    let speed = if kind == "speed" {
+        match request
+            .query
+            .get("speed")
+            .and_then(|value| value.parse::<f32>().ok())
+        {
+            Some(speed) if speed.is_finite() && (0.1..=5.0).contains(&speed) => speed,
+            _ => return remote_text(400, "Invalid playback speed"),
+        }
+    } else {
+        1.0
+    };
+    let media_key = request
+        .query
+        .get("key")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if !is_artwork_key(media_key) {
+        return remote_text(400, "Invalid playback key");
+    }
+    let snapshot = status
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default();
+    if !snapshot.has_media || snapshot.media_key.is_empty() || snapshot.media_key != media_key {
+        return remote_json(409, &playback_json(&snapshot));
+    }
+    let command = match kind {
+        "play" => Command::Play,
+        "pause" => Command::Pause,
+        "stop" => Command::Stop,
+        "prev" => Command::Previous,
+        "next" => Command::Next,
+        "repeat_on" => Command::Repeat(true),
+        "repeat_off" => Command::Repeat(false),
+        "seek" => {
+            if snapshot.live || snapshot.duration <= 0.0 {
+                return remote_json(409, &playback_json(&snapshot));
+            }
+            Command::Seek(position)
+        }
+        "speed" => {
+            if snapshot.live {
+                return remote_json(409, &playback_json(&snapshot));
+            }
+            Command::Speed((speed * 100.0).round() as u16)
+        }
+        _ => return remote_text(400, "Invalid control"),
+    };
+    if snapshot.live && matches!(kind, "repeat_on" | "repeat_off") {
+        return remote_json(409, &playback_json(&snapshot));
+    }
+    if commands.send(command).is_err() {
+        return remote_text(503, "Playback unavailable");
+    }
+    remote_json(200, &playback_json(&snapshot))
+}
+
+/// `POST /remote/key`：TV 遥控按键（`key` + `action` + `id`）。
+fn remote_key(request: &Request, commands: &Sender<Command>, keys: &Mutex<KeyState>) -> Response {
+    if !same_origin(request) {
+        return remote_text(403, "Same origin required");
+    }
+    let Some(key) = request.query.get("key").and_then(|key| tv_key_command(key)) else {
+        return remote_text(400, "Invalid remote key");
+    };
+    let action = request.query.get("action").map_or("press", String::as_str);
+    if !matches!(action, "press" | "down" | "repeat" | "up" | "cancel") {
+        return remote_text(400, "Invalid remote key action");
+    }
+    let id = request.query.get("id").map_or("", String::as_str);
+    if action != "press" && !valid_key_id(id) {
+        return remote_text(400, "Invalid remote key action");
+    }
+    let mut state = match keys.lock() {
+        Ok(state) => state,
+        Err(_) => return remote_text(503, "Remote key unavailable"),
+    };
+    let Some(holding) = state.dispatch(key, action, id) else {
+        return remote_text(409, "Remote key unavailable");
+    };
+    if matches!(action, "press" | "down" | "repeat") && commands.send(key).is_err() {
+        if matches!(action, "down" | "repeat") {
+            state.pressed = None;
+        }
+        return remote_text(503, "Remote key unavailable");
+    }
+    remote_json(200, &format!(r#"{{"accepted":true,"holding":{holding}}}"#))
+}
+
+/// TV `/remote` 播放快照：无播放时只回 `{"active":false}`。
+fn playback_json(status: &Status) -> String {
+    if !status.has_media || status.media_key.is_empty() {
+        return r#"{"active":false}"#.to_owned();
+    }
+    let position = (status.position.max(0.0) * 1000.0).round() as i64;
+    let duration = (status.duration.max(0.0) * 1000.0).round() as i64;
+    let state = if status.playing { 3 } else { 2 };
+    let live = status.live;
+    let (title, subtitle) = playback_title(status);
+    format!(
+        r#"{{"active":true,"title":{},"subtitle":{},"mediaKey":{},"artwork":{},"position":{},"duration":{},"state":{},"playWhenReady":{},"repeatOne":{},"live":{},"canNavigate":true,"canSeek":{},"canSetSpeed":{},"speed":{},"engine":"Rune","video":""}}"#,
+        json(title),
+        json(subtitle),
+        json(&status.media_key),
+        json(&artwork_ref(&status.artwork)),
+        position,
+        duration,
+        state,
+        status.playing,
+        status.repeat_one,
+        live,
+        !live && duration > 0,
+        !live,
+        status.speed
+    )
+}
+
+/// `Status.title` 是「片名 · 剧集」合并串；TV 协议拆回 title 与 subtitle。
+fn playback_title(status: &Status) -> (&str, &str) {
+    if status.artist.is_empty() || status.artist == status.title {
+        (status.title.as_str(), "")
+    } else {
+        let suffix = format!(" · {}", status.artist);
+        match status.title.strip_suffix(&suffix) {
+            Some(title) => (title, status.artist.as_str()),
+            None => (status.title.as_str(), status.artist.as_str()),
+        }
+    }
+}
+
+/// TV 协议 JSON 响应（带 `no-store`）。
+fn remote_json(status: u16, body: &str) -> Response {
+    let mut response = Response::text(status, "application/json; charset=utf-8", body);
+    response
+        .headers
+        .insert("Cache-Control".to_owned(), "no-store".to_owned());
+    response
+}
+
+/// TV 协议错误响应（纯文本 + `no-store`）。
+fn remote_text(status: u16, text: &str) -> Response {
+    let mut response = Response::text(status, "text/plain; charset=utf-8", text);
+    response
+        .headers
+        .insert("Cache-Control".to_owned(), "no-store".to_owned());
+    response
 }
 
 /// 状态 JSON：页面轮询与 WebSocket 推送共用同一份字段。
@@ -1196,6 +1508,22 @@ mod tests {
         }
     }
 
+    fn form_request(path: &str, fields: &[(&str, &str)]) -> Request {
+        let mut request = request(path, &[]);
+        request.method = "POST".to_owned();
+        request.headers.insert(
+            "content-type".to_owned(),
+            "application/x-www-form-urlencoded; charset=UTF-8".to_owned(),
+        );
+        request.body = fields
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("&")
+            .into_bytes();
+        request
+    }
+
     #[test]
     fn artwork_is_proxied_with_the_upstream_content_type() {
         use std::io::{Read, Write};
@@ -1456,6 +1784,8 @@ mod tests {
             subtitle_track: "字幕轨 1/2".to_owned(),
             danmaku_track: String::new(),
             logs: Vec::new(),
+            media_key: String::new(),
+            live: false,
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
@@ -1675,6 +2005,7 @@ mod tests {
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
         let busy = Arc::new(AtomicBool::new(false));
+        let keys = Mutex::new(KeyState::default());
         let host_png = png.clone();
         let host = std::thread::spawn(move || {
             let action = action_rx.recv().unwrap();
@@ -1683,7 +2014,9 @@ mod tests {
                 other => panic!("expected screenshot, got {other:?}"),
             }
         });
-        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        let response = dispatch(
+            &request, "t", &enabled, &commands, &actions, &status, &busy, &keys,
+        );
         assert_eq!(response.status, 200);
         assert_eq!(response.content_type, "image/png");
         assert_eq!(
@@ -1703,6 +2036,7 @@ mod tests {
             let (commands, _command_rx) = std::sync::mpsc::channel();
             let status = Mutex::new(Status::default());
             let enabled = AtomicBool::new(true);
+            let keys = Mutex::new(KeyState::default());
             dispatch(
                 &request_first,
                 "t",
@@ -1711,6 +2045,7 @@ mod tests {
                 &actions,
                 &status,
                 &busy_first,
+                &keys,
             )
         });
         let action = action_rx.recv().unwrap();
@@ -1718,6 +2053,7 @@ mod tests {
         let (other_actions, _other_action_rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
+        let keys = Mutex::new(KeyState::default());
         let response = dispatch(
             &request,
             "t",
@@ -1726,6 +2062,7 @@ mod tests {
             &other_actions,
             &status,
             &busy,
+            &keys,
         );
         assert_eq!(response.status, 503);
         assert_eq!(response.body, b"Screenshot capture busy");
@@ -1746,7 +2083,9 @@ mod tests {
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
         let busy = AtomicBool::new(false);
-        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        let response = dispatch(
+            &request, "t", &enabled, &commands, &actions, &status, &busy, &keys,
+        );
         assert_eq!(response.status, 500);
         assert_eq!(response.body, b"Screenshot capture failed");
         host.join().unwrap();
@@ -1754,7 +2093,9 @@ mod tests {
         // 宿主断开 → 503。
         let (actions, action_rx) = std::sync::mpsc::channel::<Action>();
         drop(action_rx);
-        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        let response = dispatch(
+            &request, "t", &enabled, &commands, &actions, &status, &busy, &keys,
+        );
         assert_eq!(response.status, 503);
         assert_eq!(response.body, b"Screenshot capture unavailable");
     }
@@ -1925,6 +2266,7 @@ mod tests {
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
         let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
         for (query, expected) in [
             (
                 vec![
@@ -2038,6 +2380,7 @@ mod tests {
                 &actions,
                 &status,
                 &busy,
+                &keys,
             );
             assert_eq!(response.status, 200);
             assert_eq!(action_rx.try_recv().unwrap(), expected);
@@ -2100,7 +2443,8 @@ mod tests {
                     &commands,
                     &actions,
                     &status,
-                    &busy
+                    &busy,
+                    &keys
                 )
                 .status,
                 400,
@@ -2121,7 +2465,8 @@ mod tests {
                 &commands,
                 &actions,
                 &status,
-                &busy
+                &busy,
+                &keys
             )
             .status,
             503
@@ -2135,6 +2480,7 @@ mod tests {
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
         let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
         for (kind, expected) in [("history", SyncKind::History), ("keep", SyncKind::Keep)] {
             let response = dispatch(
                 &request(
@@ -2153,6 +2499,7 @@ mod tests {
                 &actions,
                 &status,
                 &busy,
+                &keys,
             );
             assert_eq!(response.status, 200);
             assert_eq!(response.body, b"OK");
@@ -2184,7 +2531,8 @@ mod tests {
                     &commands,
                     &actions,
                     &status,
-                    &busy
+                    &busy,
+                    &keys
                 )
                 .status,
                 400,
@@ -2209,6 +2557,7 @@ mod tests {
             &actions,
             &status,
             &busy,
+            &keys,
         );
         assert_eq!(response.status, 200);
         assert_eq!(
@@ -2242,7 +2591,8 @@ mod tests {
                     &commands,
                     &actions,
                     &status,
-                    &busy
+                    &busy,
+                    &keys
                 )
                 .status,
                 400,
@@ -2269,6 +2619,7 @@ mod tests {
             &actions,
             &status,
             &busy,
+            &keys,
         );
         assert_eq!(response.status, 200);
         assert_eq!(
@@ -2296,6 +2647,7 @@ mod tests {
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
         let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
         let mut request = request("/action", &[]);
         request.method = "POST".to_owned();
         request.headers.insert(
@@ -2303,7 +2655,9 @@ mod tests {
             "application/x-www-form-urlencoded; charset=UTF-8".to_owned(),
         );
         request.body = b"k=t&do=search&word=%E6%B5%8B%E8%AF%95".to_vec();
-        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        let response = dispatch(
+            &request, "t", &enabled, &commands, &actions, &status, &busy, &keys,
+        );
         assert_eq!(response.status, 200);
         assert_eq!(
             action_rx.try_recv().unwrap(),
@@ -2312,7 +2666,10 @@ mod tests {
 
         request.body = b"do=search&word=x".to_vec();
         assert_eq!(
-            dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy).status,
+            dispatch(
+                &request, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
             403
         );
         request.body = b"k=t&do=search&word=x".to_vec();
@@ -2320,9 +2677,427 @@ mod tests {
             .headers
             .insert("content-type".to_owned(), "application/json".to_owned());
         assert_eq!(
-            dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy).status,
+            dispatch(
+                &request, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
             400
         );
+    }
+
+    #[test]
+    fn tv_remote_control_uses_form_posts_and_the_playback_key() {
+        let (commands, command_rx) = std::sync::mpsc::channel();
+        let media_key = "0123456789abcdef0123456789abcdef";
+        let status = Mutex::new(Status {
+            title: "片名 · 第1集".to_owned(),
+            artist: "第1集".to_owned(),
+            has_media: true,
+            playing: true,
+            position: 30.5,
+            duration: 120.0,
+            speed: 1.25,
+            media_key: media_key.to_owned(),
+            ..Status::default()
+        });
+        let enabled = AtomicBool::new(true);
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
+
+        let response = dispatch(
+            &request("/remote", &[("k", "t")]),
+            "t",
+            &enabled,
+            &commands,
+            &actions,
+            &status,
+            &busy,
+            &keys,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.headers.get("Cache-Control").map(String::as_str),
+            Some("no-store")
+        );
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains(r#""active":true"#), "{body}");
+        assert!(
+            body.contains(r#""mediaKey":"0123456789abcdef0123456789abcdef""#),
+            "{body}"
+        );
+        assert!(body.contains(r#""title":"片名""#), "{body}");
+        assert!(body.contains(r#""subtitle":"第1集""#), "{body}");
+        assert!(body.contains(r#""position":30500"#), "{body}");
+        assert!(body.contains(r#""duration":120000"#), "{body}");
+        assert!(body.contains(r#""state":3"#), "{body}");
+        assert!(body.contains(r#""canSeek":true"#), "{body}");
+        assert!(body.contains(r#""canSetSpeed":true"#), "{body}");
+
+        let play = form_request(
+            "/remote",
+            &[("k", "t"), ("type", "play"), ("key", media_key)],
+        );
+        let response = dispatch(
+            &play, "t", &enabled, &commands, &actions, &status, &busy, &keys,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Play);
+
+        for (kind, extra, expected) in [
+            ("seek", Some(("position", "1500")), Command::Seek(1500)),
+            ("speed", Some(("speed", "1.5")), Command::Speed(150)),
+            ("repeat_on", None, Command::Repeat(true)),
+            ("repeat_off", None, Command::Repeat(false)),
+        ] {
+            let mut fields = vec![("k", "t"), ("type", kind), ("key", media_key)];
+            if let Some((name, value)) = extra {
+                fields.push((name, value));
+            }
+            let response = dispatch(
+                &form_request("/remote", &fields),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys,
+            );
+            assert_eq!(response.status, 200, "{kind}");
+            assert_eq!(command_rx.try_recv().unwrap(), expected, "{kind}");
+        }
+
+        let wrong_key = "f".repeat(32);
+        let response = dispatch(
+            &form_request(
+                "/remote",
+                &[("k", "t"), ("type", "play"), ("key", wrong_key.as_str())],
+            ),
+            "t",
+            &enabled,
+            &commands,
+            &actions,
+            &status,
+            &busy,
+            &keys,
+        );
+        assert_eq!(response.status, 409);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains(r#""active":true"#), "{body}");
+        assert_eq!(
+            dispatch(
+                &form_request("/remote", &[("k", "t"), ("type", "play"), ("key", "bad")]),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            dispatch(
+                &form_request(
+                    "/remote",
+                    &[
+                        ("k", "t"),
+                        ("type", "seek"),
+                        ("key", media_key),
+                        ("position", "-1")
+                    ],
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            dispatch(
+                &form_request(
+                    "/remote",
+                    &[
+                        ("k", "t"),
+                        ("type", "speed"),
+                        ("key", media_key),
+                        ("speed", "6")
+                    ],
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            dispatch(
+                &form_request(
+                    "/remote",
+                    &[("k", "t"), ("type", "bogus"), ("key", media_key)]
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys
+            )
+            .status,
+            400
+        );
+
+        let mut cross = form_request(
+            "/remote",
+            &[("k", "t"), ("type", "pause"), ("key", media_key)],
+        );
+        cross
+            .headers
+            .insert("origin".to_owned(), "http://evil.example".to_owned());
+        cross
+            .headers
+            .insert("host".to_owned(), "localhost:8080".to_owned());
+        assert_eq!(
+            dispatch(
+                &cross, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
+            403
+        );
+        assert_eq!(
+            dispatch(
+                &form_request("/remote", &[("type", "pause"), ("key", media_key)]),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys
+            )
+            .status,
+            403
+        );
+
+        status.lock().unwrap().has_media = false;
+        let response = dispatch(
+            &form_request(
+                "/remote",
+                &[("k", "t"), ("type", "play"), ("key", media_key)],
+            ),
+            "t",
+            &enabled,
+            &commands,
+            &actions,
+            &status,
+            &busy,
+            &keys,
+        );
+        assert_eq!(response.status, 409);
+        assert_eq!(response.body, br#"{"active":false}"#);
+
+        {
+            let mut locked = status.lock().unwrap();
+            locked.has_media = true;
+            locked.live = true;
+        }
+        for kind in ["seek", "speed", "repeat_on"] {
+            let mut fields = vec![("k", "t"), ("type", kind), ("key", media_key)];
+            if kind == "seek" {
+                fields.push(("position", "1000"));
+            }
+            if kind == "speed" {
+                fields.push(("speed", "1.5"));
+            }
+            assert_eq!(
+                dispatch(
+                    &form_request("/remote", &fields),
+                    "t",
+                    &enabled,
+                    &commands,
+                    &actions,
+                    &status,
+                    &busy,
+                    &keys
+                )
+                .status,
+                409,
+                "{kind}"
+            );
+        }
+        assert!(command_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tv_remote_key_holds_and_repeats_until_release() {
+        let (commands, command_rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
+        let post = |fields: &[(&str, &str)]| {
+            dispatch(
+                &form_request("/remote/key", fields),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys,
+            )
+        };
+
+        let response = post(&[("k", "t"), ("key", "ok")]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"accepted":true,"holding":false}"#);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Enter);
+
+        let response = post(&[
+            ("k", "t"),
+            ("key", "up"),
+            ("action", "down"),
+            ("id", "pad-1"),
+        ]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"accepted":true,"holding":true}"#);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Up);
+        let response = post(&[
+            ("k", "t"),
+            ("key", "down"),
+            ("action", "down"),
+            ("id", "pad-2"),
+        ]);
+        assert_eq!(response.status, 409);
+        assert_eq!(response.body, b"Remote key unavailable");
+
+        assert_eq!(
+            post(&[
+                ("k", "t"),
+                ("key", "up"),
+                ("action", "repeat"),
+                ("id", "pad-2")
+            ])
+            .status,
+            409
+        );
+        let response = post(&[
+            ("k", "t"),
+            ("key", "up"),
+            ("action", "repeat"),
+            ("id", "pad-1"),
+        ]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"accepted":true,"holding":true}"#);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Up);
+
+        let response = post(&[("k", "t"), ("key", "up"), ("action", "up"), ("id", "pad-1")]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"accepted":true,"holding":false}"#);
+        assert!(command_rx.try_recv().is_err());
+
+        assert_eq!(
+            post(&[
+                ("k", "t"),
+                ("key", "left"),
+                ("action", "down"),
+                ("id", "pad-3")
+            ])
+            .status,
+            200
+        );
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Left);
+        let response = post(&[
+            ("k", "t"),
+            ("key", "left"),
+            ("action", "cancel"),
+            ("id", "pad-3"),
+        ]);
+        assert_eq!(response.status, 200);
+        assert!(command_rx.try_recv().is_err());
+
+        assert_eq!(post(&[("k", "t"), ("key", "menu")]).status, 200);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Menu);
+        assert_eq!(post(&[("k", "t"), ("key", "5")]).status, 200);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Digit(5));
+
+        assert_eq!(post(&[("k", "t"), ("key", "nope")]).status, 400);
+        assert_eq!(
+            post(&[("k", "t"), ("key", "up"), ("action", "jump")]).status,
+            400
+        );
+        assert_eq!(
+            post(&[("k", "t"), ("key", "up"), ("action", "down")]).status,
+            400
+        );
+        assert_eq!(
+            post(&[
+                ("k", "t"),
+                ("key", "up"),
+                ("action", "down"),
+                ("id", "bad id!")
+            ])
+            .status,
+            400
+        );
+        let mut cross = form_request("/remote/key", &[("k", "t"), ("key", "ok")]);
+        cross
+            .headers
+            .insert("origin".to_owned(), "http://evil.example".to_owned());
+        cross
+            .headers
+            .insert("host".to_owned(), "localhost:8080".to_owned());
+        assert_eq!(
+            dispatch(
+                &cross, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
+            403
+        );
+        assert_eq!(post(&[("key", "ok")]).status, 403);
+
+        {
+            let mut state = keys.lock().unwrap();
+            state.pressed = Some(PressedKey {
+                key: Command::Up,
+                id: "pad-9".to_owned(),
+                at: std::time::Instant::now() - Duration::from_secs(6),
+            });
+        }
+        assert_eq!(
+            post(&[
+                ("k", "t"),
+                ("key", "up"),
+                ("action", "repeat"),
+                ("id", "pad-9")
+            ])
+            .status,
+            409
+        );
+        let response = post(&[
+            ("k", "t"),
+            ("key", "up"),
+            ("action", "down"),
+            ("id", "pad-9"),
+        ]);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, br#"{"accepted":true,"holding":true}"#);
+        assert_eq!(command_rx.try_recv().unwrap(), Command::Up);
     }
 
     #[test]
