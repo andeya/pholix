@@ -114,8 +114,7 @@ fn cast_device_name(text: &str) -> String {
         .unwrap_or_else(|| "局域网设备".to_owned())
 }
 
-/// 投屏地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
-#[cfg(not(target_arch = "wasm32"))]
+/// 播放地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
 fn playable_media_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     url.len() <= 4096
@@ -5067,6 +5066,8 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             state.pick_local_subtitle(tx);
         } else if matches!(tap, pholix_ui::Tap::PlayerSubtitleExport) {
             state.export_subtitle(tx);
+        } else if matches!(tap, pholix_ui::Tap::PlayerShare) {
+            state.share_playback(tx);
         } else {
             dirty |= state.apply_tap(tap);
         }
@@ -6541,6 +6542,37 @@ impl AppState {
                 Err(error) => state.subtitle_note = format!("导出字幕失败：{error}"),
             }
         });
+    }
+
+    /// 分享当前播放地址：调起系统分享面板，结果写状态行与日志。
+    fn share_playback(&mut self, tx: &mut Tx) {
+        if !playable_media_url(&self.episode_url) {
+            self.subtitle_note = "当前没有可分享的播放地址".to_owned();
+            return;
+        }
+        let title = if self.player_title.is_empty() {
+            "Pholix".to_owned()
+        } else if self.player_artist.is_empty() || self.player_artist == self.player_title {
+            self.player_title.clone()
+        } else {
+            format!("{} {}", self.player_title, self.player_artist)
+        };
+        let share = rune::Share::new()
+            .title(title)
+            .url(self.episode_url.clone());
+        tx.share(
+            share,
+            "player-share",
+            |state: &mut Self, result, _tx: &mut Tx| {
+                let note = match result {
+                    Ok(Some(target)) => format!("已分享到 {target}"),
+                    Ok(None) => "已取消分享".to_owned(),
+                    Err(error) => format!("分享失败：{error}"),
+                };
+                state.subtitle_note = note.clone();
+                state.push_log(note);
+            },
+        );
     }
 
     /// 把解析好的本地字幕挂到轨道末尾；同名旧轨先移除。
@@ -8467,8 +8499,7 @@ impl AppState {
         true
     }
 
-    /// 接管外部地址（投屏、遥控推送）：清掉上一部影片的剧集/历史状态后起播。
-    #[cfg(not(target_arch = "wasm32"))]
+    /// 接管外部地址（投屏、遥控推送、深链、分享）：清掉上一部影片的剧集/历史状态后起播。
     fn play_external(&mut self, source: &str, title: &str) {
         self.player_title = title.to_owned();
         self.player_artist.clear();
@@ -10508,6 +10539,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerNext,
+                ))
+                .child(pholix_ui::tap_button(
+                    "分享",
+                    "player-share".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerShare,
                 )),
         )
         .child({
@@ -11381,6 +11419,139 @@ fn fallback_episode_indices(
         .map(|(flag, _)| (flag, 0))
 }
 
+/// 深链 `pholix://play?url=<编码地址>&title=<编码标题>`；也接受直接打开的 http(s) 地址。
+fn parse_open_url(url: &str) -> Result<(String, String), String> {
+    let url = url.trim();
+    if playable_media_url(url) {
+        return Ok((url.to_owned(), "外部播放".to_owned()));
+    }
+    let Some(rest) = url
+        .get(.."pholix://".len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case("pholix://"))
+        .map(|_| &url["pholix://".len()..])
+    else {
+        return Err("不支持的链接".to_owned());
+    };
+    let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !action.trim_end_matches('/').eq_ignore_ascii_case("play") {
+        return Err("不支持的链接动作".to_owned());
+    }
+    let params = pholix_core::query::parse_query(query);
+    let target = params.get("url").map_or("", |value| value.trim());
+    if !playable_media_url(target) {
+        return Err("链接缺少有效的播放地址".to_owned());
+    }
+    let title = params
+        .get("title")
+        .map_or("", |value| value.trim())
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(100)
+        .collect::<String>();
+    let title = if title.is_empty() {
+        "分享播放".to_owned()
+    } else {
+        title
+    };
+    Ok((target.to_owned(), title))
+}
+
+/// 从分享文本里取出第一个 http(s) 地址，去掉尾随标点与引号。
+fn sniff_play_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let start = [lower.find("https://"), lower.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let rest = &text[start..];
+    let end = rest
+        .find(|ch: char| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '"' | '\''
+                        | '<'
+                        | '>'
+                        | '，'
+                        | '。'
+                        | '、'
+                        | '；'
+                        | '：'
+                        | '！'
+                        | '？'
+                        | '）'
+                        | '】'
+                        | '」'
+                )
+        })
+        .unwrap_or(rest.len());
+    let candidate = rest[..end].trim_end_matches(|ch: char| {
+        matches!(
+            ch,
+            ',' | '.'
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+                | ')'
+                | ']'
+                | '}'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '）'
+                | '】'
+                | '」'
+        )
+    });
+    (candidate.len() > "https://".len()
+        && candidate
+            .split_once("://")
+            .is_some_and(|(_, rest)| !rest.is_empty())
+        && playable_media_url(candidate))
+    .then(|| candidate.to_owned())
+}
+
+/// 系统把链接交给应用（`App::on_open_url`）：解析 `pholix://` 深链或 http(s) 地址并起播。
+fn on_open_url(state: &mut AppState, url: &str, _tx: &mut Tx) {
+    match parse_open_url(url) {
+        Ok((target, title)) => {
+            state.push_log(format!("深链：打开 {target}"));
+            state.play_external(&target, &title);
+        }
+        Err(error) => state.set_error(format!("无法打开链接：{error}")),
+    }
+}
+
+/// 其他应用分享进来的内容（`App::on_share`）：取文本里的 http(s) 地址并起播。
+fn on_share(state: &mut AppState, content: rune::SharedContent, _tx: &mut Tx) {
+    let text = content.text.unwrap_or_default();
+    let Some(url) = sniff_play_url(&text) else {
+        if !content.files.is_empty() {
+            state.set_error("暂不支持分享文件，请分享播放地址");
+        } else {
+            state.set_error("分享内容里没有可播放的地址");
+        }
+        return;
+    };
+    let title = content
+        .subject
+        .map(|subject| {
+            subject
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(100)
+                .collect::<String>()
+        })
+        .filter(|subject| !subject.trim().is_empty())
+        .unwrap_or_else(|| "分享播放".to_owned());
+    state.push_log(format!("分享：打开 {url}"));
+    state.play_external(&url, &title);
+}
+
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
@@ -11554,10 +11725,14 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
 /// 构造应用；桌面 `run`、wasm `try_run` 与 iOS `view_app` 共用。
 pub fn app() -> App<AppState> {
     App::new(spec(AppState::default))
+        .on_open_url(on_open_url)
+        .on_share(on_share)
 }
 
 /// 启动桌面/移动端事件循环。
 pub fn run() {
+    #[cfg(not(target_arch = "wasm32"))]
+    rune::url_schemes(["pholix"]);
     app().run();
 }
 
@@ -13869,6 +14044,7 @@ mod tests {
             "player-prev",
             "player-toggle",
             "player-next",
+            "player-share",
             "player-switch-controls",
             "player-subtitle-toggle",
             "player-subtitle-track",
@@ -14321,6 +14497,140 @@ mod tests {
         assert_eq!(subtitle_export_stem(".."), "subtitle");
         assert_eq!(subtitle_export_stem("a\nb"), "ab");
         assert_eq!(subtitle_export_stem(""), "subtitle");
+    }
+
+    #[test]
+    fn parse_open_url_handles_scheme_and_plain_links() {
+        assert_eq!(
+            parse_open_url(
+                "pholix://play?url=https%3A%2F%2Fcdn.test%2Fa.m3u8&title=%E7%94%B5%E5%BD%B1"
+            ),
+            Ok(("https://cdn.test/a.m3u8".to_owned(), "电影".to_owned()))
+        );
+        assert_eq!(
+            parse_open_url("PHOLIX://play/?url=https://cdn.test/a.m3u8"),
+            Ok(("https://cdn.test/a.m3u8".to_owned(), "分享播放".to_owned()))
+        );
+        assert_eq!(
+            parse_open_url("https://cdn.test/a.m3u8"),
+            Ok(("https://cdn.test/a.m3u8".to_owned(), "外部播放".to_owned()))
+        );
+        assert_eq!(
+            parse_open_url("pholix://play?url=https://cdn.test/a.m3u8&title=a%0Ab"),
+            Ok(("https://cdn.test/a.m3u8".to_owned(), "ab".to_owned()))
+        );
+        assert!(parse_open_url("pholix://play").is_err());
+        assert!(parse_open_url("pholix://play?url=ftp://cdn.test/a.m3u8").is_err());
+        assert!(parse_open_url("pholix://search?word=x").is_err());
+        assert!(parse_open_url("ftp://cdn.test/a.m3u8").is_err());
+    }
+
+    #[test]
+    fn sniff_play_url_extracts_the_first_http_link() {
+        assert_eq!(
+            sniff_play_url("看这个 https://cdn.test/a.m3u8 很好看").as_deref(),
+            Some("https://cdn.test/a.m3u8")
+        );
+        assert_eq!(
+            sniff_play_url("链接：https://cdn.test/a.m3u8。").as_deref(),
+            Some("https://cdn.test/a.m3u8")
+        );
+        assert_eq!(
+            sniff_play_url("（http://cdn.test/b.mp4）").as_deref(),
+            Some("http://cdn.test/b.mp4")
+        );
+        assert_eq!(sniff_play_url("没有链接"), None);
+        assert_eq!(sniff_play_url("https://"), None);
+    }
+
+    #[test]
+    fn open_url_plays_the_link_in_the_player() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        let mut tx = Tx::default();
+        on_open_url(
+            &mut state,
+            "pholix://play?url=https%3A%2F%2Fcdn.test%2Fa.m3u8&title=%E7%94%B5%E5%BD%B1",
+            &mut tx,
+        );
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.player_title, "电影");
+        assert!(state.media.is_some());
+        assert!(state.logs.iter().any(|line| line.contains("深链")));
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        on_open_url(&mut state, "pholix://bad", &mut tx);
+        assert_ne!(state.screen, Screen::Player);
+        assert!(
+            state
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("无法打开链接："))
+        );
+    }
+
+    #[test]
+    fn incoming_share_plays_the_first_url() {
+        let mut content = rune::SharedContent::default();
+        content.text = Some("推荐 https://cdn.test/share.m3u8 好看".to_owned());
+        content.subject = Some("好片".to_owned());
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        let mut tx = Tx::default();
+        on_share(&mut state, content, &mut tx);
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.player_title, "好片");
+        assert!(state.media.is_some());
+
+        let mut content = rune::SharedContent::default();
+        content.text = Some("没有地址".to_owned());
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        on_share(&mut state, content, &mut tx);
+        assert_ne!(state.screen, Screen::Player);
+        assert_eq!(state.error.as_deref(), Some("分享内容里没有可播放的地址"));
+    }
+
+    #[test]
+    fn sharing_the_current_playback_opens_the_share_sheet() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            player_title: "测试电影".to_owned(),
+            player_artist: "第1集".to_owned(),
+            episode_url: "https://cdn.test/1.m3u8".to_owned(),
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.state.taps.push(pholix_ui::Tap::PlayerShare);
+        rt.frame(0.1);
+        let share = rt.core().share_json().expect("必须调起系统分享面板");
+        assert_eq!(share["url"], "https://cdn.test/1.m3u8");
+        assert_eq!(share["title"], "测试电影 第1集");
+        rt.resolve_share(Ok(Some("Mail".to_owned()))).unwrap();
+        rt.frame(0.2);
+        assert_eq!(rt.state.subtitle_note, "已分享到 Mail");
+        assert!(
+            rt.state
+                .logs
+                .iter()
+                .any(|line| line.contains("已分享到 Mail")),
+            "分享成功要写日志"
+        );
+    }
+
+    #[test]
+    fn sharing_without_a_playback_url_notes_the_reason() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.state.taps.push(pholix_ui::Tap::PlayerShare);
+        rt.frame(0.1);
+        assert!(rt.core().share_json().is_none(), "没有地址时不弹分享面板");
+        assert_eq!(rt.state.subtitle_note, "当前没有可分享的播放地址");
     }
 
     #[test]

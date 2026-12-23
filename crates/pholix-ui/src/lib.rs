@@ -229,6 +229,8 @@ pub enum Tap {
     PlayerLocalSubtitle,
     /// 导出当前字幕为 SRT 文件。
     PlayerSubtitleExport,
+    /// 分享当前播放地址。
+    PlayerShare,
     /// 字幕提前 0.5 秒。
     PlayerSubtitleEarlier,
     /// 字幕延后 0.5 秒。
