@@ -163,8 +163,9 @@ pub fn search_query(
     if is_spider(site) {
         return Err(SpiderError::new("spider sites are handled by a runtime"));
     }
+    let keyword = pholix_core::trans::for_lang(keyword, &site.lang);
     let mut params = vec![
-        ("wd".to_owned(), keyword.to_owned()),
+        ("wd".to_owned(), keyword),
         ("quick".to_owned(), quick.to_string()),
         ("extend".to_owned(), String::new()),
     ];
@@ -530,6 +531,22 @@ mod tests {
         let q = search_query(&site(1), "关键词", true, "3").unwrap();
         assert_eq!(q.params.last().unwrap(), &("pg".to_owned(), "3".to_owned()));
         assert_eq!(q.params[1], ("quick".to_owned(), "true".to_owned()));
+    }
+
+    #[test]
+    fn search_converts_keyword_for_the_site_language() {
+        let mut traditional = site(1);
+        traditional.lang = "zh-tw".to_owned();
+        let q = search_query(&traditional, "汉字转换", false, "1").unwrap();
+        assert_eq!(q.params[0], ("wd".to_owned(), "漢字轉換".to_owned()));
+
+        let mut simplified = site(1);
+        simplified.lang = "zh-cn".to_owned();
+        let q = search_query(&simplified, "漢字轉換", false, "1").unwrap();
+        assert_eq!(q.params[0], ("wd".to_owned(), "汉字转换".to_owned()));
+
+        let q = search_query(&site(1), "漢字", false, "1").unwrap();
+        assert_eq!(q.params[0], ("wd".to_owned(), "汉字".to_owned()));
     }
 
     #[test]
