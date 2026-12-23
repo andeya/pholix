@@ -175,3 +175,9 @@
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | 5.1 | `/cache` 持久键值 | 完成（桌面/Android/iOS 构建） | `pholix_server::cache::CacheStore`：`<data>/cache.json`，`do=get\|set\|del`、`rule`/`key`/`value`，规则 ≤64、键 ≤256、值 ≤1 MiB，临时文件替换；宿主 `/proxy` 服务路由 `/cache`；2 个 crate 测试（落盘重开、路由参数校验）；缺鉴权与 `/action` 等其余路由 |
+
+## M6 任务表
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| 6.1 | Web PWA 与离线缓存 | 完成（构建 + 静态资源校验） | `packaging/web/manifest.webmanifest`（standalone、192/512 图标、主题色）、`sw.js`（同源 GET 缓存优先、后台更新、版本淘汰、skipWaiting/claim）、`index.html` 注册 SW 并带 manifest/主题/apple 图标；`rune.toml [rune-pkg.web] assets` 让 rune-pkg 把清单/SW/图标复制到 `dist/web`（本仓 `ander` 工具升级 `d8d554a`）；`rune-pkg wasm` 产物含四个文件，index 引用正确；`node --check sw.js`、内嵌 boot JS 检查通过；浏览器不可用，未做真机 E2E |
