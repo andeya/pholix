@@ -38,7 +38,7 @@
   `yyyy/yy/MM/dd/HH/mm/ss` 映射到 chrono，未覆盖的字母原样输出。
 - **replace**：TV 用正则 `replaceAll`；这里按字面量替换。TV 默认/央视模板都是
   字面量，正则替换留给时移播放层。
-- **网络**：`LiveParser.getText` 不移植；调用方用 `pholix-net` 取文本后调 `parse`，或用 `LiveConfig::from_text`。
+- **网络**：`LiveParser.getText` 不在此 crate；app 的 `fetch_live_source` 复刻其分支（`api` 非空时经 `catalog::live_content` 调 JS 插件 `liveContent(url)`，否则按 `live.url` 带 `live.headers()` 下载），再用 `parser::parse_source` 解析。
 - **配置加载**：`LiveConfig.load` 的 `Decoder`/`Depot`/`Config.find`/`RuleConfig` 合并与 `LiveApi.parse` 不入本 crate；`from_object` 只处理已解码 JSON。
 - **拦截中断**：没有 `Thread.interrupted()` 轮询。
 
