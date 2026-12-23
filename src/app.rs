@@ -243,7 +243,7 @@ impl HistoryState {
         for (index, record) in self.records.iter().enumerate() {
             let selected = self.cursor.selected() == Some(index);
             let name = record.vod_name.as_deref().unwrap_or("未知影片");
-            let progress = format_seconds(record.position);
+            let progress = format_seconds(record.position / 1000);
             let label = format!("{name}  {progress}");
             body = body.child(pholix_ui::tap_row_with_cover(
                 &label,
@@ -5986,8 +5986,8 @@ impl AppState {
             self.rev_play = record.rev_play;
             self.skip_opening = record.opening;
             self.skip_ending = record.ending;
-            let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
-                .map_or(0, |seconds| (seconds * 1000.0) as i64);
+            let resume =
+                pholix_playback::history::resume_ms(&record, &self.episode_url).unwrap_or(0);
             start = pholix_playback::skip::start_position_with_result(
                 &self.skip_segments,
                 record.opening,
@@ -6320,8 +6320,8 @@ impl AppState {
             return;
         };
         let vod = detail.vod();
-        let position = if ended { 0 } else { time as i64 };
-        let duration = duration.map_or(0, |value| value as i64);
+        let position = if ended { 0 } else { (time * 1000.0) as i64 };
+        let duration = duration.map_or(0, |value| (value * 1000.0) as i64);
         let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
         if record.key.is_empty() {
             record.opening = pholix_playback::skip::TIME_UNSET;
@@ -11348,8 +11348,8 @@ mod tests {
         };
         state.save_history(42.5, Some(600.0), false, 10.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
-        assert_eq!(record.position, 42);
-        assert_eq!(record.duration, 600);
+        assert_eq!(record.position, 42_500);
+        assert_eq!(record.duration, 600_000);
         assert_eq!(record.vod_name.as_deref(), Some("测试电影"));
 
         state.save_history(600.0, Some(600.0), true, 20.0);
@@ -11365,9 +11365,9 @@ mod tests {
             .save_history(&pholix_store::model::HistoryRecord {
                 key: "old@@@99@@@0".to_owned(),
                 vod_name: Some("测试电影".to_owned()),
-                opening: 30,
-                ending: 45,
-                duration: 600,
+                opening: 30_000,
+                ending: 45_000,
+                duration: 600_000,
                 ..pholix_store::model::HistoryRecord::default()
             })
             .unwrap();
@@ -11375,9 +11375,9 @@ mod tests {
             .save_history(&pholix_store::model::HistoryRecord {
                 key: "far@@@98@@@0".to_owned(),
                 vod_name: Some("测试电影".to_owned()),
-                opening: 90,
-                ending: 90,
-                duration: 5_000,
+                opening: 90_000,
+                ending: 90_000,
+                duration: 5_000_000,
                 ..pholix_store::model::HistoryRecord::default()
             })
             .unwrap();
@@ -11396,8 +11396,8 @@ mod tests {
         };
         state.save_history(42.5, Some(600.0), false, 10.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
-        assert_eq!(record.opening, 30, "同名旧记录的片头应被继承");
-        assert_eq!(record.ending, 45, "同名旧记录的片尾应被继承");
+        assert_eq!(record.opening, 30_000, "同名旧记录的片头应被继承");
+        assert_eq!(record.ending, 45_000, "同名旧记录的片尾应被继承");
         assert!(
             state.history_db.load("old@@@99@@@0").is_none(),
             "被合并的同名记录应删除"

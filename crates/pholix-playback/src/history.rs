@@ -1,6 +1,7 @@
 //! 观看历史策略（TV `VodHistoryPolicy` + `SourceUrl` + `TorrentUrl`）。
 //!
 //! 只处理记录与剧集的匹配、进度写回和保存节流；落库与线程调度留在应用层。
+//! `position`/`duration`/`opening`/`ending` 与 TV `History` 一样以毫秒存储。
 
 use pholix_store::model::HistoryRecord;
 
@@ -66,19 +67,18 @@ pub fn can_schedule_save(last_save: i64, now: i64) -> bool {
     now - last_save > 5_000
 }
 
-/// 续播秒数：同一集且进度有效才返回。
+/// 续播位置（毫秒）：同一集且进度有效才返回。
 #[must_use]
-pub fn resume_seconds(record: &HistoryRecord, episode_url: &str) -> Option<f64> {
+pub fn resume_ms(record: &HistoryRecord, episode_url: &str) -> Option<i64> {
     let same = record
         .episode_url
         .as_deref()
         .is_some_and(|previous| previous == episode_url || SourceUrl::same(previous, episode_url));
-    (same && record.position > 0 && record.duration > 0).then_some(record.position as f64)
+    (same && record.position > 0 && record.duration > 0).then_some(record.position)
 }
 
-/// 同名历史合并窗口：TV `History.shouldMerge` 为 10 分钟；历史 `duration`
-/// 当前以秒存储，故窗口为 600 秒。
-const MERGE_WINDOW_SECONDS: i64 = 10 * 60;
+/// 同名历史合并窗口（TV `History.shouldMerge`：10 分钟，毫秒）。
+const MERGE_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// 同名历史合并结果：目标记录要继承的片头/片尾，以及需要删除的旧记录键。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub fn merge_same_name(target: &HistoryRecord, items: &[HistoryRecord]) -> SameN
         .iter()
         .filter(|item| item.key != target.key)
         .filter(|item| item.duration > 0)
-        .filter(|item| (item.duration - target.duration).abs() <= MERGE_WINDOW_SECONDS)
+        .filter(|item| (item.duration - target.duration).abs() <= MERGE_WINDOW_MS)
         .collect();
     let Some(first) = matches.first() else {
         return SameNameMerge::default();
@@ -211,12 +211,12 @@ mod tests {
     #[test]
     fn resume_only_for_the_same_episode() {
         let item = record("https://a/1.m3u8", "第 1 集", "线路一");
-        assert_eq!(resume_seconds(&item, "https://a/1.m3u8"), Some(70_000.0));
-        assert_eq!(resume_seconds(&item, "https://a/2.m3u8"), None);
+        assert_eq!(resume_ms(&item, "https://a/1.m3u8"), Some(70_000));
+        assert_eq!(resume_ms(&item, "https://a/2.m3u8"), None);
         let source = "source://episode?id=a&target=http%3A%2F%2Fx%2F1";
         let mut resolved = record(source, "第 1 集", "线路一");
         resolved.episode_url = Some(source.to_owned());
-        assert_eq!(resume_seconds(&resolved, source), Some(70_000.0));
+        assert_eq!(resume_ms(&resolved, source), Some(70_000));
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(kept.ending, Some(60_000));
 
         let mut far = first.clone();
-        far.duration += MERGE_WINDOW_SECONDS + 1;
+        far.duration += MERGE_WINDOW_MS + 1;
         let outside = merge_same_name(&target, &[far]);
         assert!(outside.delete_keys.is_empty());
         assert_eq!(outside.opening, None);
