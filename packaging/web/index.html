@@ -18,10 +18,31 @@
 <body>
 <script type="module">
   import init from "./%LIB%.js";
-  init().catch((err) => {
-    document.body.textContent = String(err);
-    console.error(err);
-  });
+  // 与 sw.js 的 CACHE 保持一致；启动后把本次加载的 wasm/JS/字体写入离线缓存。
+  const CACHE = "pholix-v1";
+  async function precacheAssets() {
+    if (!("caches" in window) || !location.protocol.startsWith("http")) return;
+    const assets = new Set(["./", "./index.html", "./manifest.webmanifest"]);
+    for (const entry of performance.getEntriesByType("resource")) {
+      const url = new URL(entry.name);
+      if (url.origin !== location.origin) continue;
+      if (!/\.(?:js|mjs|wasm|css|html|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|webmanifest)$/i.test(url.pathname)) continue;
+      assets.add(url.pathname + url.search);
+    }
+    try {
+      const cache = await caches.open(CACHE);
+      await Promise.all([...assets].map((asset) => cache.add(asset).catch(() => {})));
+    } catch (err) {
+      console.warn("offline cache", err);
+    }
+  }
+  init()
+    .then(precacheAssets)
+    .catch((err) => {
+      document.body.textContent = String(err);
+      console.error(err);
+    });
+  window.addEventListener("load", precacheAssets);
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
     navigator.serviceWorker.register("./sw.js").catch((err) => console.warn("service worker", err));
   }
