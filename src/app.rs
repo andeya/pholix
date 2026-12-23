@@ -24,7 +24,8 @@ use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
     Settings, SettingsAction, SettingsState, SubtitleKeysState, SubtitleServicesState,
-    TextSettingKind, TextSettingState,
+    TextSettingKind, TextSettingState, TranslationServiceEditState, TranslationServicesAction,
+    TranslationServicesState,
 };
 use rune::tok::{self, type_};
 use rune::{
@@ -308,6 +309,8 @@ enum Screen {
     Settings,
     Keys,
     SubtitleServices,
+    TranslationServices,
+    TranslationServiceEdit,
     Cast,
     Dialog,
     Web,
@@ -1612,27 +1615,32 @@ where
     Ok(translated)
 }
 
-/// 翻译整份字幕：优先 Google gtx，失败再试 MyMemory。
+/// 翻译整份字幕：按设置页启用的服务顺序逐条翻译，全部失败返回最后一个错误。
 fn translate_cues(
     cues: &[pholix_subtitle::Cue],
     language: &str,
+    configs: &[pholix_subtitle::translate::Config],
 ) -> Result<Vec<pholix_subtitle::Cue>, String> {
+    if configs.is_empty() {
+        return Err("请先在设置页配置并启用翻译服务".to_owned());
+    }
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| format!("翻译失败：{error}"))?;
-    translate_cues_with(cues, |text| translate_cue(&client, text, language))
+        .map_err(|error| error.to_string())?;
+    translate_cues_with(cues, |text| translate_cue(&client, text, language, configs))
 }
 
-/// 翻译单句字幕；按 Google gtx → MyMemory 顺序尝试，全部失败返回最后一个错误。
+/// 翻译单句字幕；按配置顺序尝试，全部失败返回最后一个错误。
 fn translate_cue(
     client: &pholix_net::http::HttpClient,
     text: &str,
     language: &str,
+    configs: &[pholix_subtitle::translate::Config],
 ) -> Result<String, String> {
-    use pholix_subtitle::translate::{self, Service};
+    use pholix_subtitle::translate;
 
     let mut last_error = "没有可用的翻译服务".to_owned();
-    for service in [Service::GoogleGtx, Service::MyMemory] {
-        let request = match translate::request(service, text, language) {
+    for config in configs {
+        let request = match translate::request_for(config, text, language) {
             Ok(request) => request,
             Err(error) => {
                 last_error = error.to_string();
@@ -1650,7 +1658,7 @@ fn translate_cue(
             last_error = format!("翻译 HTTP {status}");
             continue;
         }
-        match translate::parse(service, &body) {
+        match translate::parse_for(config, &body) {
             Ok(translated) if !translated.trim().is_empty() => return Ok(translated),
             Ok(_) => last_error = "翻译结果为空".to_owned(),
             Err(error) => last_error = error.to_string(),
@@ -2411,6 +2419,8 @@ pub struct AppState {
     plugins: Option<PluginsState>,
     keys: Option<SubtitleKeysState>,
     subtitle_services: Option<SubtitleServicesState>,
+    translation_services: Option<TranslationServicesState>,
+    translation_edit: Option<TranslationServiceEditState>,
     /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
     text_edit: Option<TextSettingState>,
     history_key: String,
@@ -3995,6 +4005,8 @@ impl AppState {
             plugins: None,
             keys: None,
             subtitle_services: None,
+            translation_services: None,
+            translation_edit: None,
             text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -4979,6 +4991,14 @@ impl AppState {
                 self.subtitle_services = None;
                 self.screen = Screen::Settings;
             }
+            Screen::TranslationServiceEdit => {
+                self.translation_edit = None;
+                self.screen = Screen::TranslationServices;
+            }
+            Screen::TranslationServices => {
+                self.translation_services = None;
+                self.screen = Screen::Settings;
+            }
             Screen::Dialog => {
                 if let Some(dialog) = self.dialog.as_mut() {
                     if !dialog.cancelable {
@@ -5225,6 +5245,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
+    dirty |= state.poll_translation_edit();
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
@@ -5995,6 +6016,11 @@ impl AppState {
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
             Screen::Keys => false,
             Screen::SubtitleServices => self.toggle_subtitle_service(),
+            Screen::TranslationServices => self.activate_translation_service(),
+            Screen::TranslationServiceEdit => self
+                .translation_edit
+                .as_mut()
+                .is_some_and(TranslationServiceEditState::activate),
             Screen::Cast => self.cast_selected(),
             Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
@@ -6181,6 +6207,12 @@ impl AppState {
                     page.select(index);
                 }
                 self.toggle_subtitle_service()
+            }
+            (Screen::TranslationServices, pholix_ui::Tap::TranslationService(index)) => {
+                if let Some(page) = self.translation_services.as_mut() {
+                    page.select(index);
+                }
+                self.activate_translation_service()
             }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
@@ -7108,12 +7140,17 @@ impl AppState {
             self.subtitle_note = "当前没有可翻译的字幕".to_owned();
             return;
         }
+        let configs = self.settings.settings().translation_configs();
+        if configs.is_empty() {
+            self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
+            return;
+        }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&self.settings.settings());
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         std::thread::spawn(move || {
-            let payload = match translate_cues(&cues, &language) {
+            let payload = match translate_cues(&cues, &language, &configs) {
                 Ok(cues) => SubtitlePayload::Translated {
                     target: language,
                     cues,
@@ -7135,9 +7172,14 @@ impl AppState {
             self.subtitle_note = "当前没有可翻译的字幕".to_owned();
             return;
         }
+        let configs = self.settings.settings().translation_configs();
+        if configs.is_empty() {
+            self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
+            return;
+        }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&self.settings.settings());
-        let payload = match translate_cues(&cues, &language) {
+        let payload = match translate_cues(&cues, &language, &configs) {
             Ok(cues) => SubtitlePayload::Translated {
                 target: language,
                 cues,
@@ -9108,6 +9150,69 @@ impl AppState {
         true
     }
 
+    /// 把翻译服务列表页的开关变化写回设置并落盘。
+    fn sync_translation_services_settings(&mut self) -> bool {
+        let Some(page) = self.translation_services.as_ref() else {
+            return false;
+        };
+        let settings = page.settings();
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings);
+        true
+    }
+
+    /// Enter：切换免配置服务，或打开需配置服务的编辑页。
+    fn activate_translation_service(&mut self) -> bool {
+        let Some(page) = self.translation_services.as_mut() else {
+            return false;
+        };
+        if !page.activate() {
+            return false;
+        }
+        let Some(action) = page.take_action() else {
+            return false;
+        };
+        match action {
+            TranslationServicesAction::Changed => self.sync_translation_services_settings(),
+            TranslationServicesAction::Edit(service) => {
+                let setting = self.settings.settings().translation_setting(service);
+                self.translation_edit = Some(TranslationServiceEditState::new(service, &setting));
+                self.screen = Screen::TranslationServiceEdit;
+                true
+            }
+        }
+    }
+
+    /// 翻译服务编辑页保存后回到列表页并刷新状态。
+    fn poll_translation_edit(&mut self) -> bool {
+        let Some(edit) = self.translation_edit.as_ref() else {
+            return false;
+        };
+        if !edit.saved() {
+            return false;
+        }
+        let service = edit.service();
+        let endpoint = edit.endpoint();
+        let key = edit.key();
+        let model = edit.model();
+        self.translation_edit = None;
+        let mut settings = self.settings.settings();
+        settings.save_translation_setting(service, &endpoint, &key, &model);
+        let ready = settings.translation_service_ready(service);
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings.clone());
+        if let Some(page) = self.translation_services.as_mut() {
+            page.replace_settings(settings);
+        }
+        self.settings.set_note(format!(
+            "已保存{}配置：{}",
+            pholix_feature_settings::translation_service_label(service),
+            if ready { "可用" } else { "待补全" }
+        ));
+        self.screen = Screen::TranslationServices;
+        true
+    }
+
     fn handle_settings_action(&mut self) -> bool {
         let Some(action) = self.settings.take_action() else {
             return false;
@@ -9157,6 +9262,11 @@ impl AppState {
             SettingsAction::SubtitleServices => {
                 self.subtitle_services = Some(SubtitleServicesState::new(self.settings.settings()));
                 self.screen = Screen::SubtitleServices;
+            }
+            SettingsAction::TranslationServices => {
+                self.translation_services =
+                    Some(TranslationServicesState::new(self.settings.settings()));
+                self.screen = Screen::TranslationServices;
             }
             SettingsAction::ConfigUrl => {
                 self.text_edit = Some(TextSettingState::config_url(
@@ -10077,6 +10187,14 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
             || status_page(dark, "字幕站点", "", "subtitle-services-empty"),
             |page| page.view(dark, &state.taps),
+        ),
+        Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
+            || status_page(dark, "翻译服务", "", "translation-services-empty"),
+            |page| page.view(dark, &state.taps),
+        ),
+        Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
+            || status_page(dark, "翻译服务", "", "translation-edit-empty"),
+            |edit| edit.view(dark),
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
@@ -11077,6 +11195,10 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .subtitle_services
             .as_ref()
             .and_then(SubtitleServicesState::selection_key),
+        Screen::TranslationServices => state
+            .translation_services
+            .as_ref()
+            .and_then(TranslationServicesState::selection_key),
         Screen::DanmakuSearch => state
             .danmaku_search_page
             .as_ref()
@@ -11202,6 +11324,11 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .subtitle_services
                 .as_mut()
                 .is_some_and(SubtitleServicesState::move_down),
+            Screen::TranslationServices => state
+                .translation_services
+                .as_mut()
+                .is_some_and(TranslationServicesState::move_down),
+            Screen::TranslationServiceEdit => false,
             Screen::DanmakuSearch => state
                 .danmaku_search_page
                 .as_mut()
@@ -11253,6 +11380,11 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .subtitle_services
                 .as_mut()
                 .is_some_and(SubtitleServicesState::move_up),
+            Screen::TranslationServices => state
+                .translation_services
+                .as_mut()
+                .is_some_and(TranslationServicesState::move_up),
+            Screen::TranslationServiceEdit => false,
             Screen::DanmakuSearch => state
                 .danmaku_search_page
                 .as_mut()
@@ -11291,6 +11423,13 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
+            Screen::TranslationServices => {
+                state
+                    .translation_services
+                    .as_mut()
+                    .is_some_and(|page| page.cycle(1))
+                    && state.sync_translation_services_settings()
+            }
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -11330,6 +11469,13 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
+            Screen::TranslationServices => {
+                state
+                    .translation_services
+                    .as_mut()
+                    .is_some_and(|page| page.cycle(-1))
+                    && state.sync_translation_services_settings()
+            }
             Screen::Dialog => state
                 .dialog
                 .as_mut()
@@ -16493,5 +16639,119 @@ mod tests {
         assert!(state.back());
         assert!(state.plugins.is_none());
         assert_eq!(state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn translation_services_screen_toggles_and_edits_services() {
+        use pholix_subtitle::translate::Service;
+        let mut state = AppState::default();
+        assert!(state.settings.select(41));
+        assert!(state.settings.activate());
+        assert!(state.handle_settings_action());
+        assert_eq!(state.screen, Screen::TranslationServices);
+        let page = state.translation_services.as_ref().unwrap();
+        assert_eq!(
+            page.selection_key().as_deref(),
+            Some("translation-service-0")
+        );
+
+        // Enter 在可配置服务上打开编辑页，Esc 直接返回不保存。
+        assert!(state.activate());
+        assert_eq!(state.screen, Screen::TranslationServiceEdit);
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().service(),
+            Service::DeepL
+        );
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::TranslationServices);
+        assert!(state.translation_edit.is_none());
+
+        // 点击免配置服务切换开关并写回设置。
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationService(9)));
+        assert!(
+            !state
+                .settings
+                .settings()
+                .translation_service_enabled(Service::MyMemory)
+        );
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .selection_key()
+                .as_deref(),
+            Some("translation-service-9")
+        );
+
+        // 编辑 Index Translate（只有模型字段）并保存，回列表页。
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationService(8)));
+        assert_eq!(state.screen, Screen::TranslationServiceEdit);
+        assert!(state.activate());
+        assert!(state.poll_translation_edit());
+        assert_eq!(state.screen, Screen::TranslationServices);
+        assert!(state.translation_edit.is_none());
+        assert!(
+            state
+                .settings
+                .settings()
+                .translation_service_ready(Service::IndexTranslate)
+        );
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn saving_a_translation_service_edit_persists_and_refreshes_the_list() {
+        use pholix_feature_settings::TranslationServiceSetting;
+        use pholix_subtitle::translate::Service;
+        let setting = TranslationServiceSetting {
+            enabled: false,
+            endpoint: String::new(),
+            key: "secret:fx".to_owned(),
+            model: String::new(),
+        };
+        let mut state = AppState {
+            translation_services: Some(TranslationServicesState::new(Settings::default())),
+            translation_edit: Some(TranslationServiceEditState::new(Service::DeepL, &setting)),
+            screen: Screen::TranslationServiceEdit,
+            ..AppState::default()
+        };
+        assert!(state.activate());
+        assert!(state.activate());
+        assert!(state.poll_translation_edit());
+        assert_eq!(state.screen, Screen::TranslationServices);
+        let settings = state.settings.settings();
+        assert!(settings.translation_service_ready(Service::DeepL));
+        assert_eq!(settings.translation_config(Service::DeepL).key, "secret:fx");
+        assert!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .settings()
+                .translation_service_ready(Service::DeepL)
+        );
+    }
+
+    #[test]
+    fn translate_subtitles_requires_an_enabled_service() {
+        use pholix_subtitle::translate::Service;
+        let mut state = AppState::default();
+        let mut settings = Settings::default();
+        for service in Service::ALL {
+            settings.set_translation_enabled(service, false);
+        }
+        state.settings.replace_settings(settings);
+        state.subtitles = vec![pholix_subtitle::Cue {
+            start: 0.0,
+            end: 1.0,
+            text: "hello".to_owned(),
+        }];
+        state.translate_subtitles();
+        assert_eq!(state.subtitle_note, "请先在设置页配置并启用翻译服务");
+        assert!(state.subtitle_pending.is_none());
+        let error = translate_cues(&state.subtitles, "zh-CN", &[]).unwrap_err();
+        assert_eq!(error, "请先在设置页配置并启用翻译服务");
     }
 }
