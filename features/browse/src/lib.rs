@@ -190,15 +190,15 @@ impl BrowseState {
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = if self.site_name.is_empty() {
-            "分类".to_owned()
+            pholix_ui::t!("browse.title").to_owned()
         } else {
-            format!("分类 · {}", self.site_name)
+            pholix_ui::tf!("browse.title_site", ("site", &self.site_name))
         };
         if self.categories.is_empty() {
             return pholix_ui::page(
                 &title,
                 dark,
-                text("该站点没有声明分类")
+                text(pholix_ui::t!("browse.empty"))
                     .key("browse-empty")
                     .font(type_::BODY)
                     .color(t.text_secondary),

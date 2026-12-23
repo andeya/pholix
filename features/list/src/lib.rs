@@ -94,7 +94,7 @@ impl ListState {
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let mut title = if self.title.is_empty() {
-            "列表".to_owned()
+            pholix_ui::t!("list.title").to_owned()
         } else {
             self.title.clone()
         };
@@ -105,7 +105,7 @@ impl ListState {
             return pholix_ui::page(
                 &title,
                 dark,
-                text("该分类没有内容")
+                text(pholix_ui::t!("list.empty"))
                     .key("list-empty")
                     .font(type_::BODY)
                     .color(t.text_secondary),
@@ -135,7 +135,7 @@ impl ListState {
         }
         if self.has_more() {
             rows = rows.child(pholix_ui::tap_row(
-                "加载下一页",
+                pholix_ui::t!("list.more"),
                 false,
                 "list-more".to_owned(),
                 dark,

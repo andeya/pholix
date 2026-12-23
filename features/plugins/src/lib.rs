@@ -22,13 +22,13 @@ impl PluginEntry {
     #[must_use]
     pub fn status(&self) -> String {
         if !self.cached {
-            return "未缓存".to_owned();
+            return pholix_ui::t!("plugins.uncached").to_owned();
         }
         let size = format_size(self.size);
         if self.fresh {
-            format!("已缓存 {size}")
+            pholix_ui::tf!("plugins.cached", ("size", &size))
         } else {
-            format!("待更新 {size}")
+            pholix_ui::tf!("plugins.stale", ("size", &size))
         }
     }
 
@@ -103,7 +103,7 @@ impl PluginsState {
             entry.fresh = false;
             entry.size = 0;
         }
-        self.note = "已清除缓存，下次进入该站会重新下载".to_owned();
+        self.note = pholix_ui::t!("plugins.cleared").to_owned();
     }
 
     pub fn set_note(&mut self, note: impl Into<String>) {
@@ -117,7 +117,7 @@ impl PluginsState {
         let mut body = col().w_full().gap(2.0);
         if self.entries.is_empty() {
             body = body.child(
-                text("当前配置没有 type 3（JS 插件）站点。")
+                text(pholix_ui::t!("plugins.empty"))
                     .key("plugins-empty")
                     .font(type_::BODY)
                     .color(t.text_secondary),
@@ -136,7 +136,7 @@ impl PluginsState {
         }
         if let Some(entry) = self.selected() {
             body = body.child(
-                text(format!("源码：{}", entry.api))
+                text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
                     .key("plugin-source")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -144,7 +144,7 @@ impl PluginsState {
         }
         if !self.entries.is_empty() {
             body = body.child(pholix_ui::tap_button(
-                "清除选中缓存",
+                pholix_ui::t!("plugins.clear"),
                 "plugin-clear".to_owned(),
                 dark,
                 taps,
@@ -153,7 +153,7 @@ impl PluginsState {
         }
         if !self.crashes.is_empty() {
             body = body.child(
-                text("最近插件错误")
+                text(pholix_ui::t!("plugins.crashes"))
                     .key("plugin-crashes-title")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -168,7 +168,7 @@ impl PluginsState {
             }
         }
         body = body.child(
-            text("↑↓ 选择 · Enter/Delete 清除缓存 · Esc 返回")
+            text(pholix_ui::t!("plugins.help"))
                 .key("plugins-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -181,7 +181,7 @@ impl PluginsState {
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page("插件管理", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.plugins"), dark, body)
     }
 }
 
@@ -214,9 +214,18 @@ mod tests {
 
     #[test]
     fn status_reports_cache_health_and_size() {
-        assert_eq!(entry(false, false, 0).status(), "未缓存");
-        assert_eq!(entry(true, true, 2048).status(), "已缓存 2.0 KiB");
-        assert_eq!(entry(true, false, 300).status(), "待更新 300 B");
+        assert_eq!(
+            entry(false, false, 0).status(),
+            pholix_ui::t!("plugins.uncached")
+        );
+        assert_eq!(
+            entry(true, true, 2048).status(),
+            pholix_ui::tf!("plugins.cached", ("size", &"2.0 KiB"))
+        );
+        assert_eq!(
+            entry(true, false, 300).status(),
+            pholix_ui::tf!("plugins.stale", ("size", &"300 B"))
+        );
     }
 
     #[test]
@@ -226,7 +235,10 @@ mod tests {
         assert!(state.move_down());
         assert_eq!(state.selection_key().as_deref(), Some("plugin-1"));
         state.mark_cleared();
-        assert_eq!(state.selected().unwrap().status(), "未缓存");
-        assert!(state.note.contains("重新下载"));
+        assert_eq!(
+            state.selected().unwrap().status(),
+            pholix_ui::t!("plugins.uncached")
+        );
+        assert_eq!(state.note, pholix_ui::t!("plugins.cleared"));
     }
 }

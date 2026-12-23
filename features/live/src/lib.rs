@@ -233,12 +233,12 @@ impl LiveState {
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
-        let title = "直播".to_owned();
+        let title = pholix_ui::t!("live.title").to_owned();
         let Some(group) = self.selected_group() else {
             return pholix_ui::page(
                 &title,
                 dark,
-                text("没有可用的直播源（设置 PHOLIX_LIVE 指向 M3U/TXT）")
+                text(pholix_ui::t!("live.empty"))
                     .key("live-empty")
                     .font(type_::BODY)
                     .color(t.text_secondary),
@@ -246,14 +246,24 @@ impl LiveState {
         };
         let (position, total) = self.group_position();
         let label = if total > 1 {
-            format!("分组 {position}/{total} · {}", group.name)
+            pholix_ui::tf!(
+                "live.group_position",
+                ("position", &position),
+                ("total", &total),
+                ("name", &group.name)
+            )
         } else {
             group.name.clone()
         };
         let mut body = col().w_full().gap(6.0);
         if let Some((name, index, total)) = &self.source {
             body = body.child(pholix_ui::tap_row(
-                &format!("源 {}/{} · {name}", index + 1, total),
+                &pholix_ui::tf!(
+                    "live.source",
+                    ("index", &(index + 1)),
+                    ("total", total),
+                    ("name", name)
+                ),
                 false,
                 "live-source".to_owned(),
                 dark,
@@ -292,7 +302,7 @@ impl LiveState {
             ));
         }
         body = body.child(
-            text("←→/点击分组标题切换 · Tab 换源 · ↑↓ 频道 · Enter 播放 · E 节目单 · F 收藏 · Esc 返回")
+            text(pholix_ui::t!("live.help"))
                 .key("live-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
