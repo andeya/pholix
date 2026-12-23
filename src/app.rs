@@ -4689,8 +4689,11 @@ impl AppState {
             match pholix_remote::start(remote_token(), tx, actions, Arc::clone(&self.remote_status))
             {
                 Ok(remote) => {
-                    self.settings
-                        .set_note(format!("网页遥控：{}", remote.url()));
+                    self.settings.set_note(format!(
+                        "网页遥控：{}（配对码 {}）",
+                        remote.url(),
+                        remote.pairing_code()
+                    ));
                     self.remote_rx = Some(rx);
                     self.remote_actions = Some(action_rx);
                     self.remote = Some(remote);
