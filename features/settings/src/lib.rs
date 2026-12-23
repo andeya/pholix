@@ -817,7 +817,7 @@ impl SubtitleServicesState {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
-            cursor: ListCursor::new(pholix_subtitle::service::Service::ALL.len()),
+            cursor: ListCursor::new(pholix_subtitle::service::Service::ORDERED.len()),
             changed: false,
         }
     }
@@ -856,7 +856,7 @@ impl SubtitleServicesState {
 
     /// 切换当前站点启用状态。
     pub fn toggle_selected(&mut self) -> bool {
-        let Some(service) = pholix_subtitle::service::Service::ALL
+        let Some(service) = pholix_subtitle::service::Service::ORDERED
             .get(self.cursor.index())
             .copied()
         else {
@@ -878,7 +878,7 @@ impl SubtitleServicesState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        for (row, service) in pholix_subtitle::service::Service::ALL
+        for (row, service) in pholix_subtitle::service::Service::ORDERED
             .into_iter()
             .enumerate()
         {
@@ -1617,10 +1617,10 @@ mod tests {
         assert_eq!(page.selection_key().as_deref(), Some("subtitle-service-0"));
         assert!(page.toggle_selected());
         assert!(page.changed());
-        assert!(!page.settings().subtitle_service_enabled(Service::Xunlei));
+        assert!(!page.settings().subtitle_service_enabled(Service::Shooter));
         assert!(page.move_down());
-        assert!(page.select(7));
-        assert_eq!(page.selection_key().as_deref(), Some("subtitle-service-7"));
+        assert!(page.select(6));
+        assert_eq!(page.selection_key().as_deref(), Some("subtitle-service-6"));
         assert!(page.toggle_selected());
         assert!(
             page.settings()
