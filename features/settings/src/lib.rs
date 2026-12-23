@@ -1002,12 +1002,12 @@ impl SettingsState {
             ),
             (
                 pholix_ui::t!("settings.danmaku_speed"),
-                pholix_ui::i18n::format(
-                    pholix_ui::i18n::key("settings.seconds"),
-                    &[(
+                pholix_ui::tf!(
+                    "settings.seconds",
+                    (
                         "seconds",
-                        &nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds),
-                    )],
+                        &nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds)
+                    )
                 ),
             ),
             (
@@ -1158,10 +1158,7 @@ fn configured_summary(value: &str) -> String {
         .split('/')
         .next()
         .unwrap_or(url);
-    pholix_ui::i18n::format(
-        pholix_ui::i18n::key("settings.configured"),
-        &[("host", &host)],
-    )
+    pholix_ui::tf!("settings.configured", ("host", &host))
 }
 
 /// 配置地址摘要。
@@ -1195,19 +1192,13 @@ pub fn key_count(settings: &Settings) -> usize {
 fn key_summary(settings: &Settings) -> String {
     match key_count(settings) {
         0 => pholix_ui::t!("settings.not_configured").to_owned(),
-        count => pholix_ui::i18n::format(
-            pholix_ui::i18n::key("settings.key_count"),
-            &[("count", &count)],
-        ),
+        count => pholix_ui::tf!("settings.key_count", ("count", &count)),
     }
 }
 
 /// `ready/total 可用` 摘要。
 fn available_summary(ready: usize, total: usize) -> String {
-    pholix_ui::i18n::format(
-        pholix_ui::i18n::key("settings.available"),
-        &[("ready", &ready), ("total", &total)],
-    )
+    pholix_ui::tf!("settings.available", ("ready", &ready), ("total", &total))
 }
 
 /// 可用字幕站数量（已启用且 token 有效）。
@@ -1266,22 +1257,22 @@ pub fn translation_service_label(service: pholix_subtitle::translate::Service) -
         Service::ChatGpt => "ChatGPT",
         Service::Claude => "Claude",
         Service::DeepSeek => "DeepSeek",
-        Service::Doubao => "豆包",
+        Service::Doubao => pholix_ui::t!("settings.translation_doubao"),
         Service::Cloudflare => "Cloudflare",
         Service::IndexTranslate => "Index Translate",
         Service::MyMemory => "MyMemory",
-        Service::GoogleGtx => "Google 翻译",
-        Service::Custom => "自定义服务",
+        Service::GoogleGtx => pholix_ui::t!("settings.translation_google"),
+        Service::Custom => pholix_ui::t!("settings.translation_custom"),
     }
 }
 
-/// 配置校验缺失字段的中文名。
+/// 配置校验缺失字段的显示名。
 fn translation_field_label(field: pholix_subtitle::translate::Field) -> &'static str {
     use pholix_subtitle::translate::Field;
     match field {
-        Field::Endpoint => "需配置地址",
-        Field::Key => "需配置密钥",
-        Field::Model => "需配置模型",
+        Field::Endpoint => pholix_ui::t!("settings.translation_service_needs_endpoint"),
+        Field::Key => pholix_ui::t!("settings.translation_service_needs_key"),
+        Field::Model => pholix_ui::t!("settings.translation_service_needs_model"),
     }
 }
 
@@ -1291,22 +1282,20 @@ fn translation_service_status(
     service: pholix_subtitle::translate::Service,
     chatgpt: Option<&str>,
 ) -> &'static str {
-    use pholix_subtitle::translate::{Field, Service};
+    use pholix_subtitle::translate::Service;
     if !settings.translation_service_enabled(service) {
-        return "已关闭";
+        return pholix_ui::t!("settings.translation_service_closed");
     }
     if service == Service::ChatGpt {
         return if chatgpt.is_some() {
-            "可用"
+            pholix_ui::t!("settings.translation_service_available")
         } else {
-            "未登录"
+            pholix_ui::t!("settings.translation_service_not_signed_in")
         };
     }
     match settings.translation_config(service).validate() {
-        None => "可用",
-        Some(Field::Endpoint) => "需配置地址",
-        Some(Field::Key) => "需配置密钥",
-        Some(Field::Model) => "需配置模型",
+        None => pholix_ui::t!("settings.translation_service_available"),
+        Some(field) => translation_field_label(field),
     }
 }
 
@@ -1379,7 +1368,7 @@ impl SubtitleServicesState {
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
-            text("字幕站可单独启停；付费站需要先填写密钥。")
+            text(pholix_ui::t!("settings.subtitle_sites_help"))
                 .key("subtitle-services-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1389,11 +1378,11 @@ impl SubtitleServicesState {
             .enumerate()
         {
             let status = if !self.settings.subtitle_service_enabled(service) {
-                "已关闭"
+                pholix_ui::t!("settings.subtitle_site_closed")
             } else if service.token_valid(self.settings.subtitle_token(service)) {
-                "已启用"
+                pholix_ui::t!("settings.subtitle_site_enabled")
             } else {
-                "需配置 Token"
+                pholix_ui::t!("settings.subtitle_site_needs_token")
             };
             let label = format!("{}    {status}", service.label());
             body = body.child(pholix_ui::tap_row(
@@ -1406,12 +1395,12 @@ impl SubtitleServicesState {
             ));
         }
         body = body.child(
-            text("↑↓ 选择 · Enter 切换 · Esc 返回")
+            text(pholix_ui::t!("settings.subtitle_sites_footer"))
                 .key("subtitle-services-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page("字幕站点", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), dark, body)
     }
 }
 
@@ -1501,7 +1490,7 @@ impl SubtitleKeysState {
         ];
         let mut body = col().w_full().gap(8.0);
         body = body.child(
-            text("密钥只保存在本机 settings.json；留空表示停用该站。")
+            text(pholix_ui::t!("settings.subtitle_keys_help"))
                 .key("keys-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1531,12 +1520,12 @@ impl SubtitleKeysState {
             );
         }
         body = body.child(
-            text("Enter 下一项/保存 · ↑↓ 切换 · Esc 返回")
+            text(pholix_ui::t!("settings.subtitle_keys_footer"))
                 .key("keys-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page("字幕站点密钥", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), dark, body)
     }
 }
 
@@ -1701,7 +1690,7 @@ impl TranslationServicesState {
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
-            text("字幕翻译按列表顺序尝试；上移/下移可手动调整，自动排序会测速可用服务并把最快的排在前面。")
+            text(pholix_ui::t!("settings.translation_services_help"))
                 .key("translation-services-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1720,7 +1709,7 @@ impl TranslationServicesState {
         }
         if self.sorting {
             body = body.child(
-                text("正在测速…")
+                text(pholix_ui::t!("settings.translation_services_sorting"))
                     .key("translation-services-sorting")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -1730,21 +1719,21 @@ impl TranslationServicesState {
                 row()
                     .gap(8.0)
                     .child(pholix_ui::tap_button(
-                        "上移",
+                        pholix_ui::t!("settings.translation_move_up"),
                         "translation-move-up".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::TranslationMoveUp,
                     ))
                     .child(pholix_ui::tap_button(
-                        "下移",
+                        pholix_ui::t!("settings.translation_move_down"),
                         "translation-move-down".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::TranslationMoveDown,
                     ))
                     .child(pholix_ui::tap_button(
-                        "自动排序",
+                        pholix_ui::t!("settings.translation_auto_sort"),
                         "translation-autosort".to_owned(),
                         dark,
                         taps,
@@ -1761,12 +1750,12 @@ impl TranslationServicesState {
             );
         }
         body = body.child(
-            text("↑↓ 选择 · ←→ 开关 · Shift+↑↓ 排序 · Enter 编辑 · Esc 返回")
+            text(pholix_ui::t!("settings.translation_services_footer"))
                 .key("translation-services-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page("翻译服务", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.translation_services"), dark, body)
     }
 }
 
@@ -1908,14 +1897,14 @@ impl ChatGptAccountState {
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let mut body = col().w_full().gap(2.0).child(
-            text("登录 ChatGPT 账号后可在字幕翻译中使用账号额度；登录在浏览器完成授权。")
+            text(pholix_ui::t!("settings.chatgpt_help"))
                 .key("chatgpt-account-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
         let status = match &self.active {
-            Some(label) => format!("当前账号：{label}"),
-            None => "未登录".to_owned(),
+            Some(label) => pholix_ui::tf!("settings.chatgpt_current_account", ("account", label)),
+            None => pholix_ui::t!("settings.chatgpt_not_signed_in").to_owned(),
         };
         body = body.child(
             text(status)
@@ -1925,7 +1914,7 @@ impl ChatGptAccountState {
         );
         if self.signing_in {
             body = body.child(
-                text("请在浏览器完成授权…")
+                text(pholix_ui::t!("settings.chatgpt_signing_in"))
                     .key("chatgpt-signing-in")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -1933,7 +1922,7 @@ impl ChatGptAccountState {
         }
         if self.signing_out {
             body = body.child(
-                text("正在退出登录…")
+                text(pholix_ui::t!("settings.chatgpt_signing_out"))
                     .key("chatgpt-signing-out")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -1953,7 +1942,7 @@ impl ChatGptAccountState {
         let mut actions = row().gap(8.0);
         if self.signing_in {
             actions = actions.child(pholix_ui::tap_button(
-                "取消登录",
+                pholix_ui::t!("settings.chatgpt_cancel_sign_in"),
                 "chatgpt-cancel".to_owned(),
                 dark,
                 taps,
@@ -1961,7 +1950,7 @@ impl ChatGptAccountState {
             ));
         } else if !self.signing_out {
             actions = actions.child(pholix_ui::tap_button(
-                "登录",
+                pholix_ui::t!("settings.chatgpt_sign_in"),
                 "chatgpt-sign-in".to_owned(),
                 dark,
                 taps,
@@ -1969,14 +1958,14 @@ impl ChatGptAccountState {
             ));
             if self.active.is_some() {
                 actions = actions.child(pholix_ui::tap_button(
-                    "退出登录",
+                    pholix_ui::t!("settings.chatgpt_sign_out"),
                     "chatgpt-sign-out".to_owned(),
                     dark,
                     taps,
                     pholix_ui::Tap::ChatGptSignOut,
                 ));
                 actions = actions.child(pholix_ui::tap_button(
-                    "管理用量",
+                    pholix_ui::t!("settings.chatgpt_usage"),
                     "chatgpt-usage".to_owned(),
                     dark,
                     taps,
@@ -1994,12 +1983,12 @@ impl ChatGptAccountState {
             );
         }
         body = body.child(
-            text("Enter 确认 · Esc 返回")
+            text(pholix_ui::t!("settings.chatgpt_footer"))
                 .key("chatgpt-account-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page("ChatGPT 账号", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), dark, body)
     }
 }
 
@@ -2044,29 +2033,34 @@ impl TranslationServiceEditState {
         if service.has_key() {
             let config = Config::new(service, "", &setting.key, "");
             let help = match service {
-                Service::Cloudflare => "填写 32 位 Cloudflare 账号 ID；留空无效。".to_owned(),
-                Service::Custom => {
-                    "完整的服务地址（http(s)://）；自定义服务没有默认地址。".to_owned()
+                Service::Cloudflare => {
+                    pholix_ui::t!("settings.translation_endpoint_help_cloudflare").to_owned()
                 }
-                _ => format!("留空使用默认地址：{}", config.default_endpoint()),
+                Service::Custom => {
+                    pholix_ui::t!("settings.translation_endpoint_help_custom").to_owned()
+                }
+                _ => pholix_ui::tf!(
+                    "settings.translation_endpoint_help_default",
+                    ("endpoint", &config.default_endpoint())
+                ),
             };
             fields.push(TranslationFieldEdit {
                 kind: TranslationFieldKind::Endpoint,
-                label: "服务地址",
+                label: pholix_ui::t!("settings.translation_endpoint_label"),
                 key: "translation-endpoint-field",
                 help,
                 edit: TextEdit::new(setting.endpoint.trim()),
             });
             let key_help = if service == Service::Custom {
-                "可选；服务不鉴权时留空。只保存在本机 settings.json。".to_owned()
+                pholix_ui::t!("settings.translation_key_help_custom").to_owned()
             } else if service == Service::OpenAi {
-                "官方地址必填；自定义地址可留空。只保存在本机 settings.json。".to_owned()
+                pholix_ui::t!("settings.translation_key_help_openai").to_owned()
             } else {
-                "只保存在本机 settings.json；留空表示未配置密钥。".to_owned()
+                pholix_ui::t!("settings.translation_key_help").to_owned()
             };
             fields.push(TranslationFieldEdit {
                 kind: TranslationFieldKind::Key,
-                label: "密钥",
+                label: pholix_ui::t!("settings.translation_key_label"),
                 key: "translation-key-field",
                 help: key_help,
                 edit: TextEdit::new(setting.key.trim()),
@@ -2076,13 +2070,16 @@ impl TranslationServiceEditState {
             let config = Config::new(service, &setting.endpoint, &setting.key, "");
             let default_model = config.default_model();
             let help = if default_model.is_empty() {
-                "当前服务地址没有默认模型，必须填写模型名。".to_owned()
+                pholix_ui::t!("settings.translation_model_help_required").to_owned()
             } else {
-                format!("留空使用默认模型：{default_model}")
+                pholix_ui::tf!(
+                    "settings.translation_model_help_default",
+                    ("model", &default_model)
+                )
             };
             fields.push(TranslationFieldEdit {
                 kind: TranslationFieldKind::Model,
-                label: "模型",
+                label: pholix_ui::t!("settings.translation_model_label"),
                 key: "translation-model-field",
                 help,
                 edit: TextEdit::new(setting.model.trim()),
@@ -2113,9 +2110,9 @@ impl TranslationServiceEditState {
         )
         .with_resolved_model();
         if let Some(field) = config.validate() {
-            self.test_result = Some(Err(format!(
-                "配置不完整（{}）",
-                translation_field_label(field)
+            self.test_result = Some(Err(pholix_ui::tf!(
+                "settings.translation_incomplete",
+                ("field", &translation_field_label(field))
             )));
             return None;
         }
@@ -2238,7 +2235,7 @@ impl TranslationServiceEditState {
         let help = self
             .fields
             .get(self.focus)
-            .map_or("该服务没有可编辑的配置项。", |field| {
+            .map_or(pholix_ui::t!("settings.translation_edit_empty"), |field| {
                 field.help.as_str()
             });
         let mut body = col().w_full().gap(8.0).child(
@@ -2274,9 +2271,9 @@ impl TranslationServiceEditState {
         if !self.fields.is_empty() {
             body = body.child(pholix_ui::tap_button(
                 if self.testing {
-                    "正在测试…"
+                    pholix_ui::t!("settings.translation_testing")
                 } else {
-                    "测试连接"
+                    pholix_ui::t!("settings.translation_test")
                 },
                 "translation-test".to_owned(),
                 dark,
@@ -2286,8 +2283,12 @@ impl TranslationServiceEditState {
         }
         if let Some(result) = &self.test_result {
             let message = match result {
-                Ok(translation) => format!("测试通过：{translation}"),
-                Err(error) => format!("测试失败：{error}"),
+                Ok(translation) => {
+                    pholix_ui::tf!("settings.translation_test_passed", ("result", translation))
+                }
+                Err(error) => {
+                    pholix_ui::tf!("settings.translation_test_failed", ("error", error))
+                }
             };
             body = body.child(
                 text(message)
@@ -2300,7 +2301,7 @@ impl TranslationServiceEditState {
             if self.models.is_empty() {
                 if self.loading_models {
                     body = body.child(
-                        text("正在获取模型列表…")
+                        text(pholix_ui::t!("settings.translation_models_loading"))
                             .key("translation-models-loading")
                             .font(type_::LABEL)
                             .color(t.text_secondary),
@@ -2308,7 +2309,7 @@ impl TranslationServiceEditState {
                 }
             } else {
                 body = body.child(
-                    text("可选模型（点击填入）")
+                    text(pholix_ui::t!("settings.translation_models_help"))
                         .key("translation-models-help")
                         .font(type_::LABEL)
                         .color(t.text_secondary),
@@ -2327,13 +2328,16 @@ impl TranslationServiceEditState {
             }
         }
         body = body.child(
-            text("Enter 下一项/保存 · ↑↓ 切换 · Esc 返回")
+            text(pholix_ui::t!("settings.translation_edit_footer"))
                 .key("translation-edit-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
         pholix_ui::page(
-            &format!("翻译服务 · {}", translation_service_label(self.service)),
+            &pholix_ui::tf!(
+                "settings.translation_edit_title",
+                ("service", &translation_service_label(self.service))
+            ),
             dark,
             body,
         )
@@ -2399,22 +2403,22 @@ impl TextSettingState {
     fn copy(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self.kind {
             TextSettingKind::ConfigUrl => (
-                "配置地址",
+                pholix_ui::t!("settings.config_url"),
                 "config",
-                "http(s) 地址或本地文件；留空恢复按 PHOLIX_CONFIG 与默认路径查找。",
-                "Enter 保存并重载 · Esc 返回",
+                pholix_ui::t!("settings.config_url_help"),
+                pholix_ui::t!("settings.config_url_footer"),
             ),
             TextSettingKind::UserAgent => (
-                "自定义 UA",
+                pholix_ui::t!("settings.user_agent"),
                 "ua",
-                "空串使用内置移动端 UA；修改后封面、插件请求与 getUserAgent 立即生效。",
-                "Enter 保存 · Esc 返回",
+                pholix_ui::t!("settings.user_agent_help"),
+                pholix_ui::t!("settings.user_agent_footer"),
             ),
             TextSettingKind::DanmakuApiUrl => (
-                "弹幕库地址",
+                pholix_ui::t!("settings.danmaku_api"),
                 "danmaku-api",
-                "含 {name}/{episode} 占位符时 GET，否则 POST 表单 name/episode；留空使用配置里的 danmaku。",
-                "Enter 保存 · Esc 返回",
+                pholix_ui::t!("settings.danmaku_api_help"),
+                pholix_ui::t!("settings.danmaku_api_footer"),
             ),
         }
     }
@@ -3344,7 +3348,7 @@ mod tests {
         assert!(edit.start_test().is_none());
         assert!(!edit.testing());
         assert!(
-            matches!(edit.test_result(), Some(Err(message)) if message.contains("需配置密钥")),
+            matches!(edit.test_result(), Some(Err(message)) if message.contains(pholix_ui::t!("settings.translation_service_needs_key"))),
             "缺密钥时直接给出原因"
         );
         let taps = pholix_ui::Taps::new();
@@ -3371,9 +3375,15 @@ mod tests {
         let mut settings = Settings::default();
         settings.set_translation_enabled(Service::ChatGpt, true);
         let mut page = TranslationServicesState::new(settings);
-        assert_eq!(page.service_status(Service::ChatGpt), "未登录");
+        assert_eq!(
+            page.service_status(Service::ChatGpt),
+            pholix_ui::t!("settings.translation_service_not_signed_in")
+        );
         page.set_chatgpt_account(Some("user@example.com".to_owned()));
-        assert_eq!(page.service_status(Service::ChatGpt), "可用");
+        assert_eq!(
+            page.service_status(Service::ChatGpt),
+            pholix_ui::t!("settings.translation_service_available")
+        );
         let chatgpt_index = page
             .ordered_services()
             .iter()

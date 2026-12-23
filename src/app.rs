@@ -19178,7 +19178,8 @@ mod tests {
         assert!(invalid.translation_probe_rx.is_none());
         assert!(matches!(
             invalid.translation_edit.as_ref().unwrap().test_result(),
-            Some(Err(message)) if message.contains("需配置密钥")
+            Some(Err(message))
+                if message.contains(pholix_ui::t!("settings.translation_service_needs_key"))
         ));
         assert_eq!(translation_probe_sample("en"), "早安。請把門關上。");
         assert_eq!(
@@ -19248,7 +19249,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .service_status(Service::ChatGpt),
-            "未登录"
+            pholix_ui::t!("settings.translation_service_not_signed_in")
         );
         assert!(state.activate());
         assert_eq!(state.screen, Screen::ChatGptAccount);
@@ -19302,7 +19303,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .service_status(Service::ChatGpt),
-            "未登录"
+            pholix_ui::t!("settings.translation_service_not_signed_in")
         );
 
         // Cancelling a pending sign-in clears the flag and notes it.

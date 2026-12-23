@@ -90,6 +90,15 @@ macro_rules! t {
     }};
 }
 
+/// 取当前语言文案并填充 `{{name}}` 占位符：key 在编译期校验。
+#[macro_export]
+macro_rules! tf {
+    ($name:literal, $($arg:expr),+ $(,)?) => {{
+        const KEY: $crate::i18n::Key = $crate::i18n::key($name);
+        $crate::i18n::I18N.format(KEY, &[$($arg),+])
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
