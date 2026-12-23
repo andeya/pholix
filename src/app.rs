@@ -4584,6 +4584,10 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                     clip.play();
                 }
                 dirty = true;
+            } else if state.player_from_live {
+                if state.play_next_live_program() {
+                    dirty = true;
+                }
             } else if state.play_next_episode() {
                 dirty = true;
             }
@@ -7753,6 +7757,63 @@ impl AppState {
             return false;
         };
         self.start_channel_fresh(channel)
+    }
+
+    /// 直播流结束（TV `LivePlaybackController.playNextProgram`）：当前频道有节目单
+    /// 且支持回看时播下一个节目，否则重连当前频道。
+    fn play_next_live_program(&mut self) -> bool {
+        if !self.player_from_live {
+            return false;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let Some(channel) = live.selected_channel().cloned() else {
+            return false;
+        };
+        let current_url = channel
+            .urls
+            .get(self.live_line)
+            .or_else(|| channel.urls.first())
+            .cloned();
+        let now = now_millis();
+        let next = pholix_live::epg::find_channel(
+            &self.epg,
+            &channel.tvg_id,
+            &channel.tvg_name,
+            &channel.name,
+        )
+        .and_then(|epg| {
+            let current = epg
+                .programs
+                .iter()
+                .position(|program| program.start_ms <= now && now < program.end_ms)?;
+            epg.programs.get(current + 1).cloned()
+        });
+        let catchup = pholix_live::model::Catchup::decide(
+            channel.catchup.clone().unwrap_or_default(),
+            live.live().catchup.clone().unwrap_or_default(),
+        )
+        .filter(|catchup| !catchup.is_empty());
+        if let (Some(next), Some(catchup), Some(url)) = (next, catchup, current_url.as_ref()) {
+            let target = catchup.format(url, next.start_ms, next.end_ms);
+            if !target.is_empty() {
+                let mut header = channel.header.clone();
+                if !channel.ua.is_empty() {
+                    header.insert("User-Agent".to_owned(), channel.ua.clone());
+                }
+                self.error = None;
+                self.player_title = format!("{} · {}", channel.name, next.title);
+                self.player_artist.clear();
+                self.player_episode_label.clear();
+                self.player_artwork.clear();
+                self.player_from_live = true;
+                self.screen = Screen::Player;
+                self.start_player(&target, &header, false);
+                return true;
+            }
+        }
+        self.start_channel(channel)
     }
 
     /// 换到另一个频道时从第一条线路开始。
@@ -11907,6 +11968,78 @@ mod tests {
         });
         assert!(state.step_episode(true), "不跨组时组内环绕");
         assert_eq!(state.player_title, "CCTV1");
+    }
+
+    #[test]
+    fn live_stream_end_plays_the_next_program_or_reconnects() {
+        use pholix_live::epg::{EpgChannel, Program};
+        use pholix_live::model::{Catchup, Channel, Group, Live};
+        let now = now_millis();
+        let channel = Channel {
+            name: "CCTV1".to_owned(),
+            tvg_name: "CCTV1".to_owned(),
+            urls: vec!["https://example.com/cctv1.m3u8".to_owned()],
+            catchup: Some(Catchup {
+                kind: "append".to_owned(),
+                source: "?playseek={utc:yyyyMMddHHmmss}".to_owned(),
+                ..Catchup::default()
+            }),
+            ..Channel::default()
+        };
+        let mut state = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![channel.clone()],
+                    ..Group::default()
+                }],
+                ..Live::default()
+            })),
+            epg: vec![EpgChannel {
+                id: "cctv1".to_owned(),
+                display_names: vec!["CCTV1".to_owned()],
+                icon: String::new(),
+                programs: vec![
+                    Program {
+                        title: "新闻联播".to_owned(),
+                        start_ms: now - 60_000,
+                        end_ms: now + 60_000,
+                    },
+                    Program {
+                        title: "下一档".to_owned(),
+                        start_ms: now + 60_000,
+                        end_ms: now + 120_000,
+                    },
+                ],
+            }],
+            ..AppState::default()
+        };
+        assert!(state.play_channel());
+        assert_eq!(state.player_title, "CCTV1");
+        assert!(state.play_next_live_program());
+        assert_eq!(state.player_title, "CCTV1 · 下一档");
+        assert_eq!(state.screen, Screen::Player);
+
+        // 没有回看模板时只能重连当前频道。
+        let mut fallback = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![Channel {
+                        catchup: None,
+                        ..channel
+                    }],
+                    ..Group::default()
+                }],
+                ..Live::default()
+            })),
+            epg: state.epg.clone(),
+            ..AppState::default()
+        };
+        assert!(fallback.play_channel());
+        assert!(fallback.play_next_live_program());
+        assert_eq!(fallback.player_title, "CCTV1");
+        assert!(fallback.media.is_some());
     }
 
     #[test]
