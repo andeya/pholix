@@ -1,5 +1,6 @@
 //! TV 翻译限流辅助：`utils/TranslationRetryAfter`、`SubtitleTranslationApi.retryDelayMillis`、
-//! `PublicSubtitleTranslationApi.isGoogleChallenge` 与 `SubtitleTranslationServices.isRateLimited`。
+//! `PublicSubtitleTranslationApi.isGoogleChallenge`、`SubtitleTranslationServices.isRateLimited`、
+//! `AudioTranslationRateLimit` 与 `TranslationFailureStreak`。
 
 use std::collections::HashMap;
 
@@ -225,6 +226,128 @@ pub fn is_rate_limited(
         || (service == Service::GoogleGtx && is_google_challenge(status, location, request_url))
 }
 
+/// TV `AudioTranslationRateLimit` 的默认重试延迟（毫秒）。
+pub const DEFAULT_AUDIO_RETRY_MS: i64 = 2_000;
+/// TV `AudioTranslationRateLimit.SHORT_RETRY_MS`。
+pub const SHORT_AUDIO_RETRY_MS: i64 = 3_000;
+const MIN_FALLBACK_MS: i64 = 30_000;
+const MAX_FALLBACK_MS: i64 = 300_000;
+
+/// TV `AudioTranslationRateLimit`：音轨翻译的限流截止与指数退避恢复。
+///
+/// 截止时间表按 scope 保存；方法接收调用方的单调毫秒时钟，便于测试与宿主替换时钟。
+#[derive(Debug, Clone)]
+pub struct AudioRateLimit {
+    scope: String,
+    fallback_ms: i64,
+    recovery_at: i64,
+    recovered_at: Option<i64>,
+    deadlines: HashMap<String, i64>,
+}
+
+impl AudioRateLimit {
+    #[must_use]
+    pub fn new(scope: &str) -> Self {
+        Self {
+            scope: scope.to_owned(),
+            fallback_ms: MIN_FALLBACK_MS,
+            recovery_at: 0,
+            recovered_at: None,
+            deadlines: HashMap::new(),
+        }
+    }
+
+    /// 当前 scope 剩余限流时间（毫秒）；过期条目顺带删除。
+    pub fn remaining_ms(&mut self, now_ms: i64) -> i64 {
+        let Some(deadline) = self.deadlines.get(&self.scope).copied() else {
+            return 0;
+        };
+        if deadline > now_ms {
+            deadline - now_ms
+        } else {
+            self.deadlines.remove(&self.scope);
+            0
+        }
+    }
+
+    /// TV `AudioTranslationRateLimit.check`：仍在限流时返回剩余毫秒。
+    pub fn check(&mut self, now_ms: i64) -> Option<i64> {
+        let delay = self.remaining_ms(now_ms);
+        (delay > 0).then_some(delay)
+    }
+
+    /// TV `AudioTranslationRateLimit.record`：负延迟按默认 2 秒记录，同 scope 取较晚截止。
+    pub fn record(&mut self, retry_ms: i64, now_ms: i64) {
+        let delay = if retry_ms < 0 {
+            DEFAULT_AUDIO_RETRY_MS
+        } else {
+            retry_ms
+        };
+        let deadline = now_ms.saturating_add(delay);
+        self.deadlines
+            .entry(self.scope.clone())
+            .and_modify(|current| *current = (*current).max(deadline))
+            .or_insert(deadline);
+    }
+
+    /// TV `AudioTranslationRateLimit.deferRecovery`：安排下一次恢复窗口并返回等待毫秒。
+    ///
+    /// 上次恢复后已满 5 分钟则把退避重置回 30 秒；每次调用后退避翻倍（上限 5 分钟）。
+    pub fn defer_recovery(&mut self, now_ms: i64) -> i64 {
+        if let Some(recovered_at) = self.recovered_at
+            && now_ms - recovered_at >= MAX_FALLBACK_MS
+        {
+            self.fallback_ms = MIN_FALLBACK_MS;
+        }
+        self.recovered_at = None;
+        self.recovery_at = now_ms.saturating_add(self.fallback_ms);
+        self.fallback_ms = (self.fallback_ms * 2).min(MAX_FALLBACK_MS);
+        (self.recovery_at - now_ms).max(self.remaining_ms(now_ms))
+    }
+
+    /// TV `AudioTranslationRateLimit.canRecover`：恢复窗口已到且没有限流截止。
+    pub fn can_recover(&mut self, now_ms: i64) -> bool {
+        now_ms >= self.recovery_at && self.remaining_ms(now_ms) == 0
+    }
+
+    /// TV `AudioTranslationRateLimit.recovered`：记录最近一次成功恢复时间。
+    pub fn recovered(&mut self, now_ms: i64) {
+        self.recovered_at = Some(now_ms);
+    }
+}
+
+/// TV `TranslationFailureStreak`：同一翻译服务连续失败 3 次后切换。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FailureStreak {
+    failures: u8,
+}
+
+impl FailureStreak {
+    pub const LIMIT: u8 = 3;
+
+    #[must_use]
+    pub fn will_reach_limit(&self) -> bool {
+        self.failures >= Self::LIMIT - 1
+    }
+
+    /// 记录一次失败；达到上限后返回 `true`（继续记录保持上限并仍返回 `true`）。
+    pub fn record_failure(&mut self) -> bool {
+        if self.failures < Self::LIMIT {
+            self.failures += 1;
+        }
+        self.failures == Self::LIMIT
+    }
+
+    pub fn reset(&mut self) {
+        self.failures = 0;
+    }
+
+    #[must_use]
+    pub fn failures(&self) -> u8 {
+        self.failures
+    }
+}
+
 /// TV `TranslationRetryAfter` 的内存表：按 endpoint 记录重试截止时间。
 #[derive(Debug, Default)]
 pub struct RetryAfter {
@@ -385,6 +508,68 @@ mod tests {
             Some("https://www.google.com/sorry/x"),
             "::"
         ));
+    }
+
+    #[test]
+    fn audio_rate_limit_tracks_retry_and_backoff() {
+        let mut limit = AudioRateLimit::new("scope");
+        assert_eq!(limit.remaining_ms(1_000), 0);
+        assert_eq!(limit.check(1_000), None);
+
+        limit.record(-1, 1_000);
+        assert_eq!(limit.remaining_ms(1_000), 2_000);
+        assert_eq!(limit.check(1_000), Some(2_000));
+        assert_eq!(limit.remaining_ms(2_999), 1);
+        assert_eq!(limit.remaining_ms(3_000), 0);
+        assert_eq!(limit.check(3_000), None);
+
+        limit.record(5_000, 0);
+        limit.record(3_000, 0);
+        assert_eq!(limit.remaining_ms(0), 5_000);
+        limit.record(-1, 0);
+        assert_eq!(limit.remaining_ms(0), 5_000);
+        assert_eq!(SHORT_AUDIO_RETRY_MS, 3_000);
+
+        let mut limit = AudioRateLimit::new("scope");
+        assert_eq!(limit.defer_recovery(0), 30_000);
+        assert!(!limit.can_recover(29_999));
+        assert!(limit.can_recover(30_000));
+        assert_eq!(limit.defer_recovery(1_000), 60_000);
+        assert!(!limit.can_recover(60_999));
+        assert!(limit.can_recover(61_000));
+        limit.recovered(2_000);
+        assert_eq!(limit.defer_recovery(302_000), 30_000);
+        limit.recovered(400_000);
+        assert_eq!(limit.defer_recovery(699_999), 60_000);
+
+        let mut limit = AudioRateLimit::new("scope");
+        limit.record(50_000, 0);
+        assert_eq!(limit.defer_recovery(0), 50_000);
+        let mut limit = AudioRateLimit::new("scope");
+        limit.record(40_000, 0);
+        assert_eq!(limit.defer_recovery(0), 40_000);
+        assert!(!limit.can_recover(30_000));
+        assert!(limit.can_recover(40_000));
+    }
+
+    #[test]
+    fn failure_streak_switches_after_three_failures() {
+        let mut streak = FailureStreak::default();
+        assert_eq!(streak.failures(), 0);
+        assert!(!streak.will_reach_limit());
+        assert!(!streak.record_failure());
+        assert_eq!(streak.failures(), 1);
+        assert!(!streak.will_reach_limit());
+        assert!(!streak.record_failure());
+        assert!(streak.will_reach_limit());
+        assert!(streak.record_failure());
+        assert_eq!(streak.failures(), 3);
+        assert!(streak.will_reach_limit());
+        assert!(streak.record_failure());
+        assert_eq!(streak.failures(), 3);
+        streak.reset();
+        assert_eq!(streak.failures(), 0);
+        assert!(!streak.will_reach_limit());
     }
 
     #[test]
