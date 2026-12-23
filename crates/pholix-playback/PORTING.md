@@ -21,6 +21,10 @@
 | `utils/SourceUrl.java` | `SourceUrl` | 完成（不含 `TorrentUrl.fromLegacy`） |
 | `utils/TorrentUrl.java` | `TorrentUrl` | 完成（不含旧版路径嗅探） |
 | `newpipe/.../sabr/{SabrSession,UmpReader,PoTokenState}.java` + `proto/youtube/video/sabr.proto` | `sabr::{SabrSession, Response, Segment, SabrError, CancelToken, ...}` | 完成（纯协议；未录制） |
+| `player/effect/audio/AudioEffectPreset.java` | `audio_effect::{PRESET_*, clamp_preset}` | 完成 |
+| `player/effect/audio/AudioEffectBands.java` | `audio_effect::Bands` | 完成（`empty`/`standard`/`clamp`/`snap_to_step`） |
+| `player/effect/audio/AudioPresetLevels.java` | `audio_effect::{preset_levels, gain_for}` | 完成（13 个预设与 10 段标准频段逐值对齐） |
+| `setting/AudioSetting.java`（`getDialogueLevel`/`getAppliedLevels`/`getEffectivePreamp`） | `audio_effect::{dialogue_level, applied_levels, effective_preamp, center_gain_available}` | 完成（纯计算；通道模式 `AudioChannelMode` 与 `AudioEffectConfig.from` 组装留给平台层） |
 
 ## 行为清单
 
@@ -90,8 +94,18 @@
 6. 取消：`CancelToken` 替代 TV 的线程中断检查，在请求前、铸造前后检查并返回 `SABR request cancelled`。
 7. rust-anything：该 unit 为 `ready`，但 TV 侧 NewPipe 整树依赖 Android/Protobuf 生成代码，按 `AGENTS.md` §6.2 不录制；以 9 个 Rust characterization 测试替代。
 
+## 音频音效
+
+1. 预设编号 0..13（`OFF`..`CUSTOM`），`clamp_preset` 夹到该区间；`Bands` 复刻频段范围与中心频率，`is_empty` 为无频段或 `min >= max`，`snap_to_step` 在 `step_size <= 0` 时只夹取。
+2. `preset_levels` 按 `AudioPresetLevels.of` 生成 13 个预设的电平（中心频率 `/1000` 取 Hz，按 TV 各频段阈值查表后夹到 `Bands` 范围）；`gain_for` 暴露同一查表。
+3. `dialogue_level` 复刻 `AudioSetting.getDialogueLevel`：增强值夹到 0..100，`<=0` Hz 或 0 返回 0，`<180` Hz 线性 -180..0，`<500` Hz 线性 -80..0，其余按 `max(0, 1 - |log2(hz/2500)|/2) * 650` 计算。
+4. `applied_levels` 复刻 `getAppliedLevels`：关闭时以 OFF 为零底，开启时按预设或自定义电平（自定义长度不符时退回 OFF），再叠加对话增强并用 Java `Math.round`（`floor(x + 0.5)`）夹回频段范围。
+5. `effective_preamp` 把预放夹到 -1200..0 后减去频段最大正增益；`center_gain_available` 仅 6/8 声道为真。
+6. rust-anything 未录制原因同 §6.2（TV 侧依赖 Android Media3 与 `AudioSetting` 静态偏好）；以 2 个 Rust characterization 测试替代。
+
 ## 未移植
 
 - SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR；`pholix-playback::sabr` 已移植 SABR 协议（UMP 分帧、请求构造、PoToken 与验证状态机），但宿主仍没有 YouTube 提取（Innertube/NewPipe）与 SABR 解复用器。
+- 音频音效应用：`pholix-playback::audio_effect` 已移植预设/频段/对话增强/预放参数计算；Rune `Player` 暂无均衡器/响度/声道模式接口，`AudioChannelMode` 与 `AudioEffectConfig.from` 组装留给平台层。
 - 系统媒体会话、通知栏、锁屏、耳机按键与封面缓存：Rune `Player` 无 `MediaSession`/`MediaMetadata` API，元数据只用于应用标题、投屏与字幕搜索。
 - TV 遥控器长按复位与上下键 ±1 秒微调（pholix 用独立「复位」按钮与直接设定当前值代替）。
