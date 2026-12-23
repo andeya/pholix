@@ -158,6 +158,7 @@
 | 3.7p | 历史进度统一为毫秒 | 完成 | 对齐 TV `History.position/duration` 的毫秒单位：`save_history` 存 `(秒*1000)`，`pholix_playback::history::resume_ms` 直接返回毫秒（去掉 app 侧 ×1000），历史列表进度按 `position/1000` 显示，同名合并窗口改为 `10*60*1000`；TV 备份/同步 JSON 与 pholix 互导不再出现续播位置错位（42 秒不再被 TV 当 42ms，TV 的 42_000ms 不再被当 42_000 秒）；旧 pholix 库中的秒值不做自动迁移（无法可靠区分）；更新 2 个根测试与 1 个 playback 测试；wasm check、clippy、arch-check 通过 |
 | 3.7o | 同名历史合并 | 完成 | 复刻 TV `History.merge`/`History.findByName`：保存历史前按片名查同配置旧记录，排除同键、要求双方时长有效且差值 ≤10 分钟；首个命中记录的片头/片尾在目标未设置时被继承，命中的旧记录全部删除；`Database::histories_named` + `pholix_playback::history::merge_same_name`，native 走 SQLite、wasm 过滤 localStorage；1 个存储测试 + 1 个 playback 测试 + 1 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7n | 历史页 60 天过滤 | 完成 | 复刻 TV `Constant.HISTORY_TIME`：`LocalDb::recent`（SQLite 与 Web localStorage）只返回最近 60 天内的历史，备份仍导出全部；更新 2 个历史测试的时间戳并新增 `history_hides_records_older_than_sixty_days`；wasm check、clippy、arch-check 通过 |
+| 3.7aa | 外部弹幕字体 | 完成 | 设置页新增「弹幕字体」「恢复默认弹幕字体」两行，与字幕字体共用选择/清洗/落盘/启动重注册流程（`danmaku_font_file`）；弹幕 `TextStyle` 经 `DanmakuView.family` 指向注册字体族，未设置时回退内置字体；1 个 settings 测试 + 1 个根测试（注册落盘与重置）并更新弹幕样式断言；wasm check、clippy、arch-check 通过 |
 | 3.7z | 外部字幕字体 | 完成 | 设置页新增「字幕字体」「恢复默认字体」两行；「字幕字体」经 Rune `Tx::pick_file`（ttf/otf/ttc/otc，≤32 MiB）读取字体，`Tx::add_font` 注册到 Rune 字体集合并取首个族名，字幕 `TextStyle` 用 `Family::intern` 指向该族；字体字节复制到 `<data>/fonts/<清洗文件名>`（主名 ≤48 字符），文件名存 `settings.json` 的 `subtitle_font_file`，启动时在 `poll` 读回重新注册；「恢复默认字体」清空设置并回退内置字体；1 个 settings 测试 + 4 个根测试（文件名清洗、目录读取、注册落盘与重置、非字体文件拒绝）；wasm check、clippy、arch-check 通过 |
 | 3.7y | 导出字幕 | 完成（保存对话框） | `pholix-subtitle::format_srt` 把 `Cue` 序列化为 SRT（序号、`hh:mm:ss,mmm`、空文本跳过、负/非有限时间归 0、毫秒四舍五入、条目间空行）；播放页字幕行新增「导出字幕」（`player-subtitle-export`），经 Rune `Tx::pick_save_file` 选保存位置，默认文件名由 `player_title` 清洗路径/保留/控制字符后加 `.srt`（空则 `subtitle`），成功写「已导出字幕 <名字>」到状态行与日志、失败/无字幕写原因；Android 等无路径对话框平台提示无法打开保存对话框；2 个 crate 测试 + 3 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7g | 本地字幕文件 | 完成（文件选择器） | 播放页新增「本地字幕 / 字幕 −0.5s / 字幕 +0.5s」一行；`Tx::pick_file` 弹系统选择器（srt/vtt/ass/ssa，Rune 在桌面/Android/iOS/Web 都实现），`pholix-subtitle::decode` 按 BOM/UTF-8/GBK 解码，上限 8 MiB；解析结果挂为 `local:<文件名>` 轨道并立即启用，`C` 可在本地/在线轨间切换，轨道标签计入本地字幕；测试覆盖 GBK 解码、扩展名/大小拒绝与切轨复用缓存 |
@@ -234,7 +235,7 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：字幕翻译/OCR；弹幕字体。
+1. 字幕：字幕翻译/OCR。
 2. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
 4. JS 插件：按插件配额。

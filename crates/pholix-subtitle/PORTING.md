@@ -23,7 +23,7 @@
 5. `active(cues, t)` 命中 `[start, end)` 的第一条。
 6. 播放器取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。本地字幕由播放页「本地字幕」调用 Rune `Tx::pick_file` 选择，`decode` 按 BOM/UTF-8/GBK 解码后以 `local:<文件名>` 轨道挂到列表末尾。
 6.1 播放页「导出字幕」调用 Rune `Tx::pick_save_file`，把当前 `subtitles` 经 `format_srt` 写成 SRT（序号从 1 起、`hh:mm:ss,mmm`、空文本跳过、负/非有限时间归 0、毫秒四舍五入、条目间空行），成功/失败写状态行与日志。
-6.2 外部字体（`ExternalFont`）：设置页「字幕字体」调用 Rune `Tx::pick_file`（ttf/otf/ttc/otc，上限 32 MiB），经 `Tx::add_font` 注册到 Rune 字体集合并取首个字体族名，字幕 `TextStyle` 用 `Family::intern` 指向该族；字体字节复制到 `<data>/fonts/<清洗后的文件名>`（保留扩展名、主名上限 48 字符），文件名写入 `settings.json` 的 `subtitle_font_file`，下次启动由 `poll` 读回并重新注册；「恢复默认字体」清空设置并解除字体族。
+6.2 外部字体（`ExternalFont`）：设置页「字幕字体」「弹幕字体」分别调用 Rune `Tx::pick_file`（ttf/otf/ttc/otc，上限 32 MiB），经 `Tx::add_font` 注册到 Rune 字体集合并取首个字体族名，字幕/弹幕 `TextStyle` 用 `Family::intern` 指向各自字体族；字体字节复制到 `<data>/fonts/<清洗后的文件名>`（保留扩展名、主名上限 48 字符），文件名写入 `settings.json` 的 `subtitle_font_file`/`danmaku_font_file`，下次启动由 `poll` 读回并重新注册；「恢复默认字体」「恢复默认弹幕字体」清空设置并解除对应字体族。
 7. `service::Query`：从片名尾部 `S01E02` 提取季集（大小写与 `S1 E2`/`S01_E02` 均可），`matches_episode` 对发布名做同样匹配；`with_episode_input` 接受 `S1E2`、`第1季第2集`、单独集号。
 8. 字幕站请求与解析全部是纯函数，返回 `Request { method,url,headers,body }` 和 `Page { items,next_offset }`；HTTP 由调用方执行，便于语料测试。
 9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。
