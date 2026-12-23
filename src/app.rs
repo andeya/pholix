@@ -7325,16 +7325,26 @@ fn live_from_text(source: &str, text: &str) -> Option<(pholix_live::config::Live
 }
 
 /// EPG 地址：`PHOLIX_EPG` 优先，其次 M3U 的 `tvg-url`；逗号分隔。
+///
+/// 直播源自带的 EPG 只取不含 `{` 且含 `xml`/`gz` 的条目（TV `Live.getEpgXml`），
+/// 模板地址留给频道级 EPG 展开。
 fn epg_urls(live: &pholix_live::model::Live) -> Vec<String> {
     let env = std::env::var("PHOLIX_EPG").unwrap_or_default();
-    let source = if env.trim().is_empty() {
-        live.epg.as_str()
+    if env.trim().is_empty() {
+        parse_epg_urls(&live.epg, true)
     } else {
-        env.as_str()
-    };
+        parse_epg_urls(env.trim(), false)
+    }
+}
+
+fn parse_epg_urls(source: &str, xml_only: bool) -> Vec<String> {
     source
         .split(',')
         .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .filter(|url| {
+            !xml_only || (!url.contains('{') && (url.contains("xml") || url.contains("gz")))
+        })
         .map(catalog::convert_url)
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
         .collect()
@@ -16050,6 +16060,26 @@ mod tests {
         let settings = state.settings.settings();
         assert_eq!(settings.subtitle_token(Service::Assrt), "cfg-token");
         assert!(settings.subtitle_service_ready(Service::Assrt));
+    }
+
+    #[test]
+    fn live_epg_urls_skip_templates_and_non_xml_entries() {
+        let urls = parse_epg_urls(
+            " http://a.example/e.xml , http://b.example/?name={name} , http://c.example/guide.gz , file:///tmp/x.xml ",
+            true,
+        );
+        assert_eq!(
+            urls,
+            ["http://a.example/e.xml", "http://c.example/guide.gz"]
+        );
+        let explicit = parse_epg_urls(
+            "http://a.example/guide, http://b.example/?name={name}",
+            false,
+        );
+        assert_eq!(
+            explicit,
+            ["http://a.example/guide", "http://b.example/?name={name}"]
+        );
     }
 
     #[test]
