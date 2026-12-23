@@ -6270,6 +6270,138 @@ impl AppState {
                 self.handle_search_action(SearchAction::Start(word))
             }
             pholix_remote::Action::Danmaku(payload) => self.inject_danmaku(&payload),
+            pholix_remote::Action::Refresh(refresh) => self.apply_refresh(refresh),
+        }
+    }
+
+    /// 遥控端刷新请求：按目标重载当前页面的数据源。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_refresh(&mut self, refresh: pholix_remote::Refresh) -> bool {
+        match refresh {
+            pholix_remote::Refresh::Home(site_key) => {
+                let site = if site_key.is_empty() {
+                    if self.screen == Screen::Home {
+                        self.home
+                            .selected()
+                            .cloned()
+                            .or_else(|| self.current_site.clone())
+                    } else {
+                        self.current_site
+                            .clone()
+                            .or_else(|| self.home.selected().cloned())
+                    }
+                } else {
+                    self.home
+                        .sites()
+                        .iter()
+                        .find(|site| site.key == site_key)
+                        .cloned()
+                        .or_else(|| {
+                            self.current_site
+                                .clone()
+                                .filter(|site| site.key == site_key)
+                        })
+                };
+                let Some(site) = site else {
+                    return false;
+                };
+                self.current_site = Some(site.clone());
+                self.browse = BrowseState::default();
+                self.list = None;
+                self.error = None;
+                self.screen = Screen::Browse;
+                self.pending = catalog::home(site, self.wake.0.clone());
+                true
+            }
+            pholix_remote::Refresh::Live => {
+                let was_live = self.screen == Screen::Live;
+                if !self.load_live_sources() {
+                    self.set_error("直播源加载失败");
+                    return true;
+                }
+                if was_live {
+                    return self.open_live();
+                }
+                true
+            }
+            pholix_remote::Refresh::Detail => {
+                if self.screen != Screen::Detail {
+                    return false;
+                }
+                let (Some(site), Some(detail)) = (self.current_site.clone(), self.detail.as_ref())
+                else {
+                    return false;
+                };
+                let id = detail.vod().vod_id.clone();
+                if id.is_empty() {
+                    return false;
+                }
+                self.error = None;
+                self.pending = catalog::detail(site, id, self.wake.0.clone());
+                self.pending.is_some()
+            }
+            pholix_remote::Refresh::Player => {
+                if self.screen != Screen::Player {
+                    return false;
+                }
+                if self
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.selected_episode().is_some())
+                {
+                    return self.play_selected();
+                }
+                let source = self.episode_url.clone();
+                if source.is_empty() {
+                    return false;
+                }
+                let header = self.media_headers.clone();
+                let preloadable = !self.player_from_live;
+                self.error = None;
+                self.start_player(&source, &header, preloadable);
+                true
+            }
+            pholix_remote::Refresh::Category => {
+                if self.current_category.is_none() {
+                    return false;
+                }
+                self.open_selected_category()
+            }
+            pholix_remote::Refresh::Danmaku(path) => {
+                if self.screen != Screen::Player {
+                    return false;
+                }
+                if !is_danmaku_source(&path) {
+                    self.set_error("不支持的弹幕源");
+                    return true;
+                }
+                self.danmaku_sources.clear();
+                self.danmaku_tracks = vec![path.clone()];
+                self.danmaku_index = 0;
+                self.load_danmaku(&path);
+                true
+            }
+            pholix_remote::Refresh::Subtitle(path) => {
+                if self.screen != Screen::Player {
+                    return false;
+                }
+                let sub = pholix_core::model::Sub {
+                    url: path,
+                    ..pholix_core::model::Sub::default()
+                };
+                if track_format(&sub).is_none() && !is_zip_track(&sub) {
+                    self.set_error("不支持的字幕地址");
+                    return true;
+                }
+                self.sub_tracks.push(sub);
+                self.sub_index = self.sub_tracks.len() - 1;
+                self.subtitle_on = true;
+                self.subtitle_delay = 0.0;
+                self.subtitle_note = "已载入遥控字幕".to_owned();
+                self.persist_play_prefs();
+                self.fetch_subtitle();
+                true
+            }
         }
     }
 
@@ -11474,6 +11606,49 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn refresh_without_context_is_ignored() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Home("missing".to_owned())));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Detail));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Player));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Category));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Danmaku(
+            "https://example.com/1.xml".to_owned()
+        )));
+        assert!(!state.apply_refresh(pholix_remote::Refresh::Subtitle(
+            "https://example.com/a.srt".to_owned()
+        )));
+    }
+
+    #[test]
+    fn refresh_home_selects_the_named_site_and_opens_browse() {
+        let mut state =
+            AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
+        assert!(state.apply_refresh(pholix_remote::Refresh::Home("b".to_owned())));
+        assert_eq!(state.screen, Screen::Browse);
+        assert_eq!(
+            state.current_site.as_ref().map(|site| site.key.as_str()),
+            Some("b")
+        );
+        assert!(state.pending.is_some());
+    }
+
+    #[test]
+    fn refresh_rejects_unknown_danmaku_and_subtitle_sources_on_player() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.screen = Screen::Player;
+        assert!(state.apply_refresh(pholix_remote::Refresh::Danmaku(
+            "https://example.com/not-a-danmaku".to_owned()
+        )));
+        assert_eq!(state.error.as_deref(), Some("不支持的弹幕源"));
+        state.error = None;
+        assert!(state.apply_refresh(pholix_remote::Refresh::Subtitle(
+            "https://example.com/a.bin".to_owned()
+        )));
+        assert_eq!(state.error.as_deref(), Some("不支持的字幕地址"));
     }
 
     #[test]

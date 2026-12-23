@@ -71,6 +71,25 @@ impl Command {
     }
 }
 
+/// `/action?do=refresh&type=…` 的刷新目标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refresh {
+    /// 重新拉取站点首页内容；`siteKey` 为空表示当前站点。
+    Home(String),
+    /// 重新读取直播源。
+    Live,
+    /// 重新拉取当前详情。
+    Detail,
+    /// 重新起播当前地址。
+    Player,
+    /// 重新拉取当前分类第一页。
+    Category,
+    /// 把弹幕源切换到指定地址并重载。
+    Danmaku(String),
+    /// 载入指定字幕地址并启用。
+    Subtitle(String),
+}
+
 /// 带载荷的 `/action` 请求；与按键分开，避免把字符串塞进 `Copy` 的 `Command`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -80,6 +99,8 @@ pub enum Action {
     Search(String),
     /// 在当前播放器上立即显示一条弹幕；载荷为 `[时间,模式,字号,颜色]文本` 或纯文本。
     Danmaku(String),
+    /// 刷新当前页面的数据源。
+    Refresh(Refresh),
 }
 
 /// 页面轮询的播放状态。
@@ -428,6 +449,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                         && !text.chars().any(char::is_control)
                 })
                 .map(|text| Action::Danmaku(text.to_owned())),
+            Some("refresh") => refresh_action(request),
             _ => None,
         };
         return match action {
@@ -435,7 +457,9 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
                 Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
             },
-            None if job.is_some_and(|job| matches!(job, "push" | "search" | "danmaku")) => {
+            None if job
+                .is_some_and(|job| matches!(job, "push" | "search" | "danmaku" | "refresh")) =>
+            {
                 Response::text(400, "application/json", r#"{"ok":false}"#)
             }
             None => Response::text(
@@ -459,6 +483,36 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
         Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
         Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
     }
+}
+
+/// `/action?do=refresh&type=…`：`home` 的 `siteKey` 可省略；弹幕/字幕必须带非空 `path`。
+fn refresh_action(request: &Request) -> Option<Action> {
+    let refresh = match request.query.get("type").map(String::as_str)? {
+        "home" => {
+            let key = request.query.get("siteKey").map_or("", |key| key.trim());
+            if key.chars().count() > 100 || key.chars().any(char::is_control) {
+                return None;
+            }
+            Refresh::Home(key.to_owned())
+        }
+        "live" => Refresh::Live,
+        "detail" => Refresh::Detail,
+        "player" => Refresh::Player,
+        "category" => Refresh::Category,
+        "danmaku" => Refresh::Danmaku(media_path(request.query.get("path")?)?),
+        "subtitle" => Refresh::Subtitle(media_path(request.query.get("path")?)?),
+        _ => return None,
+    };
+    Some(Action::Refresh(refresh))
+}
+
+/// 刷新载荷里的地址：去空白后非空、无空白/控制字符且 ≤4096 字节。
+fn media_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    (!path.is_empty()
+        && path.len() <= 4096
+        && !path.chars().any(|ch| ch.is_whitespace() || ch.is_control()))
+    .then(|| path.to_owned())
 }
 
 /// `push` 只接受可直接播放的 HTTP(S) 地址，避免遥控端把本机文件路径塞进播放器。
@@ -1123,6 +1177,53 @@ mod tests {
                 vec![("k", "t"), ("do", "danmaku"), ("text", " 普通弹幕 ")],
                 Action::Danmaku("普通弹幕".to_owned()),
             ),
+            (
+                vec![("k", "t"), ("do", "refresh"), ("type", "home")],
+                Action::Refresh(Refresh::Home(String::new())),
+            ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "refresh"),
+                    ("type", "home"),
+                    ("siteKey", " 站点甲 "),
+                ],
+                Action::Refresh(Refresh::Home("站点甲".to_owned())),
+            ),
+            (
+                vec![("k", "t"), ("do", "refresh"), ("type", "live")],
+                Action::Refresh(Refresh::Live),
+            ),
+            (
+                vec![("k", "t"), ("do", "refresh"), ("type", "detail")],
+                Action::Refresh(Refresh::Detail),
+            ),
+            (
+                vec![("k", "t"), ("do", "refresh"), ("type", "player")],
+                Action::Refresh(Refresh::Player),
+            ),
+            (
+                vec![("k", "t"), ("do", "refresh"), ("type", "category")],
+                Action::Refresh(Refresh::Category),
+            ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "refresh"),
+                    ("type", "danmaku"),
+                    ("path", " https://example.com/1.xml "),
+                ],
+                Action::Refresh(Refresh::Danmaku("https://example.com/1.xml".to_owned())),
+            ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "refresh"),
+                    ("type", "subtitle"),
+                    ("path", "https://example.com/a.srt"),
+                ],
+                Action::Refresh(Refresh::Subtitle("https://example.com/a.srt".to_owned())),
+            ),
         ] {
             let response = dispatch(
                 &request("/action", &query),
@@ -1144,6 +1245,22 @@ mod tests {
             vec![("k", "t"), ("do", "danmaku"), ("text", "   ")],
             vec![("k", "t"), ("do", "danmaku"), ("text", "a\nb")],
             vec![("k", "t"), ("do", "danmaku"), ("text", &"弹".repeat(501))],
+            vec![("k", "t"), ("do", "refresh")],
+            vec![("k", "t"), ("do", "refresh"), ("type", "unknown")],
+            vec![("k", "t"), ("do", "refresh"), ("type", "danmaku")],
+            vec![("k", "t"), ("do", "refresh"), ("type", "subtitle")],
+            vec![
+                ("k", "t"),
+                ("do", "refresh"),
+                ("type", "danmaku"),
+                ("path", "a b"),
+            ],
+            vec![
+                ("k", "t"),
+                ("do", "refresh"),
+                ("type", "home"),
+                ("siteKey", "a\nb"),
+            ],
         ] {
             assert_eq!(
                 dispatch(
@@ -1204,7 +1321,7 @@ mod tests {
             assert_eq!(response.status, 200, "action {kind}");
             assert_eq!(rx.try_recv().unwrap(), expected);
         }
-        for (do_name, kind, status_code) in [("refresh", "home", 501), ("control", "", 400)] {
+        for (do_name, kind, status_code) in [("sync", "", 501), ("control", "", 400)] {
             assert_eq!(
                 handle(
                     &request("/action", &[("k", "t"), ("do", do_name), ("type", kind)]),
