@@ -8131,7 +8131,8 @@ impl AppState {
 
     /// 字幕延迟 ±0.5s；夹在 ±30s，避免误按键后字幕彻底消失。
     fn adjust_subtitle_delay(&mut self, delta: f64) {
-        self.subtitle_delay = (self.subtitle_delay + delta).clamp(-30.0, 30.0);
+        let limit = pholix_subtitle::offset::MAX_OFFSET_MS as f64 / 1000.0;
+        self.subtitle_delay = (self.subtitle_delay + delta).clamp(-limit, limit);
         self.subtitle_note.clear();
     }
 
@@ -19813,6 +19814,10 @@ mod tests {
         state.adjust_subtitle_delay(-1.0);
         assert_eq!(state.subtitle_at(0.6), "你好");
         assert_eq!(state.subtitle_at(2.2), "");
+        state.adjust_subtitle_delay(1_000.0);
+        assert_eq!(state.subtitle_delay, 300.0);
+        state.adjust_subtitle_delay(-1_000.0);
+        assert_eq!(state.subtitle_delay, -300.0);
     }
 
     #[test]

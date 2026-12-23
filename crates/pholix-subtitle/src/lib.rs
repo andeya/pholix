@@ -4,6 +4,7 @@
 //! 播放器把 `clip.time()` 传进来取当前句。服务端搜索协议见 [`service`]，翻译请求/解析与模型列表见 [`translate`]；OCR 未移植。
 
 pub mod archive;
+pub mod offset;
 pub mod service;
 pub mod translate;
 
