@@ -277,17 +277,21 @@ pub struct Group {
 }
 
 impl Group {
-    /// `pass` 为真时保留完整名字，不再把后缀解释成密码。
+    /// TV `Group(String, boolean)`：名字含 `_` 时始终去掉后缀，`pass` 为真则不再把后缀当密码；
+    /// 去掉后缀后名字为空时用默认分组名「直播」。
     #[must_use]
     pub fn new(name: &str, pass: bool) -> Self {
         let mut group = Self::default();
-        if pass {
-            group.name = name.to_owned();
-        } else if let Some((head, tail)) = name.split_once('_') {
+        if let Some((head, tail)) = name.split_once('_') {
             group.name = head.to_owned();
-            group.pass = tail.to_owned();
+            if !pass {
+                group.pass = tail.to_owned();
+            }
         } else {
             group.name = name.to_owned();
+        }
+        if group.name.is_empty() {
+            group.name = "直播".to_owned();
         }
         group
     }

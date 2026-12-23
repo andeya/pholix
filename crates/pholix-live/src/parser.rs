@@ -515,8 +515,22 @@ mod tests {
         assert_eq!(hidden.pass, "1234");
         assert!(hidden.is_hidden());
         let visible = Group::new("央视_1234", true);
-        assert_eq!(visible.name, "央视_1234");
+        assert_eq!(visible.name, "央视");
+        assert!(visible.pass.is_empty());
         assert!(!visible.is_hidden());
+        assert_eq!(Group::new("", false).name, "直播");
+        assert_eq!(Group::new("_1234", false).name, "直播");
+        assert_eq!(Group::new("_1234", false).pass, "1234");
+    }
+
+    #[test]
+    fn m3u_and_txt_use_the_default_group_for_empty_names() {
+        let mut m3u = Live::default();
+        parse(&mut m3u, "#EXTM3U\n#EXTINF:-1,A\nhttp://a\n");
+        assert_eq!(m3u.groups[0].name, "直播");
+        let mut txt = Live::default();
+        parse(&mut txt, ",http://a\n");
+        assert_eq!(txt.groups[0].name, "直播");
     }
 
     #[test]
