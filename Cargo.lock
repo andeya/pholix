@@ -1543,6 +1543,7 @@ dependencies = [
  "pholix-feature-home",
  "pholix-feature-list",
  "pholix-feature-live",
+ "pholix-feature-plugins",
  "pholix-feature-search",
  "pholix-feature-settings",
  "pholix-js",
@@ -1656,6 +1657,10 @@ version = "0.1.0"
 [[package]]
 name = "pholix-feature-plugins"
 version = "0.1.0"
+dependencies = [
+ "pholix-ui",
+ "rune",
+]
 
 [[package]]
 name = "pholix-feature-remote"
