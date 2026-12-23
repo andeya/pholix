@@ -234,6 +234,9 @@ pub fn start(
         let enabled = Arc::clone(&enabled);
         let screenshot_busy = Arc::clone(&screenshot_busy);
         Arc::new(move |request: Request| -> Response {
+            if request.method == "GET" && request.path == "/remote/ws" {
+                return websocket(request, &token, &enabled, &status);
+            }
             dispatch(
                 &request,
                 &token,
@@ -468,30 +471,82 @@ fn dispatch(
                 .lock()
                 .map(|status| status.clone())
                 .unwrap_or_default();
-            let body = format!(
-                r#"{{"title":{},"artist":{},"screen":{},"artwork":{},"url":{},"hasMedia":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{},"repeatOne":{}}}"#,
-                json(&status.title),
-                json(&status.artist),
-                json(&status.screen),
-                json(&artwork_ref(&status.artwork)),
-                json(&status.url),
-                status.has_media,
-                status.playing,
-                status.position,
-                status.duration,
-                status.volume,
-                status.speed,
-                status.subtitle,
-                status.danmaku,
-                status.scale,
-                json(&status.subtitle_track),
-                json(&status.danmaku_track),
-                status.repeat_one
-            );
-            Response::text(200, "application/json", body)
+            Response::text(200, "application/json", status_json(&status))
         }
         _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
     }
+}
+
+/// 状态 JSON：页面轮询与 WebSocket 推送共用同一份字段。
+fn status_json(status: &Status) -> String {
+    format!(
+        r#"{{"title":{},"artist":{},"screen":{},"artwork":{},"url":{},"hasMedia":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{},"repeatOne":{}}}"#,
+        json(&status.title),
+        json(&status.artist),
+        json(&status.screen),
+        json(&artwork_ref(&status.artwork)),
+        json(&status.url),
+        status.has_media,
+        status.playing,
+        status.position,
+        status.duration,
+        status.volume,
+        status.speed,
+        status.subtitle,
+        status.danmaku,
+        status.scale,
+        json(&status.subtitle_track),
+        json(&status.danmaku_track),
+        status.repeat_one
+    )
+}
+
+/// WebSocket 推送间隔；页面连上后每秒收一帧状态，替代 2 秒轮询。
+const WS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// `GET /remote/ws?k=<token>`：升级为 WebSocket 并持续推送状态 JSON。
+fn websocket(
+    request: Request,
+    token: &str,
+    enabled: &Arc<AtomicBool>,
+    status: &Arc<Mutex<Status>>,
+) -> Response {
+    if request.query.get("k").map(String::as_str) != Some(token) {
+        return Response::text(403, "text/plain; charset=utf-8", "forbidden");
+    }
+    if !enabled.load(Ordering::Relaxed) {
+        return Response::text(403, "text/plain; charset=utf-8", "disabled");
+    }
+    let enabled = Arc::clone(enabled);
+    let status = Arc::clone(status);
+    pholix_server::ws::accept(&request, move |mut stream| {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+        while enabled.load(Ordering::Relaxed) {
+            let snapshot = status
+                .lock()
+                .map(|status| status.clone())
+                .unwrap_or_default();
+            if pholix_server::ws::send_text(&mut stream, &status_json(&snapshot)).is_err() {
+                break;
+            }
+            let deadline = std::time::Instant::now() + WS_INTERVAL;
+            while std::time::Instant::now() < deadline {
+                match pholix_server::ws::read_frame(&mut stream) {
+                    Ok(pholix_server::ws::Frame::Close) => return,
+                    Ok(pholix_server::ws::Frame::Ping(payload)) => {
+                        let _ = pholix_server::ws::send_pong(&mut stream, &payload);
+                    }
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(_) => return,
+                }
+            }
+        }
+    })
 }
 
 /// `/media`：TV 客户端读取的播放快照；没有播放器时返回空对象。
@@ -874,6 +929,7 @@ fn artwork_response(url: &str) -> Result<Response, String> {
             headers,
             body: image.bytes,
             file: None,
+            upgrade: None,
         });
     }
     fetch_artwork(url)
@@ -907,6 +963,7 @@ fn fetch_artwork(url: &str) -> Result<Response, String> {
         headers,
         body: response.body,
         file: None,
+        upgrade: None,
     })
 }
 
@@ -1075,10 +1132,7 @@ async function shot(){
   if(img.dataset.url)URL.revokeObjectURL(img.dataset.url);
   const url=URL.createObjectURL(blob);img.dataset.url=url;img.src=url;img.hidden=false;
 }
-async function poll(){try{
-  const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
-  if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
-  const s=await r.json();
+function render(s){
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
   if(s.artwork){const src=s.artwork+"&k="+encodeURIComponent(K);if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
@@ -1094,7 +1148,20 @@ async function poll(){try{
   scale.textContent="画面："+["适应","拉伸","裁切"][last.scale];
   subtitles.textContent=s.subtitleTrack||"字幕轨";
   danmakus.textContent=s.danmakuTrack||"弹幕源";
+}
+let live=false;
+async function poll(){if(live)return;try{
+  const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
+  if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
+  render(await r.json());
 }catch(e){meta.textContent="连接失败"}}
+function connect(){try{
+  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/remote/ws?k="+encodeURIComponent(K));
+  ws.onopen=()=>{live=true};
+  ws.onmessage=e=>{try{render(JSON.parse(e.data))}catch{}};
+  ws.onerror=()=>{try{ws.close()}catch{}};
+  ws.onclose=()=>{live=false;setTimeout(connect,2000)};
+}catch{}}
 async function pollLogs(){try{
   const r=await fetch("/log/info?k="+encodeURIComponent(K),{cache:"no-store"});
   if(!r.ok){logs.hidden=true;return}
@@ -1103,7 +1170,7 @@ async function pollLogs(){try{
   logs.hidden=lines.length===0;
   logs.scrollTop=logs.scrollHeight;
 }catch(e){logs.hidden=true}}
-poll();pollLogs();setInterval(poll,2000);setInterval(pollLogs,5000);
+poll();pollLogs();connect();setInterval(poll,2000);setInterval(pollLogs,5000);
 </script>
 </body></html>
 "##;
@@ -1737,6 +1804,59 @@ mod tests {
         assert!(get("/remote/key?k=bad&code=down").contains("forbidden"));
         remote.set_enabled(false);
         assert!(get("/remote/key?k=tok&code=down").contains("disabled"));
+    }
+
+    #[test]
+    fn websocket_pushes_status_frames_and_requires_the_token() {
+        use std::io::{Read, Write};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let status = Arc::new(Mutex::new(Status {
+            title: "片名".to_owned(),
+            playing: true,
+            ..Status::default()
+        }));
+        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
+        let addr = remote.addr();
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /remote/ws?k=tok HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        assert!(
+            head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+            "{head}"
+        );
+        let pholix_server::ws::Frame::Text(text) =
+            pholix_server::ws::read_frame(&mut stream).unwrap()
+        else {
+            panic!("expected a text frame");
+        };
+        assert!(text.contains(r#""title":"片名""#), "{text}");
+        assert!(text.contains(r#""playing":true"#), "{text}");
+        stream.write_all(&[0x88, 0x80, 0, 0, 0, 0]).unwrap();
+
+        let mut denied = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            denied,
+            "GET /remote/ws?k=bad HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+        .unwrap();
+        let mut reply = String::new();
+        denied.read_to_string(&mut reply).unwrap();
+        assert!(reply.contains("403"), "{reply}");
     }
 
     #[test]
