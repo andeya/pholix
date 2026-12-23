@@ -1570,6 +1570,7 @@ dependencies = [
 name = "pholix-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "regex",
  "serde",
  "serde_json",
@@ -1777,6 +1778,8 @@ version = "0.1.0"
 name = "pholix-remote"
 version = "0.1.0"
 dependencies = [
+ "md-5",
+ "pholix-core",
  "pholix-net",
  "pholix-server",
  "serde_json",
