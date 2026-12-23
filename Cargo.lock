@@ -1827,9 +1827,11 @@ dependencies = [
 name = "pholix-subtitle"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "encoding_rs",
  "quick-xml",
  "regex",
+ "rsa",
  "serde_json",
  "sha2",
  "url",
