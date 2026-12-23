@@ -1414,13 +1414,23 @@ fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
         .map_err(|error| pholix_ui::tf!("subtitle.err_search_failed", ("error", &error)))
 }
 
-/// 字幕翻译目标语言；空白回退简体中文。
+/// 字幕翻译目标语言：本地设置 → 配置 `targetLanguage` → 当前界面语言（TV `getTargetLanguage`）。
 fn subtitle_translate_language(settings: &Settings) -> String {
-    let language = settings.subtitle_translate_lang.trim();
-    if language.is_empty() {
+    let local = settings.subtitle_translate_lang.trim();
+    if let Some(language) = pholix_subtitle::translate::normalize_target_language(local) {
+        return language.to_owned();
+    }
+    let configured = settings.config_translation.target_language.trim();
+    if let Some(language) = pholix_subtitle::translate::normalize_target_language(configured) {
+        return language.to_owned();
+    }
+    let locale = pholix_ui::i18n::current_locale();
+    if locale.starts_with("zh-Hant") {
+        "zh-TW".to_owned()
+    } else if locale.starts_with("zh") {
         "zh-CN".to_owned()
     } else {
-        language.to_owned()
+        "en".to_owned()
     }
 }
 
@@ -18968,12 +18978,16 @@ mod tests {
             state.subtitle_note,
             pholix_ui::t!("translate.err_nothing_to_translate")
         );
-        let mut settings = Settings::default();
+        let mut settings = Settings {
+            subtitle_translate_lang: "  ".to_owned(),
+            ..Settings::default()
+        };
+        settings.config_translation.target_language = "fr".to_owned();
+        assert_eq!(subtitle_translate_language(&settings), "fr");
+        settings.config_translation.target_language = "bogus".to_owned();
         assert_eq!(subtitle_translate_language(&settings), "zh-CN");
-        settings.subtitle_translate_lang = "  ".to_owned();
-        assert_eq!(subtitle_translate_language(&settings), "zh-CN");
-        settings.subtitle_translate_lang = "en".to_owned();
-        assert_eq!(subtitle_translate_language(&settings), "en");
+        settings.subtitle_translate_lang = "th".to_owned();
+        assert_eq!(subtitle_translate_language(&settings), "th");
     }
 
     #[test]

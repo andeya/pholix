@@ -483,6 +483,20 @@ fn parse_public(service: Service, body: &str) -> Result<String, Error> {
 ///
 /// # Errors
 /// 目标语言为空/含控制字符、MyMemory 单句超过 500 UTF-8 字节或 URL 无法构造。
+/// TV `SubtitleTranslationSetting.TARGET_LANGUAGES` 的字幕翻译目标语言。
+pub const TARGET_LANGUAGES: [&str; 12] = [
+    "zh-TW", "zh-CN", "en", "ja", "ko", "es", "fr", "de", "pt", "vi", "id", "th",
+];
+
+/// 把语言代码规范化到 [`TARGET_LANGUAGES`]；未知值返回 `None`。
+#[must_use]
+pub fn normalize_target_language(language: &str) -> Option<&'static str> {
+    TARGET_LANGUAGES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == language)
+}
+
 pub fn request(service: Service, text: &str, language: &str) -> Result<Request, Error> {
     if !uses_public(service) {
         return Err(error("Service uses its own request format"));
