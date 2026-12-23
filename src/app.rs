@@ -911,6 +911,8 @@ enum SubtitlePayload {
         cues: Vec<pholix_subtitle::Cue>,
         /// 成功服务对应的缓存键；测试/无配置时为 `None`。
         cache_key: Option<String>,
+        /// ChatGPT 账号翻译后的最新账号状态（刷新令牌或作废时更新）。
+        chatgpt: Option<pholix_subtitle::translate::chatgpt::AccountState>,
     },
     Failed(String),
 }
@@ -1674,24 +1676,99 @@ fn ensure_not_cancelled(task: &TranslationTask) -> Result<(), String> {
 
 /// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，
 /// 全部失败返回最后一个错误；成功时同时返回命中的配置下标。
-fn translate_cues(
+/// 一次翻译尝试的后端：普通服务配置或 ChatGPT 账号。
+#[derive(Debug, Clone)]
+enum TranslationBackend {
+    Config(pholix_subtitle::translate::Config),
+    ChatGpt(ChatGptSession),
+}
+
+/// ChatGPT 账号翻译会话；刷新或作废后的账号状态随任务返回。
+#[derive(Debug, Clone)]
+struct ChatGptSession {
+    client_id: String,
+    token: pholix_subtitle::translate::chatgpt::Token,
+    account: pholix_subtitle::translate::chatgpt::AccountState,
+    model: Option<String>,
+}
+
+impl TranslationBackend {
+    fn service(&self) -> pholix_subtitle::translate::Service {
+        match self {
+            Self::Config(config) => config.service,
+            Self::ChatGpt(_) => pholix_subtitle::translate::Service::ChatGpt,
+        }
+    }
+}
+
+/// 按设置生成翻译后端顺序：已启用且已登录的 ChatGPT 账号按优先级插入普通服务列表。
+fn translation_backends(
+    settings: &Settings,
+    account: &pholix_subtitle::translate::chatgpt::AccountState,
+) -> Vec<TranslationBackend> {
+    use pholix_subtitle::translate::Service;
+
+    let mut backends: Vec<TranslationBackend> = settings
+        .translation_configs()
+        .into_iter()
+        .map(TranslationBackend::Config)
+        .collect();
+    if settings.translation_service_enabled(Service::ChatGpt)
+        && let Some((client_id, token)) = account.active()
+    {
+        let before: Vec<Service> = settings
+            .translation_service_order()
+            .into_iter()
+            .take_while(|service| *service != Service::ChatGpt)
+            .collect();
+        let index = backends
+            .iter()
+            .take_while(|backend| before.contains(&backend.service()))
+            .count();
+        backends.insert(
+            index,
+            TranslationBackend::ChatGpt(ChatGptSession {
+                client_id: client_id.to_owned(),
+                token: token.clone(),
+                account: account.clone(),
+                model: None,
+            }),
+        );
+    }
+    backends
+}
+
+/// 按顺序尝试各后端；ChatGPT 会话刷新/作废后的账号状态写入 `account_out`。
+fn translate_backends(
     cues: &[pholix_subtitle::Cue],
     language: &str,
-    configs: &[pholix_subtitle::translate::Config],
+    backends: &[TranslationBackend],
     task: &TranslationTask,
+    account_out: &mut Option<pholix_subtitle::translate::chatgpt::AccountState>,
 ) -> Result<(Vec<pholix_subtitle::Cue>, usize), String> {
-    if configs.is_empty() {
+    if backends.is_empty() {
         return Err("请先在设置页配置并启用翻译服务".to_owned());
     }
     ensure_not_cancelled(task)?;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
     let mut last_error = "没有可用的翻译服务".to_owned();
-    for (index, config) in configs.iter().enumerate() {
+    for (index, backend) in backends.iter().enumerate() {
         ensure_not_cancelled(task)?;
-        match translate_cues_batched(cues, |texts| {
-            translate_texts(&client, config, texts, language, task)
-        }) {
+        let result = match backend {
+            TranslationBackend::Config(config) => translate_cues_batched(cues, |texts| {
+                translate_texts(&client, config, texts, language, task)
+            }),
+            TranslationBackend::ChatGpt(session) => {
+                let mut session = session.clone();
+                let result = translate_cues_batched(cues, |texts| {
+                    translate_texts_chatgpt(&client, &mut session, texts, language, task)
+                });
+                *account_out = Some(session.account.clone());
+                result
+            }
+        };
+        match result {
             Ok(translated) => return Ok((translated, index)),
             Err(error) => {
                 ensure_not_cancelled(task)?;
@@ -1708,18 +1785,49 @@ fn translation_cache_key(
     language: &str,
     cues: &[pholix_subtitle::Cue],
 ) -> String {
-    use sha2::{Digest, Sha256};
-
     let endpoint = config.url().map_or_else(String::new, |url| url.to_string());
     let model = config.model();
-    let mut hasher = Sha256::new();
-    for value in [
+    translation_cache_key_parts(
         config.service.name(),
-        endpoint.as_str(),
-        model.as_str(),
-        config.key.as_str(),
+        &endpoint,
+        &model,
+        &config.key,
         language,
-    ] {
+        cues,
+    )
+}
+
+/// 后端对应的翻译缓存键；ChatGPT 账号按客户端 ID 区分。
+fn translation_backend_cache_key(
+    backend: &TranslationBackend,
+    language: &str,
+    cues: &[pholix_subtitle::Cue],
+) -> String {
+    match backend {
+        TranslationBackend::Config(config) => translation_cache_key(config, language, cues),
+        TranslationBackend::ChatGpt(session) => translation_cache_key_parts(
+            pholix_subtitle::translate::Service::ChatGpt.name(),
+            &session.client_id,
+            "",
+            "",
+            language,
+            cues,
+        ),
+    }
+}
+
+fn translation_cache_key_parts(
+    service: &str,
+    endpoint: &str,
+    model: &str,
+    key: &str,
+    language: &str,
+    cues: &[pholix_subtitle::Cue],
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    for value in [service, endpoint, model, key, language] {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value.as_bytes());
     }
@@ -1935,6 +2043,147 @@ fn translate_texts(
         task.report(translated.len(), total);
     }
     Ok(translated)
+}
+
+/// ChatGPT 账号翻译一批文本（TV `ChatGptSubtitleTranslation`）：逐条流式请求。
+fn translate_texts_chatgpt(
+    client: &pholix_net::http::HttpClient,
+    session: &mut ChatGptSession,
+    texts: &[String],
+    language: &str,
+    task: &TranslationTask,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate::chatgpt;
+
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    refresh_chatgpt_token(client, session)?;
+    if session.model.is_none() {
+        let request = chatgpt::models_request(&session.token.access);
+        let (status, body) = send_chatgpt_request(client, &request)?;
+        if status == 401 {
+            expire_chatgpt_token(session);
+            return Err(chatgpt::AuthError::NotConnected.to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(chatgpt::error_for(status, &body).to_string());
+        }
+        session.model = Some(chatgpt::parse_models(&body).map_err(|error| error.to_string())?);
+    }
+    let model = session.model.clone().unwrap_or_default();
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
+    for text in texts {
+        ensure_not_cancelled(task)?;
+        let request = chatgpt::translate_request(&session.token.access, &model, text, language);
+        let (status, body) = send_chatgpt_request(client, &request)?;
+        if status == 401 {
+            expire_chatgpt_token(session);
+            return Err(chatgpt::AuthError::NotConnected.to_string());
+        }
+        if !(200..300).contains(&status) {
+            return Err(chatgpt::error_for(status, &body).to_string());
+        }
+        let result = chatgpt::parse_stream(&body).map_err(|error| error.to_string())?;
+        if result.trim().is_empty() {
+            return Err("翻译结果为空".to_owned());
+        }
+        translated.push(result);
+        task.report(translated.len(), total);
+    }
+    Ok(translated)
+}
+
+/// 访问令牌剩余不足 1 分钟时刷新；刷新失效或缺少套餐权限时更新账号状态。
+fn refresh_chatgpt_token(
+    client: &pholix_net::http::HttpClient,
+    session: &mut ChatGptSession,
+) -> Result<(), String> {
+    use pholix_subtitle::translate::chatgpt;
+
+    let now_ms = u64::try_from(now_millis()).unwrap_or(0);
+    if session.token.expiry_ms > now_ms.saturating_add(60_000) {
+        return Ok(());
+    }
+    let request = pholix_subtitle::service::Request {
+        method: pholix_subtitle::service::Method::Post,
+        url: chatgpt::oauth_url("token"),
+        headers: Vec::new(),
+        body: Some(pholix_subtitle::service::RequestBody::Form(vec![
+            ("grant_type".to_owned(), "refresh_token".to_owned()),
+            ("client_id".to_owned(), session.client_id.clone()),
+            ("resource".to_owned(), chatgpt::RESOURCE.to_owned()),
+            ("refresh_token".to_owned(), session.token.refresh.clone()),
+        ])),
+    };
+    let (status, body) = send_chatgpt_request(client, &request)?;
+    if !(200..300).contains(&status) {
+        let code = chatgpt::oauth_error_code(&body);
+        if chatgpt::is_invalid_refresh(&code) {
+            session.account.sign_in_required(&session.client_id, false);
+            return Err(chatgpt::AuthError::NotConnected.to_string());
+        }
+        return Err(chatgpt::AuthError::OAuth { status, code }.to_string());
+    }
+    match chatgpt::parse_token_response(&body, &session.token.identity, now_ms)
+        .map_err(|error| error.to_string())?
+    {
+        chatgpt::TokenGrant::Granted(token) => {
+            session.account.refreshed(&session.client_id, token.clone());
+            session.token = token;
+            Ok(())
+        }
+        chatgpt::TokenGrant::PermissionMissing => {
+            session.account.sign_in_required(&session.client_id, true);
+            Err(chatgpt::AuthError::PermissionMissing.to_string())
+        }
+    }
+}
+
+/// 服务端拒绝访问令牌时清零过期时间，下次翻译强制刷新。
+fn expire_chatgpt_token(session: &mut ChatGptSession) {
+    if session
+        .account
+        .expire_access_token(&session.client_id, &session.token.access)
+        .is_ok()
+    {
+        session.token.expiry_ms = 0;
+    }
+}
+
+/// 发送 ChatGPT 账号请求（流式响应整段读入，超时放宽到 30 秒）。
+fn send_chatgpt_request(
+    client: &pholix_net::http::HttpClient,
+    request: &pholix_subtitle::service::Request,
+) -> Result<(u16, String), String> {
+    use pholix_subtitle::service::Method;
+
+    let mut options = pholix_net::options::RequestOptions {
+        method: match request.method {
+            Method::Get => "GET".to_owned(),
+            Method::Post => "POST".to_owned(),
+        },
+        timeout_ms: 30_000,
+        redirect: false,
+        ..pholix_net::options::RequestOptions::default()
+    };
+    for (name, value) in &request.headers {
+        options.headers.insert(name.clone(), value.clone());
+    }
+    if let Some(body) = &request.body {
+        options
+            .headers
+            .insert("content-type".to_owned(), body.content_type().to_owned());
+        options.body = Some(body.as_text());
+    }
+    let response = client
+        .execute(&pholix_net::http::Request {
+            url: request.url.clone(),
+            options,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((response.status, response.text()))
 }
 
 /// 翻译连通测试的例句（TV `SubtitleTranslationProbe.sample`）。
@@ -8105,8 +8354,8 @@ impl AppState {
             return;
         }
         let settings = self.settings.settings();
-        let configs = settings.translation_configs();
-        if configs.is_empty() {
+        let backends = translation_backends(&settings, &self.chatgpt_account);
+        if backends.is_empty() {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
@@ -8116,7 +8365,7 @@ impl AppState {
         }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
-        if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
+        if let Some(translated) = self.cached_translation(&cues, &language, &backends) {
             self.apply_translated_subtitle(&language, translated);
             self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
             return;
@@ -8127,15 +8376,18 @@ impl AppState {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         std::thread::spawn(move || {
-            let payload = match translate_cues(&cues, &language, &configs, &task) {
+            let mut chatgpt = None;
+            let payload = match translate_backends(&cues, &language, &backends, &task, &mut chatgpt)
+            {
                 Ok((translated, index)) => {
-                    let cache_key = configs
+                    let cache_key = backends
                         .get(index)
-                        .map(|config| translation_cache_key(config, &language, &cues));
+                        .map(|backend| translation_backend_cache_key(backend, &language, &cues));
                     SubtitlePayload::Translated {
                         target: language,
                         cues: translated,
                         cache_key,
+                        chatgpt,
                     }
                 }
                 Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
@@ -8156,8 +8408,8 @@ impl AppState {
             return;
         }
         let settings = self.settings.settings();
-        let configs = settings.translation_configs();
-        if configs.is_empty() {
+        let backends = translation_backends(&settings, &self.chatgpt_account);
+        if backends.is_empty() {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
@@ -8167,7 +8419,7 @@ impl AppState {
         }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
-        if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
+        if let Some(translated) = self.cached_translation(&cues, &language, &backends) {
             self.apply_translated_subtitle(&language, translated);
             self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
             return;
@@ -8175,15 +8427,17 @@ impl AppState {
         let task = Arc::new(TranslationTask::default());
         self.translation_task = Some(Arc::clone(&task));
         self.translation_progress_shown = (0, 0);
-        let payload = match translate_cues(&cues, &language, &configs, &task) {
+        let mut chatgpt = None;
+        let payload = match translate_backends(&cues, &language, &backends, &task, &mut chatgpt) {
             Ok((translated, index)) => {
-                let cache_key = configs
+                let cache_key = backends
                     .get(index)
-                    .map(|config| translation_cache_key(config, &language, &cues));
+                    .map(|backend| translation_backend_cache_key(backend, &language, &cues));
                 SubtitlePayload::Translated {
                     target: language,
                     cues: translated,
                     cache_key,
+                    chatgpt,
                 }
             }
             Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
@@ -8221,10 +8475,10 @@ impl AppState {
         &mut self,
         cues: &[pholix_subtitle::Cue],
         language: &str,
-        configs: &[pholix_subtitle::translate::Config],
+        backends: &[TranslationBackend],
     ) -> Option<Vec<pholix_subtitle::Cue>> {
-        for config in configs {
-            let key = translation_cache_key(config, language, cues);
+        for backend in backends {
+            let key = translation_backend_cache_key(backend, language, cues);
             if let Some((_, cached)) = self
                 .translation_cache
                 .iter()
@@ -8380,9 +8634,15 @@ impl AppState {
                 target,
                 cues,
                 cache_key,
+                chatgpt,
             } => {
                 self.translation_task = None;
                 self.translation_progress_shown = (0, 0);
+                if let Some(account) = chatgpt {
+                    self.chatgpt_account = account;
+                    save_chatgpt_account(&self.chatgpt_account);
+                    self.sync_chatgpt_views();
+                }
                 if let Some(key) = cache_key {
                     self.remember_translation_cache(key.clone(), &cues);
                     write_translation_cache(&key, &cues);
@@ -17311,6 +17571,7 @@ mod tests {
                 text: "你好".to_owned(),
             }],
             cache_key: None,
+            chatgpt: None,
         }));
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_index, 1);
@@ -18788,6 +19049,7 @@ mod tests {
             target: "zh-CN".to_owned(),
             cues: translated.clone(),
             cache_key: Some(key.clone()),
+            chatgpt: None,
         }));
         assert_eq!(state.translation_cache.len(), 1);
         state.subtitles = cues.clone();
@@ -18915,8 +19177,15 @@ mod tests {
         state.translate_subtitles();
         assert_eq!(state.subtitle_note, "请先在设置页配置并启用翻译服务");
         assert!(state.subtitle_pending.is_none());
-        let error = translate_cues(&state.subtitles, "zh-CN", &[], &TranslationTask::default())
-            .unwrap_err();
+        let mut account = None;
+        let error = translate_backends(
+            &state.subtitles,
+            "zh-CN",
+            &[],
+            &TranslationTask::default(),
+            &mut account,
+        )
+        .unwrap_err();
         assert_eq!(error, "请先在设置页配置并启用翻译服务");
     }
     #[test]
@@ -19016,5 +19285,74 @@ mod tests {
         assert!(state.chatgpt_rx.is_none());
         assert!(state.back());
         assert_eq!(state.screen, Screen::TranslationServices);
+    }
+    #[test]
+    fn chatgpt_backend_follows_priority_and_updates_cache_key() {
+        use pholix_subtitle::translate::Service;
+        use pholix_subtitle::translate::chatgpt::{AccountState, Identity, Token};
+
+        let mut settings = Settings::default();
+        settings.set_translation_enabled(Service::ChatGpt, true);
+        let mut account = AccountState::new("urn:uuid:host");
+        let identity = Identity {
+            subject: "user-1".to_owned(),
+            email: "user@example.com".to_owned(),
+        };
+        let token = Token {
+            access: "access-1".to_owned(),
+            refresh: "refresh-1".to_owned(),
+            identity: "id-token".to_owned(),
+            expiry_ms: u64::MAX,
+        };
+        account
+            .complete_sign_in("cid-1", &identity, Some(token))
+            .unwrap();
+
+        let backends = translation_backends(&settings, &account);
+        let order: Vec<_> = backends.iter().map(TranslationBackend::service).collect();
+        assert_eq!(
+            order,
+            vec![
+                Service::ChatGpt,
+                Service::GoogleGtx,
+                Service::IndexTranslate,
+                Service::MyMemory
+            ]
+        );
+
+        settings.set_translation_priority(&[Service::GoogleGtx, Service::ChatGpt]);
+        let backends = translation_backends(&settings, &account);
+        let order: Vec<_> = backends.iter().map(TranslationBackend::service).collect();
+        assert_eq!(
+            order,
+            vec![
+                Service::GoogleGtx,
+                Service::ChatGpt,
+                Service::IndexTranslate,
+                Service::MyMemory
+            ]
+        );
+
+        let cues = vec![pholix_subtitle::Cue {
+            start: 0.0,
+            end: 1.0,
+            text: "hello".to_owned(),
+        }];
+        let chatgpt_key = translation_backend_cache_key(&backends[1], "zh-CN", &cues);
+        assert_eq!(
+            chatgpt_key,
+            translation_backend_cache_key(&backends[1], "zh-CN", &cues)
+        );
+        assert_ne!(
+            chatgpt_key,
+            translation_backend_cache_key(&backends[0], "zh-CN", &cues)
+        );
+        assert_eq!(chatgpt_key.len(), 64);
+
+        settings.set_translation_enabled(Service::ChatGpt, false);
+        assert_eq!(translation_backends(&settings, &account).len(), 3);
+        settings.set_translation_enabled(Service::ChatGpt, true);
+        account.sign_in_required("cid-1", false);
+        assert_eq!(translation_backends(&settings, &account).len(), 3);
     }
 }
