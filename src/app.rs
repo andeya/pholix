@@ -134,6 +134,16 @@ fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format
     })
 }
 
+/// 字幕轨 `format` 字段用的短名。
+fn format_name(format: pholix_subtitle::Format) -> &'static str {
+    match format {
+        pholix_subtitle::Format::Srt => "srt",
+        pholix_subtitle::Format::Vtt => "vtt",
+        pholix_subtitle::Format::Ass => "ass",
+        pholix_subtitle::Format::Ttml => "ttml",
+    }
+}
+
 /// 本地字幕上限；超过视为误选文件。
 const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -742,6 +752,15 @@ type SubtitleMore = Option<SubtitleCursor>;
 
 /// 一次在线字幕搜索的结果：字幕轨 + 下一页。
 type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String>;
+
+/// 单条字幕轨拉取结果；zip 包返回包内全部文本轨，由宿主展开成多条轨道。
+enum SubtitlePayload {
+    Cues(Vec<pholix_subtitle::Cue>),
+    Archive {
+        url: String,
+        entries: Vec<pholix_subtitle::archive::Extracted>,
+    },
+}
 
 /// 其它站点只有一页；统一成「条目 + 下一页 offset」。
 fn one_page(
@@ -2041,13 +2060,13 @@ pub struct AppState {
     subtitles: Vec<pholix_subtitle::Cue>,
     sub_tracks: Vec<pholix_core::model::Sub>,
     sub_index: usize,
-    subtitle_pending: Option<Receiver<Vec<pholix_subtitle::Cue>>>,
+    subtitle_pending: Option<Receiver<SubtitlePayload>>,
     subtitle_search: Option<Receiver<SubtitleBatch>>,
     /// SubtitleDB 的下一页：查询条件 + offset。
     subtitle_more: SubtitleMore,
     subtitle_note: String,
     /// 本地载入的字幕：文件名与解析结果，供轨道切换复用。
-    local_subtitle: Option<(String, Vec<pholix_subtitle::Cue>)>,
+    local_subtitles: std::collections::BTreeMap<String, Vec<pholix_subtitle::Cue>>,
     /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
     subtitle_delay: f64,
     subtitle_on: bool,
@@ -3186,7 +3205,7 @@ impl AppState {
             subtitle_search: None,
             subtitle_more: None,
             subtitle_note: String::new(),
-            local_subtitle: None,
+            local_subtitles: std::collections::BTreeMap::new(),
             subtitle_delay: 0.0,
             subtitle_on: prefs.subtitle,
             playback_report: None,
@@ -4459,9 +4478,14 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(rx) = state.subtitle_pending.take() {
         match rx.try_recv() {
-            Ok(cues) => {
+            Ok(SubtitlePayload::Cues(cues)) => {
                 state.subtitles = cues;
                 dirty = true;
+            }
+            Ok(SubtitlePayload::Archive { url, entries }) => {
+                if state.apply_archive_subtitles(&url, entries) {
+                    dirty = true;
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
@@ -5614,7 +5638,7 @@ impl AppState {
 
     /// 记录播放载荷里的字幕轨，并拉取第一条受支持的；失败静默。
     fn load_subtitles(&mut self, subs: &[pholix_core::model::Sub]) {
-        self.local_subtitle = None;
+        self.local_subtitles.clear();
         self.sub_tracks = subs.to_vec();
         self.sub_index = self
             .sub_tracks
@@ -5696,19 +5720,79 @@ impl AppState {
         let url = format!("local:{name}");
         self.sub_tracks.retain(|sub| !sub.url.starts_with("local:"));
         self.sub_tracks.push(pholix_core::model::Sub {
-            url,
+            url: url.clone(),
             name: name.clone(),
             format: String::new(),
             ..Default::default()
         });
         self.sub_index = self.sub_tracks.len() - 1;
-        self.local_subtitle = Some((name.clone(), cues.clone()));
+        self.local_subtitles.clear();
+        self.local_subtitles.insert(url, cues.clone());
         self.subtitles = cues;
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
         self.subtitle_note = format!("已载入本地字幕 {name}");
         self.persist_play_prefs();
+    }
+
+    /// zip 字幕解压完成：把压缩包轨就地展开成包内每条文本轨并选中第一条。
+    ///
+    /// 返回是否有界面变化；包内没有可解析字幕时保留压缩包轨并提示。
+    fn apply_archive_subtitles(
+        &mut self,
+        url: &str,
+        entries: Vec<pholix_subtitle::archive::Extracted>,
+    ) -> bool {
+        let Some(index) = self
+            .sub_tracks
+            .iter()
+            .position(|sub| is_zip_track(sub) && sub.url == url)
+        else {
+            return false;
+        };
+        let mut tracks = Vec::new();
+        let mut prepared: Vec<(String, Vec<pholix_subtitle::Cue>)> = Vec::new();
+        for (offset, entry) in entries.into_iter().enumerate() {
+            let Ok(cues) = pholix_subtitle::parse(&entry.text, entry.format) else {
+                continue;
+            };
+            if cues.is_empty() {
+                continue;
+            }
+            let track_url = format!("local:{url}#{offset}");
+            tracks.push(pholix_core::model::Sub {
+                url: track_url.clone(),
+                name: entry.name,
+                format: format_name(entry.format).to_owned(),
+                ..Default::default()
+            });
+            prepared.push((track_url, cues));
+        }
+        if tracks.is_empty() {
+            self.subtitle_note = "压缩包内没有可用字幕".to_owned();
+            self.subtitle_pending = None;
+            return true;
+        }
+        let count = tracks.len();
+        let first = prepared
+            .first()
+            .map(|(_, cues)| cues.clone())
+            .unwrap_or_default();
+        self.local_subtitles.extend(prepared);
+        self.sub_tracks.splice(index..=index, tracks);
+        self.sub_index = index;
+        self.subtitles = first;
+        self.subtitle_pending = None;
+        self.subtitle_on = true;
+        self.subtitle_delay = 0.0;
+        self.subtitle_note = if count > 1 {
+            format!("压缩包字幕 {count} 条 · C 切换")
+        } else {
+            format!("已载入字幕 {}", self.sub_tracks[index].name)
+        };
+        self.persist_play_prefs();
+        true
     }
 
     /// 拉取当前字幕轨；结果由 `poll` 收下。
@@ -5718,10 +5802,8 @@ impl AppState {
         let Some(sub) = self.sub_tracks.get(self.sub_index) else {
             return;
         };
-        if let Some(name) = sub.url.strip_prefix("local:") {
-            if let Some((stored, cues)) = &self.local_subtitle
-                && stored == name
-            {
+        if sub.url.starts_with("local:") {
+            if let Some(cues) = self.local_subtitles.get(&sub.url) {
                 self.subtitles = cues.clone();
             }
             return;
@@ -5986,7 +6068,7 @@ impl AppState {
                         .map_err(|error| error.to_string())
                 })
                 .unwrap_or_default();
-            let _ = tx.send(cues);
+            let _ = tx.send(SubtitlePayload::Cues(cues));
             if let Some(waker) = waker {
                 waker();
             }
@@ -6004,23 +6086,25 @@ impl AppState {
             })
             .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
-        let _ = tx.send(cues);
+        let _ = tx.send(SubtitlePayload::Cues(cues));
         self.subtitle_pending = Some(rx);
     }
 
-    /// 选中 zip 字幕时下载整包，取包内最大一条文本轨。
+    /// 选中 zip 字幕时下载整包，解压全部文本轨交给 `apply_archive_subtitles` 展开。
     #[cfg(not(target_arch = "wasm32"))]
     fn fetch_subtitle_zip(&mut self, url: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         let key = self.settings.settings().subsource_key;
         std::thread::spawn(move || {
-            let cues = fetch_subtitle_bytes(&url, &key)
+            let entries = fetch_subtitle_bytes(&url, &key)
                 .ok()
-                .and_then(|bytes| pholix_subtitle::archive::extract(&bytes).ok())
-                .and_then(|item| pholix_subtitle::parse(&item.text, item.format).ok())
+                .and_then(|bytes| pholix_subtitle::archive::extract_all(&bytes).ok())
                 .unwrap_or_default();
-            let _ = tx.send(cues);
+            let _ = tx.send(SubtitlePayload::Archive {
+                url: url.clone(),
+                entries,
+            });
             if let Some(waker) = waker {
                 waker();
             }
@@ -6031,13 +6115,15 @@ impl AppState {
     #[cfg(target_arch = "wasm32")]
     fn fetch_subtitle_zip(&mut self, url: String) {
         let key = self.settings.settings().subsource_key;
-        let cues = fetch_subtitle_bytes(&url, &key)
+        let entries = fetch_subtitle_bytes(&url, &key)
             .ok()
-            .and_then(|bytes| pholix_subtitle::archive::extract(&bytes).ok())
-            .and_then(|item| pholix_subtitle::parse(&item.text, item.format).ok())
+            .and_then(|bytes| pholix_subtitle::archive::extract_all(&bytes).ok())
             .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
-        let _ = tx.send(cues);
+        let _ = tx.send(SubtitlePayload::Archive {
+            url: url.clone(),
+            entries,
+        });
         self.subtitle_pending = Some(rx);
     }
 
@@ -12806,7 +12892,9 @@ mod tests {
             text: "本地".to_owned(),
         }];
         let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
-        state.local_subtitle = Some(("a.srt".to_owned(), cues.clone()));
+        state
+            .local_subtitles
+            .insert("local:a.srt".to_owned(), cues.clone());
         state.sub_tracks = vec![Sub {
             url: "local:a.srt".to_owned(),
             name: "a.srt".to_owned(),
@@ -12819,6 +12907,82 @@ mod tests {
             track_format(&state.sub_tracks[0]),
             Some(pholix_subtitle::Format::Srt)
         );
+    }
+
+    #[test]
+    fn zip_archive_expands_into_selectable_subtitle_tracks() {
+        use pholix_core::model::Sub;
+        use pholix_subtitle::Format;
+        use pholix_subtitle::archive::Extracted;
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.screen = Screen::Player;
+        state.sub_tracks = vec![Sub {
+            url: "https://dl.example/a.zip".to_owned(),
+            name: "a.zip".to_owned(),
+            ..Default::default()
+        }];
+        state.sub_index = 0;
+        let entries = vec![
+            Extracted {
+                name: "en.srt".to_owned(),
+                format: Format::Srt,
+                text: "1\n00:00:01,000 --> 00:00:02,000\nEnglish\n".to_owned(),
+            },
+            Extracted {
+                name: "zh.ass".to_owned(),
+                format: Format::Ass,
+                text: "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,中文\n".to_owned(),
+            },
+            Extracted {
+                name: "broken.vtt".to_owned(),
+                format: Format::Vtt,
+                text: "   \n".to_owned(),
+            },
+        ];
+        assert!(state.apply_archive_subtitles("https://dl.example/a.zip", entries));
+        assert_eq!(state.sub_tracks.len(), 2);
+        assert_eq!(state.sub_tracks[0].name, "en.srt");
+        assert_eq!(state.sub_tracks[0].format, "srt");
+        assert_eq!(state.sub_tracks[1].name, "zh.ass");
+        assert_eq!(state.sub_tracks[1].format, "ass");
+        assert!(state.sub_tracks.iter().all(|sub| !is_zip_track(sub)));
+        assert!(state.subtitles[0].text.contains("English"));
+        assert!(state.subtitle_note.contains("2 条"));
+        assert!(state.subtitle_on);
+        assert!(state.cycle_subtitle());
+        assert!(state.subtitles[0].text.contains("中文"));
+        assert!(state.cycle_subtitle());
+        assert!(state.subtitles[0].text.contains("English"));
+        assert!(state.subtitle_pending.is_none());
+        assert_eq!(state.subtitle_track_label().as_deref(), Some("字幕轨 1/2"));
+
+        assert!(!state.apply_archive_subtitles("https://dl.example/a.zip", Vec::new()));
+        assert!(!state.apply_archive_subtitles("https://dl.example/missing.zip", Vec::new()));
+    }
+
+    #[test]
+    fn archive_without_playable_entries_keeps_the_zip_track() {
+        use pholix_core::model::Sub;
+        use pholix_subtitle::Format;
+        use pholix_subtitle::archive::Extracted;
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.sub_tracks = vec![Sub {
+            url: "https://dl.example/a.zip".to_owned(),
+            name: "a.zip".to_owned(),
+            ..Default::default()
+        }];
+        state.sub_index = 0;
+        assert!(state.apply_archive_subtitles(
+            "https://dl.example/a.zip",
+            vec![Extracted {
+                name: "empty.srt".to_owned(),
+                format: Format::Srt,
+                text: String::new(),
+            }],
+        ));
+        assert_eq!(state.sub_tracks.len(), 1);
+        assert!(is_zip_track(&state.sub_tracks[0]));
+        assert_eq!(state.subtitle_note, "压缩包内没有可用字幕");
     }
 
     #[test]

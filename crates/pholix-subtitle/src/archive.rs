@@ -1,7 +1,8 @@
-//! 字幕 zip 包：按 Netflix 之外的常见发布格式挑出一条文本轨。
+//! 字幕 zip 包：解压包内全部文本轨，按格式优先级与大小排序。
 //!
-//! TV 把整包解压后让用户逐条选；这里只取最大的一条，避免在播放页塞入
-//! 同片多语言字幕。解压上限对齐 TV `SubtitleArchive`（256 项、128 MiB）。
+//! TV 把整包解压后让用户逐条选；`extract_all` 返回全部条目，`extract` 取排序第一条
+//! （优先 SRT，其次 ASS/VTT/TTML，同格式取最大）。解压上限对齐 TV `SubtitleArchive`
+//! （256 项、128 MiB）。
 
 use std::io::{Cursor, Read};
 
@@ -28,12 +29,24 @@ pub struct Extracted {
 /// # Errors
 /// 包损坏、超过条目/解压上限、或没有受支持的文本轨。
 pub fn extract(bytes: &[u8]) -> Result<Extracted, String> {
+    extract_all(bytes)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "压缩包里没有受支持的字幕".to_owned())
+}
+
+/// 解压 zip 包里的全部受支持文本轨，按格式优先级（SRT→ASS→VTT→TTML）、
+/// 同格式大小降序、文件名排序；空文本与 `__MACOSX/` 元数据会被跳过。
+///
+/// # Errors
+/// 包损坏、超过条目/解压上限、或没有受支持的文本轨。
+pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("字幕压缩包损坏：{error}"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(format!("字幕压缩包条目过多：{}", archive.len()));
     }
-    let mut best: Option<(u8, u64, Extracted)> = None;
+    let mut found: Vec<(u8, u64, String, Extracted)> = Vec::new();
     let mut total = 0_u64;
     for index in 0..archive.len() {
         let mut file = archive
@@ -62,19 +75,18 @@ pub fn extract(bytes: &[u8]) -> Result<Extracted, String> {
         if text.trim().is_empty() {
             continue;
         }
-        let candidate = Extracted { name, format, text };
-        let better = match &best {
-            Some((best_rank, best_size, _)) => {
-                rank < *best_rank || (rank == *best_rank && size > *best_size)
-            }
-            None => true,
-        };
-        if better {
-            best = Some((rank, size, candidate));
-        }
+        found.push((rank, size, name.clone(), Extracted { name, format, text }));
     }
-    best.map(|(_, _, item)| item)
-        .ok_or_else(|| "压缩包里没有受支持的字幕".to_owned())
+    if found.is_empty() {
+        return Err("压缩包里没有受支持的字幕".to_owned());
+    }
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    Ok(found.into_iter().map(|(_, _, _, item)| item).collect())
 }
 
 /// 格式优先级：数字越小越优先。
@@ -176,6 +188,24 @@ mod tests {
         let body = b"1\n00:00:01,000 --> 00:00:02,000\n\xd6\xd0\xce\xc4\n";
         let item = extract(&zip(&[("gbk.srt", body)])).unwrap();
         assert!(item.text.contains("中文"));
+    }
+
+    #[test]
+    fn extract_all_returns_every_track_sorted_by_format_then_size() {
+        let bytes = zip(&[
+            ("__MACOSX/._a.srt", b"junk"),
+            ("small.srt", b"1\n00:00:01,000 --> 00:00:02,000\nA\n"),
+            (
+                "large.srt",
+                b"1\n00:00:01,000 --> 00:00:02,000\n\xe4\xb8\xad\xe6\x96\x87\n",
+            ),
+            ("other.ass", b"[Script Info]\n"),
+            ("empty.vtt", b"   \n"),
+        ]);
+        let items = extract_all(&bytes).unwrap();
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["large.srt", "small.srt", "other.ass"]);
+        assert_eq!(extract(&bytes).unwrap().name, "large.srt");
     }
 
     #[test]
