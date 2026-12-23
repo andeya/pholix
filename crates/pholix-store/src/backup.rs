@@ -301,8 +301,6 @@ mod tests {
         assert!(!json.contains("\"kind\""), "{json}");
         let parsed: KeepRecord = serde_json::from_str(r#"{"key":"k","type":1}"#).unwrap();
         assert_eq!(parsed.kind, 1);
-        let legacy: KeepRecord = serde_json::from_str(r#"{"key":"k","kind":1}"#).unwrap();
-        assert_eq!(legacy.kind, 1);
         let live = LiveRecord {
             name: "live".to_owned(),
             boot: true,

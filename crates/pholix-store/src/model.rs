@@ -11,7 +11,7 @@ pub struct KeepRecord {
     pub vod_name: Option<String>,
     pub vod_pic: Option<String>,
     pub create_time: i64,
-    #[serde(rename = "type", alias = "kind")]
+    #[serde(rename = "type")]
     pub kind: i32,
     pub cid: i32,
 }
@@ -40,7 +40,7 @@ pub struct LiveRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackRecord {
     pub id: i64,
-    #[serde(rename = "type", alias = "kind")]
+    #[serde(rename = "type")]
     pub kind: i32,
     pub role: i32,
     pub ordinal: i32,
@@ -58,7 +58,7 @@ pub struct TrackRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct ConfigRecord {
     pub id: i64,
-    #[serde(rename = "type", alias = "kind")]
+    #[serde(rename = "type")]
     pub kind: i32,
     pub time: i64,
     pub url: Option<String>,
@@ -77,7 +77,7 @@ pub struct DeviceRecord {
     pub uuid: Option<String>,
     pub name: Option<String>,
     pub ip: Option<String>,
-    #[serde(rename = "type", alias = "kind")]
+    #[serde(rename = "type")]
     pub kind: i32,
 }
 
