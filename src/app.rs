@@ -18,6 +18,7 @@ use pholix_feature_detail::{DetailState, PickerKind};
 use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
+use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
     ConfigUrlState, Settings, SettingsAction, SettingsState, SubtitleKeysState,
@@ -1959,6 +1960,8 @@ pub struct AppState {
     favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
     settings: SettingsState,
+    /// 设置页进入的插件管理覆盖页；有值时设置页渲染它。
+    plugins: Option<PluginsState>,
     keys: Option<SubtitleKeysState>,
     config_edit: Option<ConfigUrlState>,
     history_key: String,
@@ -3051,6 +3054,7 @@ impl AppState {
             favorites_state: None,
             search: None,
             settings: SettingsState::new(prefs),
+            plugins: None,
             keys: None,
             config_edit: None,
             history_key: String::new(),
@@ -3904,6 +3908,9 @@ impl AppState {
     }
 
     fn back(&mut self) -> bool {
+        if self.screen == Screen::Settings && self.plugins.take().is_some() {
+            return true;
+        }
         if self.screen == Screen::Settings && self.config_edit.take().is_some() {
             return true;
         }
@@ -4803,6 +4810,18 @@ impl AppState {
 
     /// 消费一次点击：先移动光标，再执行与 Enter 相同的动作。
     fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
+        if self.screen == Screen::Settings && self.plugins.is_some() {
+            match tap {
+                pholix_ui::Tap::Plugin(index) => {
+                    return self
+                        .plugins
+                        .as_mut()
+                        .is_some_and(|plugins| plugins.select(index));
+                }
+                pholix_ui::Tap::PluginClear => return self.clear_selected_plugin(),
+                _ => {}
+            }
+        }
         match (self.screen, tap) {
             (Screen::Home, pholix_ui::Tap::Depot(index)) => {
                 self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
@@ -6406,6 +6425,53 @@ impl AppState {
     }
 
     /// 配置地址页按 Enter 保存：写偏好并立即重载配置。
+    /// 汇总 type 3 站点与磁盘缓存，打开插件管理页。
+    fn open_plugins(&mut self) {
+        self.config_edit = None;
+        let entries: Vec<PluginEntry> = self
+            .home
+            .sites()
+            .iter()
+            .filter(|site| site.kind == Some(3))
+            .map(|site| {
+                let cache = catalog::plugin_cache(&site.api);
+                PluginEntry {
+                    name: if site.name.is_empty() {
+                        site.key.clone()
+                    } else {
+                        site.name.clone()
+                    },
+                    key: site.key.clone(),
+                    api: site.api.clone(),
+                    cached: cache.cached,
+                    fresh: cache.fresh,
+                    size: cache.size,
+                }
+            })
+            .collect();
+        self.plugins = Some(PluginsState::new(entries, catalog::plugin_crashes(4)));
+    }
+
+    /// 清理选中插件的源码缓存；下次进入站点会重新下载。
+    fn clear_selected_plugin(&mut self) -> bool {
+        let Some(api) = self
+            .plugins
+            .as_ref()
+            .and_then(PluginsState::selected)
+            .map(|entry| entry.api.clone())
+        else {
+            return false;
+        };
+        let removed = catalog::clear_plugin(&api);
+        if let Some(plugins) = self.plugins.as_mut() {
+            plugins.mark_cleared();
+            if !removed {
+                plugins.set_note("没有可删除的缓存，下次进入站点会重新下载");
+            }
+        }
+        true
+    }
+
     fn poll_config_edit(&mut self) -> bool {
         let Some(config) = self.config_edit.as_ref() else {
             return false;
@@ -6463,6 +6529,9 @@ impl AppState {
             }
             SettingsAction::ConfigUrl => {
                 self.config_edit = Some(ConfigUrlState::new(&self.settings.settings().config_url));
+            }
+            SettingsAction::Plugins => {
+                self.open_plugins();
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -7268,10 +7337,16 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             || SearchState::default().view(dark, &state.taps),
             |search| search.view(dark, &state.taps),
         ),
-        Screen::Settings => state.config_edit.as_ref().map_or_else(
-            || state.settings.view(dark, &state.taps),
-            |config| config.view(dark),
-        ),
+        Screen::Settings => {
+            if let Some(plugins) = &state.plugins {
+                plugins.view(dark, &state.taps)
+            } else {
+                state.config_edit.as_ref().map_or_else(
+                    || state.settings.view(dark, &state.taps),
+                    |config| config.view(dark),
+                )
+            }
+        }
         Screen::Keys => state.keys.as_ref().map_or_else(
             || status_page(dark, "字幕站点密钥", "", "keys-empty"),
             |keys| keys.view(dark),
@@ -8097,7 +8172,11 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .as_ref()
             .and_then(FavoritesState::selection_key),
         Screen::Search => state.search.as_ref().and_then(SearchState::selection_key),
-        Screen::Settings => state.settings.selection_key(),
+        Screen::Settings => state
+            .plugins
+            .as_ref()
+            .and_then(PluginsState::selection_key)
+            .or_else(|| state.settings.selection_key()),
         Screen::Cast => state.cast.selection_key(),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
             (Some(PickerKind::Flag), Some(detail)) => detail
@@ -8123,6 +8202,15 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Key::Enter => return state.open_depot(),
             _ => return false,
         }
+    }
+    if state.screen == Screen::Settings && state.plugins.is_some() {
+        return match event.key {
+            Key::Down => state.plugins.as_mut().is_some_and(PluginsState::move_down),
+            Key::Up => state.plugins.as_mut().is_some_and(PluginsState::move_up),
+            Key::Enter | Key::Delete => state.clear_selected_plugin(),
+            Key::Escape => state.back(),
+            _ => false,
+        };
     }
     if state.screen == Screen::Player
         && state.player_from_live
@@ -8677,6 +8765,19 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("keys", |s: &mut AppState| {
                 s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
                 s.screen = Screen::Keys;
+            }),
+            ("plugins", |s: &mut AppState| {
+                s.home = HomeState::new(vec![Site {
+                    key: "js".to_owned(),
+                    name: "示例 JS 站".to_owned(),
+                    api: "https://example.com/spider.js".to_owned(),
+                    kind: Some(3),
+                    ..Site::default()
+                }]);
+                s.open_settings();
+                s.settings.select(25);
+                s.settings.activate();
+                s.handle_settings_action();
             }),
             ("epg", |s: &mut AppState| {
                 use pholix_live::model::{Channel, Group, Live};
@@ -11130,5 +11231,30 @@ mod tests {
         assert_eq!(fallback_episode_indices(&flags, "高清"), Some((2, 0)));
         assert_eq!(fallback_episode_indices(&flags, ""), Some((1, 0)));
         assert_eq!(fallback_episode_indices(&flags[..1], ""), None);
+    }
+
+    #[test]
+    fn plugin_manager_lists_type_three_sites() {
+        let mut state = AppState::with_home(HomeState::new(vec![
+            Site {
+                key: "js".to_owned(),
+                name: "JS 站".to_owned(),
+                api: "https://example.com/spider.js".to_owned(),
+                kind: Some(3),
+                ..Site::default()
+            },
+            site("json", "普通站"),
+        ]));
+        state.screen = Screen::Settings;
+        state.open_plugins();
+        let plugins = state.plugins.as_ref().unwrap();
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins.selection_key().as_deref(), Some("plugin-0"));
+        let entry = plugins.selected().unwrap();
+        assert_eq!(entry.name, "JS 站");
+        assert_eq!(entry.api, "https://example.com/spider.js");
+        assert!(state.back());
+        assert!(state.plugins.is_none());
+        assert_eq!(state.screen, Screen::Settings);
     }
 }

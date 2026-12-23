@@ -105,10 +105,12 @@ pub enum SettingsAction {
     SubtitleKeys,
     /// 编辑配置地址。
     ConfigUrl,
+    /// 查看 type 3 JS 插件与缓存。
+    Plugins,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 25;
+const ROWS: usize = 26;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -382,6 +384,10 @@ impl SettingsState {
             22 => self.toggle_danmaku_show_top(),
             23 => self.toggle_danmaku_show_bottom(),
             24 => self.cycle_theme(1),
+            25 => {
+                self.action = Some(SettingsAction::Plugins);
+                true
+            }
             _ => false,
         }
     }
@@ -536,6 +542,7 @@ impl SettingsState {
             ("顶部弹幕", on_off(self.settings.danmaku_show_top)),
             ("底部弹幕", on_off(self.settings.danmaku_show_bottom)),
             ("主题", theme_label(self.theme()).to_owned()),
+            ("插件管理", String::new()),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -835,6 +842,14 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn plugin_row_opens_the_manager() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(25));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Plugins));
+    }
 
     #[test]
     fn scale_row_cycles_fit_stretch_crop() {

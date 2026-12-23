@@ -1,1 +1,232 @@
-//! `plugins` 页面：只依赖 `pholix-ui`、`pholix-core` 与宿主 trait，不读写其他 feature 的状态。
+//! `plugins` 页面：列出 type 3 JS 插件站点及磁盘缓存状态，供用户清理后重新下载。
+
+use pholix_ui::ListCursor;
+use rune::tok::type_;
+use rune::{El, col, text};
+
+/// 一个 JS 插件的展示状态；由宿主从站点配置与插件缓存读取。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginEntry {
+    pub name: String,
+    pub key: String,
+    pub api: String,
+    pub cached: bool,
+    /// 在 24 小时有效期内。
+    pub fresh: bool,
+    /// `source.js` 字节数。
+    pub size: u64,
+}
+
+impl PluginEntry {
+    /// 一行的摘要：缓存状态与大小。
+    #[must_use]
+    pub fn status(&self) -> String {
+        if !self.cached {
+            return "未缓存".to_owned();
+        }
+        let size = format_size(self.size);
+        if self.fresh {
+            format!("已缓存 {size}")
+        } else {
+            format!("待更新 {size}")
+        }
+    }
+
+    fn title(&self) -> String {
+        if self.key.is_empty() || self.key == self.name {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.key)
+        }
+    }
+}
+
+/// 插件管理页状态。
+#[derive(Debug)]
+pub struct PluginsState {
+    entries: Vec<PluginEntry>,
+    crashes: Vec<String>,
+    cursor: ListCursor,
+    note: String,
+}
+
+impl PluginsState {
+    #[must_use]
+    pub fn new(entries: Vec<PluginEntry>, crashes: Vec<String>) -> Self {
+        let cursor = ListCursor::new(entries.len());
+        Self {
+            entries,
+            crashes,
+            cursor,
+            note: String::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("plugin-{index}"))
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> Option<&PluginEntry> {
+        self.entries.get(self.cursor.index())
+    }
+
+    pub fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    /// 标记选中项已清理；下次进入站点会重新下载源码。
+    pub fn mark_cleared(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.cursor.index()) {
+            entry.cached = false;
+            entry.fresh = false;
+            entry.size = 0;
+        }
+        self.note = "已清除缓存，下次进入该站会重新下载".to_owned();
+    }
+
+    pub fn set_note(&mut self, note: impl Into<String>) {
+        self.note = note.into();
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = rune::tok::theme(dark);
+        let index = self.cursor.index();
+        let mut body = col().w_full().gap(2.0);
+        if self.entries.is_empty() {
+            body = body.child(
+                text("当前配置没有 type 3（JS 插件）站点。")
+                    .key("plugins-empty")
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            );
+        }
+        for (row, entry) in self.entries.iter().enumerate() {
+            body = body.child(pholix_ui::tap_row_h(
+                &format!("{}    {}", entry.title(), entry.status()),
+                row == index,
+                format!("plugin-{row}"),
+                dark,
+                taps,
+                pholix_ui::Tap::Plugin(row),
+                32.0,
+            ));
+        }
+        if let Some(entry) = self.selected() {
+            body = body.child(
+                text(format!("源码：{}", entry.api))
+                    .key("plugin-source")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        if !self.entries.is_empty() {
+            body = body.child(pholix_ui::tap_button(
+                "清除选中缓存",
+                "plugin-clear".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::PluginClear,
+            ));
+        }
+        if !self.crashes.is_empty() {
+            body = body.child(
+                text("最近插件错误")
+                    .key("plugin-crashes-title")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+            for (row, line) in self.crashes.iter().enumerate() {
+                body = body.child(
+                    text(line.clone())
+                        .key(format!("plugin-crash-{row}"))
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                );
+            }
+        }
+        body = body.child(
+            text("↑↓ 选择 · Enter/Delete 清除缓存 · Esc 返回")
+                .key("plugins-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        if !self.note.is_empty() {
+            body = body.child(
+                text(self.note.clone())
+                    .key("plugins-note")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        pholix_ui::page("插件管理", dark, body)
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    fn entry(cached: bool, fresh: bool, size: u64) -> PluginEntry {
+        PluginEntry {
+            name: "示例".to_owned(),
+            key: "demo".to_owned(),
+            api: "https://example.com/spider.js".to_owned(),
+            cached,
+            fresh,
+            size,
+        }
+    }
+
+    #[test]
+    fn status_reports_cache_health_and_size() {
+        assert_eq!(entry(false, false, 0).status(), "未缓存");
+        assert_eq!(entry(true, true, 2048).status(), "已缓存 2.0 KiB");
+        assert_eq!(entry(true, false, 300).status(), "待更新 300 B");
+    }
+
+    #[test]
+    fn clearing_marks_the_selected_entry_uncached() {
+        let mut state =
+            PluginsState::new(vec![entry(true, true, 10), entry(true, false, 20)], vec![]);
+        assert!(state.move_down());
+        assert_eq!(state.selection_key().as_deref(), Some("plugin-1"));
+        state.mark_cleared();
+        assert_eq!(state.selected().unwrap().status(), "未缓存");
+        assert!(state.note.contains("重新下载"));
+    }
+}

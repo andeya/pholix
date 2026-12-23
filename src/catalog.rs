@@ -410,6 +410,113 @@ pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
     ))
 }
 
+/// 插件缓存状态；`cached` 为假时其余字段无意义。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PluginCache {
+    pub(crate) cached: bool,
+    pub(crate) fresh: bool,
+    pub(crate) size: u64,
+}
+
+/// 读取 type 3 站点的磁盘缓存状态；Web 没有插件缓存。
+pub(crate) fn plugin_cache(api: &str) -> PluginCache {
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    ))]
+    {
+        js_spider::cache_status(api).map_or_else(PluginCache::default, |(fresh, size)| {
+            PluginCache {
+                cached: true,
+                fresh,
+                size,
+            }
+        })
+    }
+    #[cfg(not(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    )))]
+    {
+        let _ = api;
+        PluginCache::default()
+    }
+}
+
+/// 清除插件缓存；返回是否真的删除了磁盘目录。
+pub(crate) fn clear_plugin(api: &str) -> bool {
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    ))]
+    {
+        js_spider::clear(api)
+    }
+    #[cfg(not(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    )))]
+    {
+        let _ = api;
+        false
+    }
+}
+
+/// 插件崩溃日志尾部；Web 为空。
+pub(crate) fn plugin_crashes(limit: usize) -> Vec<String> {
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    ))]
+    {
+        js_spider::crashes(limit)
+    }
+    #[cfg(not(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    )))]
+    {
+        let _ = limit;
+        Vec::new()
+    }
+}
+
 /// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -531,6 +638,45 @@ mod js_spider {
             "fetchedAt": now_secs(),
         });
         atomic_write(&dir.join("manifest.json"), manifest.to_string().as_bytes())
+    }
+
+    /// 插件管理页需要的缓存状态：是否有效、源码字节数。
+    pub(super) fn cache_status(api: &str) -> Option<(bool, u64)> {
+        let root = plugin_root()?;
+        let cached = read_plugin_cache(&root, api)?;
+        let size = std::fs::metadata(plugin_dir(&root, api).join("source.js"))
+            .map_or(0, |meta| meta.len());
+        Some((cached.fresh, size))
+    }
+
+    /// 清除一个插件的磁盘缓存与进程内实例；下次访问重新下载。
+    pub(super) fn clear(api: &str) -> bool {
+        if let Ok(mut sources) = sources().lock() {
+            sources.remove(api);
+        }
+        if let Ok(mut instances) = instances().lock() {
+            instances.remove(api);
+        }
+        let Some(root) = plugin_root() else {
+            return false;
+        };
+        std::fs::remove_dir_all(plugin_dir(&root, api)).is_ok()
+    }
+
+    /// 最近若干条插件崩溃日志（旧→新）；文件不存在返回空。
+    pub(super) fn crashes(limit: usize) -> Vec<String> {
+        let Some(root) = plugin_root() else {
+            return Vec::new();
+        };
+        let Ok(text) = std::fs::read_to_string(root.join("spider-crash.log")) else {
+            return Vec::new();
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines.len().saturating_sub(limit);
+        lines[start..]
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect()
     }
 
     fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

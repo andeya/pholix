@@ -274,6 +274,10 @@ pub enum Tap {
     /// 节目单行。
     Epg(usize),
     Settings(usize),
+    /// 插件管理页的插件行。
+    Plugin(usize),
+    /// 插件管理页的「清除选中缓存」。
+    PluginClear,
 }
 
 /// 跨视图传递点击结果的队列；视图只入队，状态机负责执行。
