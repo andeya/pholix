@@ -123,7 +123,7 @@ impl SearchState {
             .single_line()
             .grow(1.0)
             .color(t.text)
-            .placeholder("输入关键词后回车搜索", t.text_secondary)
+            .placeholder(pholix_ui::t!("search.placeholder"), t.text_secondary)
             .on_edit(|state: &mut Self| &mut state.input)
             .on_input_key(
                 |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
@@ -140,14 +140,14 @@ impl SearchState {
         let mut rows = col().key("search").gap(6.0);
         if self.loading {
             rows = rows.child(
-                text("搜索中…")
+                text(pholix_ui::t!("search.loading"))
                     .key("search-loading")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         } else if self.hits.is_empty() {
             rows = rows.child(
-                text("没有结果")
+                text(pholix_ui::t!("search.empty"))
                     .key("search-empty")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -170,7 +170,7 @@ impl SearchState {
             ));
         }
         pholix_ui::page(
-            "搜索",
+            pholix_ui::t!("search.title"),
             dark,
             col().w_full().gap(10.0).child(field).child(rows),
         )

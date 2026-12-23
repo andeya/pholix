@@ -170,8 +170,8 @@ impl DetailState {
     pub fn picker_view(&self, kind: PickerKind, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = match kind {
-            PickerKind::Flag => "选择线路",
-            PickerKind::Episode => "选集",
+            PickerKind::Flag => pholix_ui::t!("detail.picker_flag"),
+            PickerKind::Episode => pholix_ui::t!("detail.picker_episode"),
         };
         let mut body = col().key("picker").w_full().gap(8.0);
         match kind {
@@ -202,7 +202,7 @@ impl DetailState {
                 }
                 _ => {
                     body = body.child(
-                        text("该线路没有剧集")
+                        text(pholix_ui::t!("detail.picker_empty"))
                             .key("picker-empty")
                             .font(type_::BODY)
                             .color(t.text_secondary),
@@ -211,7 +211,7 @@ impl DetailState {
             },
         }
         body = body.child(
-            text("Enter 播放 · Esc 返回播放页")
+            text(pholix_ui::t!("detail.picker_help"))
                 .key("picker-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -223,7 +223,7 @@ impl DetailState {
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let title = if self.vod.vod_name.is_empty() {
-            "详情".to_owned()
+            pholix_ui::t!("detail.title").to_owned()
         } else {
             self.vod.vod_name.clone()
         };
@@ -231,7 +231,7 @@ impl DetailState {
             return pholix_ui::page(
                 &title,
                 dark,
-                text("该影片没有可播放线路")
+                text(pholix_ui::t!("detail.empty"))
                     .key("detail-empty")
                     .font(type_::BODY)
                     .color(t.text_secondary),
@@ -254,9 +254,9 @@ impl DetailState {
         }
         body = body.child(
             text(if self.favorite {
-                "已收藏 · F 取消"
+                pholix_ui::t!("detail.favorite_on")
             } else {
-                "未收藏 · F 收藏"
+                pholix_ui::t!("detail.favorite_off")
             })
             .key("detail-favorite")
             .font(type_::LABEL)
@@ -271,8 +271,11 @@ impl DetailState {
             );
         }
         let people = [
-            ("导演", self.vod.vod_director.as_str()),
-            ("主演", self.vod.vod_actor.as_str()),
+            (
+                pholix_ui::t!("detail.director"),
+                self.vod.vod_director.as_str(),
+            ),
+            (pholix_ui::t!("detail.actor"), self.vod.vod_actor.as_str()),
         ]
         .into_iter()
         .filter(|(_, value)| !value.is_empty())
@@ -307,7 +310,7 @@ impl DetailState {
             ));
         }
         body = body.child(
-            text("剧集")
+            text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -315,7 +318,7 @@ impl DetailState {
         if let Some(flag) = self.selected_flag() {
             if flag.episodes.is_empty() {
                 body = body.child(
-                    text("该线路没有剧集")
+                    text(pholix_ui::t!("detail.picker_empty"))
                         .key("episode-empty")
                         .font(type_::BODY)
                         .color(t.text_secondary),

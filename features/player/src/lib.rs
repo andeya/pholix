@@ -94,7 +94,7 @@ impl DanmakuSearchState {
         self.loading = false;
         self.cursor = ListCursor::new(items.len());
         self.note = if items.is_empty() {
-            "没有结果".to_owned()
+            pholix_ui::t!("search.empty").to_owned()
         } else {
             String::new()
         };
@@ -108,7 +108,7 @@ impl DanmakuSearchState {
         self.cursor = ListCursor::new(0);
         self.searched = None;
         self.note = if message.trim().is_empty() {
-            "搜索失败".to_owned()
+            pholix_ui::t!("danmaku_search.failed").to_owned()
         } else {
             message.trim().to_owned()
         };
@@ -157,7 +157,7 @@ impl DanmakuSearchState {
             return true;
         }
         if terms.0.is_empty() {
-            self.note = "请输入关键词".to_owned();
+            self.note = pholix_ui::t!("danmaku_search.keyword_required").to_owned();
             return true;
         }
         self.action = Some(DanmakuSearchAction::Search {
@@ -184,7 +184,10 @@ impl DanmakuSearchState {
             .single_line()
             .w_full()
             .color(t.text)
-            .placeholder("片名关键词", t.text_secondary)
+            .placeholder(
+                pholix_ui::t!("danmaku_search.keyword_placeholder"),
+                t.text_secondary,
+            )
             .on_edit(|state: &mut Self| &mut state.keyword)
             .on_input_key(Self::input_key)
             .on_submit(|state: &mut Self, _tx: &mut Tx| {
@@ -195,7 +198,10 @@ impl DanmakuSearchState {
             .single_line()
             .w_full()
             .color(t.text)
-            .placeholder("集数（可选）", t.text_secondary)
+            .placeholder(
+                pholix_ui::t!("danmaku_search.episode_placeholder"),
+                t.text_secondary,
+            )
             .on_edit(|state: &mut Self| &mut state.episode)
             .on_input_key(Self::input_key)
             .on_submit(|state: &mut Self, _tx: &mut Tx| {
@@ -206,20 +212,20 @@ impl DanmakuSearchState {
             .w_full()
             .gap(8.0)
             .child(
-                text("按片名与集数搜索弹幕库；选中一条即切换当前弹幕源。")
+                text(pholix_ui::t!("danmaku_search.help"))
                     .key("danmaku-search-help")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
             .child(
-                text("片名")
+                text(pholix_ui::t!("danmaku_search.keyword"))
                     .key("danmaku-keyword-label")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
             .child(keyword)
             .child(
-                text("集数")
+                text(pholix_ui::t!("danmaku_search.episode"))
                     .key("danmaku-episode-label")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -231,14 +237,14 @@ impl DanmakuSearchState {
                     .w_full()
                     .gap(8.0)
                     .child(pholix_ui::tap_button(
-                        "搜索",
+                        pholix_ui::t!("search.title"),
                         "danmaku-submit".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::DanmakuSearchSubmit,
                     ))
                     .child(pholix_ui::tap_button(
-                        "弹幕库地址",
+                        pholix_ui::t!("settings.danmaku_api"),
                         "danmaku-settings".to_owned(),
                         dark,
                         taps,
@@ -247,7 +253,7 @@ impl DanmakuSearchState {
             );
         if self.loading {
             body = body.child(
-                text("搜索中…")
+                text(pholix_ui::t!("search.loading"))
                     .key("danmaku-search-loading")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
@@ -272,12 +278,12 @@ impl DanmakuSearchState {
             ));
         }
         body = body.child(
-            text("Enter 搜索/选中 · ↑↓ 选择结果 · Tab 切换输入框 · Esc 返回")
+            text(pholix_ui::t!("danmaku_search.footer"))
                 .key("danmaku-search-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page("弹幕搜索", dark, body)
+        pholix_ui::page(pholix_ui::t!("danmaku_search.title"), dark, body)
     }
 }
 
@@ -299,7 +305,10 @@ mod tests {
         let mut state = DanmakuSearchState::new("  ", "第1集");
         assert!(state.submit());
         assert_eq!(state.take_action(), None);
-        assert_eq!(state.note(), "请输入关键词");
+        assert_eq!(
+            state.note(),
+            pholix_ui::t!("danmaku_search.keyword_required")
+        );
     }
 
     #[test]
@@ -333,7 +342,7 @@ mod tests {
         let mut state = DanmakuSearchState::new("影片", "第1集");
         state.begin_search();
         state.set_results(Vec::new());
-        assert_eq!(state.note(), "没有结果");
+        assert_eq!(state.note(), pholix_ui::t!("search.empty"));
         assert!(state.submit());
         assert!(matches!(
             state.take_action(),
@@ -367,6 +376,6 @@ mod tests {
             Some(DanmakuSearchAction::Search { .. })
         ));
         state.set_error("   ");
-        assert_eq!(state.note(), "搜索失败");
+        assert_eq!(state.note(), pholix_ui::t!("danmaku_search.failed"));
     }
 }

@@ -89,21 +89,21 @@ impl HomeState {
         let t = rune::tok::theme(dark);
         let bar = menu_bar(dark, taps, menu);
         let help = || {
-            text("↑ 功能栏 · Enter 进入 · L/H/S/F/G 快捷入口")
+            text(pholix_ui::t!("home.help"))
                 .key("home-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
         };
         if self.sites.is_empty() {
             return pholix_ui::page_with_background(
-                "Pholix · 首页",
+                pholix_ui::t!("home.title"),
                 dark,
                 col()
                     .w_full()
                     .gap(8.0)
                     .child(bar)
                     .child(
-                        text("未找到点播配置：在设置页填写「配置地址」，或设置 PHOLIX_CONFIG 指向 config.json")
+                        text(pholix_ui::t!("home.empty"))
                             .key("home-empty")
                             .font(type_::BODY)
                             .color(t.text_secondary),
@@ -146,7 +146,7 @@ impl HomeState {
             ));
         }
         pholix_ui::page_with_background(
-            "Pholix · 首页",
+            pholix_ui::t!("home.title"),
             dark,
             rows.child(help()),
             self.wall.as_ref(),
@@ -157,9 +157,15 @@ impl HomeState {
 /// 首页动作条：五项固定入口，进入后上下移动，触屏可直接点。
 fn menu_bar(dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
     let mut bar = col().w_full().gap(4.0).key("home-menu");
-    for (index, label) in ["直播", "历史", "搜索", "收藏", "设置"]
-        .into_iter()
-        .enumerate()
+    for (index, label) in [
+        pholix_ui::t!("home.menu_live"),
+        pholix_ui::t!("home.menu_history"),
+        pholix_ui::t!("home.menu_search"),
+        pholix_ui::t!("home.menu_favorites"),
+        pholix_ui::t!("home.menu_settings"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         bar = bar.child(pholix_ui::tap_row(
             label,
