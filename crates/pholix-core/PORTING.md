@@ -85,8 +85,11 @@ cargo test -p pholix-core
 | --- | --- | --- |
 | `app/src/leanback/.../utils/PartUtil.java` | `search::split_parts` | 按 `：`、`第…季`、`(`、空格、结尾 `19xx/20xx` 年份拆分；原片名在首位，trim 后取空格前首段，去重保序 |
 | `app/src/leanback/.../utils/ZhuToPin.java` | `search::zhuyin_to_pinyin` | 422 条注音→拼音映射，按最长 3 个符号匹配；未知字符原样保留 |
+| `SearchActivity.getHot` / `SearchFragment.getHot` | `search::HOT_WORDS_URL` / `search::HOT_WORDS_REFERER` | 热词 `GET https://api.web.360kan.com/v1/rank?cat=1`，`Referer: https://www.360kan.com/rank/general` |
+| `SearchActivity.getSuggest` / `SearchFragment.getSuggest` | `search::suggest_url` / `search::leanback_suggest_url` | `https://suggest.video.iqiyi.com/?if=mobile&key=` + Android `Uri.encode`（保留字母数字与 `_-!.~'()*`，UTF-8 大写百分号编码）；leanback 先注音转拼音，mobile 用原文 |
+| `bean/Word.java` | `search::parse_words` | 解析 `{"data":[{"title"…}]}`（`title` 或 `name`），`title` 非空优先否则回退 `name`，缺失保留 `""`；非法 JSON/`data` 非数组/元素非对象返回空列表（Gson 抛异常语义）；TW 设备的 `Trans.s2t` 由调用方按需调用 `trans::s2t` |
 
-两函数均为纯文本逻辑，当前 UI 未直接调用（TV 仅 leanback 搜索建议使用）；rust-anything 记录受阻原因同 §6.2（整树编译含 Android 依赖），以 2 个 Rust 测试替代录制。
+以上均为纯文本逻辑，当前 UI 未直接调用（TV 仅 leanback/mobile 搜索页使用）；rust-anything 记录受阻原因同 §6.2（整树编译含 Android 依赖），以 4 个 Rust 测试替代录制。
 
 ## browse（M2）
 
