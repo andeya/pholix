@@ -79,6 +79,10 @@ pub struct Settings {
     /// 运行时字段，不写入 `settings.json`。
     #[serde(skip)]
     pub config_subtitle_tokens: std::collections::BTreeMap<String, String>,
+    /// 配置下发的字幕翻译默认分组（TV `Service.getSubtitleTranslation`）；
+    /// 运行时字段，不写入 `settings.json`。
+    #[serde(skip)]
+    pub config_translation: pholix_core::config::TranslationGroup,
     /// 外部字幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
     pub subtitle_font_file: String,
     /// 外部弹幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
@@ -163,20 +167,61 @@ impl Settings {
             .insert(service.key().to_owned(), enabled);
     }
 
-    /// 翻译服务当前配置；未保存过的服务按 TV 默认规则（免密钥站默认开，ChatGPT 除外）。
+    /// 翻译服务当前配置：本地设置优先，缺失连接时回退配置 `service.translation`
+    /// （TV `SubtitleTranslationSetting.resolve` 与 `isEnabled`）。
     #[must_use]
     pub fn translation_setting(
         &self,
         service: pholix_subtitle::translate::Service,
     ) -> TranslationServiceSetting {
-        if let Some(saved) = self.translation_services.get(service.name()) {
-            return saved.clone();
-        }
+        use pholix_subtitle::translate::{Config, Service};
+        let saved = self.translation_services.get(service.name());
+        let provider = (service != Service::Custom)
+            .then(|| self.config_translation.providers.get(service.name()))
+            .flatten();
+        let local = Config::new(
+            service,
+            saved.map_or("", |setting| setting.endpoint.as_str()),
+            saved.map_or("", |setting| setting.key.as_str()),
+            saved.map_or("", |setting| setting.model.as_str()),
+        );
+        let config = match provider {
+            Some(provider) => {
+                let config_endpoint = if service == Service::Cloudflare {
+                    provider.account_id.as_str()
+                } else {
+                    provider.endpoint.as_str()
+                };
+                let model = if local.model.is_empty() {
+                    provider.model.as_str()
+                } else {
+                    local.model.as_str()
+                };
+                if local.endpoint.is_empty() && local.key.is_empty() {
+                    Config::new(service, config_endpoint, &provider.key, model)
+                } else if config_endpoint.is_empty() {
+                    Config::new(service, &local.endpoint, &local.key, model)
+                } else {
+                    local
+                }
+            }
+            None => local,
+        };
+        let enabled = saved.map_or_else(
+            || match provider {
+                Some(provider) if service.has_key() => {
+                    !provider.key.is_empty()
+                        || (service == Service::OpenAi && !provider.endpoint.is_empty())
+                }
+                _ => default_translation_enabled(service, "", ""),
+            },
+            |setting| setting.enabled,
+        );
         TranslationServiceSetting {
-            enabled: default_translation_enabled(service, "", ""),
-            endpoint: String::new(),
-            key: String::new(),
-            model: String::new(),
+            enabled,
+            endpoint: config.endpoint,
+            key: config.key,
+            model: config.model,
         }
     }
 
@@ -215,11 +260,39 @@ impl Settings {
     }
 
     /// 已配置的翻译服务优先级（按 TV 服务名解析，忽略未知项与重复项）。
+    ///
+    /// 本地优先级非空且配置未强制顺序时用本地；否则回退配置 `priority`，
+    /// 配置里配置了 Custom 端点且优先级未含 Custom 时追加 Custom
+    /// （TV `CustomTranslationSetting.priority`）。
     #[must_use]
     pub fn translation_priority_services(&self) -> Vec<pholix_subtitle::translate::Service> {
+        use pholix_subtitle::translate::Service;
+        let configured_endpoint = self
+            .config_translation
+            .providers
+            .get(Service::Custom.name())
+            .is_some_and(|provider| !provider.endpoint.is_empty());
+        let configured_order = configured_endpoint && !self.config_translation.priority.is_empty();
+        let names: Vec<&str> = if !self.translation_priority.is_empty() && !configured_order {
+            self.translation_priority
+                .iter()
+                .map(String::as_str)
+                .collect()
+        } else {
+            let mut names: Vec<&str> = self
+                .config_translation
+                .priority
+                .iter()
+                .map(String::as_str)
+                .collect();
+            if configured_endpoint && !names.contains(&Service::Custom.name()) {
+                names.push(Service::Custom.name());
+            }
+            names
+        };
         let mut services = Vec::new();
-        for name in &self.translation_priority {
-            if let Some(service) = pholix_subtitle::translate::Service::from_name(name.trim())
+        for name in names {
+            if let Some(service) = Service::from_name(name.trim())
                 && !services.contains(&service)
             {
                 services.push(service);
@@ -394,6 +467,7 @@ impl Default for Settings {
             danmaku_api_url: String::new(),
             subtitle_services: std::collections::BTreeMap::new(),
             config_subtitle_tokens: std::collections::BTreeMap::new(),
+            config_translation: pholix_core::config::TranslationGroup::default(),
             subtitle_font_file: String::new(),
             danmaku_font_file: String::new(),
             subtitle_translate_lang: "zh-CN".to_owned(),
@@ -487,12 +561,10 @@ impl SettingsState {
         self.settings = settings;
     }
 
-    /// 记录配置下发的字幕站密钥（不落盘）。
-    pub fn set_config_subtitle_tokens(
-        &mut self,
-        tokens: std::collections::BTreeMap<String, String>,
-    ) {
-        self.settings.config_subtitle_tokens = tokens;
+    /// 记录配置下发的字幕站密钥与翻译默认分组（不落盘）。
+    pub fn set_config_service(&mut self, service: &pholix_core::config::ServiceConfig) {
+        self.settings.config_subtitle_tokens = service.subtitle_tokens.clone();
+        self.settings.config_translation = service.translation.subtitle.clone();
     }
 
     /// 保存字幕站密钥；空串表示停用该站。
@@ -3192,6 +3264,95 @@ mod tests {
         assert_eq!(
             settings.translation_config(Service::IndexTranslate).model(),
             "Index-Translate-35B-A3B"
+        );
+    }
+
+    #[test]
+    fn config_translation_fills_defaults_and_priority() {
+        use pholix_core::config::{TranslationGroup, TranslationProvider};
+        use pholix_subtitle::translate::Service;
+
+        let mut settings = Settings {
+            config_translation: TranslationGroup {
+                target_language: "en".to_owned(),
+                priority: vec!["OPENAI".to_owned(), "MYMEMORY".to_owned()],
+                providers: std::collections::BTreeMap::from([
+                    (
+                        "OPENAI".to_owned(),
+                        TranslationProvider {
+                            key: "cfg-key".to_owned(),
+                            endpoint: "https://api.openai.com/v1".to_owned(),
+                            model: "gpt-6-luna".to_owned(),
+                            ..TranslationProvider::default()
+                        },
+                    ),
+                    (
+                        "DEEPL".to_owned(),
+                        TranslationProvider {
+                            key: "cfg-deepl".to_owned(),
+                            ..TranslationProvider::default()
+                        },
+                    ),
+                    (
+                        "CUSTOM".to_owned(),
+                        TranslationProvider {
+                            endpoint: "https://custom.example".to_owned(),
+                            ..TranslationProvider::default()
+                        },
+                    ),
+                ]),
+            },
+            ..Settings::default()
+        };
+        let setting = settings.translation_setting(Service::OpenAi);
+        assert!(setting.enabled);
+        assert_eq!(setting.endpoint, "https://api.openai.com/v1");
+        assert_eq!(setting.key, "cfg-key");
+        assert_eq!(setting.model, "gpt-6-luna");
+        assert!(settings.translation_service_ready(Service::OpenAi));
+        assert!(settings.translation_service_ready(Service::DeepL));
+        assert_eq!(
+            settings.translation_priority_services(),
+            [Service::OpenAi, Service::MyMemory, Service::Custom]
+        );
+
+        settings.set_translation_priority(&[Service::DeepL, Service::GoogleGtx]);
+        assert_eq!(
+            settings.translation_priority_services(),
+            [Service::OpenAi, Service::MyMemory, Service::Custom]
+        );
+
+        settings.save_translation_setting(
+            Service::OpenAi,
+            "https://local.example/v1",
+            "local-key",
+            "",
+        );
+        let setting = settings.translation_setting(Service::OpenAi);
+        assert_eq!(setting.endpoint, "https://local.example/v1");
+        assert_eq!(setting.key, "local-key");
+        assert!(setting.model.is_empty());
+        settings.set_translation_enabled(Service::OpenAi, false);
+        assert!(!settings.translation_service_enabled(Service::OpenAi));
+
+        let mut local = Settings::default();
+        local.set_translation_priority(&[Service::DeepL]);
+        local.config_translation = TranslationGroup {
+            priority: vec!["OPENAI".to_owned()],
+            ..TranslationGroup::default()
+        };
+        assert_eq!(local.translation_priority_services(), [Service::DeepL]);
+
+        let config_only = Settings {
+            config_translation: TranslationGroup {
+                priority: vec!["OPENAI".to_owned()],
+                ..TranslationGroup::default()
+            },
+            ..Settings::default()
+        };
+        assert_eq!(
+            config_only.translation_priority_services(),
+            [Service::OpenAi]
         );
     }
 

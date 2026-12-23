@@ -5616,8 +5616,7 @@ impl AppState {
     fn adopt_config(&mut self, config: VodConfig) {
         catalog::configure(&config);
         self.remember_config(&config);
-        self.settings
-            .set_config_subtitle_tokens(config.service.subtitle_tokens.clone());
+        self.settings.set_config_service(&config.service);
         self.parses = config.parses;
         self.config_flags = config.flags;
         self.config_danmaku = config.danmaku;
