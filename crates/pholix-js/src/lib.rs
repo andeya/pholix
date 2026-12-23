@@ -217,6 +217,13 @@ impl JsEngine {
                     web_handler().is_some_and(|handler| handler(&options))
                 })?;
                 ctx.globals().set("__pholix_open_web", open_web)?;
+                let toast = Function::new(ctx.clone(), move |message: String| -> bool {
+                    toast_handler().is_some_and(|handler| {
+                        handler(&message);
+                        true
+                    })
+                })?;
+                ctx.globals().set("__pholix_toast", toast)?;
                 let stream_client = client.clone();
                 let download_client = client.clone();
                 let cookie_client = client.clone();
@@ -765,7 +772,11 @@ impl JsEngine {
                             const text = __pholix_dialog(JSON.stringify(options || {}), key);
                             return text === "null" ? null : JSON.parse(text);
                         },
-                        toast: (message) => console.log("[toast] " + String(message)),
+                        toast: (message) => {
+                            const text = String(message);
+                            console.log("[toast] " + text);
+                            __pholix_toast(text);
+                        },
                         eval: (source) => globalThis.eval(String(source)),
                         cached: (key, settings, id, loader, complete, background) =>
                             hostCache.cached(key, settings, id, loader, complete, background),
@@ -1162,6 +1173,26 @@ pub fn set_user_agent_handler(handler: Option<Arc<UserAgentHandler>>) {
 
 fn user_agent_handler() -> Option<Arc<UserAgentHandler>> {
     USER_AGENT_HANDLER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// CatVod `host.toast` 的宿主实现：收到提示文本后交给宿主展示（如系统通知）。
+pub type ToastHandler = dyn Fn(&str) + Send + Sync;
+
+static TOAST_HANDLER: std::sync::RwLock<Option<Arc<ToastHandler>>> = std::sync::RwLock::new(None);
+
+/// 安装（或清除）`toast` 处理器；未安装时只写日志缓冲。
+pub fn set_toast_handler(handler: Option<Arc<ToastHandler>>) {
+    let mut slot = TOAST_HANDLER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = handler;
+}
+
+fn toast_handler() -> Option<Arc<ToastHandler>> {
+    TOAST_HANDLER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
@@ -1820,7 +1851,15 @@ mod tests {
     }
 
     #[test]
-    fn toast_writes_to_the_captured_log() {
+    fn toast_writes_to_the_captured_log_and_host_handler() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = Arc::clone(&seen);
+        set_toast_handler(Some(Arc::new(move |message: &str| {
+            captured
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(message.to_owned());
+        })));
         let engine = JsEngine::new().unwrap();
         engine
             .eval_module(
@@ -1836,6 +1875,13 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("[toast] saved"))
         );
+        assert_eq!(
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ["saved"]
+        );
+        set_toast_handler(None);
     }
 
     #[test]

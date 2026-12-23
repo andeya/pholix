@@ -330,6 +330,7 @@
   "plugins.read_source_failed": "读取插件源码失败：{{error}}",
   "plugins.source": "源码：{{url}}",
   "plugins.stale": "待更新 {{size}}",
+  "plugins.toast_title": "插件提示",
   "plugins.uncached": "未缓存",
   "remote.apk_unsupported": "当前平台不支持安装 APK",
   "remote.closed": "网页遥控已关闭",

@@ -262,12 +262,12 @@ pub fn install_action(package_path: Option<&std::path::Path>, page_url: &str) ->
 /// 系统通知是否可用。
 #[must_use]
 pub fn notifications_available() -> bool {
-    rune_notify::available()
+    crate::notify::available()
 }
 
 /// 发送更新通知；系统不允许时返回 `false`。
 pub fn notify_update(title: &str, body: &str) -> bool {
-    rune_notify::post(&rune_notify::Notification::new("pholix-update", title).body(body))
+    crate::notify::post("pholix-update", title, body)
 }
 
 #[cfg(test)]
