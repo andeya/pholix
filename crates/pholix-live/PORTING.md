@@ -24,7 +24,7 @@
 - TXT：`分组,#genre#`、多 URL `#`、`url|Header=Value`、无分组时的默认分组。
 - JSON 分组数组：`parser::parse_source` 复刻 TV `LiveParser.start`，直播源地址返回 `[{"name","channel":[{"name","urls"}]}]` 时直接作为分组，再补编号并继承直播源默认值；`parse` 仍只处理 M3U/TXT（对应 `LiveParser.text`）。
 - `apply`：空编号按全局顺序补 `%03d`。
-- `Group(name, pass)`：`_` 后缀进 `pass`，`pass=true` 时保留全名。
+- `Group(name, pass)`：名字含 `_` 时始终去掉后缀，`pass=false` 才把后缀记作密码；去后缀后为空用默认分组名「直播」（TV `R.string.setting_live`）。
 - `Channel.same_as`：名字优先、编号兜底，合并 URL。
 - `Catchup::format`：`{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`、
   `timestamp`、`|UTC`；`append` 支持逗号分隔的 `from,to` 替换。
