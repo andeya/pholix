@@ -160,6 +160,22 @@ fn format_name(format: pholix_subtitle::Format) -> &'static str {
 /// 本地字幕上限；超过视为误选文件。
 const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
 
+/// 导出字幕的默认文件名（不含扩展名）：去掉路径分隔符、Windows 保留字符与控制字符。
+fn subtitle_export_stem(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .filter(|ch| {
+            !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !ch.is_control()
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() {
+        "subtitle".to_owned()
+    } else {
+        cleaned.to_owned()
+    }
+}
+
 /// 解析本地字幕文件：按扩展名选格式，BOM/UTF-8/GBK 解码。
 fn local_subtitle(name: &str, bytes: &[u8]) -> Result<Vec<pholix_subtitle::Cue>, String> {
     let format = pholix_subtitle::Format::detect(name)
@@ -4951,6 +4967,8 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
         } else if matches!(tap, pholix_ui::Tap::PlayerLocalSubtitle) {
             state.pick_local_subtitle(tx);
+        } else if matches!(tap, pholix_ui::Tap::PlayerSubtitleExport) {
+            state.export_subtitle(tx);
         } else {
             dirty |= state.apply_tap(tap);
         }
@@ -6307,6 +6325,41 @@ impl AppState {
             match local_subtitle(&name, &bytes) {
                 Ok(cues) => state.apply_local_subtitle(name, cues),
                 Err(error) => state.subtitle_note = error,
+            }
+        });
+    }
+
+    /// 把当前字幕序列化为 SRT 并经保存对话框写出。
+    ///
+    /// 桌面/Web 由宿主保存对话框选位置；Android 等无路径对话框平台会提示无法打开。
+    fn export_subtitle(&mut self, tx: &mut Tx) {
+        if self.subtitles.is_empty() {
+            self.subtitle_note = "没有可导出的字幕".to_owned();
+            return;
+        }
+        let srt = pholix_subtitle::format_srt(&self.subtitles);
+        let options = rune::FileDialogOptions {
+            title: "导出字幕".to_owned(),
+            file_name: Some(format!("{}.srt", subtitle_export_stem(&self.player_title))),
+            ..Default::default()
+        }
+        .filter("SRT 字幕", &["srt"]);
+        tx.pick_save_file(options, move |state: &mut Self, result, _tx: &mut Tx| {
+            let handle = match result {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return,
+                Err(error) => {
+                    state.subtitle_note = format!("无法打开保存对话框：{error}");
+                    return;
+                }
+            };
+            match handle.write_bytes(srt.as_bytes()) {
+                Ok(()) => {
+                    let note = format!("已导出字幕 {}", handle.name());
+                    state.subtitle_note = note.clone();
+                    state.push_log(note);
+                }
+                Err(error) => state.subtitle_note = format!("导出字幕失败：{error}"),
             }
         });
     }
@@ -10357,6 +10410,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerLocalSubtitle,
                 ))
                 .child(pholix_ui::tap_button(
+                    "导出字幕",
+                    "player-subtitle-export".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitleExport,
+                ))
+                .child(pholix_ui::tap_button(
                     "字幕 −0.5s",
                     "player-subtitle-earlier".to_owned(),
                     dark,
@@ -13618,6 +13678,7 @@ mod tests {
             "player-subtitle-track",
             "player-subtitle-controls",
             "player-local-subtitle",
+            "player-subtitle-export",
             "player-subtitle-earlier",
             "player-subtitle-later",
             "player-skip-controls",
@@ -14002,6 +14063,68 @@ mod tests {
         assert_eq!(rt.state.subtitles[0].text, "local");
         assert!(rt.state.subtitle_on);
         assert_eq!(rt.state.sub_tracks.last().unwrap().url, "local:local.srt");
+    }
+
+    #[test]
+    fn exporting_the_current_subtitle_writes_srt_through_the_save_dialog() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.player_title = "测试/电影".to_owned();
+        state.subtitles = vec![pholix_subtitle::Cue {
+            start: 1.0,
+            end: 2.5,
+            text: "第一句".to_owned(),
+        }];
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.state.taps.push(pholix_ui::Tap::PlayerSubtitleExport);
+        rt.frame(0.1);
+        assert!(rt.file_dialog_handles(), "必须弹出保存对话框");
+        assert_eq!(
+            rt.file_dialog()
+                .map(|(kind, options)| (kind, options.file_name.clone())),
+            Some((rune::FileDialogKind::Save, Some("测试电影.srt".to_owned())))
+        );
+        let sink = rune::FileHandle::from_bytes("测试电影.srt", Vec::new());
+        rt.resolve_file_dialog_handle(Some(sink.clone())).unwrap();
+        rt.frame(0.2);
+        assert_eq!(
+            String::from_utf8(sink.read_bytes().unwrap()).unwrap(),
+            "1\n00:00:01,000 --> 00:00:02,500\n第一句\n"
+        );
+        assert_eq!(rt.state.subtitle_note, "已导出字幕 测试电影.srt");
+        assert!(
+            rt.state.logs.iter().any(|line| line.contains("已导出字幕")),
+            "导出成功要写日志"
+        );
+    }
+
+    #[test]
+    fn exporting_without_subtitles_notes_the_reason() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.state.taps.push(pholix_ui::Tap::PlayerSubtitleExport);
+        rt.frame(0.1);
+        assert!(!rt.file_dialog_handles(), "没有字幕时不弹保存对话框");
+        assert_eq!(rt.state.subtitle_note, "没有可导出的字幕");
+    }
+
+    #[test]
+    fn subtitle_export_stem_strips_path_and_control_characters() {
+        assert_eq!(subtitle_export_stem(" 测试:电影/01 "), "测试电影01");
+        assert_eq!(subtitle_export_stem(".."), "subtitle");
+        assert_eq!(subtitle_export_stem("a\nb"), "ab");
+        assert_eq!(subtitle_export_stem(""), "subtitle");
     }
 
     #[test]

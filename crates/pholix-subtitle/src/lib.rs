@@ -67,6 +67,45 @@ pub fn active(cues: &[Cue], time: f64) -> Option<&str> {
         .map(|cue| cue.text.as_str())
 }
 
+/// 序列化为 SRT：序号、`hh:mm:ss,mmm --> hh:mm:ss,mmm`、文本，条目间空行。
+///
+/// 跳过空文本条目；负数、NaN、无穷大的时间按 0 输出，毫秒四舍五入。
+#[must_use]
+pub fn format_srt(cues: &[Cue]) -> String {
+    let mut out = String::new();
+    let mut index = 1;
+    for cue in cues {
+        let text = cue.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "{index}\n{} --> {}\n{text}\n",
+            srt_time(cue.start),
+            srt_time(cue.end)
+        ));
+        index += 1;
+    }
+    out
+}
+
+/// 秒转 `hh:mm:ss,mmm`；负数或非有限值归 0。
+fn srt_time(seconds: f64) -> String {
+    let millis = if seconds.is_finite() && seconds > 0.0 {
+        (seconds * 1000.0).round() as u64
+    } else {
+        0
+    };
+    let hours = millis / 3_600_000;
+    let minutes = millis / 60_000 % 60;
+    let secs = millis / 1000 % 60;
+    let ms = millis % 1000;
+    format!("{hours:02}:{minutes:02}:{secs:02},{ms:03}")
+}
+
 /// SRT：序号、`00:00:01,000 --> 00:00:02,000`、文本。
 fn parse_srt(content: &str) -> Vec<Cue> {
     parse_blocks(content, false)
@@ -343,6 +382,47 @@ mod tests {
         assert_eq!(cues[0].start, 1.0);
         assert_eq!(cues[0].text, "甲\n乙");
         assert_eq!(Format::detect("a.SRT"), Some(Format::Srt));
+    }
+
+    #[test]
+    fn srt_formats_and_round_trips() {
+        let cues = vec![
+            Cue {
+                start: 1.5,
+                end: 3.0,
+                text: "第一句".to_owned(),
+            },
+            Cue {
+                start: 3661.25,
+                end: 3724.0,
+                text: "第二句\n第二行".to_owned(),
+            },
+            Cue {
+                start: 4.0,
+                end: 5.0,
+                text: "   ".to_owned(),
+            },
+        ];
+        let srt = format_srt(&cues);
+        assert_eq!(
+            srt,
+            "1\n00:00:01,500 --> 00:00:03,000\n第一句\n\n2\n01:01:01,250 --> 01:02:04,000\n第二句\n第二行\n"
+        );
+        let parsed = parse(&srt, Format::Srt).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], cues[0]);
+        assert_eq!(parsed[1], cues[1]);
+        assert_eq!(format_srt(&[]), "");
+    }
+
+    #[test]
+    fn srt_time_clamps_invalid_values() {
+        assert_eq!(srt_time(-1.0), "00:00:00,000");
+        assert_eq!(srt_time(f64::NAN), "00:00:00,000");
+        assert_eq!(srt_time(f64::INFINITY), "00:00:00,000");
+        assert_eq!(srt_time(59.9995), "00:01:00,000");
+        assert_eq!(srt_time(359_999.999), "99:59:59,999");
+        assert_eq!(srt_time(359_999.999_6), "100:00:00,000");
     }
 
     #[test]

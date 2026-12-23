@@ -227,6 +227,8 @@ pub enum Tap {
     PlayerDanmakuSearch,
     /// 从本地文件载入字幕。
     PlayerLocalSubtitle,
+    /// 导出当前字幕为 SRT 文件。
+    PlayerSubtitleExport,
     /// 字幕提前 0.5 秒。
     PlayerSubtitleEarlier,
     /// 字幕延后 0.5 秒。
