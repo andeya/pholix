@@ -295,6 +295,35 @@ pub fn parse_json(
     })
 }
 
+/// 直播源 JS 插件：TV `LiveParser.getText` 在 `live.api` 非空时调用 `spider.liveContent(live.url)`。
+///
+/// # Errors
+/// 非 JS 插件、缺少运行时或插件调用失败。
+pub fn live_content(live: &pholix_live::model::Live) -> Result<String, pholix_spider::SpiderError> {
+    if pholix_spider::SpiderKind::detect(&live.api) != Some(pholix_spider::SpiderKind::JavaScript) {
+        return Err(pholix_spider::SpiderError::new("直播源插件仅支持 JS"));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let site = Site {
+            key: live.name.clone(),
+            name: live.name.clone(),
+            api: convert_url(&live.api),
+            ext: convert_url(&live.ext),
+            kind: Some(3),
+            header: live.header.clone(),
+            ..Site::default()
+        };
+        js_spider::live(&site, &live.url)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Err(pholix_spider::SpiderError::new(
+            "Web 宿主暂不支持 JS 插件站点",
+        ))
+    }
+}
+
 /// type 4 站点的 `playerContent`；其它类型由调用方直接播放剧集地址。
 pub fn player(
     site: Site,
@@ -404,6 +433,10 @@ mod js_spider {
     }
 
     pub fn search(_site: &Site, _keyword: &str) -> Result<VodResult, SpiderError> {
+        unavailable()
+    }
+
+    pub fn live(_site: &Site, _url: &str) -> Result<String, SpiderError> {
         unavailable()
     }
 
@@ -881,6 +914,10 @@ mod js_spider {
     pub fn search(site: &Site, keyword: &str) -> Result<VodResult, SpiderError> {
         let keyword = pholix_core::trans::for_lang(keyword, &site.lang);
         run(site, |spider| spider.search_content(&keyword, false, "1")).and_then(parse)
+    }
+
+    pub fn live(site: &Site, url: &str) -> Result<String, SpiderError> {
+        run(site, |spider| spider.live_content(url))
     }
 
     pub fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
@@ -1613,6 +1650,28 @@ mod tests {
         assert_eq!(home_page.list[0].vod_name, "视频");
         assert_eq!(home_page.categories.len(), 1);
         assert_eq!(home_page.categories[0].type_name, "视频分类");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn live_plugin_returns_live_text() {
+        const LIVE_PLUGIN: &str = r#"
+            function liveContent(url) { return "央视,#genre#\nCCTV1," + url; }
+        "#;
+        let live = pholix_live::model::Live {
+            name: "js-live-test".to_owned(),
+            api: serve_source(LIVE_PLUGIN),
+            url: "http://stream.example/a.m3u8".to_owned(),
+            ..pholix_live::model::Live::default()
+        };
+        let text = live_content(&live).unwrap();
+        assert_eq!(text, "央视,#genre#\nCCTV1,http://stream.example/a.m3u8");
+
+        let other = pholix_live::model::Live {
+            api: "csp_Live".to_owned(),
+            ..live
+        };
+        assert!(live_content(&other).is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -7193,6 +7193,21 @@ fn read_live_text(source: &str) -> Option<String> {
     }
 }
 
+/// 直播源文本：`api` 非空走 JS 插件 `liveContent(url)`，否则按 `live.url` 下载。
+fn fetch_live_source(live: &pholix_live::model::Live) -> Option<String> {
+    if !live.api.is_empty() {
+        return catalog::live_content(live)
+            .ok()
+            .filter(|text| !text.is_empty());
+    }
+    let url = catalog::convert_url(&live.url);
+    if url.starts_with("http://") || url.starts_with("https://") {
+        catalog::fetch_text_with_headers(&url, &live.headers())
+    } else {
+        None
+    }
+}
+
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
 fn load_live(config_url: &str) -> Option<LiveLoad> {
     let mut sources = Vec::new();
@@ -7249,10 +7264,8 @@ fn load_live(config_url: &str) -> Option<LiveLoad> {
         // 先应用直播配置级网络设置，再下载内联地址与后续 EPG/台标。
         catalog::configure_live(&config);
         let live = &mut config.lives[index];
-        let live_url = catalog::convert_url(&live.url);
         if live.groups.is_empty()
-            && (live_url.starts_with("http://") || live_url.starts_with("https://"))
-            && let Some(inner) = catalog::fetch_text_with_headers(&live_url, &live.headers())
+            && let Some(inner) = fetch_live_source(live)
         {
             pholix_live::parser::parse_source(live, &inner);
         }
@@ -12603,20 +12616,12 @@ impl AppState {
         if index == self.live_source {
             return false;
         }
-        let live_url = self
-            .live_sources
-            .get(index)
-            .map(|live| catalog::convert_url(&live.url))
-            .unwrap_or_default();
         if let Some(live) = self.live_sources.get_mut(index)
             && live.groups.is_empty()
-            && (live_url.starts_with("http://") || live_url.starts_with("https://"))
         {
-            let url = live_url;
             let name = live.name.clone();
             let epg = live.epg.clone();
-            let headers = live.headers();
-            if let Some(text) = catalog::fetch_text_with_headers(&url, &headers) {
+            if let Some(text) = fetch_live_source(live) {
                 pholix_live::parser::parse_source(live, &text);
                 if live.name.is_empty() {
                     live.name = name;
