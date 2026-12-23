@@ -8920,7 +8920,7 @@ fn skip_label(prefix: &str, value_ms: i64) -> String {
     }
 }
 
-/// 历史里的倍速：0 或越界视为未设置（旧记录），回退全局默认。
+/// 历史里的倍速：只有 0.25–4 才覆盖全局默认，其它值回退全局默认。
 fn history_rate(speed: f32) -> Option<f32> {
     (speed.is_finite() && (0.25..=4.0).contains(&speed)).then_some(speed)
 }
