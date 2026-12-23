@@ -57,6 +57,12 @@ pub enum AuthError {
     NotConnected,
     /// 缺少套餐权限（TV `PermissionException`）。
     PermissionMissing,
+    /// 已有账号处于激活状态（TV `Another ChatGPT account is active`）。
+    AccountActive,
+    /// 登录流程结束时账号状态已变化（TV `ChatGPT sign-in closed`）。
+    SignInClosed,
+    /// 重新登录的账号与已保存账号不一致（TV `Unexpected ChatGPT account`）。
+    UnexpectedAccount,
     /// OAuth 端点返回非 2xx（TV `OAuthException`）。
     OAuth { status: u16, code: String },
 }
@@ -69,6 +75,9 @@ impl fmt::Display for AuthError {
             Self::InvalidIdentity => f.write_str("Invalid ChatGPT ID token"),
             Self::NotConnected => f.write_str("ChatGPT account is not connected"),
             Self::PermissionMissing => f.write_str("ChatGPT plan does not allow translation"),
+            Self::AccountActive => f.write_str("Another ChatGPT account is active"),
+            Self::SignInClosed => f.write_str("ChatGPT sign-in closed"),
+            Self::UnexpectedAccount => f.write_str("Unexpected ChatGPT account"),
             Self::OAuth { status, .. } => write!(f, "ChatGPT authorization HTTP {status}"),
         }
     }
@@ -519,6 +528,339 @@ fn decode_json(part: &str) -> Option<Map<String, Value>> {
         Value::Object(object) => Some(object),
         _ => None,
     }
+}
+
+/// 一个注册客户端的登录记录（TV `ChatGptAccount.Registration`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub subject: String,
+    pub email: String,
+    pub declined: bool,
+    pub token: Option<Token>,
+}
+
+/// 账号列表里显示的一项（TV `ChatGptAccount.Profile`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub client_id: String,
+    pub label: String,
+}
+
+/// 本地保存的账号状态（TV `ChatGptAccount.State`）。
+///
+/// `registrations` 保持插入顺序；`active_id` 指向当前可用的账号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountState {
+    pub host_id: String,
+    pub active_id: Option<String>,
+    pub registrations: Vec<(String, Registration)>,
+}
+
+impl AccountState {
+    /// 新建空状态（TV `new State("urn:uuid:" + UUID, null, Map.of())` 的纯状态部分）。
+    #[must_use]
+    pub fn new(host_id: &str) -> Self {
+        Self {
+            host_id: host_id.to_owned(),
+            active_id: None,
+            registrations: Vec::new(),
+        }
+    }
+
+    /// 解析保存的 JSON（TV `ChatGptAccount.load`）；`hostId` 与 `registrations` 缺失时返回 `None`。
+    #[must_use]
+    pub fn from_json(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let object = value.as_object()?;
+        let host_id = object.get("hostId")?.as_str()?.to_owned();
+        let active_id = match object.get("activeId") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str()?.to_owned()),
+        };
+        let registrations = object.get("registrations")?.as_object()?;
+        let registrations = registrations
+            .iter()
+            .map(|(client_id, registration)| {
+                let registration = registration.as_object()?;
+                Some((
+                    client_id.clone(),
+                    Registration {
+                        subject: string_field(registration, "subject").to_owned(),
+                        email: string_field(registration, "email").to_owned(),
+                        declined: registration
+                            .get("declined")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        token: registration.get("token").and_then(parse_saved_token),
+                    },
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            host_id,
+            active_id,
+            registrations,
+        })
+    }
+
+    /// 序列化为保存用的 JSON（TV `ChatGptAccount.save` 的 Gson 字段名，空值省略）。
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let registrations: Map<String, Value> = self
+            .registrations
+            .iter()
+            .map(|(client_id, registration)| {
+                let mut entry = Map::new();
+                entry.insert(
+                    "subject".to_owned(),
+                    Value::String(registration.subject.clone()),
+                );
+                entry.insert(
+                    "email".to_owned(),
+                    Value::String(registration.email.clone()),
+                );
+                entry.insert("declined".to_owned(), Value::Bool(registration.declined));
+                if let Some(token) = &registration.token {
+                    entry.insert(
+                        "token".to_owned(),
+                        json!({
+                            "access": token.access,
+                            "refresh": token.refresh,
+                            "identity": token.identity,
+                            "expiry": token.expiry_ms,
+                        }),
+                    );
+                }
+                (client_id.clone(), Value::Object(entry))
+            })
+            .collect();
+        let mut state = Map::new();
+        state.insert("hostId".to_owned(), Value::String(self.host_id.clone()));
+        if let Some(active_id) = &self.active_id {
+            state.insert("activeId".to_owned(), Value::String(active_id.clone()));
+        }
+        state.insert("registrations".to_owned(), Value::Object(registrations));
+        Value::Object(state).to_string()
+    }
+
+    /// 当前可用账号的客户端 ID 与令牌（TV `ChatGptAccount.active`）。
+    #[must_use]
+    pub fn active(&self) -> Option<(&str, &Token)> {
+        let active_id = self.active_id.as_deref()?;
+        let (_, registration) = self.registration(active_id)?;
+        let token = registration.token.as_ref()?;
+        Some((active_id, token))
+    }
+
+    /// 账号列表的显示项（TV `ChatGptAccount.profiles`）：邮箱为空显示 ChatGPT，
+    /// 同一邮箱出现多次时追加客户端 ID 末 8 位。
+    #[must_use]
+    pub fn profiles(&self) -> Vec<Profile> {
+        self.registrations
+            .iter()
+            .map(|(client_id, registration)| {
+                let mut label = if registration.email.trim().is_empty() {
+                    "ChatGPT".to_owned()
+                } else {
+                    registration.email.clone()
+                };
+                let duplicate = self
+                    .registrations
+                    .iter()
+                    .filter(|(_, item)| item.email == registration.email)
+                    .count()
+                    > 1;
+                if duplicate {
+                    let suffix: String = client_id
+                        .chars()
+                        .rev()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    label.push_str(&format!(" ({suffix})"));
+                }
+                Profile {
+                    client_id: client_id.clone(),
+                    label,
+                }
+            })
+            .collect()
+    }
+
+    /// 开始登录前的检查（TV `ChatGptAccount.begin`）；返回是否需要强制同意页。
+    ///
+    /// # Errors
+    /// 已有激活账号（[`AuthError::AccountActive`]），或指定客户端未保存（[`AuthError::NotConnected`]）。
+    pub fn begin(&self, client_id: Option<&str>) -> Result<bool, AuthError> {
+        if self.active_id.is_some() {
+            return Err(AuthError::AccountActive);
+        }
+        let Some(client_id) = client_id else {
+            return Ok(false);
+        };
+        let Some((_, saved)) = self.registration(client_id) else {
+            return Err(AuthError::NotConnected);
+        };
+        Ok(saved.declined)
+    }
+
+    /// 登录完成后的状态更新（TV `ChatGptAccount.completeSignIn`）。
+    ///
+    /// `token` 为 `None` 表示缺少套餐权限：记录 `declined` 且不激活。
+    ///
+    /// # Errors
+    /// 已有激活账号（[`AuthError::SignInClosed`]），或同一客户端换了账号（[`AuthError::UnexpectedAccount`]）。
+    pub fn complete_sign_in(
+        &mut self,
+        client_id: &str,
+        identity: &Identity,
+        token: Option<Token>,
+    ) -> Result<(), AuthError> {
+        if self.active_id.is_some() {
+            return Err(AuthError::SignInClosed);
+        }
+        if let Some((_, saved)) = self.registration(client_id)
+            && saved.subject != identity.subject
+        {
+            return Err(AuthError::UnexpectedAccount);
+        }
+        let declined = token.is_none();
+        let active_id = token.as_ref().map(|_| client_id.to_owned());
+        self.update(
+            client_id,
+            Registration {
+                subject: identity.subject.clone(),
+                email: identity.email.clone(),
+                declined,
+                token,
+            },
+            active_id,
+        );
+        Ok(())
+    }
+
+    /// 当前可用账号的令牌（TV `ChatGptAccount.activeRegistration`）。
+    ///
+    /// # Errors
+    /// 指定客户端不是当前激活账号，或没有令牌（[`AuthError::NotConnected`]）。
+    pub fn active_token(&self, client_id: &str) -> Result<&Token, AuthError> {
+        if self.active_id.as_deref() != Some(client_id) {
+            return Err(AuthError::NotConnected);
+        }
+        self.registration(client_id)
+            .and_then(|(_, registration)| registration.token.as_ref())
+            .ok_or(AuthError::NotConnected)
+    }
+
+    /// 刷新成功后的状态更新（TV `ChatGptAccount.refresh` 成功分支）。
+    pub fn refreshed(&mut self, client_id: &str, token: Token) {
+        let subject = self
+            .registration(client_id)
+            .map_or_else(String::new, |(_, saved)| saved.subject.clone());
+        let email = self
+            .registration(client_id)
+            .map_or_else(String::new, |(_, saved)| saved.email.clone());
+        self.update(
+            client_id,
+            Registration {
+                subject,
+                email,
+                declined: false,
+                token: Some(token),
+            },
+            Some(client_id.to_owned()),
+        );
+    }
+
+    /// 刷新令牌失效或缺少套餐权限后的状态更新（TV `ChatGptAccount.refresh` 失败分支）。
+    ///
+    /// `declined` 为真表示缺少套餐权限，否则是刷新令牌失效；两者都清除令牌与激活账号。
+    pub fn sign_in_required(&mut self, client_id: &str, declined: bool) {
+        let Some((_, saved)) = self.registration(client_id) else {
+            return;
+        };
+        let registration = Registration {
+            subject: saved.subject.clone(),
+            email: saved.email.clone(),
+            declined,
+            token: None,
+        };
+        self.update(client_id, registration, None);
+    }
+
+    /// 访问令牌被服务端拒绝时清零过期时间（TV `ChatGptAccount.expireAccessToken`）。
+    ///
+    /// # Errors
+    /// 指定客户端不是当前激活账号，或没有令牌（[`AuthError::NotConnected`]）。
+    pub fn expire_access_token(
+        &mut self,
+        client_id: &str,
+        access_token: &str,
+    ) -> Result<(), AuthError> {
+        if self.active_id.as_deref() != Some(client_id) {
+            return Err(AuthError::NotConnected);
+        }
+        let Some(registration) = self.registration_mut(client_id) else {
+            return Err(AuthError::NotConnected);
+        };
+        let Some(token) = registration.token.as_mut() else {
+            return Err(AuthError::NotConnected);
+        };
+        if token.access != access_token || token.expiry_ms == 0 {
+            return Ok(());
+        }
+        token.expiry_ms = 0;
+        Ok(())
+    }
+
+    /// 退出登录：清除令牌与激活账号，返回待吊销的刷新令牌（TV `ChatGptAccount.signOut`）。
+    ///
+    /// # Errors
+    /// 指定客户端不是当前激活账号，或没有令牌（[`AuthError::NotConnected`]）。
+    pub fn sign_out(&mut self, client_id: &str) -> Result<String, AuthError> {
+        let refresh = self
+            .active_token(client_id)
+            .map(|token| token.refresh.clone())?;
+        self.sign_in_required(client_id, false);
+        Ok(refresh)
+    }
+
+    fn registration(&self, client_id: &str) -> Option<&(String, Registration)> {
+        self.registrations.iter().find(|(key, _)| key == client_id)
+    }
+
+    fn registration_mut(&mut self, client_id: &str) -> Option<&mut Registration> {
+        self.registrations
+            .iter_mut()
+            .find(|(key, _)| key == client_id)
+            .map(|(_, registration)| registration)
+    }
+
+    fn update(&mut self, client_id: &str, registration: Registration, active_id: Option<String>) {
+        if let Some((_, existing)) = self
+            .registrations
+            .iter_mut()
+            .find(|(key, _)| key == client_id)
+        {
+            *existing = registration;
+        } else {
+            self.registrations
+                .push((client_id.to_owned(), registration));
+        }
+        self.active_id = active_id;
+    }
+}
+
+fn parse_saved_token(value: &Value) -> Option<Token> {
+    let token = value.as_object()?;
+    Some(Token {
+        access: string_field(token, "access").to_owned(),
+        refresh: string_field(token, "refresh").to_owned(),
+        identity: string_field(token, "identity").to_owned(),
+        expiry_ms: token.get("expiry").and_then(Value::as_u64).unwrap_or(0),
+    })
 }
 
 /// ChatGPT 账号翻译接口地址（TV `ChatGptSubtitleTranslation.API`）。
@@ -1250,5 +1592,158 @@ PNppWv2gq7T2dblMw6YuPP4=
             error_for(400, r#"{"error":{"code":"rate_limit_exceeded"}}"#),
             Error::RateLimited
         );
+    }
+    #[test]
+    fn account_state_round_trips_and_builds_profiles() {
+        let mut state = AccountState::new("urn:uuid:host-1");
+        let token = Token {
+            access: "access-1".to_owned(),
+            refresh: "refresh-1".to_owned(),
+            identity: "id-token".to_owned(),
+            expiry_ms: 42,
+        };
+        state.registrations = vec![
+            (
+                "cid-1".to_owned(),
+                Registration {
+                    subject: "s1".to_owned(),
+                    email: "a@example.com".to_owned(),
+                    declined: false,
+                    token: Some(token.clone()),
+                },
+            ),
+            (
+                "cid-2".to_owned(),
+                Registration {
+                    subject: "s2".to_owned(),
+                    email: "a@example.com".to_owned(),
+                    declined: true,
+                    token: None,
+                },
+            ),
+            (
+                "cid-3".to_owned(),
+                Registration {
+                    subject: "s3".to_owned(),
+                    email: String::new(),
+                    declined: false,
+                    token: None,
+                },
+            ),
+        ];
+        state.active_id = Some("cid-1".to_owned());
+
+        let json = state.to_json();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["hostId"], "urn:uuid:host-1");
+        assert_eq!(value["activeId"], "cid-1");
+        assert_eq!(value["registrations"]["cid-1"]["token"]["expiry"], 42);
+        assert!(value["registrations"]["cid-2"].get("token").is_none());
+        assert_eq!(AccountState::from_json(&json).unwrap(), state);
+
+        let mut idle = state.clone();
+        idle.active_id = None;
+        let idle_json = idle.to_json();
+        assert!(!idle_json.contains("activeId"));
+        assert_eq!(AccountState::from_json(&idle_json).unwrap(), idle);
+
+        let profiles = state.profiles();
+        assert_eq!(
+            profiles,
+            vec![
+                Profile {
+                    client_id: "cid-1".to_owned(),
+                    label: "a@example.com (cid-1)".to_owned(),
+                },
+                Profile {
+                    client_id: "cid-2".to_owned(),
+                    label: "a@example.com (cid-2)".to_owned(),
+                },
+                Profile {
+                    client_id: "cid-3".to_owned(),
+                    label: "ChatGPT".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(state.active(), Some(("cid-1", &token)));
+
+        for invalid in [
+            "not json",
+            "{}",
+            r#"{"hostId":"h"}"#,
+            r#"{"hostId":"h","registrations":[]}"#,
+            r#"{"hostId":1,"registrations":{}}"#,
+        ] {
+            assert!(AccountState::from_json(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn account_state_enforces_sign_in_transitions() {
+        let identity = Identity {
+            subject: "user-1".to_owned(),
+            email: "user@example.com".to_owned(),
+        };
+        let token = |access: &str| Token {
+            access: access.to_owned(),
+            refresh: "refresh-1".to_owned(),
+            identity: "id-token".to_owned(),
+            expiry_ms: 100,
+        };
+        let mut state = AccountState::new("urn:uuid:host-1");
+        assert_eq!(state.begin(None), Ok(false));
+        assert_eq!(state.begin(Some("cid-1")), Err(AuthError::NotConnected));
+
+        state
+            .complete_sign_in("cid-1", &identity, Some(token("access-1")))
+            .unwrap();
+        assert_eq!(state.begin(None), Err(AuthError::AccountActive));
+        assert_eq!(
+            state.complete_sign_in("cid-2", &identity, Some(token("access-2"))),
+            Err(AuthError::SignInClosed)
+        );
+        assert_eq!(state.active_token("cid-1").unwrap().access, "access-1");
+        assert_eq!(
+            state.active_token("cid-2").unwrap_err(),
+            AuthError::NotConnected
+        );
+        let other = Identity {
+            subject: "user-2".to_owned(),
+            ..identity.clone()
+        };
+        let mut fresh = AccountState::new("urn:uuid:host-1");
+        assert_eq!(fresh.complete_sign_in("cid-1", &identity, None), Ok(()));
+        assert_eq!(fresh.active(), None);
+        assert_eq!(fresh.begin(Some("cid-1")), Ok(true));
+        assert_eq!(
+            fresh.complete_sign_in("cid-1", &other, Some(token("access-1"))),
+            Err(AuthError::UnexpectedAccount)
+        );
+        fresh
+            .complete_sign_in("cid-1", &identity, Some(token("access-1")))
+            .unwrap();
+        assert_eq!(fresh.begin(Some("cid-1")), Err(AuthError::AccountActive));
+
+        state.expire_access_token("cid-1", "other-access").unwrap();
+        assert_eq!(state.active_token("cid-1").unwrap().expiry_ms, 100);
+        state.expire_access_token("cid-1", "access-1").unwrap();
+        assert_eq!(state.active_token("cid-1").unwrap().expiry_ms, 0);
+        assert_eq!(
+            state.expire_access_token("cid-2", "access-1").unwrap_err(),
+            AuthError::NotConnected
+        );
+
+        state.refreshed("cid-1", token("access-2"));
+        assert_eq!(state.active_token("cid-1").unwrap().access, "access-2");
+        let refresh = state.sign_out("cid-1").unwrap();
+        assert_eq!(refresh, "refresh-1");
+        assert_eq!(state.active(), None);
+        assert_eq!(state.sign_out("cid-1"), Err(AuthError::NotConnected));
+        assert!(!state.registrations[0].1.declined);
+
+        state.sign_in_required("cid-1", true);
+        assert!(state.registrations[0].1.declined);
+        assert_eq!(state.begin(Some("cid-1")), Ok(true));
+        assert_eq!(state.active(), None);
     }
 }
