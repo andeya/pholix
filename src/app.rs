@@ -173,8 +173,8 @@ enum FontSlot {
 impl FontSlot {
     fn label(self) -> &'static str {
         match self {
-            Self::Subtitle => "字幕",
-            Self::Danmaku => "弹幕",
+            Self::Subtitle => pholix_ui::t!("font.slot_subtitle"),
+            Self::Danmaku => pholix_ui::t!("font.slot_danmaku"),
         }
     }
 }
@@ -269,27 +269,27 @@ fn save_subtitle_font(
 ) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let dir = dir.ok_or_else(|| "没有可用的数据目录".to_owned())?;
+        let dir = dir.ok_or_else(|| pholix_ui::t!("font.err_no_data_dir").to_owned())?;
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         std::fs::write(dir.join(file), bytes).map_err(|error| error.to_string())
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (dir, file, bytes);
-        Err("当前平台不支持保存字幕字体".to_owned())
+        Err(pholix_ui::t!("font.err_save_unsupported").to_owned())
     }
 }
 
 /// 解析本地字幕文件：按扩展名选格式，BOM/UTF-8/GBK 解码。
 fn local_subtitle(name: &str, bytes: &[u8]) -> Result<Vec<pholix_subtitle::Cue>, String> {
     let format = pholix_subtitle::Format::detect(name)
-        .ok_or_else(|| "不支持的字幕格式（SRT/VTT/ASS）".to_owned())?;
+        .ok_or_else(|| pholix_ui::t!("subtitle.err_format").to_owned())?;
     if bytes.len() > MAX_LOCAL_SUBTITLE_BYTES {
-        return Err("字幕文件超过 8 MiB".to_owned());
+        return Err(pholix_ui::t!("subtitle.err_too_large").to_owned());
     }
     let cues = pholix_subtitle::parse(&pholix_subtitle::decode(bytes), format)?;
     if cues.is_empty() {
-        return Err("字幕为空或格式不匹配".to_owned());
+        return Err(pholix_ui::t!("subtitle.err_empty").to_owned());
     }
     Ok(cues)
 }
@@ -1056,7 +1056,7 @@ fn fetch_online_subtitles(
 ) -> SubtitleBatch {
     let searches = subtitle_searches(settings);
     if searches.is_empty() {
-        return Err("请先设置并启用字幕服务。".to_owned());
+        return Err(pholix_ui::t!("subtitle.err_services_disabled").to_owned());
     }
     #[cfg(not(target_arch = "wasm32"))]
     let outcomes = std::thread::scope(|scope| {
@@ -1067,9 +1067,9 @@ fn fetch_online_subtitles(
                 let handle = scope.spawn(move || search(&query));
                 (
                     name,
-                    handle
-                        .join()
-                        .unwrap_or_else(|_| Err("搜索线程异常退出".to_owned())),
+                    handle.join().unwrap_or_else(|_| {
+                        Err(pholix_ui::t!("subtitle.err_thread_exited").to_owned())
+                    }),
                 )
             })
             .collect::<Vec<_>>()
@@ -1101,12 +1101,18 @@ fn fetch_online_subtitles(
                     found.push(sub);
                 }
             }
-            Err(error) => errors.push(format!("{name}：{error}")),
+            Err(error) => {
+                errors.push(pholix_ui::tf!(
+                    "subtitle.err_site_error",
+                    ("site", &name),
+                    ("error", &error)
+                ));
+            }
         }
     }
     if found.is_empty() {
         return Err(if errors.is_empty() {
-            "未找到在线字幕".to_owned()
+            pholix_ui::t!("subtitle.err_not_found").to_owned()
         } else {
             errors.join("；")
         });
@@ -1319,7 +1325,7 @@ fn fetch_cover_bytes(
         ..pholix_net::http::ClientConfig::default()
     };
     let client = pholix_net::http::HttpClient::new(&config)
-        .map_err(|error| format!("封面请求失败：{error}"))?;
+        .map_err(|error| pholix_ui::tf!("subtitle.err_cover_request", ("error", &error)))?;
     headers
         .entry("User-Agent".to_owned())
         .or_insert_with(|| config.user_agent.clone());
@@ -1330,12 +1336,15 @@ fn fetch_cover_bytes(
     request.options.headers = headers;
     let response = client
         .execute(&request)
-        .map_err(|error| format!("封面请求失败：{error}"))?;
+        .map_err(|error| pholix_ui::tf!("subtitle.err_cover_request", ("error", &error)))?;
     if !response.is_success() {
-        return Err(format!("封面 HTTP {}", response.status));
+        return Err(pholix_ui::tf!(
+            "subtitle.err_cover_http",
+            ("status", &response.status)
+        ));
     }
     if response.body.len() > MAX_COVER_BYTES {
-        return Err("封面超过 8 MiB".to_owned());
+        return Err(pholix_ui::t!("subtitle.err_cover_too_large").to_owned());
     }
     Ok(response.body)
 }
@@ -1357,7 +1366,7 @@ fn spawn_cover(
 
 fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
     pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| format!("字幕搜索失败：{error}"))
+        .map_err(|error| pholix_ui::tf!("subtitle.err_search_failed", ("error", &error)))
 }
 
 /// 字幕翻译目标语言；空白回退简体中文。
@@ -1455,7 +1464,7 @@ fn search_assrt_mirror(
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
     use pholix_subtitle::service;
     let client = subtitle_client()?;
-    let mut error = "未找到 ASSRT 字幕".to_owned();
+    let mut error = pholix_ui::t!("subtitle.err_assrt_not_found").to_owned();
     for request in service::assrt_mirror_search_requests(&query.title) {
         match send_subtitle_request(&client, &request)
             .and_then(|(status, text)| service::parse_assrt_mirror(status, &text, &request.url))
@@ -1476,7 +1485,7 @@ fn search_assrt_page(
 ) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
     use pholix_subtitle::service;
     let client = subtitle_client()?;
-    let mut last_error = "未找到 ASSRT 字幕".to_owned();
+    let mut last_error = pholix_ui::t!("subtitle.err_assrt_not_found").to_owned();
     for request in service::assrt_search_requests(token, query, offset) {
         match send_subtitle_request(&client, &request)
             .and_then(|(status, text)| service::parse_assrt_search(status, &text, offset))
@@ -1521,7 +1530,7 @@ fn fetch_assrt_detail(
     fallback_name: &str,
 ) -> Result<pholix_subtitle::service::Item, String> {
     use pholix_subtitle::service;
-    let mut last_error = "ASSRT 详情为空".to_owned();
+    let mut last_error = pholix_ui::t!("subtitle.err_assrt_detail_empty").to_owned();
     for request in service::assrt_detail_requests(token, id) {
         match send_subtitle_request(client, &request).and_then(|(status, text)| {
             service::parse_assrt_detail(status, &text, id, fallback_name)
@@ -1676,7 +1685,7 @@ where
     }
     let translated = translate(&unique)?;
     if translated.len() != unique.len() {
-        return Err("翻译结果条数不符".to_owned());
+        return Err(pholix_ui::t!("translate.err_count_mismatch").to_owned());
     }
     let mut result = cues.to_vec();
     for (index, slot) in slots.into_iter().enumerate() {
@@ -1690,7 +1699,7 @@ where
 /// 翻译任务已取消时提前结束请求。
 fn ensure_not_cancelled(task: &TranslationTask) -> Result<(), String> {
     if task.cancelled() {
-        Err("已取消翻译".to_owned())
+        Err(pholix_ui::t!("translate.err_cancelled").to_owned())
     } else {
         Ok(())
     }
@@ -1769,12 +1778,12 @@ fn translate_backends(
     account_out: &mut Option<pholix_subtitle::translate::chatgpt::AccountState>,
 ) -> Result<(Vec<pholix_subtitle::Cue>, usize), String> {
     if backends.is_empty() {
-        return Err("请先在设置页配置并启用翻译服务".to_owned());
+        return Err(pholix_ui::t!("translate.err_services_disabled").to_owned());
     }
     ensure_not_cancelled(task)?;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
-    let mut last_error = "没有可用的翻译服务".to_owned();
+    let mut last_error = pholix_ui::t!("translate.err_no_service").to_owned();
     for (index, backend) in backends.iter().enumerate() {
         ensure_not_cancelled(task)?;
         let result = match backend {
@@ -1877,7 +1886,7 @@ fn send_translation_request(
         return Err(pholix_subtitle::translate::Error::RateLimited.to_string());
     }
     if !(200..300).contains(&status) {
-        return Err(format!("翻译 HTTP {status}"));
+        return Err(pholix_ui::tf!("translate.err_http", ("status", &status)));
     }
     Ok(body)
 }
@@ -2059,7 +2068,7 @@ fn translate_texts(
         let body = send_translation_request(client, &request)?;
         let result = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
         if result.trim().is_empty() {
-            return Err("翻译结果为空".to_owned());
+            return Err(pholix_ui::t!("translate.err_empty").to_owned());
         }
         translated.push(result);
         task.report(translated.len(), total);
@@ -2109,7 +2118,7 @@ fn translate_texts_chatgpt(
         }
         let result = chatgpt::parse_stream(&body).map_err(|error| error.to_string())?;
         if result.trim().is_empty() {
-            return Err("翻译结果为空".to_owned());
+            return Err(pholix_ui::t!("translate.err_empty").to_owned());
         }
         translated.push(result);
         task.report(translated.len(), total);
@@ -2354,10 +2363,13 @@ fn fetch_translation_models(
         let request = models::models_request(config, &url);
         let (status, body) = send_subtitle_request(&client, &request)?;
         if !(200..300).contains(&status) {
-            return Err(format!("模型列表 HTTP {status}"));
+            return Err(pholix_ui::tf!(
+                "translate.err_models_http",
+                ("status", &status)
+            ));
         }
         if body.len() > models::MAX_RESPONSE_BYTES {
-            return Err("模型列表响应过大".to_owned());
+            return Err(pholix_ui::t!("translate.err_models_too_large").to_owned());
         }
         let parsed =
             models::parse_models_page(config, &first, page, &body).map_err(|e| e.to_string())?;
@@ -6181,7 +6193,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_search = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                state.subtitle_note = "字幕搜索已取消".to_owned();
+                state.subtitle_note = pholix_ui::t!("subtitle.err_search_cancelled").to_owned();
                 dirty = true;
             }
         }
@@ -6228,7 +6240,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 if state.screen == Screen::DanmakuSearch {
                     if let Some(page) = state.danmaku_search_page.as_mut() {
-                        page.set_error("搜索已取消");
+                        page.set_error(pholix_ui::t!("danmaku_search.cancelled"));
                     }
                     dirty = true;
                 }
@@ -7879,28 +7891,31 @@ impl AppState {
     /// 选择外部字体（字幕/弹幕）：读取字体文件后注册并落盘。
     fn pick_external_font(&mut self, slot: FontSlot, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
-            title: format!("选择{}字体", slot.label()),
+            title: pholix_ui::tf!("font.pick_title", ("slot", &slot.label())),
             ..Default::default()
         }
-        .filter("字体", &["ttf", "otf", "ttc", "otc"]);
+        .filter(
+            pholix_ui::t!("font.dialog_title"),
+            &["ttf", "otf", "ttc", "otc"],
+        );
         tx.pick_file(options, move |state: &mut Self, result, tx: &mut Tx| {
             let handle = match result {
                 Ok(Some(handle)) => handle,
                 Ok(None) => return,
                 Err(error) => {
-                    state.set_error(format!("无法打开文件选择器：{error}"));
+                    state.set_error(pholix_ui::tf!("font.err_pick_failed", ("error", &error)));
                     return;
                 }
             };
             let name = handle.name().to_owned();
             if !is_font_file(&name) {
-                state.set_error("不支持的字体文件（TTF/OTF/TTC/OTC）");
+                state.set_error(pholix_ui::t!("font.err_unsupported_format"));
                 return;
             }
             let bytes = match handle.read_bytes() {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    state.set_error(format!("读取字体失败：{error}"));
+                    state.set_error(pholix_ui::tf!("font.err_read_failed", ("error", &error)));
                     return;
                 }
             };
@@ -7919,20 +7934,20 @@ impl AppState {
         dir: Option<&std::path::Path>,
     ) -> bool {
         if !is_font_file(name) {
-            self.set_error("不支持的字体文件（TTF/OTF/TTC/OTC）");
+            self.set_error(pholix_ui::t!("font.err_unsupported_format"));
             return false;
         }
         if bytes.is_empty() || bytes.len() > MAX_SUBTITLE_FONT_BYTES {
-            self.set_error("字体文件为空或超过 32 MiB");
+            self.set_error(pholix_ui::t!("font.err_empty_or_too_large"));
             return false;
         }
         let Some(family) = tx.add_font(bytes.to_vec()).first().cloned() else {
-            self.set_error("字体文件无法识别");
+            self.set_error(pholix_ui::t!("font.err_unrecognized"));
             return false;
         };
         let file = subtitle_font_file_name(name);
         if let Err(error) = save_subtitle_font(dir, &file, bytes) {
-            self.set_error(format!("保存字体失败：{error}"));
+            self.set_error(pholix_ui::tf!("font.err_save_failed", ("error", &error)));
             return false;
         }
         let mut prefs = self.settings.settings();
@@ -7949,7 +7964,7 @@ impl AppState {
         *target = Some(family);
         self.settings.replace_settings(prefs.clone());
         save_settings(prefs);
-        let note = format!("已设置{}字体 {file}", slot.label());
+        let note = pholix_ui::tf!("font.picked", ("slot", &slot.label()), ("file", &file));
         self.settings.set_note(note.clone());
         self.push_log(note);
         true
@@ -7958,16 +7973,19 @@ impl AppState {
     /// 从本地文件载入字幕：解析后作为最后一条轨道，并立即启用。
     fn pick_local_subtitle(&mut self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
-            title: "选择字幕".to_owned(),
+            title: pholix_ui::t!("subtitle.pick_title").to_owned(),
             ..Default::default()
         }
-        .filter("字幕", &["srt", "vtt", "ass", "ssa"]);
+        .filter(
+            pholix_ui::t!("subtitle.filter"),
+            &["srt", "vtt", "ass", "ssa"],
+        );
         tx.pick_file(options, |state: &mut Self, result, _tx: &mut Tx| {
             let handle = match result {
                 Ok(Some(handle)) => handle,
                 Ok(None) => return,
                 Err(error) => {
-                    state.subtitle_note = format!("无法打开文件选择器：{error}");
+                    state.subtitle_note = pholix_ui::tf!("font.err_pick_failed", ("error", &error));
                     return;
                 }
             };
@@ -7975,7 +7993,8 @@ impl AppState {
             let bytes = match handle.read_bytes() {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    state.subtitle_note = format!("读取字幕失败：{error}");
+                    state.subtitle_note =
+                        pholix_ui::tf!("subtitle.err_read_failed", ("error", &error));
                     return;
                 }
             };
@@ -7991,32 +8010,36 @@ impl AppState {
     /// 桌面/Web 由宿主保存对话框选位置；Android 等无路径对话框平台会提示无法打开。
     fn export_subtitle(&mut self, tx: &mut Tx) {
         if self.subtitles.is_empty() {
-            self.subtitle_note = "没有可导出的字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("subtitle.err_nothing_to_export").to_owned();
             return;
         }
         let srt = pholix_subtitle::format_srt(&self.subtitles);
         let options = rune::FileDialogOptions {
-            title: "导出字幕".to_owned(),
+            title: pholix_ui::t!("player.export_subtitle").to_owned(),
             file_name: Some(format!("{}.srt", subtitle_export_stem(&self.player_title))),
             ..Default::default()
         }
-        .filter("SRT 字幕", &["srt"]);
+        .filter(pholix_ui::t!("subtitle.export_filter"), &["srt"]);
         tx.pick_save_file(options, move |state: &mut Self, result, _tx: &mut Tx| {
             let handle = match result {
                 Ok(Some(handle)) => handle,
                 Ok(None) => return,
                 Err(error) => {
-                    state.subtitle_note = format!("无法打开保存对话框：{error}");
+                    state.subtitle_note =
+                        pholix_ui::tf!("subtitle.err_save_dialog", ("error", &error));
                     return;
                 }
             };
             match handle.write_bytes(srt.as_bytes()) {
                 Ok(()) => {
-                    let note = format!("已导出字幕 {}", handle.name());
+                    let note = pholix_ui::tf!("subtitle.exported", ("name", &handle.name()));
                     state.subtitle_note = note.clone();
                     state.push_log(note);
                 }
-                Err(error) => state.subtitle_note = format!("导出字幕失败：{error}"),
+                Err(error) => {
+                    state.subtitle_note =
+                        pholix_ui::tf!("subtitle.err_export_failed", ("error", &error));
+                }
             }
         });
     }
@@ -8024,7 +8047,7 @@ impl AppState {
     /// 分享当前播放地址：调起系统分享面板，结果写状态行与日志。
     fn share_playback(&mut self, tx: &mut Tx) {
         if !playable_media_url(&self.episode_url) {
-            self.subtitle_note = "当前没有可分享的播放地址".to_owned();
+            self.subtitle_note = pholix_ui::t!("subtitle.err_nothing_to_share").to_owned();
             return;
         }
         let title = if self.player_title.is_empty() {
@@ -8042,9 +8065,11 @@ impl AppState {
             "player-share",
             |state: &mut Self, result, _tx: &mut Tx| {
                 let note = match result {
-                    Ok(Some(target)) => format!("已分享到 {target}"),
-                    Ok(None) => "已取消分享".to_owned(),
-                    Err(error) => format!("分享失败：{error}"),
+                    Ok(Some(target)) => {
+                        pholix_ui::tf!("subtitle.shared", ("target", &target))
+                    }
+                    Ok(None) => pholix_ui::t!("subtitle.share_cancelled").to_owned(),
+                    Err(error) => pholix_ui::tf!("subtitle.share_failed", ("error", &error)),
                 };
                 state.subtitle_note = note.clone();
                 state.push_log(note);
@@ -8070,7 +8095,7 @@ impl AppState {
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
-        self.subtitle_note = format!("已载入本地字幕 {name}");
+        self.subtitle_note = pholix_ui::tf!("subtitle.local_loaded", ("name", &name));
         self.persist_play_prefs();
     }
 
@@ -8108,7 +8133,7 @@ impl AppState {
             prepared.push((track_url, cues));
         }
         if tracks.is_empty() {
-            self.subtitle_note = "压缩包内没有可用字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("subtitle.archive_empty").to_owned();
             self.cancel_translation_task();
             self.subtitle_pending = None;
             return true;
@@ -8127,9 +8152,12 @@ impl AppState {
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
         self.subtitle_note = if count > 1 {
-            format!("压缩包字幕 {count} 条 · C 切换")
+            pholix_ui::tf!("subtitle.archive_tracks", ("count", &count))
         } else {
-            format!("已载入字幕 {}", self.sub_tracks[index].name)
+            pholix_ui::tf!(
+                "subtitle.track_loaded",
+                ("name", &self.sub_tracks[index].name)
+            )
         };
         self.persist_play_prefs();
         true
@@ -8268,18 +8296,19 @@ impl AppState {
         let added = self.merge_online_subtitles(subs);
         if added == 0 {
             self.subtitle_note = if self.subtitle_more.is_some() {
-                "没有新的在线字幕 · N 下一页".to_owned()
+                pholix_ui::t!("subtitle.no_new_online_next").to_owned()
             } else {
-                "没有新的在线字幕".to_owned()
+                pholix_ui::t!("subtitle.no_new_online").to_owned()
             };
             return;
         }
         let more = if self.subtitle_more.is_some() {
-            " · N 下一页"
+            pholix_ui::t!("subtitle.next_page_suffix")
         } else {
             ""
         };
-        self.subtitle_note = format!("在线字幕 +{added} · C 切换{more}");
+        self.subtitle_note =
+            pholix_ui::tf!("subtitle.online_added", ("added", &added), ("more", &more));
         self.sub_index = self.sub_tracks.len() - added;
         self.subtitle_on = true;
         self.persist_play_prefs();
@@ -15135,7 +15164,7 @@ mod tests {
             )
             .err()
             .as_deref(),
-            Some("请先设置并启用字幕服务。")
+            Some(pholix_ui::t!("subtitle.err_services_disabled"))
         );
     }
 
@@ -17241,9 +17270,18 @@ mod tests {
             String::from_utf8(sink.read_bytes().unwrap()).unwrap(),
             "1\n00:00:01,000 --> 00:00:02,500\n第一句\n"
         );
-        assert_eq!(rt.state.subtitle_note, "已导出字幕 测试电影.srt");
+        assert_eq!(
+            rt.state.subtitle_note,
+            pholix_ui::tf!("subtitle.exported", ("name", &"测试电影.srt"))
+        );
         assert!(
-            rt.state.logs.iter().any(|line| line.contains("已导出字幕")),
+            rt.state
+                .logs
+                .iter()
+                .any(|line| line.contains(&pholix_ui::tf!(
+                    "subtitle.exported",
+                    ("name", &"测试电影.srt")
+                ))),
             "导出成功要写日志"
         );
     }
@@ -17261,7 +17299,10 @@ mod tests {
         rt.state.taps.push(pholix_ui::Tap::PlayerSubtitleExport);
         rt.frame(0.1);
         assert!(!rt.file_dialog_handles(), "没有字幕时不弹保存对话框");
-        assert_eq!(rt.state.subtitle_note, "没有可导出的字幕");
+        assert_eq!(
+            rt.state.subtitle_note,
+            pholix_ui::t!("subtitle.err_nothing_to_export")
+        );
     }
 
     #[test]
@@ -17427,12 +17468,15 @@ mod tests {
         assert_eq!(share["title"], "测试电影 第1集");
         rt.resolve_share(Ok(Some("Mail".to_owned()))).unwrap();
         rt.frame(0.2);
-        assert_eq!(rt.state.subtitle_note, "已分享到 Mail");
+        assert_eq!(
+            rt.state.subtitle_note,
+            pholix_ui::tf!("subtitle.shared", ("target", &"Mail"))
+        );
         assert!(
             rt.state
                 .logs
                 .iter()
-                .any(|line| line.contains("已分享到 Mail")),
+                .any(|line| line.contains(&pholix_ui::tf!("subtitle.shared", ("target", &"Mail")))),
             "分享成功要写日志"
         );
     }
@@ -17450,7 +17494,10 @@ mod tests {
         rt.state.taps.push(pholix_ui::Tap::PlayerShare);
         rt.frame(0.1);
         assert!(rt.core().share_json().is_none(), "没有地址时不弹分享面板");
-        assert_eq!(rt.state.subtitle_note, "当前没有可分享的播放地址");
+        assert_eq!(
+            rt.state.subtitle_note,
+            pholix_ui::t!("subtitle.err_nothing_to_share")
+        );
     }
 
     #[test]
@@ -17680,7 +17727,11 @@ mod tests {
         assert_eq!(state.sub_tracks[1].format, "ass");
         assert!(state.sub_tracks.iter().all(|sub| !is_zip_track(sub)));
         assert!(state.subtitles[0].text.contains("English"));
-        assert!(state.subtitle_note.contains("2 条"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(&pholix_ui::tf!("subtitle.archive_tracks", ("count", &2)))
+        );
         assert!(state.subtitle_on);
         assert!(state.cycle_subtitle());
         assert!(state.subtitles[0].text.contains("中文"));
@@ -17722,7 +17773,7 @@ mod tests {
         ));
         assert_eq!(state.sub_tracks.len(), 1);
         assert!(is_zip_track(&state.sub_tracks[0]));
-        assert_eq!(state.subtitle_note, "压缩包内没有可用字幕");
+        assert_eq!(state.subtitle_note, pholix_ui::t!("subtitle.archive_empty"));
     }
 
     #[test]
@@ -17873,7 +17924,7 @@ mod tests {
         let error = translate_cues_batched(&cues, |_| Err("boom".to_owned())).unwrap_err();
         assert_eq!(error, "boom");
         let error = translate_cues_batched(&cues, |_| Ok(Vec::new())).unwrap_err();
-        assert_eq!(error, "翻译结果条数不符");
+        assert_eq!(error, pholix_ui::t!("translate.err_count_mismatch"));
         let blank = vec![pholix_subtitle::Cue {
             start: 0.0,
             end: 1.0,
@@ -17920,7 +17971,10 @@ mod tests {
         state.cancel_translation_task();
         assert!(task.cancelled());
         assert!(state.translation_task.is_none());
-        assert_eq!(ensure_not_cancelled(&task).unwrap_err(), "已取消翻译");
+        assert_eq!(
+            ensure_not_cancelled(&task).unwrap_err(),
+            pholix_ui::t!("translate.err_cancelled")
+        );
         assert!(!state.poll_translation_progress());
     }
 
@@ -18488,17 +18542,33 @@ mod tests {
             30,
         ));
         state.accept_online_subtitles(Vec::new());
-        assert!(state.subtitle_note.contains("N 下一页"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(pholix_ui::t!("subtitle.next_page_suffix"))
+        );
         state.accept_online_subtitles(vec![Sub {
             url: "https://s/a.srt".to_owned(),
             ..Sub::default()
         }]);
-        assert!(state.subtitle_note.contains("在线字幕 +1"));
-        assert!(state.subtitle_note.contains("N 下一页"));
+        assert!(state.subtitle_note.contains(&pholix_ui::tf!(
+            "subtitle.online_added",
+            ("added", &1),
+            ("more", &"")
+        )));
+        assert!(
+            state
+                .subtitle_note
+                .contains(pholix_ui::t!("subtitle.next_page_suffix"))
+        );
         state.subtitle_more = None;
         state.subtitle_note.clear();
         state.accept_online_subtitles(Vec::new());
-        assert!(!state.subtitle_note.contains("下一页"));
+        assert!(
+            !state
+                .subtitle_note
+                .contains(pholix_ui::t!("subtitle.next_page_suffix"))
+        );
     }
 
     #[test]
@@ -18936,7 +19006,13 @@ mod tests {
         assert!(state.apply_remote_file(&text));
         assert_eq!(state.subtitles.len(), 1);
         assert!(state.subtitle_on);
-        assert!(state.subtitle_note.contains("已载入本地字幕"));
+        assert!(state.subtitle_note.contains(&pholix_ui::tf!(
+            "subtitle.local_loaded",
+            (
+                "name",
+                &format!("pholix-remote-sub-{}.srt", std::process::id())
+            )
+        )));
         let _ = std::fs::remove_file(&path);
 
         assert!(state.apply_remote_file("/tmp/app.apk"));
@@ -19461,7 +19537,10 @@ mod tests {
             text: "hello".to_owned(),
         }];
         state.translate_subtitles();
-        assert_eq!(state.subtitle_note, "请先在设置页配置并启用翻译服务");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::t!("translate.err_services_disabled")
+        );
         assert!(state.subtitle_pending.is_none());
         let mut account = None;
         let error = translate_backends(
@@ -19472,7 +19551,7 @@ mod tests {
             &mut account,
         )
         .unwrap_err();
-        assert_eq!(error, "请先在设置页配置并启用翻译服务");
+        assert_eq!(error, pholix_ui::t!("translate.err_services_disabled"));
     }
     #[test]
     fn chatgpt_account_page_opens_and_signs_out() {
