@@ -224,6 +224,8 @@
 
 | 5.5 | OCR 路由（`/ocr`、`/ocr/status`） | 完成（无 OCR 运行时） | 复刻 TV `Ocr.java`：`Request.remote` 记录对端 IP，仅当对端与 `Host` 均为回环（`127.0.0.1`/`localhost`/`[::1]`，可带端口）可用否则 403 `loopback_required`；`/ocr/status` 仅 GET（405 + `Allow`）返回 `{"installed":false}`；`/ocr` 仅 POST，依次校验 `Content-Type`（png/jpeg/bmp，415）、`model`（latin/chinese/japanese/auto，400）、`Expect`（417）、`Transfer-Encoding`/缺失 `Content-Length`（411）、长度非法/0（400）、>32 MiB（413），通过后因 Rune 无 OCR 运行时返回 503 `ocr_module_missing`；所有响应 `no-store`，宿主 `ensure_proxy_server` 接入；2 个 crate 测试；clippy、arch-check、wasm check 通过 |
 
+| 5.6 | 更新器核心逻辑 | 完成（纯逻辑） | 复刻 TV `Github.java`/`UpdatePackage.java` 的纯逻辑：`pholix-core::update::select_release` 从 GitHub releases JSON 选比当前版本新的正式版（跳过 draft/prerelease、版本号非法、资产非 `uploaded`，按 `x.y.z` 比较），`release_notes` 按 `# 電視版 `/`# 手機版 ` 分段并转列表符号（无分段原样返回），`UpdatePackage` 校验字段、生成 `update-<sha256>.apk` 文件名并流式校验文件大小与 `sha256:` 摘要；下载/安装/通知留给平台；3 个 core 测试；clippy、arch-check、wasm check 通过 |
+
 ## M6 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |
@@ -247,4 +249,4 @@
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
 4. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
 5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/spider`）。
+6. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/spider`）。

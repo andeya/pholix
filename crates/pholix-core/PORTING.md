@@ -36,6 +36,7 @@ Android 专属成员不移植：`Parcelable`、Room 注解与 DAO、`App.gson()`
 | `playerContent` 的字符串/数组 `url` | `player_url_accepts_string_and_pair_array` |
 | 空对象解析为 `Default`，再序列化为 `{}` | `empty_object_defaults_every_field` |
 | `data:image/<type>;base64,…` 图片解码（TV `ImgUtil.decode`，≤8 MiB，空/非图片/非 base64 拒绝） | `decodes_base64_image_data_uris`、`rejects_non_image_or_non_base64_data_uris` |
+| 更新检查（TV `Github.getUpdate/getNotes/getAsset`、`UpdatePackage`）：发布列表选最新正式版（跳过 draft/prerelease/未上传资产）、按电视/手机版分段提取说明、包大小与 SHA-256 校验 | `selects_the_newest_uploaded_release`、`extracts_notes_for_the_requested_flavor`、`verifies_size_and_sha256` |
 
 ## 有意差异
 
