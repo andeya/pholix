@@ -1834,6 +1834,20 @@ struct PreloadJob {
     rx: Receiver<Loaded>,
 }
 
+/// 自动换源：搜索其他站，再拉详情并接续播放。
+#[derive(Debug)]
+enum FallbackStage {
+    Search(Receiver<Loaded>),
+    Detail {
+        site: Box<Site>,
+        /// 失败前的剧集名；新源按名字优先接同一集。
+        episode: String,
+        /// 发起换源时的历史键；用户手动换片后丢弃结果。
+        from_key: String,
+        rx: Receiver<Loaded>,
+    },
+}
+
 /// 根状态：路由、各 feature 状态与自检播放器。
 #[derive(Debug)]
 pub struct AppState {
@@ -1922,6 +1936,16 @@ pub struct AppState {
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
+    /// 当前自动换源阶段；为空表示没有在搜索/拉详情。
+    fallback_stage: Option<FallbackStage>,
+    /// 自动换源搜索结果（已过滤），按顺序尝试。
+    fallback_hits: Vec<catalog::SearchHit>,
+    /// 已尝试过的 `站点键 + 影片 id`。
+    fallback_failed: std::collections::BTreeSet<String>,
+    /// 触发搜索的片名；换片名时清空失败集合。
+    fallback_keyword: String,
+    /// 失败前的剧集名；所有候选源都按它接同一集。
+    fallback_episode: String,
     tick: f64,
     wake: Wake,
     media: Option<Player>,
@@ -3010,6 +3034,11 @@ impl AppState {
             skip_ending: pholix_playback::skip::TIME_UNSET,
             result_position_ms: 0,
             playback_failed: false,
+            fallback_stage: None,
+            fallback_hits: Vec::new(),
+            fallback_failed: std::collections::BTreeSet::new(),
+            fallback_keyword: String::new(),
+            fallback_episode: String::new(),
             tick: 0.0,
             wake: Wake::default(),
             media: None,
@@ -4077,6 +4106,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
     dirty |= state.poll_dialog();
+    dirty |= state.poll_source_fallback();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -4280,13 +4310,15 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             state.playback_failed = true;
             state.error = Some(format!("播放失败：{message}"));
             dirty = true;
-            if state
+            let next_line = state
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_flag(true))
-                && state.play_selected()
-            {
+                && state.play_selected();
+            if next_line {
                 state.error = None;
+            } else {
+                dirty |= state.try_source_fallback();
             }
         }
     }
@@ -4912,7 +4944,176 @@ impl AppState {
         true
     }
 
+    /// 所有线路都失败后，搜索同名影片的其他源；返回是否发起了搜索。
+    fn try_source_fallback(&mut self) -> bool {
+        if self.fallback_stage.is_some() || self.screen != Screen::Player || self.player_from_live {
+            return false;
+        }
+        let Some(detail) = self.detail.as_ref() else {
+            return false;
+        };
+        let keyword = detail.vod().vod_name.trim().to_owned();
+        if keyword.is_empty() {
+            return false;
+        }
+        if self.fallback_keyword != keyword {
+            self.fallback_keyword.clone_from(&keyword);
+            self.fallback_failed.clear();
+        }
+        let sites: Vec<Site> = self
+            .home
+            .sites()
+            .iter()
+            .filter(|site| site.searchable != Some(0) && site.changeable != Some(0))
+            .cloned()
+            .collect();
+        if sites.is_empty() {
+            return false;
+        }
+        let Some(rx) = catalog::search_all(sites, keyword, self.wake.0.clone()) else {
+            return false;
+        };
+        self.fallback_episode = detail
+            .selected_episode()
+            .map_or_else(String::new, |episode| episode.name.clone());
+        self.error = Some("所有线路播放失败，正在搜索其他源…".to_owned());
+        self.fallback_hits.clear();
+        self.fallback_stage = Some(FallbackStage::Search(rx));
+        true
+    }
+
+    /// 轮询自动换源：搜索结果 → 逐条拉详情 → 接续播放。
+    fn poll_source_fallback(&mut self) -> bool {
+        let Some(stage) = self.fallback_stage.take() else {
+            return false;
+        };
+        match stage {
+            FallbackStage::Search(rx) => match rx.try_recv() {
+                Ok(Loaded::Search(hits)) => {
+                    if self.screen != Screen::Player {
+                        return false;
+                    }
+                    let (site_key, vod_id) = self
+                        .current_site
+                        .as_ref()
+                        .zip(self.detail.as_ref())
+                        .map_or((String::new(), String::new()), |(site, detail)| {
+                            (site.key.clone(), detail.vod().vod_id.clone())
+                        });
+                    self.fallback_hits = source_fallback_hits(
+                        hits,
+                        &self.fallback_keyword,
+                        &site_key,
+                        &vod_id,
+                        &self.fallback_failed,
+                    );
+                    self.next_fallback_source()
+                }
+                Ok(Loaded::Failed(message)) => {
+                    self.error = Some(format!("其他源搜索失败：{message}"));
+                    true
+                }
+                Ok(_) => false,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.fallback_stage = Some(FallbackStage::Search(rx));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.error = Some("其他源搜索失败".to_owned());
+                    true
+                }
+            },
+            FallbackStage::Detail {
+                site,
+                episode,
+                from_key,
+                rx,
+            } => match rx.try_recv() {
+                Ok(Loaded::Detail { vod, danmaku }) => {
+                    if self.screen != Screen::Player || self.history_key != from_key {
+                        return false;
+                    }
+                    self.danmaku_sources = danmaku;
+                    self.play_fallback_detail(*vod, *site, &episode)
+                }
+                Ok(Loaded::Failed(_)) => self.next_fallback_source(),
+                Ok(_) => self.next_fallback_source(),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.fallback_stage = Some(FallbackStage::Detail {
+                        site,
+                        episode,
+                        from_key,
+                        rx,
+                    });
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.next_fallback_source(),
+            },
+        }
+    }
+
+    /// 取下一部候选源并拉详情；候选耗尽时给出错误。
+    fn next_fallback_source(&mut self) -> bool {
+        while !self.fallback_hits.is_empty() {
+            let hit = self.fallback_hits.remove(0);
+            if hit.vod.vod_id.is_empty() {
+                continue;
+            }
+            let key = source_key(&hit.site, &hit.vod.vod_id);
+            if !self.fallback_failed.insert(key) {
+                continue;
+            }
+            let Some(rx) = catalog::detail(
+                hit.site.clone(),
+                hit.vod.vod_id.clone(),
+                self.wake.0.clone(),
+            ) else {
+                continue;
+            };
+            self.fallback_stage = Some(FallbackStage::Detail {
+                site: Box::new(hit.site),
+                episode: self.fallback_episode.clone(),
+                from_key: self.history_key.clone(),
+                rx,
+            });
+            self.error = Some(format!("正在切换源：{}", hit.vod.vod_name));
+            return true;
+        }
+        self.error = Some("没有找到可用的其他源".to_owned());
+        true
+    }
+
+    /// 用新源详情接续播放；按剧集名选同集，失败则换下一个源。
+    fn play_fallback_detail(
+        &mut self,
+        vod: pholix_core::model::Vod,
+        site: Site,
+        episode: &str,
+    ) -> bool {
+        let pic = vod.vod_pic.clone();
+        let headers = site.header.clone();
+        let mut detail = DetailState::new(vod);
+        let Some((flag, index)) = fallback_episode_indices(detail.flags(), episode) else {
+            return self.next_fallback_source();
+        };
+        if !detail.select_flag(flag) || !detail.select_episode(index) {
+            return self.next_fallback_source();
+        }
+        self.current_site = Some(site);
+        self.detail = Some(detail);
+        self.reset_covers();
+        self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
+        self.error = None;
+        if self.play_selected() {
+            true
+        } else {
+            self.next_fallback_source()
+        }
+    }
+
     fn play_selected(&mut self) -> bool {
+        // 用户手动选集/换线路时，丢弃在途的自动换源结果。
+        self.fallback_stage = None;
         let Some(episode) = self
             .detail
             .as_ref()
@@ -8315,6 +8516,58 @@ fn ensure_proxy_server() {
     }
 }
 
+/// 换源候选的稳定键：站点与影片 id 可能在不同站重复。
+fn source_key(site: &Site, vod_id: &str) -> String {
+    format!("{}\u{0}{vod_id}", site.key)
+}
+
+/// 过滤自动换源结果：片名完全一致、非当前片、未失败过。
+fn source_fallback_hits(
+    hits: Vec<catalog::SearchHit>,
+    keyword: &str,
+    current_site: &str,
+    current_id: &str,
+    failed: &std::collections::BTreeSet<String>,
+) -> Vec<catalog::SearchHit> {
+    hits.into_iter()
+        .filter(|hit| hit.vod.vod_name == keyword)
+        .filter(|hit| !(hit.site.key == current_site && hit.vod.vod_id == current_id))
+        .filter(|hit| !failed.contains(&source_key(&hit.site, &hit.vod.vod_id)))
+        .collect()
+}
+
+/// 新源里接同一集：先精确匹配剧集名，再包含匹配，最后取第一条非空线路的第一集。
+fn fallback_episode_indices(
+    flags: &[pholix_core::model::Flag],
+    wanted: &str,
+) -> Option<(usize, usize)> {
+    if !wanted.is_empty() {
+        for (flag, item) in flags.iter().enumerate() {
+            if let Some(index) = item
+                .episodes
+                .iter()
+                .position(|episode| episode.name == wanted)
+            {
+                return Some((flag, index));
+            }
+        }
+        for (flag, item) in flags.iter().enumerate() {
+            if let Some(index) = item
+                .episodes
+                .iter()
+                .position(|episode| episode.name.contains(wanted))
+            {
+                return Some((flag, index));
+            }
+        }
+    }
+    flags
+        .iter()
+        .enumerate()
+        .find(|(_, item)| !item.episodes.is_empty())
+        .map(|(flag, _)| (flag, 0))
+}
+
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
@@ -10760,5 +11013,85 @@ mod tests {
         );
         let local = load_config_preferring("definitely-missing-config.json");
         assert!(matches!(local, ConfigDocument::Vod(_)));
+    }
+
+    #[test]
+    fn source_fallback_keeps_only_exact_unseen_names() {
+        let hits = vec![
+            catalog::SearchHit {
+                site: site("a", "A"),
+                vod: Vod {
+                    vod_id: "1".to_owned(),
+                    vod_name: "剧名".to_owned(),
+                    ..Vod::default()
+                },
+            },
+            catalog::SearchHit {
+                site: site("b", "B"),
+                vod: Vod {
+                    vod_id: "2".to_owned(),
+                    vod_name: "剧名".to_owned(),
+                    ..Vod::default()
+                },
+            },
+            catalog::SearchHit {
+                site: site("c", "C"),
+                vod: Vod {
+                    vod_id: "3".to_owned(),
+                    vod_name: "剧名".to_owned(),
+                    ..Vod::default()
+                },
+            },
+            catalog::SearchHit {
+                site: site("d", "D"),
+                vod: Vod {
+                    vod_id: "4".to_owned(),
+                    vod_name: "剧名".to_owned(),
+                    ..Vod::default()
+                },
+            },
+            catalog::SearchHit {
+                site: site("e", "E"),
+                vod: Vod {
+                    vod_id: "5".to_owned(),
+                    vod_name: "剧名 第二季".to_owned(),
+                    ..Vod::default()
+                },
+            },
+        ];
+        let mut failed = std::collections::BTreeSet::new();
+        failed.insert(source_key(&site("d", "D"), "4"));
+        let kept = source_fallback_hits(hits, "剧名", "a", "1", &failed);
+        let keys: Vec<&str> = kept.iter().map(|hit| hit.site.key.as_str()).collect();
+        assert_eq!(keys, ["b", "c"]);
+    }
+
+    #[test]
+    fn fallback_episode_prefers_the_same_name_then_first_available() {
+        let episode = |name: &str| pholix_core::model::Episode {
+            name: name.to_owned(),
+            url: format!("https://example.com/{name}"),
+            ..pholix_core::model::Episode::default()
+        };
+        let flags = vec![
+            pholix_core::model::Flag {
+                flag: "空线路".to_owned(),
+                ..pholix_core::model::Flag::default()
+            },
+            pholix_core::model::Flag {
+                flag: "线路A".to_owned(),
+                episodes: vec![episode("第1集"), episode("第2集")],
+                ..pholix_core::model::Flag::default()
+            },
+            pholix_core::model::Flag {
+                flag: "线路B".to_owned(),
+                episodes: vec![episode("第2集 高清")],
+                ..pholix_core::model::Flag::default()
+            },
+        ];
+        assert_eq!(fallback_episode_indices(&flags, "第2集"), Some((1, 1)));
+        assert_eq!(fallback_episode_indices(&flags, "高清"), Some((2, 0)));
+        assert_eq!(fallback_episode_indices(&flags, ""), Some((1, 0)));
+        assert_eq!(fallback_episode_indices(&flags[..1], ""), None);
     }
 }
