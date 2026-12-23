@@ -73,6 +73,7 @@ cargo test -p pholix-core
 | `initParse` | `from_object` + `select_parse` | 按 `name` 去重；非空时首位插入 `超级解析`（type 4）；默认选中首个 |
 | `setHome` | `select_site` | key 命中优先，否则首个；选中项唯一 |
 | `ConfigDocument` | `config::ConfigDocument` | `urls` → `Depot`，其余 → `Vod` |
+| `Service.objectFrom` | `ServiceConfig::from_value` | 解析配置 `service`：`subtitle` 密钥按大写站名去空白（空值忽略），`translation.subtitle/audio` 的 `targetLanguage`、大写 `priority` 与各服务 `key/endpoint/accountId/model/customVocabulary`（去重、≤1000）；非对象回退空配置 |
 
 未移植：`UrlUtil.convert`（`assets:`/`proxy:`/`file:` 改写）、`Decoder` 远程加载、
 `Config.save`/DAO、NodeRuntime 与语言转换。`selected` 是 UI 状态，序列化时跳过。
