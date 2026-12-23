@@ -57,6 +57,10 @@ pub struct JsEngine {
     modules: module::ModuleRegistry,
     /// 长连接句柄；`Drop` 时统一关闭。
     sockets: Arc<pholix_net::socket::Hub>,
+    /// 插件弹幕订阅：token → 宿主投递端。
+    danmaku:
+        Rc<RefCell<std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>>,
+    next_danmaku: Rc<std::cell::Cell<u64>>,
 }
 
 impl std::fmt::Debug for JsEngine {
@@ -115,6 +119,11 @@ impl JsEngine {
         let context =
             Context::full(&runtime).map_err(|error| JsError::new(format!("{error:?}")))?;
         let logs = Rc::new(RefCell::new(Vec::new()));
+        let danmaku = Rc::new(RefCell::new(std::collections::HashMap::<
+            u64,
+            std::sync::mpsc::Sender<serde_json::Value>,
+        >::new()));
+        let next_danmaku = Rc::new(std::cell::Cell::new(0_u64));
         let sockets = Arc::new(pholix_net::socket::Hub::new());
         let sink = Rc::clone(&logs);
         let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
@@ -154,6 +163,20 @@ impl JsEngine {
                         .map_or_else(|| pholix_net::DEFAULT_USER_AGENT.to_owned(), |handler| handler())
                 })?;
                 ctx.globals().set("__pholix_user_agent", user_agent)?;
+                let emit_danmaku = Function::new(ctx.clone(), {
+                    let danmaku = Rc::clone(&danmaku);
+                    move |token: u64, item: String| -> bool {
+                        let Ok(item) = serde_json::from_str::<serde_json::Value>(&item) else {
+                            return false;
+                        };
+                        let senders = danmaku.borrow();
+                        senders
+                            .get(&token)
+                            .is_some_and(|sender| sender.send(item).is_ok())
+                    }
+                })?;
+                ctx.globals()
+                    .set("__pholix_emit_danmaku", emit_danmaku)?;
                 let open_web = Function::new(ctx.clone(), move |options: String| -> bool {
                     web_handler().is_some_and(|handler| handler(&options))
                 })?;
@@ -638,7 +661,7 @@ impl JsEngine {
                     globalThis.__pholix_host = {
                         get siteKey() { return globalThis.__pholix_site_key ?? ""; },
                         attach(spider) { globalThis.__pholix_attached = spider; },
-                        emitDanmaku() {},
+                        emitDanmaku: (token, item) => __pholix_emit_danmaku(token, JSON.stringify(item)),
                         req: hostReq,
                         local: (operation, key, value) => __pholix_local(String(operation), String(key), value == null ? "" : String(value)),
                         getCookie: (url, id) => __pholix_get_cookie(String(url), id ?? null),
@@ -754,6 +777,8 @@ impl JsEngine {
             deadline,
             modules,
             sockets,
+            danmaku,
+            next_danmaku,
         })
     }
 
@@ -858,6 +883,19 @@ impl JsEngine {
     #[must_use]
     pub fn take_logs(&self) -> Vec<String> {
         std::mem::take(&mut *self.logs.borrow_mut())
+    }
+
+    /// 登记一个弹幕订阅，返回递增 token。
+    pub(crate) fn add_danmaku(&self, sender: std::sync::mpsc::Sender<serde_json::Value>) -> u64 {
+        let token = self.next_danmaku.get() + 1;
+        self.next_danmaku.set(token);
+        self.danmaku.borrow_mut().insert(token, sender);
+        token
+    }
+
+    /// 注销弹幕订阅；返回是否真的存在。
+    pub(crate) fn remove_danmaku(&self, token: u64) -> bool {
+        self.danmaku.borrow_mut().remove(&token).is_some()
     }
 
     /// 运行时句柄，供后续安装宿主函数使用。
