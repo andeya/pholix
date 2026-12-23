@@ -1961,31 +1961,134 @@ fn probe_translation(
     translate::parse_for(config, &body).map_err(|error| error.to_string())
 }
 
-/// 拉取翻译服务的模型列表（最多 `MAX_PAGES` 页）；中途失败返回已取到的部分。
-fn fetch_translation_models(config: &pholix_subtitle::translate::Config) -> Vec<String> {
+/// 模型目录内存缓存容量（TV `TranslationModelCatalog.cache` 的 LruCache 大小）。
+const MODEL_CATALOG_CAPACITY: usize = 16;
+
+/// 模型目录快照：上次成功/失败时的模型列表与检查时间（TV `Snapshot`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ModelSnapshot {
+    models: Vec<String>,
+    checked_ms: i64,
+    failed: bool,
+}
+
+/// 原生端持久化的模型目录快照（每个服务只保留最近一次成功的来源）。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct StoredModelSnapshot {
+    source: String,
+    models: Vec<String>,
+    checked_ms: i64,
+}
+
+/// 模型目录持久化文件：`<data>/translation-models.json`。
+#[cfg(not(target_arch = "wasm32"))]
+fn translation_models_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    catalog::data_dir().map(|dir| dir.join("translation-models.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_model_snapshots() -> std::collections::BTreeMap<String, StoredModelSnapshot> {
+    let Some(path) = translation_models_path() else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return std::collections::BTreeMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// 读取某服务最近一次成功且来源一致的模型目录（TV `snapshot`）。
+#[cfg(not(target_arch = "wasm32"))]
+fn load_model_snapshot(
+    service: pholix_subtitle::translate::Service,
+    source: &str,
+) -> Option<ModelSnapshot> {
+    let stored = load_model_snapshots().remove(service.name())?;
+    if stored.source != source {
+        return None;
+    }
+    Some(ModelSnapshot {
+        models: stored.models,
+        checked_ms: stored.checked_ms,
+        failed: false,
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_model_snapshot(
+    _service: pholix_subtitle::translate::Service,
+    _source: &str,
+) -> Option<ModelSnapshot> {
+    None
+}
+
+/// 保存某服务最近一次成功的模型目录（TV `saveSnapshot`）。
+#[cfg(not(target_arch = "wasm32"))]
+fn save_model_snapshot(
+    service: pholix_subtitle::translate::Service,
+    source: &str,
+    models: &[String],
+    checked_ms: i64,
+) {
+    let Some(path) = translation_models_path() else {
+        return;
+    };
+    let mut all = load_model_snapshots();
+    all.insert(
+        service.name().to_owned(),
+        StoredModelSnapshot {
+            source: source.to_owned(),
+            models: models.to_vec(),
+            checked_ms,
+        },
+    );
+    let Ok(text) = serde_json::to_string(&all) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, text);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_model_snapshot(
+    _service: pholix_subtitle::translate::Service,
+    _source: &str,
+    _models: &[String],
+    _checked_ms: i64,
+) {
+}
+
+/// 拉取翻译服务的模型列表（最多 `MAX_PAGES` 页）；任一页失败即视为失败。
+fn fetch_translation_models(
+    config: &pholix_subtitle::translate::Config,
+) -> Result<Vec<String>, String> {
     use pholix_subtitle::translate::models;
 
     let Some(first) = models::models_url(config) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(client) = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-    else {
-        return Vec::new();
-    };
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
     let mut collected = Vec::new();
     let mut next = Some(first.clone());
     let mut page = 1;
     while let Some(url) = next.take() {
         let request = models::models_request(config, &url);
-        let Ok((status, body)) = send_subtitle_request(&client, &request) else {
-            break;
-        };
-        if !(200..300).contains(&status) || body.len() > models::MAX_RESPONSE_BYTES {
-            break;
+        let (status, body) = send_subtitle_request(&client, &request)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("模型列表 HTTP {status}"));
         }
-        let Ok(parsed) = models::parse_models_page(config, &first, page, &body) else {
-            break;
-        };
+        if body.len() > models::MAX_RESPONSE_BYTES {
+            return Err("模型列表响应过大".to_owned());
+        }
+        let parsed =
+            models::parse_models_page(config, &first, page, &body).map_err(|e| e.to_string())?;
         for model in parsed.models {
             if !collected.contains(&model) {
                 collected.push(model);
@@ -1997,7 +2100,7 @@ fn fetch_translation_models(config: &pholix_subtitle::translate::Config) -> Vec<
             break;
         }
     }
-    collected
+    Ok(collected)
 }
 
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
@@ -2759,7 +2862,11 @@ pub struct AppState {
     subtitle_services: Option<SubtitleServicesState>,
     translation_services: Option<TranslationServicesState>,
     translation_edit: Option<TranslationServiceEditState>,
-    translation_models_rx: Option<Receiver<Vec<String>>>,
+    translation_models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    /// 正在拉取的模型目录所属服务与缓存指纹。
+    translation_models_source: Option<(pholix_subtitle::translate::Service, String)>,
+    /// 模型目录内存缓存（指纹 → 快照，最近 16 条）。
+    translation_models_cache: Vec<(String, ModelSnapshot)>,
     translation_probe_rx: Option<Receiver<Result<String, String>>>,
     translation_sort_rx: Option<Receiver<(pholix_subtitle::translate::Service, u64)>>,
     translation_sort_pending: usize,
@@ -4354,6 +4461,8 @@ impl AppState {
             translation_services: None,
             translation_edit: None,
             translation_models_rx: None,
+            translation_models_source: None,
+            translation_models_cache: Vec::new(),
             translation_probe_rx: None,
             translation_sort_rx: None,
             translation_sort_pending: 0,
@@ -5344,7 +5453,6 @@ impl AppState {
             }
             Screen::TranslationServiceEdit => {
                 self.translation_edit = None;
-                self.translation_models_rx = None;
                 self.translation_probe_rx = None;
                 self.screen = Screen::TranslationServices;
             }
@@ -9666,11 +9774,10 @@ impl AppState {
         }
     }
 
-    /// 打开翻译服务编辑页；有模型的服务顺带拉取可选模型列表。
+    /// 打开翻译服务编辑页；有模型的服务先展示缓存列表，过期时后台刷新。
     fn open_translation_edit(&mut self, service: pholix_subtitle::translate::Service) {
         let setting = self.settings.settings().translation_setting(service);
         self.translation_edit = Some(TranslationServiceEditState::new(service, &setting));
-        self.translation_models_rx = None;
         if service.has_model() {
             let config = self
                 .settings
@@ -9682,38 +9789,82 @@ impl AppState {
         self.screen = Screen::TranslationServiceEdit;
     }
 
-    /// 后台拉取模型列表；结果由 `poll_translation_models` 交给编辑页。
-    #[cfg(not(target_arch = "wasm32"))]
-    fn start_translation_models(&mut self, config: pholix_subtitle::translate::Config) {
-        if cfg!(test) || pholix_subtitle::translate::models::models_url(&config).is_none() {
-            return;
+    /// 取模型目录快照：先查内存缓存（按指纹），再查原生磁盘（按服务最近一次成功结果）。
+    fn model_snapshot(
+        &self,
+        service: pholix_subtitle::translate::Service,
+        source: &str,
+    ) -> ModelSnapshot {
+        if let Some((_, snapshot)) = self
+            .translation_models_cache
+            .iter()
+            .find(|(key, _)| key == source)
+        {
+            return snapshot.clone();
         }
-        if let Some(edit) = self.translation_edit.as_mut() {
-            edit.set_models_loading(true);
-        }
-        let (tx, rx) = mpsc::channel();
-        let waker = self.wake.0.clone();
-        std::thread::spawn(move || {
-            let models = fetch_translation_models(&config);
-            let _ = tx.send(models);
-            if let Some(waker) = waker {
-                waker();
-            }
-        });
-        self.translation_models_rx = Some(rx);
+        load_model_snapshot(service, source).unwrap_or_default()
     }
 
-    #[cfg(target_arch = "wasm32")]
+    /// 记入模型目录内存缓存，超出容量时丢弃最旧的条目。
+    fn remember_model_snapshot(&mut self, source: String, snapshot: ModelSnapshot) {
+        self.translation_models_cache
+            .retain(|(key, _)| key != &source);
+        self.translation_models_cache.push((source, snapshot));
+        if self.translation_models_cache.len() > MODEL_CATALOG_CAPACITY {
+            let excess = self.translation_models_cache.len() - MODEL_CATALOG_CAPACITY;
+            self.translation_models_cache.drain(..excess);
+        }
+    }
+
+    /// 先展示缓存的模型列表；缓存过期（成功 24h / 失败 15min）时后台拉取，
+    /// 同一指纹已在拉取时直接复用。
     fn start_translation_models(&mut self, config: pholix_subtitle::translate::Config) {
-        if cfg!(test) || pholix_subtitle::translate::models::models_url(&config).is_none() {
+        use pholix_subtitle::translate::models;
+
+        let Some(url) = models::models_url(&config) else {
+            return;
+        };
+        let source = models::fingerprint(&config, &url);
+        let snapshot = self.model_snapshot(config.service, &source);
+        if let Some(edit) = self.translation_edit.as_mut() {
+            edit.set_models(snapshot.models.clone());
+        }
+        if models::is_fresh(snapshot.checked_ms, snapshot.failed, now_millis()) {
+            return;
+        }
+        if self.translation_models_rx.is_some()
+            && self.translation_models_source.as_ref() == Some(&(config.service, source.clone()))
+        {
+            if let Some(edit) = self.translation_edit.as_mut() {
+                edit.set_models_loading(true);
+            }
+            return;
+        }
+        if cfg!(test) {
             return;
         }
         if let Some(edit) = self.translation_edit.as_mut() {
             edit.set_models_loading(true);
         }
-        let models = fetch_translation_models(&config);
+        self.translation_models_rx = None;
         let (tx, rx) = mpsc::channel();
-        let _ = tx.send(models);
+        self.translation_models_source = Some((config.service, source));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let waker = self.wake.0.clone();
+            std::thread::spawn(move || {
+                let result = fetch_translation_models(&config);
+                let _ = tx.send(result);
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let result = fetch_translation_models(&config);
+            let _ = tx.send(result);
+        }
         self.translation_models_rx = Some(rx);
     }
 
@@ -9886,23 +10037,59 @@ impl AppState {
         false
     }
 
-    /// 模型列表到达后填入编辑页；编辑页已关闭时丢弃。
+    /// 模型列表到达后记入缓存并填入编辑页；编辑页已关闭时只缓存。
     fn poll_translation_models(&mut self) -> bool {
         let Some(rx) = self.translation_models_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
-            Ok(models) => {
+            Ok(result) => {
                 self.translation_models_rx = None;
-                if let Some(edit) = self.translation_edit.as_mut() {
-                    edit.set_models(models);
-                    return true;
+                let Some((service, source)) = self.translation_models_source.take() else {
+                    return false;
+                };
+                let checked_ms = now_millis();
+                let previous = self.model_snapshot(service, &source);
+                let (snapshot, models) = match result {
+                    Ok(models) => {
+                        save_model_snapshot(service, &source, &models, checked_ms);
+                        (
+                            ModelSnapshot {
+                                models: models.clone(),
+                                checked_ms,
+                                failed: false,
+                            },
+                            Some(models),
+                        )
+                    }
+                    Err(_) => (
+                        ModelSnapshot {
+                            models: previous.models.clone(),
+                            checked_ms,
+                            failed: true,
+                        },
+                        None,
+                    ),
+                };
+                let changed = snapshot.models != previous.models;
+                self.remember_model_snapshot(source, snapshot);
+                let Some(edit) = self.translation_edit.as_mut() else {
+                    return false;
+                };
+                if edit.service() != service {
+                    return false;
                 }
-                false
+                if changed && let Some(models) = models {
+                    edit.set_models(models);
+                } else {
+                    edit.set_models_loading(false);
+                }
+                true
             }
             Err(mpsc::TryRecvError::Empty) => false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.translation_models_rx = None;
+                self.translation_models_source = None;
                 if let Some(edit) = self.translation_edit.as_mut() {
                     edit.set_models_loading(false);
                 }
@@ -9925,6 +10112,7 @@ impl AppState {
         let model = edit.model();
         self.translation_edit = None;
         self.translation_models_rx = None;
+        self.translation_models_source = None;
         self.translation_probe_rx = None;
         let mut settings = self.settings.settings();
         settings.save_translation_setting(service, &endpoint, &key, &model);
@@ -17518,23 +17706,28 @@ mod tests {
     #[test]
     fn translation_models_arrive_and_fill_the_model_field() {
         use pholix_feature_settings::TranslationServiceSetting;
-        use pholix_subtitle::translate::Service;
+        use pholix_subtitle::translate::{Config, Service, models};
         let setting = TranslationServiceSetting::default();
+        let config = Config::new(Service::Gemini, "", "g-key", "");
+        let url = models::models_url(&config).unwrap();
+        let source = models::fingerprint(&config, &url);
         let (tx, rx) = mpsc::channel();
-        tx.send(vec![
+        tx.send(Ok(vec![
             "gemini-3.5-flash-lite".to_owned(),
             "gemini-3.8-flash".to_owned(),
-        ])
+        ]))
         .unwrap();
         let mut state = AppState {
             screen: Screen::TranslationServiceEdit,
             translation_edit: Some(TranslationServiceEditState::new(Service::Gemini, &setting)),
             translation_models_rx: Some(rx),
+            translation_models_source: Some((Service::Gemini, source)),
             ..AppState::default()
         };
         assert!(state.poll_translation_models());
         assert!(state.translation_models_rx.is_none());
         assert_eq!(state.translation_edit.as_ref().unwrap().models().len(), 2);
+        assert_eq!(state.translation_models_cache.len(), 1);
         assert!(state.apply_tap(pholix_ui::Tap::TranslationModel(1)));
         assert_eq!(
             state.translation_edit.as_ref().unwrap().model(),
@@ -17543,6 +17736,72 @@ mod tests {
         assert!(!state.apply_tap(pholix_ui::Tap::TranslationModel(9)));
         assert!(state.back());
         assert_eq!(state.screen, Screen::TranslationServices);
+    }
+
+    #[test]
+    fn translation_model_catalog_shows_cache_and_refreshes_after_expiry() {
+        use pholix_subtitle::translate::{Service, models};
+        let mut state = AppState::default();
+        let mut settings = state.settings.settings();
+        settings.save_translation_setting(Service::Gemini, "", "g-key", "");
+        state.settings.replace_settings(settings);
+        let config = state
+            .settings
+            .settings()
+            .translation_config(Service::Gemini)
+            .with_resolved_model();
+        let url = models::models_url(&config).unwrap();
+        let source = models::fingerprint(&config, &url);
+
+        // 成功结果 24 小时内直接展示缓存，不再发起拉取。
+        state.remember_model_snapshot(
+            source.clone(),
+            ModelSnapshot {
+                models: vec!["gemini-3.8-flash".to_owned()],
+                checked_ms: now_millis(),
+                failed: false,
+            },
+        );
+        state.open_translation_edit(Service::Gemini);
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().models(),
+            ["gemini-3.8-flash"]
+        );
+        assert!(state.translation_models_rx.is_none());
+
+        // 缓存过期时仍先展示旧列表；测试环境不发起网络请求。
+        state.back();
+        state.remember_model_snapshot(
+            source.clone(),
+            ModelSnapshot {
+                models: vec!["gemini-3.5-flash-lite".to_owned()],
+                checked_ms: 1,
+                failed: false,
+            },
+        );
+        state.open_translation_edit(Service::Gemini);
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().models(),
+            ["gemini-3.5-flash-lite"]
+        );
+        assert!(state.translation_models_rx.is_none());
+
+        // 拉取失败保留旧列表并记为失败，15 分钟内不重复请求。
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err("网络错误".to_owned())).unwrap();
+        state.translation_models_rx = Some(rx);
+        state.translation_models_source = Some((Service::Gemini, source.clone()));
+        assert!(state.poll_translation_models());
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().models(),
+            ["gemini-3.5-flash-lite"]
+        );
+        let snapshot = state.model_snapshot(Service::Gemini, &source);
+        assert!(snapshot.failed);
+        assert_eq!(snapshot.models, ["gemini-3.5-flash-lite"]);
+        state.back();
+        state.open_translation_edit(Service::Gemini);
+        assert!(state.translation_models_rx.is_none());
     }
 
     #[test]

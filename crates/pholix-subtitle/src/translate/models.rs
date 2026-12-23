@@ -84,6 +84,45 @@ pub fn models_url(config: &Config) -> Option<Url> {
     }
 }
 
+/// 模型目录成功结果的有效期（TV `TranslationModelCatalog.REFRESH_INTERVAL`）。
+pub const REFRESH_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+/// 上次失败后的重试间隔（TV `TranslationModelCatalog.RETRY_INTERVAL`）。
+pub const RETRY_INTERVAL_MS: i64 = 15 * 60 * 1000;
+
+/// 模型目录缓存指纹：服务名、列表地址与密钥的 SHA-256（TV `fingerprint`）。
+#[must_use]
+pub fn fingerprint(config: &Config, url: &Url) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    for value in [config.service.name(), url.as_str(), config.key.as_str()] {
+        hasher.update(value.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 缓存是否仍在有效期内（TV `TranslationModelCatalog.refresh`）：
+/// 成功后 24 小时内、失败后 15 分钟内不重新拉取。
+#[must_use]
+pub fn is_fresh(checked_ms: i64, failed: bool, now_ms: i64) -> bool {
+    if checked_ms <= 0 {
+        return false;
+    }
+    let age = now_ms.saturating_sub(checked_ms);
+    age >= 0
+        && age
+            < if failed {
+                RETRY_INTERVAL_MS
+            } else {
+                REFRESH_INTERVAL_MS
+            }
+}
+
 /// 模型列表请求头（TV `TranslationModelSource.request`）。
 #[must_use]
 pub fn models_request(config: &Config, url: &Url) -> Request {
@@ -590,5 +629,32 @@ mod tests {
         assert_eq!(failed.unwrap_err().to_string(), "Model search failed");
         assert!(parse_models_page(&cloudflare, &url, 1, "not json").is_err());
         assert!(parse_models_page(&cloudflare, &url, 1, "[]").is_err());
+    }
+
+    #[test]
+    fn fingerprints_model_catalog_and_expires_like_tv() {
+        let openai = config(Service::OpenAi, "", "sk-1");
+        let url = models_url(&openai).unwrap();
+        let source = fingerprint(&openai, &url);
+        assert_eq!(source.len(), 64);
+        assert!(
+            source
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+        );
+
+        let other_key = config(Service::OpenAi, "", "sk-2");
+        assert_ne!(fingerprint(&other_key, &url), source);
+        let gemini = config(Service::Gemini, "", "sk-1");
+        assert_ne!(fingerprint(&gemini, &url), source);
+        assert_eq!(fingerprint(&openai, &url), source);
+
+        let now = 100_000_000;
+        assert!(!is_fresh(0, false, now));
+        assert!(is_fresh(now - REFRESH_INTERVAL_MS + 1, false, now));
+        assert!(!is_fresh(now - REFRESH_INTERVAL_MS, false, now));
+        assert!(is_fresh(now - RETRY_INTERVAL_MS + 1, true, now));
+        assert!(!is_fresh(now - RETRY_INTERVAL_MS, true, now));
+        assert!(!is_fresh(now + 1, false, now));
     }
 }
