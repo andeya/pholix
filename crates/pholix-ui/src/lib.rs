@@ -267,6 +267,16 @@ pub enum Tap {
     TranslationMoveUp,
     /// 翻译服务列表页的「下移」按钮。
     TranslationMoveDown,
+    /// ChatGPT 账号页的已保存账号行。
+    ChatGptProfile(usize),
+    /// ChatGPT 账号页的「登录」按钮。
+    ChatGptSignIn,
+    /// ChatGPT 账号页的「取消登录」按钮。
+    ChatGptCancel,
+    /// ChatGPT 账号页的「退出登录」按钮。
+    ChatGptSignOut,
+    /// ChatGPT 账号页的「管理用量」按钮。
+    ChatGptUsage,
     /// 弹幕搜索页的「搜索」按钮。
     DanmakuSearchSubmit,
     /// 弹幕搜索页的「弹幕库地址」按钮。

@@ -1184,13 +1184,18 @@ fn translation_field_label(field: pholix_subtitle::translate::Field) -> &'static
 fn translation_service_status(
     settings: &Settings,
     service: pholix_subtitle::translate::Service,
+    chatgpt: Option<&str>,
 ) -> &'static str {
     use pholix_subtitle::translate::{Field, Service};
     if !settings.translation_service_enabled(service) {
         return "已关闭";
     }
     if service == Service::ChatGpt {
-        return "未支持账号登录";
+        return if chatgpt.is_some() {
+            "可用"
+        } else {
+            "未登录"
+        };
     }
     match settings.translation_config(service).validate() {
         None => "可用",
@@ -1437,6 +1442,8 @@ pub enum TranslationServicesAction {
     Changed,
     /// 编辑某个服务的地址/密钥/模型。
     Edit(pholix_subtitle::translate::Service),
+    /// 打开 ChatGPT 账号页。
+    ChatGpt,
 }
 
 /// 翻译服务列表页：十二个服务逐行显示状态，左右/Enter 切换，Enter 在可配置服务上进入编辑。
@@ -1447,6 +1454,7 @@ pub struct TranslationServicesState {
     action: Option<TranslationServicesAction>,
     sorting: bool,
     note: String,
+    chatgpt: Option<String>,
 }
 
 impl TranslationServicesState {
@@ -1458,7 +1466,19 @@ impl TranslationServicesState {
             action: None,
             sorting: false,
             note: String::new(),
+            chatgpt: None,
         }
+    }
+
+    /// 设置当前 ChatGPT 账号显示名；`None` 表示未登录。
+    pub fn set_chatgpt_account(&mut self, active: Option<String>) {
+        self.chatgpt = active;
+    }
+
+    /// 某个服务的状态摘要（列表行与测试共用）。
+    #[must_use]
+    pub fn service_status(&self, service: pholix_subtitle::translate::Service) -> &'static str {
+        translation_service_status(&self.settings, service, self.chatgpt.as_deref())
     }
 
     /// 是否正在自动测速排序。
@@ -1555,12 +1575,15 @@ impl TranslationServicesState {
         true
     }
 
-    /// Enter：有地址/密钥/模型的服务进入编辑，其余切换开关。
+    /// Enter：ChatGPT 进入账号页，有地址/密钥/模型的服务进入编辑，其余切换开关。
     pub fn activate(&mut self) -> bool {
         let Some(service) = self.selected_service() else {
             return false;
         };
-        if service.has_key() || service.has_model() {
+        if service == pholix_subtitle::translate::Service::ChatGpt {
+            self.action = Some(TranslationServicesAction::ChatGpt);
+            true
+        } else if service.has_key() || service.has_model() {
             self.action = Some(TranslationServicesAction::Edit(service));
             true
         } else {
@@ -1579,7 +1602,7 @@ impl TranslationServicesState {
                 .color(t.text_secondary),
         );
         for (row, service) in self.ordered_services().into_iter().enumerate() {
-            let status = translation_service_status(&self.settings, service);
+            let status = self.service_status(service);
             let label = format!("{}    {status}", translation_service_label(service));
             body = body.child(pholix_ui::tap_row(
                 &label,
@@ -1639,6 +1662,239 @@ impl TranslationServicesState {
                 .color(t.text_secondary),
         );
         pholix_ui::page("翻译服务", dark, body)
+    }
+}
+
+/// ChatGPT 账号页的动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatGptAccountAction {
+    /// 登录：`Some(client_id)` 用已保存账号重新登录，`None` 登录另一个账号。
+    SignIn(Option<String>),
+    /// 取消正在进行的登录。
+    Cancel,
+    /// 退出当前账号。
+    SignOut,
+    /// 在浏览器打开用量页面。
+    Usage,
+}
+
+/// ChatGPT 账号页：显示当前账号、已保存账号与登录/退出操作。
+#[derive(Debug)]
+pub struct ChatGptAccountState {
+    active: Option<String>,
+    profiles: Vec<(String, String)>,
+    signing_in: bool,
+    signing_out: bool,
+    note: String,
+    action: Option<ChatGptAccountAction>,
+}
+
+impl Default for ChatGptAccountState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChatGptAccountState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            active: None,
+            profiles: Vec::new(),
+            signing_in: false,
+            signing_out: false,
+            note: String::new(),
+            action: None,
+        }
+    }
+
+    /// 同步当前账号显示名与已保存账号（`client_id`、显示名）。
+    pub fn set_account(&mut self, active: Option<String>, profiles: Vec<(String, String)>) {
+        self.active = active;
+        self.profiles = profiles;
+    }
+
+    pub fn set_signing_in(&mut self, signing: bool) {
+        self.signing_in = signing;
+    }
+
+    #[must_use]
+    pub const fn signing_in(&self) -> bool {
+        self.signing_in
+    }
+
+    pub fn set_signing_out(&mut self, signing: bool) {
+        self.signing_out = signing;
+    }
+
+    #[must_use]
+    pub const fn signing_out(&self) -> bool {
+        self.signing_out
+    }
+
+    pub fn set_note(&mut self, note: impl Into<String>) {
+        self.note = note.into();
+    }
+
+    #[must_use]
+    pub fn active(&self) -> Option<&str> {
+        self.active.as_deref()
+    }
+
+    #[must_use]
+    pub fn profiles(&self) -> &[(String, String)] {
+        &self.profiles
+    }
+
+    #[must_use]
+    pub fn take_action(&mut self) -> Option<ChatGptAccountAction> {
+        self.action.take()
+    }
+
+    /// 登录新账号（或「另一个账号」）。
+    pub fn sign_in_new(&mut self) -> bool {
+        if self.signing_in || self.signing_out {
+            return false;
+        }
+        self.action = Some(ChatGptAccountAction::SignIn(None));
+        true
+    }
+
+    /// 用已保存的账号重新登录。
+    pub fn sign_in_profile(&mut self, index: usize) -> bool {
+        if self.signing_in || self.signing_out {
+            return false;
+        }
+        let Some((client_id, _)) = self.profiles.get(index) else {
+            return false;
+        };
+        self.action = Some(ChatGptAccountAction::SignIn(Some(client_id.clone())));
+        true
+    }
+
+    /// 取消正在进行的登录。
+    pub fn cancel(&mut self) -> bool {
+        if !self.signing_in {
+            return false;
+        }
+        self.action = Some(ChatGptAccountAction::Cancel);
+        true
+    }
+
+    /// 退出当前账号。
+    pub fn sign_out(&mut self) -> bool {
+        if self.signing_in || self.signing_out || self.active.is_none() {
+            return false;
+        }
+        self.action = Some(ChatGptAccountAction::SignOut);
+        true
+    }
+
+    /// 打开用量页面。
+    pub fn open_usage(&mut self) -> bool {
+        if self.active.is_none() {
+            return false;
+        }
+        self.action = Some(ChatGptAccountAction::Usage);
+        true
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = rune::tok::theme(dark);
+        let mut body = col().w_full().gap(2.0).child(
+            text("登录 ChatGPT 账号后可在字幕翻译中使用账号额度；登录在浏览器完成授权。")
+                .key("chatgpt-account-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        let status = match &self.active {
+            Some(label) => format!("当前账号：{label}"),
+            None => "未登录".to_owned(),
+        };
+        body = body.child(
+            text(status)
+                .key("chatgpt-account-status")
+                .font(type_::BODY)
+                .color(t.text),
+        );
+        if self.signing_in {
+            body = body.child(
+                text("请在浏览器完成授权…")
+                    .key("chatgpt-signing-in")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        if self.signing_out {
+            body = body.child(
+                text("正在退出登录…")
+                    .key("chatgpt-signing-out")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        for (index, (_, label)) in self.profiles.iter().enumerate() {
+            let selected = self.active.as_deref() == Some(label.as_str());
+            body = body.child(pholix_ui::tap_row(
+                label,
+                selected,
+                format!("chatgpt-profile-{index}"),
+                dark,
+                taps,
+                pholix_ui::Tap::ChatGptProfile(index),
+            ));
+        }
+        let mut actions = row().gap(8.0);
+        if self.signing_in {
+            actions = actions.child(pholix_ui::tap_button(
+                "取消登录",
+                "chatgpt-cancel".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::ChatGptCancel,
+            ));
+        } else if !self.signing_out {
+            actions = actions.child(pholix_ui::tap_button(
+                "登录",
+                "chatgpt-sign-in".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::ChatGptSignIn,
+            ));
+            if self.active.is_some() {
+                actions = actions.child(pholix_ui::tap_button(
+                    "退出登录",
+                    "chatgpt-sign-out".to_owned(),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::ChatGptSignOut,
+                ));
+                actions = actions.child(pholix_ui::tap_button(
+                    "管理用量",
+                    "chatgpt-usage".to_owned(),
+                    dark,
+                    taps,
+                    pholix_ui::Tap::ChatGptUsage,
+                ));
+            }
+        }
+        body = body.child(actions);
+        if !self.note.is_empty() {
+            body = body.child(
+                text(self.note.clone())
+                    .key("chatgpt-account-note")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
+        body = body.child(
+            text("Enter 确认 · Esc 返回")
+                .key("chatgpt-account-footer")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page("ChatGPT 账号", dark, body)
     }
 }
 
@@ -2961,5 +3217,61 @@ mod tests {
         edit.finish_test(Ok("你好".to_owned()));
         assert!(!edit.testing());
         assert_eq!(edit.test_result(), Some(&Ok("你好".to_owned())));
+    }
+    #[test]
+    fn chatgpt_account_page_and_service_status() {
+        use pholix_subtitle::translate::Service;
+        let mut settings = Settings::default();
+        settings.set_translation_enabled(Service::ChatGpt, true);
+        let mut page = TranslationServicesState::new(settings);
+        assert_eq!(page.service_status(Service::ChatGpt), "未登录");
+        page.set_chatgpt_account(Some("user@example.com".to_owned()));
+        assert_eq!(page.service_status(Service::ChatGpt), "可用");
+        let chatgpt_index = page
+            .ordered_services()
+            .iter()
+            .position(|service| *service == Service::ChatGpt)
+            .unwrap();
+        assert!(page.select(chatgpt_index));
+        assert!(page.activate());
+        assert_eq!(page.take_action(), Some(TranslationServicesAction::ChatGpt));
+
+        let mut account = ChatGptAccountState::new();
+        let taps = pholix_ui::Taps::new();
+        let _ = account.view(true, &taps);
+        assert!(!account.cancel());
+        assert!(!account.sign_out());
+        assert!(!account.open_usage());
+        account.set_account(
+            None,
+            vec![("cid-1".to_owned(), "user@example.com".to_owned())],
+        );
+        assert!(!account.sign_in_profile(3));
+        assert!(account.sign_in_profile(0));
+        assert_eq!(
+            account.take_action(),
+            Some(ChatGptAccountAction::SignIn(Some("cid-1".to_owned())))
+        );
+        assert!(account.sign_in_new());
+        assert_eq!(
+            account.take_action(),
+            Some(ChatGptAccountAction::SignIn(None))
+        );
+        account.set_signing_in(true);
+        assert!(!account.sign_in_new());
+        assert!(account.cancel());
+        assert_eq!(account.take_action(), Some(ChatGptAccountAction::Cancel));
+        account.set_signing_in(false);
+        account.set_account(
+            Some("user@example.com".to_owned()),
+            vec![("cid-1".to_owned(), "user@example.com".to_owned())],
+        );
+        assert!(account.open_usage());
+        assert_eq!(account.take_action(), Some(ChatGptAccountAction::Usage));
+        assert!(account.sign_out());
+        assert_eq!(account.take_action(), Some(ChatGptAccountAction::SignOut));
+        account.set_signing_out(true);
+        assert!(!account.sign_out());
+        let _ = account.view(false, &taps);
     }
 }
