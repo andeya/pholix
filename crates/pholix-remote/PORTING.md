@@ -5,7 +5,7 @@
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
 | `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote/key`、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/subtitle`、`/remote/danmaku`、`/remote/repeat`、`/remote/scale`、`/remote/subtitle-track`、`/remote/danmaku-track`、`/remote/status` | 部分（按键、进度、音量、倍速、字幕/弹幕/单集循环开关、画面比例、字幕轨/弹幕源切换、播放状态与海报） |
-| `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询） | 简化重写 |
+| `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询、发送弹幕、「更多操作」面板：搜索/推送/刷新/字幕站密钥/本机字幕） | 简化重写 |
 | `server/process/Remote.java` 的 `/remote/artwork`、`/log/info` | `/remote/artwork`、`/log/info` + 页面 `<img>`/日志区 | 完成（海报由局域网服务代理字节） |
 | `server/process/Media.java` | `/media` | 完成（token 保护；无播放器回 `{}`） |
 | `server/process/Action.java` 的 `do=control`、`push`、`search`、`danmaku`、`refresh`、`setting`、`file` | `/action?do=control&type=…`、`?do=push&url=`、`?do=search&word=`、`?do=danmaku&text=`、`?do=refresh&type=…`、`?do=setting&name=&text=`、`?do=file&path=` | 部分（控制类 7 个动作；push/search/danmaku/refresh/setting/file 经独立 `Action` 通道；其余 do 回 501） |
