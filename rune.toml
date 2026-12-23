@@ -23,6 +23,15 @@ out_dir = "dist"
 [rune-pkg]
 all = ["mac", "windows", "android", "ios", "linux", "wasm"]
 
+[rune-pkg.web]
+# 与模板一起复制到 dist/web：PWA 清单、Service Worker 与图标。
+assets = [
+    "packaging/web/manifest.webmanifest",
+    "packaging/web/sw.js",
+    "packaging/web/icon-192.png",
+    "packaging/web/icon-512.png",
+]
+
 [rune-pkg.icons]
 source = "assets/icon-1024.png"
 

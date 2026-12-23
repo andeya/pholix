@@ -2,7 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <title>Pholix</title>
 <!-- 配置/直播地址：index.html?config=https://example.com/config.json&live=https://example.com/live.m3u -->
 <style>
@@ -17,6 +22,9 @@
     document.body.textContent = String(err);
     console.error(err);
   });
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => console.warn("service worker", err));
+  }
 </script>
 </body>
 </html>
