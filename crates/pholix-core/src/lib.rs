@@ -8,5 +8,6 @@ pub mod dialog;
 pub mod model;
 pub mod query;
 pub mod search;
+pub mod thunder;
 pub mod trans;
 pub mod update;
