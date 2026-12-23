@@ -129,6 +129,7 @@
 | 2.5k | 直播分组默认名与密码后缀语义 | 完成 | 复刻 TV `Group(String, boolean)`：名字含 `_` 时始终去掉后缀，`pass=false` 才把后缀记为密码；去后缀后为空用默认分组名「直播」，覆盖 M3U 无 `group-title` 与 TXT 空分组名；扩展分组测试并新增 M3U/TXT 默认分组测试 |
 | 2.5l | 直播源 EPG 地址过滤 | 完成 | 复刻 TV `Live.getEpgXml`：直播源自带 `epg` 只取不含 `{` 且含 `xml`/`gz` 的条目，模板地址留给频道级展开；`PHOLIX_EPG` 显式覆盖不过滤模板；新增 `live_epg_urls_skip_templates_and_non_xml_entries` 测试 |
 | 2.5m | 直播时移正则替换 | 完成 | 复刻 TV `Catchup.append` 的 `url.replaceAll(splits[0], splits[1])`：`pholix-live` 新增 `regex` 依赖，`Catchup::append` 用正则 `replace_all` 替换（支持 `$1` 分组引用），正则非法时回退字面量替换；新增 2 个 live 测试 |
+| 4.2b | 字幕翻译目标语言全集 | 完成 | 复刻 TV `SubtitleTranslationSetting.TARGET_LANGUAGES` 与 `getTargetLanguage`：`pholix-subtitle::translate` 导出 12 种目标语言与 `normalize_target_language`；设置页按 TV 顺序循环并显示各自称；app 目标语言按本地设置 → 配置 `service.translation.subtitle.targetLanguage` → 当前界面语言回退；更新 settings 与 app 测试 |
 | 4.2a | `/proxy` 表单正文参数 | 完成 | 复刻 TV `Proxy.doResponse` 的 `session.getParms()`：`catalog::handle_proxy` 在 `POST` 且 `Content-Type` 为 `application/x-www-form-urlencoded` 时用 `pholix_server::parse_form` 解析正文并覆盖同名查询参数，再合并请求头（headers 仍覆盖全部）；扩展 `/proxy` 路由测试 |
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
 | 2.6a | 列表分页 | 完成 | 列表页 `PageDown` 追加下一页并保留光标；标题显示 `当前页/总页数`（`pagecount` 未知时不显示，追加空页即视为结束）；列表底部「加载下一页」可点（`Tap::ListMore`），最后一页自动隐藏；19 个根测试 + 4 个 list 测试 |
