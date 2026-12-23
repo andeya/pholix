@@ -6357,13 +6357,9 @@ impl AppState {
             .and_then(DetailState::selected_episode)
             .map(|episode| episode.name.clone())
             .unwrap_or_default();
+        let (name, episode) = danmaku_search_terms(&self.player_title, &episode);
         let key = (self.history_key.clone(), self.episode_url.clone());
-        let Some(rx) = catalog::search_danmaku(
-            api_url,
-            self.player_title.clone(),
-            episode,
-            self.wake.0.clone(),
-        ) else {
+        let Some(rx) = catalog::search_danmaku(api_url, name, episode, self.wake.0.clone()) else {
             return;
         };
         self.danmaku_search_key = Some(key);
@@ -8510,6 +8506,14 @@ const PLAYER_STAGE_HEIGHT: f32 = 300.0;
 /// 优先第一条能识别的插件弹幕源；都不识别时用播放地址。
 fn is_danmaku_source(url: &str) -> bool {
     url.starts_with("spider://") || pholix_danmaku::Source::for_url(url).is_some()
+}
+
+/// 弹幕库搜索关键词：与 TV `DanmakuApi` 一样先繁转简（`Trans.t2s`）。
+fn danmaku_search_terms(title: &str, episode: &str) -> (String, String) {
+    (
+        pholix_core::trans::t2s(title),
+        pholix_core::trans::t2s(episode),
+    )
 }
 
 fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a str {
@@ -12815,6 +12819,18 @@ mod tests {
         assert_eq!(state.danmaku_sources[0].url, "spider://missing/1");
         assert_eq!(state.danmaku_tracks[0], "spider://missing/1");
         assert_eq!(state.danmaku_tracks.len(), 3);
+    }
+
+    #[test]
+    fn danmaku_search_terms_convert_traditional_to_simplified() {
+        assert_eq!(
+            danmaku_search_terms("漢字轉換", "第1集"),
+            ("汉字转换".to_owned(), "第1集".to_owned())
+        );
+        assert_eq!(
+            danmaku_search_terms("测试电影", ""),
+            ("测试电影".to_owned(), String::new())
+        );
     }
 
     #[test]

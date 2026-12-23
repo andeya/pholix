@@ -1701,6 +1701,7 @@ dependencies = [
  "des",
  "ecb",
  "md-5",
+ "pholix-core",
  "pholix-net",
  "pholix-spider",
  "rand 0.8.8",

@@ -4,3 +4,4 @@ pub mod browse;
 pub mod config;
 pub mod detail;
 pub mod model;
+pub mod trans;
