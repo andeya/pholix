@@ -522,7 +522,6 @@ const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
 const DANMAKU_ALPHAS: [u8; 4] = [40, 60, 80, 100];
 const DANMAKU_SECONDS: [u8; 5] = [4, 6, 8, 10, 12];
-const TRANSLATE_LANGS: [&str; 4] = ["zh-CN", "en", "ja", "ko"];
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -1006,12 +1005,13 @@ impl SettingsState {
     }
 
     fn cycle_translate_lang(&mut self, step: i32) -> bool {
-        let current = TRANSLATE_LANGS
+        let langs = pholix_subtitle::translate::TARGET_LANGUAGES;
+        let current = langs
             .iter()
             .position(|lang| *lang == self.settings.subtitle_translate_lang)
-            .unwrap_or(0);
-        let next = (current as i32 + step).rem_euclid(TRANSLATE_LANGS.len() as i32) as usize;
-        self.settings.subtitle_translate_lang = TRANSLATE_LANGS[next].to_owned();
+            .unwrap_or(1);
+        let next = (current as i32 + step).rem_euclid(langs.len() as i32) as usize;
+        self.settings.subtitle_translate_lang = langs[next].to_owned();
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -1237,12 +1237,21 @@ impl SettingsState {
     }
 }
 
-/// 字幕翻译目标语言的中文名。
+/// 字幕翻译目标语言的自称。
 fn translate_lang_label(lang: &str) -> &'static str {
     match lang {
+        "zh-TW" => "繁體中文",
+        "zh-CN" => "简体中文",
         "en" => "English",
         "ja" => "日本語",
         "ko" => "한국어",
+        "es" => "Español",
+        "fr" => "Français",
+        "de" => "Deutsch",
+        "pt" => "Português",
+        "vi" => "Tiếng Việt",
+        "id" => "Bahasa Indonesia",
+        "th" => "ไทย",
         _ => "简体中文",
     }
 }
@@ -3138,11 +3147,32 @@ mod tests {
         assert!(state.cycle(1));
         assert_eq!(state.settings().subtitle_translate_lang, "ko");
         assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "es");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "fr");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "de");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "pt");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "vi");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "id");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "th");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "zh-TW");
+        assert!(state.cycle(1));
         assert_eq!(state.settings().subtitle_translate_lang, "zh-CN");
         assert!(state.cycle(-1));
-        assert_eq!(state.settings().subtitle_translate_lang, "ko");
-        assert_eq!(translate_lang_label("en"), "English");
+        assert_eq!(state.settings().subtitle_translate_lang, "zh-TW");
+        assert_eq!(translate_lang_label("zh-TW"), "繁體中文");
         assert_eq!(translate_lang_label("zh-CN"), "简体中文");
+        assert_eq!(translate_lang_label("en"), "English");
+        assert_eq!(translate_lang_label("th"), "ไทย");
+        state.settings.subtitle_translate_lang = "unknown".to_owned();
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "en");
     }
 
     #[test]
