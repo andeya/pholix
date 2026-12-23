@@ -118,7 +118,7 @@
 | 3.6 | 播放控制增强 | 完成 | 倍速 `[`/`]`（0.25–4x，跨集保持）、`M` 静音、PgUp/PgDn 上下集，播放状态显示倍速与静音；15 个根测试 |
 | 3.6a | 历史页 | 完成 | 首页 `H` 打开最近 60 条，Enter 起播（type 4 重新取 `playerContent`），Esc 回首页；11 个根测试 |
 | 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
-| 2.3c | 搜索词按站点语言转换 | 完成 | 复刻 TV `Trans.convert`：`pholix_core::trans::for_lang` 空语言转简体、`zh-tw`/`zh-hk`/`zh-mo`/`zh-hant` 转繁体、`zh-cn`/`zh-sg`/`zh-hans` 转简体、其它原样；`plain::search_query` 用站点 `lang` 转换 `wd`；1 个 core 测试 + 1 个 spider 测试 |
+| 2.3c | 搜索词按站点语言转换 | 完成 | 复刻 TV `Trans.convert`：`pholix_core::trans::for_lang` 空语言转简体、`zh-tw`/`zh-hk`/`zh-mo`/`zh-hant` 转繁体、`zh-cn`/`zh-sg`/`zh-hans` 转简体、其它原样；`plain::search_query` 用站点 `lang` 转换 `wd`，JS 插件路径由 `js_spider::search` 在调用 `searchContent` 前转换；1 个 core 测试 + 1 个 spider 测试 + 扩展 type3 插件搜索断言 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；15 个根测试 + 6 个 store 测试 |
 | 2.5 | XMLTV / HTTP 直播源 | 完成（每分钟刷新） | `pholix-live::epg` 解析 channel/display-name/icon/programme，按 `tvgId` 或显示名找当前节目；直播页后台拉 EPG 并在频道行显示节目名；`PHOLIX_LIVE` 支持 http(s) URL；13 个 live 测试；直播页停留时每 60s 重算“正在播”，跨零点自动换节目名 |
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
