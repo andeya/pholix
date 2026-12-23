@@ -21,7 +21,8 @@ use pholix_feature_live::LiveState;
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
-    Settings, SettingsAction, SettingsState, SubtitleKeysState, TextSettingKind, TextSettingState,
+    Settings, SettingsAction, SettingsState, SubtitleKeysState, SubtitleServicesState,
+    TextSettingKind, TextSettingState,
 };
 use rune::tok::{self, type_};
 use rune::{
@@ -175,6 +176,7 @@ enum Screen {
     Search,
     Settings,
     Keys,
+    SubtitleServices,
     Cast,
     Dialog,
     Web,
@@ -780,55 +782,63 @@ fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::servic
         .unwrap_or_else(|_| query.clone())
 }
 
-/// 字幕站清单：免密的 Shooter/迅雷/SubtitleDB/Gestdown/Subtis，
-/// 配置密钥后追加 SubDL/OpenSubtitles。
-fn subtitle_searches(
-    subdl_key: &str,
-    opensubtitles_key: &str,
-    subsource_key: &str,
-    assrt_token: &str,
-) -> Vec<(&'static str, SubtitleSearch)> {
-    let mut searches: Vec<(&'static str, SubtitleSearch)> = vec![
-        ("Shooter", Box::new(|query| one_page(search_shooter(query)))),
-        ("迅雷", Box::new(|query| one_page(search_xunlei(query)))),
-        (
+/// 字幕站清单：按设置里的启用开关筛选；免密站默认启用，付费站配置有效 token 才启用。
+/// ASSRT 有 token 走 API，没有 token 时退回免密镜像页。
+fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)> {
+    use pholix_subtitle::service::Service;
+
+    let mut searches: Vec<(&'static str, SubtitleSearch)> = Vec::new();
+    if settings.subtitle_service_enabled(Service::Shooter) {
+        searches.push(("Shooter", Box::new(|query| one_page(search_shooter(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::Xunlei) {
+        searches.push(("迅雷", Box::new(|query| one_page(search_xunlei(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::SubtitleDb) {
+        searches.push((
             "SubtitleDB",
             Box::new(|query| search_subtitle_db_page(query, 0)),
-        ),
-        (
-            "Gestdown",
-            Box::new(|query| one_page(search_gestdown(query))),
-        ),
-        ("Subtis", Box::new(|query| one_page(search_subtis(query)))),
-    ];
-    if !assrt_token.trim().is_empty() {
-        let token = assrt_token.trim().to_owned();
-        searches.push((
-            "ASSRT",
-            Box::new(move |query| search_assrt_page(query, &token, 0)),
-        ));
-    } else {
-        searches.push((
-            "ASSRT",
-            Box::new(|query| one_page(search_assrt_mirror(query))),
         ));
     }
-    if !subdl_key.trim().is_empty() {
-        let key = subdl_key.trim().to_owned();
+    if settings.subtitle_service_enabled(Service::Gestdown) {
+        searches.push((
+            "Gestdown",
+            Box::new(|query| one_page(search_gestdown(query))),
+        ));
+    }
+    if settings.subtitle_service_enabled(Service::Subtis) {
+        searches.push(("Subtis", Box::new(|query| one_page(search_subtis(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::Assrt) {
+        let token = settings.assrt_token.trim().to_owned();
+        if token.is_empty() {
+            searches.push((
+                "ASSRT",
+                Box::new(|query| one_page(search_assrt_mirror(query))),
+            ));
+        } else {
+            searches.push((
+                "ASSRT",
+                Box::new(move |query| search_assrt_page(query, &token, 0)),
+            ));
+        }
+    }
+    if settings.subtitle_service_enabled(Service::Subdl) && !settings.subdl_key.trim().is_empty() {
+        let key = settings.subdl_key.trim().to_owned();
         searches.push((
             "SubDL",
             Box::new(move |query| one_page(search_subdl(query, &key))),
         ));
     }
-    if !opensubtitles_key.trim().is_empty() {
-        let key = opensubtitles_key.trim().to_owned();
+    if settings.subtitle_service_ready(Service::OpenSubtitles) {
+        let key = settings.opensubtitles_key.trim().to_owned();
         searches.push((
             "OpenSubtitles",
             Box::new(move |query| one_page(search_open_subtitles(query, &key))),
         ));
     }
-    if !subsource_key.trim().is_empty() {
-        let key = subsource_key.trim().to_owned();
+    if settings.subtitle_service_ready(Service::SubSource) {
+        let key = settings.subsource_key.trim().to_owned();
         searches.push((
             "SubSource",
             Box::new(move |query| one_page(search_sub_source(query, &key))),
@@ -840,12 +850,12 @@ fn subtitle_searches(
 /// 字幕站搜索：原生并行，浏览器单线程顺序执行。单站失败不影响其他站；结果按 URL 去重。
 fn fetch_online_subtitles(
     query: pholix_subtitle::service::Query,
-    subdl_key: &str,
-    opensubtitles_key: &str,
-    subsource_key: &str,
-    assrt_token: &str,
+    settings: &Settings,
 ) -> SubtitleBatch {
-    let searches = subtitle_searches(subdl_key, opensubtitles_key, subsource_key, assrt_token);
+    let searches = subtitle_searches(settings);
+    if searches.is_empty() {
+        return Err("请先设置并启用字幕服务。".to_owned());
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let outcomes = std::thread::scope(|scope| {
         searches
@@ -2141,6 +2151,7 @@ pub struct AppState {
     /// 设置页进入的插件管理覆盖页；有值时设置页渲染它。
     plugins: Option<PluginsState>,
     keys: Option<SubtitleKeysState>,
+    subtitle_services: Option<SubtitleServicesState>,
     /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
     text_edit: Option<TextSettingState>,
     history_key: String,
@@ -3254,6 +3265,7 @@ impl AppState {
             settings: SettingsState::new(prefs),
             plugins: None,
             keys: None,
+            subtitle_services: None,
             text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -4195,6 +4207,10 @@ impl AppState {
             Screen::Web => return self.close_web(),
             Screen::Keys => {
                 self.keys = None;
+                self.screen = Screen::Settings;
+            }
+            Screen::SubtitleServices => {
+                self.subtitle_services = None;
                 self.screen = Screen::Settings;
             }
             Screen::Dialog => {
@@ -5161,6 +5177,7 @@ impl AppState {
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
             Screen::Keys => false,
+            Screen::SubtitleServices => self.toggle_subtitle_service(),
             Screen::Cast => self.cast_selected(),
             Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
@@ -5315,6 +5332,12 @@ impl AppState {
                     .as_mut()
                     .is_some_and(|history| history.select(index))
                     && self.activate()
+            }
+            (Screen::SubtitleServices, pholix_ui::Tap::SubtitleService(index)) => {
+                if let Some(page) = self.subtitle_services.as_mut() {
+                    page.select(index);
+                }
+                self.toggle_subtitle_service()
             }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
@@ -6003,13 +6026,7 @@ impl AppState {
         let waker = self.wake.0.clone();
         let settings = self.settings.settings();
         std::thread::spawn(move || {
-            let _ = tx.send(fetch_online_subtitles(
-                query,
-                &settings.subdl_key,
-                &settings.opensubtitles_key,
-                &settings.subsource_key,
-                &settings.assrt_token,
-            ));
+            let _ = tx.send(fetch_online_subtitles(query, &settings));
             if let Some(waker) = waker {
                 waker();
             }
@@ -6044,13 +6061,7 @@ impl AppState {
     #[cfg(target_arch = "wasm32")]
     fn search_subtitles_async(&mut self, query: pholix_subtitle::service::Query) {
         let settings = self.settings.settings();
-        let batch = fetch_online_subtitles(
-            query,
-            &settings.subdl_key,
-            &settings.opensubtitles_key,
-            &settings.subsource_key,
-            &settings.assrt_token,
-        );
+        let batch = fetch_online_subtitles(query, &settings);
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(batch);
         self.subtitle_search = Some(rx);
@@ -7776,6 +7787,20 @@ impl AppState {
     }
 
     /// 执行设置页动作；返回状态是否变化。
+    /// 切换当前字幕站开关并立即落盘。
+    fn toggle_subtitle_service(&mut self) -> bool {
+        let Some(page) = self.subtitle_services.as_mut() else {
+            return false;
+        };
+        if !page.toggle_selected() {
+            return false;
+        }
+        let settings = page.settings();
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings);
+        true
+    }
+
     fn handle_settings_action(&mut self) -> bool {
         let Some(action) = self.settings.take_action() else {
             return false;
@@ -7815,6 +7840,10 @@ impl AppState {
             SettingsAction::SubtitleKeys => {
                 self.keys = Some(SubtitleKeysState::new(&self.settings.settings()));
                 self.screen = Screen::Keys;
+            }
+            SettingsAction::SubtitleServices => {
+                self.subtitle_services = Some(SubtitleServicesState::new(self.settings.settings()));
+                self.screen = Screen::SubtitleServices;
             }
             SettingsAction::ConfigUrl => {
                 self.text_edit = Some(TextSettingState::config_url(
@@ -8724,6 +8753,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Keys => state.keys.as_ref().map_or_else(
             || status_page(dark, "字幕站点密钥", "", "keys-empty"),
             |keys| keys.view(dark),
+        ),
+        Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
+            || status_page(dark, "字幕站点", "", "subtitle-services-empty"),
+            |page| page.view(dark, &state.taps),
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
@@ -9662,6 +9695,10 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .as_ref()
             .and_then(PluginsState::selection_key)
             .or_else(|| state.settings.selection_key()),
+        Screen::SubtitleServices => state
+            .subtitle_services
+            .as_ref()
+            .and_then(SubtitleServicesState::selection_key),
         Screen::Cast => state.cast.selection_key(),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
             (Some(PickerKind::Flag), Some(detail)) => detail
@@ -9779,6 +9816,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_down),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Settings => state.settings.move_down(),
+            Screen::SubtitleServices => state
+                .subtitle_services
+                .as_mut()
+                .is_some_and(SubtitleServicesState::move_down),
             Screen::Cast => state.cast.move_down(),
             Screen::Web => false,
             Screen::Keys => false,
@@ -9822,6 +9863,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_up),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Settings => state.settings.move_up(),
+            Screen::SubtitleServices => state
+                .subtitle_services
+                .as_mut()
+                .is_some_and(SubtitleServicesState::move_up),
             Screen::Cast => state.cast.move_up(),
             Screen::Web => false,
             Screen::Keys => false,
@@ -10909,6 +10954,50 @@ mod tests {
         assert_eq!(decode_data_uri(&inline).as_deref(), Some(PNG));
         assert!(decode_data_uri("data:image/svg+xml,<svg/>").is_none());
         assert!(decode_data_uri("https://img/1.jpg").is_none());
+    }
+
+    #[test]
+    fn subtitle_searches_honor_service_switches_and_tokens() {
+        use pholix_subtitle::service::Service;
+        let names = |settings: &Settings| {
+            subtitle_searches(settings)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
+        let mut settings = Settings::default();
+        assert_eq!(
+            names(&settings),
+            ["Shooter", "迅雷", "SubtitleDB", "Gestdown", "Subtis"]
+        );
+        settings.set_subtitle_service(Service::Shooter, false);
+        assert_eq!(
+            names(&settings),
+            ["迅雷", "SubtitleDB", "Gestdown", "Subtis"]
+        );
+        settings.subdl_key = "key".to_owned();
+        assert!(names(&settings).contains(&"SubDL"));
+        settings.set_subtitle_service(Service::Subdl, false);
+        assert!(!names(&settings).contains(&"SubDL"));
+        settings.assrt_token = "token".to_owned();
+        assert!(names(&settings).contains(&"ASSRT"));
+        settings.opensubtitles_key = "os".to_owned();
+        assert!(names(&settings).contains(&"OpenSubtitles"));
+        settings.subsource_key = "密钥".to_owned();
+        assert!(!names(&settings).contains(&"SubSource"));
+        for service in Service::ALL {
+            settings.set_subtitle_service(service, false);
+        }
+        assert!(subtitle_searches(&settings).is_empty());
+        assert_eq!(
+            fetch_online_subtitles(
+                pholix_subtitle::service::Query::from_keyword("x"),
+                &settings
+            )
+            .err()
+            .as_deref(),
+            Some("请先设置并启用字幕服务。")
+        );
     }
 
     #[test]

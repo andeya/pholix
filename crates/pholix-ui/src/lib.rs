@@ -245,6 +245,8 @@ pub enum Tap {
     PlayerRevSort,
     /// 倒序播放/正序播放切换。
     PlayerRevPlay,
+    /// 字幕站启用页的站点行。
+    SubtitleService(usize),
     /// 投屏页的设备行。
     Cast(usize),
     /// 投屏控制：音量 -10。
