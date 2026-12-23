@@ -248,6 +248,7 @@
 
 | 5.7 | 内嵌图片缓存（`/image/<md5>`） | 完成（无宿主调用方） | 复刻 TV `ImgUtil.cache`/`Image.java`：`pholix-server::image::ImageCache::cache(url)` 非 data URI 原样返回，`data:image/*;base64,…`（≤8 MiB）解码后按 MD5 缓存并返回 `/image/<md5>`，缓存按解码后字节计 16 MiB 上限、淘汰最旧条目、重复缓存移到最新；`GET`/`HEAD /image/<key>` 返回原 MIME 与字节（未知 404、其它方法 405）；宿主 `ensure_proxy_server` 接入；2 个 crate 测试（地址/404/405 与权重淘汰）；clippy、arch-check、wasm check 通过 |
 
+| 5.8a | 插件调试目录列表（`/spider-api/files`） | 完成（桌面单测） | 复刻 TV `SpiderTest.list`：`GET /spider-api/files`（需会话头）按 `path` 参数（默认宿主根目录）列目录，规范化后须在根目录内否则 403 `Choose a file in shared storage`，不可打开/非目录 500 `Cannot open folder. Check file permission.`；返回 `{path, parent, entries:[{name, path, directory}]}`，目录优先、名称忽略大小写排序，只列目录与 `.js` 文件（JS-only 差异），根目录 `parent` 为 null；新增 1 个 server 测试并更新未支持端点测试；clippy、arch-check 通过 |
 | 5.8 | 插件调试接口（`/spider-api`） | 完成（JS 插件；桌面单测） | 复刻 TV `SpiderTest.java`：`pholix-server::spider::SpiderTestService` 管理最多 8 个、空闲 15 分钟过期的会话（`X-Spider-Session`），同源校验、方法与 JSON Content-Type 校验；`POST /spider-api` 建会话、`GET` 快照（`state/result/elapsed/loaded/api/ext/jar/spiders/requests`）、`DELETE` 结束；`/load`（`.js` 校验、`ext`、`timeout` 1..300）与 `/run`（按 TV 校验方法名与参数类型）在工作线程执行，`/cancel` 取消并释放实例，超时记 `timedout` 并丢弃实例，普通错误保留实例；`/play` 校验 `playerContent` 结果并推给播放器；`/format` 501 `python_format_unavailable`、`/spiders` 400、源码文件/上传接口 501 `source_files_unavailable`；宿主 `SpiderHost` 由 app 注入（`JsSpider::spawn`/`invoke`/`cancel_token`，`/play` 经 `spider_tx` 在 `poll` 起播）；`pholix-js` 新增 `CancelToken`/`JsEngine::cancel_token`/`JsSpider::invoke`（逐次超时）与取消测试；5 个 server 测试 + 2 个 js 测试 + 1 个根测试；wasm check、clippy、arch-check 通过 |
 
 ## M6 任务表
@@ -271,4 +272,4 @@
 
 1. 字幕：ChatGPT 登录接入（协议/校验、账号状态与流式翻译解析已完成，余本地回调监听、凭据落盘、账号 UI 与播放页接入）与 OCR。
 2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时与源码文件管理。
+3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时与源码选择/保存/版本/上传（`/files` 已实现）。
