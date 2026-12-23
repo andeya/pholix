@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 app 的 `fetch_subtitle_bytes` 取内容） | 部分 |
 | `utils/SubtitleArchive.java` | `archive::{extract, extract_all}`（zip 条目上限、全量解压并按格式/大小排序、BOM/UTF-8/GBK 解码） | 完成 |
+| `utils/SubtitleOffsetUtil.java` | `offset::{shift, shift_tracks, MAX_OFFSET_MS, MAX_AUDIO_TRANSLATION_OFFSET_MS}` | 完成（纯边界判断；播放器偏移 API 留在平台层） |
 | media3 `SubtitleParser`（SRT/VTT/ASS/TTML 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `parse_ttml` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource/ASSRT） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
@@ -38,6 +39,11 @@
 18. 翻译模型列表（TV `TranslationModelSource`）：`translate::models` 提供 `models_url`（https 443、密钥与官方 host 校验；OpenAI/DeepSeek/Doubao/IndexTranslate `…/models`、Gemini `…/models?pageSize=100`、Claude `…/models?limit=100`、Cloudflare `…/ai/models/search?format=openrouter&task=Text+Generation&hide_experimental=true&per_page=100`）、`models_request`（`Authorization: Bearer` / `x-goog-api-key` / `x-api-key` + `anthropic-version`、IndexTranslate 无鉴权）、`parse_models_page`（Gemini `models[]` 去 `models/` 前缀、其余 `data[]`、Cloudflare `result`/`result_info`；按服务过滤文本模型与专用模型词、去重、下一页游标 `nextPageToken` / `has_more`+`last_id` / Cloudflare `page`）；宿主 `fetch_translation_models` 负责分页循环（最多 6 页、正文 ≤512 KiB，任一页失败即视为失败），`models::fingerprint`（服务名/地址/密钥的 SHA-256）与 `models::is_fresh` 提供缓存键与有效期（成功 24h、失败 15min 重试，对齐 TV `TranslationModelCatalog`）；打开带模型字段的翻译服务编辑页时先展示缓存的模型列表，过期时后台拉取并在页内显示「可选模型」可点选行（点击填入模型输入框），同一指纹已在拉取时复用；结果按指纹记入内存缓存（最近 16 条），原生端另落 `<data>/translation-models.json`（每服务只保留最近一次成功的来源，指纹不一致时不采用），失败保留旧列表并记失败；Web 仅内存。
 
 19. ChatGPT 账号登录协议（TV `ChatGptSignIn`/`ChatGptIdentity`/`ChatGptAccount`）：`translate::chatgpt` 提供 `challenge`（PKCE S256）、`authorize_url`（`/api/accounts/authorize`，动态客户端 `dynamic_agent_client` 带 `agent_name_hint`、重连带 `prompt=consent`，scope 含 `resource.invoke` 与 `chatgpt.tokens.use.direct`）、`parse_callback`（解析本地回调请求行：非回调/`state` 不符忽略，`error` 为拒绝，缺码/客户端冲突/空 `client_id` 参数/`dynamic_agent_client` 为非法）、`code_form`/`refresh_form`/`revoke_form`/`token_form`/`oauth_url`/`jwks_url`、`parse_token_response`（`scope` 无套餐权限返回 `PermissionMissing`，`token_type` 非 Bearer、`expires_in` 不在 1..=86400 或字段缺失报非法凭据）、`oauth_error_code` 与 `is_invalid_refresh`（6 个刷新失效码）、`verify_id_token`（RS256 + JWKS `kid`/`kty=RSA`/`use=sig` 验签，校验 `iss`/`aud`/`azp`/`nonce`/`exp`/`iat`/`nbf`/`sub`，邮箱为空回退 `name`）；账号翻译（TV `ChatGptSubtitleTranslation`）提供 `models_request`（`GET /models` + Bearer）、`translate_request`（`POST /responses`，`store=false`、`stream=true`、`Accept: text/event-stream`、指令取当前目标语言）、`parse_models`（首个 `visibility == "list"` 的非空 `slug`）、`parse_stream`（SSE `data:` 多行事件累加 `response.output_text.delta`，`response.completed` 返回全文，失败/不完整/非法/超长与额度、限流、套餐错误映射）、`error_for`（先看 `error.code` 再看 HTTP 401/403/429）；账号状态（TV `ChatGptAccount.State`/`Registration`/`Profile`）由 `AccountState` 承载：`from_json`/`to_json` 读写 `hostId`/`activeId`/`registrations`（空值省略、保持插入顺序），`profiles` 按 TV 规则生成显示名（空邮箱显示 ChatGPT，同邮箱重复追加客户端 ID 末 8 位），`begin`/`complete_sign_in`/`active_token`/`refreshed`/`sign_in_required`/`expire_access_token`/`sign_out` 复刻激活账号、同意页、换号拒绝、刷新失效与退出登录的状态迁移；9 个 crate 测试（含 RFC 7636 向量与自签 JWT）。
+
+## 字幕偏移
+
+- `offset::shift` 在上一偏移上累加增量，溢出或超出 `[-300000, 300000]` ms 返回 `None`；`shift_tracks` 按主/副开关同时更新，任一轨道越界整体失败（TV `SubtitleOffsetUtil.shift`）。
+- 播放页 `Z`/`X` 的字幕延迟沿用秒单位，上限改为 `MAX_OFFSET_MS`（±300s）；音轨翻译偏移上限 `MAX_AUDIO_TRANSLATION_OFFSET_MS`（5s）留给音轨翻译接入时使用。
 
 ## 未移植
 
