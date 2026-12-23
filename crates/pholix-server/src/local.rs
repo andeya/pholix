@@ -786,6 +786,7 @@ mod tests {
             query: BTreeMap::new(),
             headers: BTreeMap::new(),
             body: Vec::new(),
+            remote: None,
         }
     }
 
@@ -806,6 +807,7 @@ mod tests {
             query: BTreeMap::new(),
             headers: BTreeMap::new(),
             body: body.into_bytes(),
+            remote: None,
         }
     }
 
@@ -1090,6 +1092,7 @@ mod tests {
             query: BTreeMap::new(),
             headers: BTreeMap::new(),
             body,
+            remote: None,
         };
         upload.headers.insert(
             "content-type".to_owned(),

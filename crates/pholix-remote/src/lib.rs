@@ -1192,6 +1192,7 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             headers: BTreeMap::new(),
             body: Vec::new(),
+            remote: None,
         }
     }
 

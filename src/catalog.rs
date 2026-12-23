@@ -1517,6 +1517,7 @@ mod tests {
             ]),
             headers: std::collections::BTreeMap::new(),
             body: Vec::new(),
+            remote: None,
         };
         let response = handle_proxy(&request);
         assert_eq!(response.status, 200);

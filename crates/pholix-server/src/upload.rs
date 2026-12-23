@@ -901,6 +901,7 @@ mod tests {
             query: BTreeMap::new(),
             headers,
             body: multipart(fields, chunk),
+            remote: None,
         }
     }
 
