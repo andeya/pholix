@@ -1480,6 +1480,8 @@ struct TranslationFieldEdit {
 pub struct TranslationServiceEditState {
     service: pholix_subtitle::translate::Service,
     fields: Vec<TranslationFieldEdit>,
+    models: Vec<String>,
+    loading_models: bool,
     focus: usize,
     saved: bool,
 }
@@ -1542,9 +1544,44 @@ impl TranslationServiceEditState {
         Self {
             service,
             fields,
+            models: Vec::new(),
+            loading_models: false,
             focus: 0,
             saved: false,
         }
+    }
+
+    /// 标记是否正在获取模型列表。
+    pub fn set_models_loading(&mut self, loading: bool) {
+        self.loading_models = loading;
+    }
+
+    /// 接收模型探测结果；空列表也会清掉加载状态。
+    pub fn set_models(&mut self, models: Vec<String>) {
+        self.models = models;
+        self.loading_models = false;
+    }
+
+    /// 当前可选的模型列表。
+    #[must_use]
+    pub fn models(&self) -> &[String] {
+        &self.models
+    }
+
+    /// 选中模型列表中的一项，填入模型输入框。
+    pub fn select_model(&mut self, index: usize) -> bool {
+        let Some(model) = self.models.get(index).cloned() else {
+            return false;
+        };
+        let Some(field) = self
+            .fields
+            .iter_mut()
+            .find(|field| field.kind == TranslationFieldKind::Model)
+        else {
+            return false;
+        };
+        field.edit = TextEdit::new(&model);
+        true
     }
 
     #[must_use]
@@ -1605,7 +1642,7 @@ impl TranslationServiceEditState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         let t = rune::tok::theme(dark);
         let help = self
             .fields
@@ -1642,6 +1679,36 @@ impl TranslationServiceEditState {
                         }
                     }),
             );
+        }
+        if self.service.has_model() {
+            if self.models.is_empty() {
+                if self.loading_models {
+                    body = body.child(
+                        text("正在获取模型列表…")
+                            .key("translation-models-loading")
+                            .font(type_::LABEL)
+                            .color(t.text_secondary),
+                    );
+                }
+            } else {
+                body = body.child(
+                    text("可选模型（点击填入）")
+                        .key("translation-models-help")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                );
+                for (index, model) in self.models.iter().enumerate() {
+                    let selected = self.model() == *model;
+                    body = body.child(pholix_ui::tap_row(
+                        model,
+                        selected,
+                        format!("translation-model-{index}"),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::TranslationModel(index),
+                    ));
+                }
+            }
         }
         body = body.child(
             text("Enter 下一项/保存 · ↑↓ 切换 · Esc 返回")
@@ -2472,6 +2539,30 @@ mod tests {
         let custom = TranslationServiceEditState::new(Service::Custom, &setting);
         assert_eq!(custom.endpoint(), "https://api.example.com");
         assert_eq!(custom.key(), "");
-        let _ = custom.view(true);
+        let taps = pholix_ui::Taps::new();
+        let _ = custom.view(true, &taps);
+    }
+
+    #[test]
+    fn translation_edit_accepts_probed_models() {
+        use pholix_subtitle::translate::Service;
+        let setting = TranslationServiceSetting::default();
+        let mut edit = TranslationServiceEditState::new(Service::Gemini, &setting);
+        assert!(edit.models().is_empty());
+        edit.set_models_loading(true);
+        edit.set_models(vec![
+            "gemini-3.5-flash-lite".to_owned(),
+            "gemini-3.8-flash".to_owned(),
+        ]);
+        assert_eq!(edit.models().len(), 2);
+        assert_eq!(edit.model(), "");
+        assert!(!edit.select_model(9));
+        assert!(edit.select_model(1));
+        assert_eq!(edit.model(), "gemini-3.8-flash");
+        let taps = pholix_ui::Taps::new();
+        let _ = edit.view(true, &taps);
+
+        let mut index = TranslationServiceEditState::new(Service::IndexTranslate, &setting);
+        assert!(!index.select_model(0), "无模型字段的服务不接受选择");
     }
 }

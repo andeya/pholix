@@ -257,6 +257,8 @@ pub enum Tap {
     SubtitleService(usize),
     /// 翻译服务列表页的服务行。
     TranslationService(usize),
+    /// 翻译服务编辑页的可选模型行。
+    TranslationModel(usize),
     /// 弹幕搜索页的「搜索」按钮。
     DanmakuSearchSubmit,
     /// 弹幕搜索页的「弹幕库地址」按钮。
