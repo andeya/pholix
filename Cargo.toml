@@ -36,6 +36,7 @@ pholix-feature-settings = { path = "features/settings" }
 pholix-feature-plugins = { path = "features/plugins" }
 pholix-feature-player = { path = "features/player" }
 pholix-live = { path = "crates/pholix-live" }
+pholix-platform = { path = "crates/pholix-platform" }
 pholix-net = { path = "crates/pholix-net" }
 pholix-playback = { path = "crates/pholix-playback" }
 pholix-spider = { path = "crates/pholix-spider" }

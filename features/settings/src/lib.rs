@@ -87,6 +87,8 @@ pub struct Settings {
     pub translation_priority: Vec<String>,
     /// 界面语言：空串跟随系统，否则为 locale id（`en`/`zh-Hans`/`zh-Hant`）。
     pub language: String,
+    /// 启动时自动检查更新（TV `Setting.getUpdate`，默认开）。
+    pub update: bool,
 }
 
 /// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
@@ -385,6 +387,7 @@ impl Default for Settings {
             translation_services: std::collections::BTreeMap::new(),
             translation_priority: Vec::new(),
             language: String::new(),
+            update: true,
         }
     }
 }
@@ -421,10 +424,12 @@ pub enum SettingsAction {
     DanmakuFont,
     /// 配置各字幕翻译服务。
     TranslationServices,
+    /// 手动检查软件更新。
+    CheckUpdate,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 43;
+const ROWS: usize = 45;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -802,6 +807,15 @@ impl SettingsState {
                 true
             }
             42 => self.cycle_language(1),
+            43 => {
+                self.settings.update = !self.settings.update;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            44 => {
+                self.action = Some(SettingsAction::CheckUpdate);
+                true
+            }
             _ => false,
         }
     }
@@ -809,7 +823,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 => {
+            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 43 => {
                 self.activate()
             }
             2 => self.cycle_speed(step),
@@ -1089,6 +1103,11 @@ impl SettingsState {
                 pholix_ui::t!("settings.language"),
                 pholix_ui::i18n::language_label(&self.settings.language),
             ),
+            (
+                pholix_ui::t!("settings.auto_update"),
+                on_off(self.settings.update),
+            ),
+            (pholix_ui::t!("settings.check_update"), String::new()),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -2522,6 +2541,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_rows_toggle_auto_check_and_trigger_manual_check() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.settings.update);
+        assert!(state.select(43));
+        assert!(state.activate());
+        assert!(!state.settings.update);
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.select(44));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::CheckUpdate));
+    }
+
+    #[test]
     fn language_row_cycles_preferences() {
         let mut state = SettingsState::new(Settings::default());
         assert!(state.select(42));
@@ -2533,7 +2565,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(43), "越界选择被拒绝");
+        assert!(!state.select(45), "越界选择被拒绝");
     }
 
     #[test]

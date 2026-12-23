@@ -1550,6 +1550,7 @@ dependencies = [
  "pholix-js",
  "pholix-live",
  "pholix-net",
+ "pholix-platform",
  "pholix-playback",
  "pholix-remote",
  "pholix-server",

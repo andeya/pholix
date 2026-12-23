@@ -309,6 +309,10 @@ pub enum Tap {
     WebExternal,
     /// 网页登录页的「返回」。
     WebClose,
+    /// 更新页的「更新 / 安装 / 重试」按钮。
+    UpdateConfirm,
+    /// 更新页的「稍后 / 取消下载」按钮。
+    UpdateCancel,
     Flag(usize),
     Episode(usize),
     Live(usize),
