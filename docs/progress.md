@@ -244,12 +244,12 @@
 - `3.4b` 网页解析（JX type 0/2/3/4）：Rune 全仓无 WebView，替代路径为宿主 WebView 桥或外部浏览器回填。
 - `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
 - 多音轨切换：Rune `Player` 只有文本轨 API（`add_text_track` 等），无内置音轨枚举/切换接口。
+- YouTube/迅雷/TVBUS 宿主与外部播放器：Rune 无对应原生 SDK/Intent 接口（`open_url` 只接受 http/https/mailto 并交给浏览器/默认应用），需宿主侧扩展或平台桥。
 
 ### 可推进（按建议优先级）
 
 1. 字幕：翻译接入播放页（公共 API 已备）、其他翻译服务与 OCR。
-2. 播放：YouTube/迅雷/TVBUS 宿主；外部播放器。
-3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
-4. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
-5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/spider`）。
+2. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
+3. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
+4. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
+5. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/spider`）。
