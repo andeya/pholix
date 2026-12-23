@@ -173,6 +173,12 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
     }))
 }
 
+/// 解析 `application/x-www-form-urlencoded` 正文；编码规则与查询串一致。
+#[must_use]
+pub fn parse_form(body: &[u8]) -> BTreeMap<String, String> {
+    parse_query(&String::from_utf8_lossy(body))
+}
+
 fn parse_query(query: &str) -> BTreeMap<String, String> {
     query
         .split('&')
@@ -330,5 +336,13 @@ mod tests {
             "POST /proxy HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody",
         );
         assert!(response.ends_with("\r\n\r\nbody"), "{response}");
+    }
+
+    #[test]
+    fn form_body_uses_query_decoding() {
+        let form = parse_form(b"do=push&url=https%3A%2F%2Fa%2Fb&text=a+b");
+        assert_eq!(form.get("do").map(String::as_str), Some("push"));
+        assert_eq!(form.get("url").map(String::as_str), Some("https://a/b"));
+        assert_eq!(form.get("text").map(String::as_str), Some("a b"));
     }
 }

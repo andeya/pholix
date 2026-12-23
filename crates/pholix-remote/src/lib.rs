@@ -219,6 +219,25 @@ fn dispatch(
     if request.path == "/" && request.method == "GET" {
         return page(&request.query.get("k").cloned().unwrap_or_default());
     }
+    let merged =
+        if request.method == "POST" && request.path == "/action" && !request.body.is_empty() {
+            let form = request.headers.get("content-type").is_some_and(|value| {
+                value
+                    .to_ascii_lowercase()
+                    .starts_with("application/x-www-form-urlencoded")
+            });
+            if !form {
+                return Response::text(400, "application/json", r#"{"ok":false}"#);
+            }
+            let mut merged = request.clone();
+            for (key, value) in pholix_server::parse_form(&request.body) {
+                merged.query.insert(key, value);
+            }
+            Some(merged)
+        } else {
+            None
+        };
+    let request = merged.as_ref().unwrap_or(request);
     if request.query.get("k").map(String::as_str) != Some(token) {
         return Response::text(403, "text/plain; charset=utf-8", "forbidden");
     }
@@ -351,7 +370,7 @@ fn dispatch(
             Response::text(200, "application/json", body)
         }
         ("GET", "/media") => media_json(status),
-        ("GET", "/action") => action(request, commands, actions),
+        ("GET" | "POST", "/action") => action(request, commands, actions),
         ("GET", "/remote/info") => {
             let body = format!(
                 r#"{{"name":"Pholix","version":{},"device":{},"os":{},"arch":{},"buildType":{}}}"#,
@@ -1365,6 +1384,41 @@ mod tests {
             )
             .status,
             503
+        );
+    }
+
+    #[test]
+    fn post_action_reads_form_fields_and_still_requires_the_token() {
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let mut request = request("/action", &[]);
+        request.method = "POST".to_owned();
+        request.headers.insert(
+            "content-type".to_owned(),
+            "application/x-www-form-urlencoded; charset=UTF-8".to_owned(),
+        );
+        request.body = b"k=t&do=search&word=%E6%B5%8B%E8%AF%95".to_vec();
+        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status);
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::Search("测试".to_owned())
+        );
+
+        request.body = b"do=search&word=x".to_vec();
+        assert_eq!(
+            dispatch(&request, "t", &enabled, &commands, &actions, &status).status,
+            403
+        );
+        request.body = b"k=t&do=search&word=x".to_vec();
+        request
+            .headers
+            .insert("content-type".to_owned(), "application/json".to_owned());
+        assert_eq!(
+            dispatch(&request, "t", &enabled, &commands, &actions, &status).status,
+            400
         );
     }
 
