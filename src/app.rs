@@ -1621,6 +1621,25 @@ impl LocalDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn all_histories(&self) -> Vec<pholix_store::model::HistoryRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.all_histories().ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn all_vod_keeps(&self) -> Vec<pholix_store::model::KeepRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.keeps().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|record| record.kind == 0)
+            .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
         Some(
             self.0
@@ -2131,6 +2150,9 @@ pub struct AppState {
     /// `/action?do=push|search`：带字符串载荷，走独立通道。
     #[cfg(not(target_arch = "wasm32"))]
     remote_actions: Option<Receiver<pholix_remote::Action>>,
+    /// 同步发送任务结果（`/action?do=sync&mode=2`）。
+    #[cfg(not(target_arch = "wasm32"))]
+    sync_send: Option<Receiver<Result<(), String>>>,
     #[cfg(not(target_arch = "wasm32"))]
     remote_status: Arc<Mutex<pholix_remote::Status>>,
     web: Option<WebState>,
@@ -3237,6 +3259,8 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             remote_actions: None,
             #[cfg(not(target_arch = "wasm32"))]
+            sync_send: None,
+            #[cfg(not(target_arch = "wasm32"))]
             remote_status: Arc::new(Mutex::new(pholix_remote::Status::default())),
             web: None,
             web_back: Screen::Home,
@@ -3468,10 +3492,27 @@ impl AppState {
         for line in pholix_js::take_plugin_logs() {
             self.push_log(format!("插件：{line}"));
         }
-        if self.remote.is_none() {
-            return false;
-        }
         let mut dirty = false;
+        if let Some(rx) = self.sync_send.take() {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.push_log("同步：发送完成".to_owned());
+                    dirty = true;
+                }
+                Ok(Err(error)) => {
+                    self.set_error(format!("同步发送失败：{error}"));
+                    dirty = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.sync_send = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.set_error("同步发送中断");
+                    dirty = true;
+                }
+            }
+        }
+        if self.remote.is_none() {
+            return dirty;
+        }
         let mut actions = Vec::new();
         if let Some(rx) = self.remote_actions.as_ref() {
             while let Ok(action) = rx.try_recv() {
@@ -4770,7 +4811,44 @@ fn backup_dir() -> Option<std::path::PathBuf> {
     history_path()?.parent().map(|parent| parent.join("backup"))
 }
 
-/// 把本地偏好映射成 TV 备份的 `prefers` 字段。
+/// 把本机数据 POST 到目标设备（TV `Action.post`）：要求 200 且正文为 `OK`。
+#[cfg(not(target_arch = "wasm32"))]
+fn post_sync(
+    device: &str,
+    kind: pholix_remote::SyncKind,
+    force: bool,
+    form: &[(String, String)],
+) -> Result<(), String> {
+    let type_name = match kind {
+        pholix_remote::SyncKind::History => "history",
+        pholix_remote::SyncKind::Keep => "keep",
+    };
+    let mut url = format!("{device}/action?do=sync&mode=0&type={type_name}");
+    if force {
+        url.push_str("&force=true");
+    }
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
+    let mut request = pholix_net::http::Request::new(url);
+    request.options.method = "POST".to_owned();
+    request.options.headers.insert(
+        "Content-Type".to_owned(),
+        "application/x-www-form-urlencoded".to_owned(),
+    );
+    request.options.body = Some(pholix_net::options::form_encode(form));
+    let response = client
+        .execute(&request)
+        .map_err(|error| error.to_string())?;
+    if !response.is_success() {
+        return Err(format!("HTTP {}", response.status));
+    }
+    if response.text().trim() != "OK" {
+        return Err("无效的同步响应".to_owned());
+    }
+    Ok(())
+}
+
+/// 把本地偏好映射成 TV 备份的 `prefers` 字段。/// 把本地偏好映射成 TV 备份的 `prefers` 字段。
 #[cfg(not(target_arch = "wasm32"))]
 fn backup_prefs(settings: Settings) -> std::collections::BTreeMap<String, serde_json::Value> {
     use serde_json::Value;
@@ -6886,6 +6964,11 @@ impl AppState {
                 force,
                 targets,
             } => self.apply_sync(kind, force, &targets),
+            pholix_remote::Action::SyncSend {
+                kind,
+                force,
+                device,
+            } => self.send_sync(kind, force, &device),
         }
     }
 
@@ -6936,6 +7019,96 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// 发送本机历史/收藏到局域网设备（TV `Action.sendSync`）。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn send_sync(&mut self, kind: pholix_remote::SyncKind, force: bool, device: &str) -> bool {
+        let Some((form, count)) = self.sync_send_form(kind) else {
+            self.set_error("同步数据无效");
+            return true;
+        };
+        let label = match kind {
+            pholix_remote::SyncKind::History => "历史",
+            pholix_remote::SyncKind::Keep => "收藏",
+        };
+        self.push_log(format!(
+            "同步：向 {device} 发送{label} {count} 条{}",
+            if force { "（覆盖）" } else { "" }
+        ));
+        let wake = self.wake.0.clone();
+        let target = device.to_owned();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = post_sync(&target, kind, force, &form);
+            let _ = tx.send(result);
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        self.sync_send = Some(rx);
+        true
+    }
+
+    /// 组装发送表单：历史带 `config` + `targets`，收藏带 `targets` + `configs`（cid 对齐配置 id）。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_send_form(
+        &self,
+        kind: pholix_remote::SyncKind,
+    ) -> Option<(Vec<(String, String)>, usize)> {
+        let mut config = self.sync_config_record();
+        match kind {
+            pholix_remote::SyncKind::History => {
+                let records = self.history_db.all_histories();
+                let count = records.len();
+                let form = vec![
+                    ("config".to_owned(), serde_json::to_string(&config).ok()?),
+                    ("targets".to_owned(), serde_json::to_string(&records).ok()?),
+                ];
+                Some((form, count))
+            }
+            pholix_remote::SyncKind::Keep => {
+                config.id = 1;
+                let mut keeps = self.history_db.all_vod_keeps();
+                for keep in &mut keeps {
+                    keep.cid = 1;
+                }
+                let count = keeps.len();
+                let form = vec![
+                    ("targets".to_owned(), serde_json::to_string(&keeps).ok()?),
+                    (
+                        "configs".to_owned(),
+                        serde_json::to_string(&vec![config]).ok()?,
+                    ),
+                ];
+                Some((form, count))
+            }
+        }
+    }
+
+    /// 当前配置记录：优先库内同地址的 Config 行，否则按设置里的配置地址合成一条。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_config_record(&self) -> pholix_store::model::ConfigRecord {
+        let url = self.settings.settings().config_url.trim().to_owned();
+        let stored = self
+            .history_db
+            .0
+            .as_ref()
+            .and_then(|database| database.configs(0).ok())
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.url.as_deref() == Some(url.as_str()))
+                    .or_else(|| rows.first())
+                    .cloned()
+            });
+        stored.unwrap_or_else(|| pholix_store::model::ConfigRecord {
+            id: 1,
+            kind: 0,
+            time: now_millis(),
+            url: (!url.is_empty()).then_some(url),
+            name: Some("Pholix".to_owned()),
+            ..pholix_store::model::ConfigRecord::default()
+        })
     }
 
     /// 接收局域网投屏：从 TV History JSON 取片名/地址/海报/进度直接起播，不切换当前站点配置。
@@ -13245,6 +13418,147 @@ mod tests {
             targets: "bad".to_owned(),
         }));
         assert_eq!(state.error.as_deref(), Some("同步收藏数据无效"));
+    }
+
+    #[test]
+    fn sync_send_form_carries_config_history_and_keeps() {
+        use pholix_store::model::{ConfigRecord, HistoryRecord, KeepRecord};
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_config(&ConfigRecord {
+                kind: 0,
+                time: 1,
+                url: Some("http://cfg".to_owned()),
+                name: Some("配置".to_owned()),
+                ..ConfigRecord::default()
+            })
+            .unwrap();
+        database
+            .save_history(&HistoryRecord {
+                key: "site@@@1@@@0".to_owned(),
+                vod_name: Some("片".to_owned()),
+                position: 42_500,
+                duration: 600_000,
+                cid: 0,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        database
+            .save_keep(&KeepRecord {
+                key: "site@@@1@@@0".to_owned(),
+                site_name: Some("站".to_owned()),
+                kind: 0,
+                cid: 0,
+                ..KeepRecord::default()
+            })
+            .unwrap();
+        let mut state = AppState {
+            history_db: LocalDb(Some(database)),
+            settings: SettingsState::new(Settings {
+                config_url: "http://cfg".to_owned(),
+                ..Settings::default()
+            }),
+            ..AppState::default()
+        };
+        let (form, count) = state
+            .sync_send_form(pholix_remote::SyncKind::History)
+            .unwrap();
+        assert_eq!(count, 1);
+        let form: std::collections::BTreeMap<_, _> = form.into_iter().collect();
+        let config: serde_json::Value = serde_json::from_str(&form["config"]).unwrap();
+        assert_eq!(config["url"], "http://cfg");
+        assert_eq!(config["type"], 0);
+        let targets: serde_json::Value = serde_json::from_str(&form["targets"]).unwrap();
+        assert_eq!(targets[0]["key"], "site@@@1@@@0");
+        assert_eq!(targets[0]["position"], 42_500);
+
+        let (form, count) = state.sync_send_form(pholix_remote::SyncKind::Keep).unwrap();
+        assert_eq!(count, 1);
+        let form: std::collections::BTreeMap<_, _> = form.into_iter().collect();
+        let configs: serde_json::Value = serde_json::from_str(&form["configs"]).unwrap();
+        assert_eq!(configs[0]["id"], 1);
+        let targets: serde_json::Value = serde_json::from_str(&form["targets"]).unwrap();
+        assert_eq!(targets[0]["cid"], 1, "收藏 cid 必须对齐发送的配置 id");
+        assert_eq!(targets[0]["type"], 0);
+
+        state.settings = SettingsState::new(Settings::default());
+        let (_, count) = state
+            .sync_send_form(pholix_remote::SyncKind::History)
+            .unwrap();
+        assert_eq!(count, 1, "未设置配置地址时仍发送库内记录");
+    }
+
+    #[test]
+    fn post_sync_posts_a_form_and_requires_an_ok_body() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+            }
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
+            tx.send(String::from_utf8_lossy(&request).into_owned())
+                .unwrap();
+        });
+        let device = format!("http://{address}");
+        let form = vec![
+            ("config".to_owned(), "{}".to_owned()),
+            ("targets".to_owned(), "[]".to_owned()),
+        ];
+        assert!(post_sync(&device, pholix_remote::SyncKind::History, true, &form).is_ok());
+        let request = rx.recv().unwrap();
+        server.join().unwrap();
+        assert!(
+            request.starts_with("POST /action?do=sync&mode=0&type=history&force=true HTTP/1.1"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("content-type: application/x-www-form-urlencoded"),
+            "{request}"
+        );
+        assert!(
+            request.contains("config=%7B%7D&targets=%5B%5D"),
+            "{request}"
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 1024];
+            let _ = socket.read(&mut buffer);
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nNO");
+        });
+        let device = format!("http://{address}");
+        assert!(post_sync(&device, pholix_remote::SyncKind::Keep, false, &form).is_err());
+        server.join().unwrap();
     }
 
     #[test]

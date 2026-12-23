@@ -120,6 +120,12 @@ pub enum Action {
         force: bool,
         targets: String,
     },
+    /// 把本机历史/收藏发送到指定设备（`/action?do=sync&mode=2&device=…`）；`device` 为目标的 HTTP 基址。
+    SyncSend {
+        kind: SyncKind,
+        force: bool,
+        device: String,
+    },
 }
 
 /// 页面轮询的播放状态。
@@ -563,9 +569,10 @@ fn refresh_action(request: &Request) -> Option<Action> {
     Some(Action::Refresh(refresh))
 }
 
-/// `/action?do=sync&type=<history|keep>&mode=<0|1|2>&force=true&targets=…`。
+/// `/action?do=sync&type=<history|keep>&mode=<0|1|2>&force=true&device=&targets=…`。
 ///
-/// 只实现接收（mode 0/1）；mode 2 发送回 501。成功回 `OK`，兼容 TV 发送端对响应正文的校验。
+/// mode 2 只发送本机数据到 `device`；mode 0 带 `device` 时先发送再接收；mode 0/1 接收
+/// `targets`。成功回 `OK`，兼容 TV 发送端对响应正文的校验。
 fn sync_action(request: &Request, actions: &Sender<Action>) -> Response {
     let kind = match request.query.get("type").map(String::as_str) {
         Some("history") => SyncKind::History,
@@ -573,13 +580,28 @@ fn sync_action(request: &Request, actions: &Sender<Action>) -> Response {
         _ => return Response::text(400, "text/plain; charset=utf-8", "invalid sync"),
     };
     let mode = request.query.get("mode").map_or("0", String::as_str);
-    if mode == "2" {
-        return Response::text(501, "text/plain; charset=utf-8", "unsupported");
-    }
-    if !matches!(mode, "0" | "1") {
+    if !matches!(mode, "0" | "1" | "2") {
         return Response::text(400, "text/plain; charset=utf-8", "invalid sync");
     }
     let force = request.query.get("force").map(String::as_str) == Some("true");
+    if mode == "2" || (mode == "0" && request.query.contains_key("device")) {
+        let Some(device) = sync_device(request) else {
+            return Response::text(400, "text/plain; charset=utf-8", "invalid sync");
+        };
+        if actions
+            .send(Action::SyncSend {
+                kind,
+                force,
+                device,
+            })
+            .is_err()
+        {
+            return Response::text(503, "text/plain; charset=utf-8", "busy");
+        }
+        if mode == "2" {
+            return Response::text(200, "text/plain; charset=utf-8", "OK");
+        }
+    }
     let targets = request
         .query
         .get("targets")
@@ -596,6 +618,24 @@ fn sync_action(request: &Request, actions: &Sender<Action>) -> Response {
         Ok(()) => Response::text(200, "text/plain; charset=utf-8", "OK"),
         Err(_) => Response::text(503, "text/plain; charset=utf-8", "busy"),
     }
+}
+
+/// 同步目标设备：TV `Device` JSON 的 `ip` 必须是 http(s) 基址。
+fn sync_device(request: &Request) -> Option<String> {
+    let raw = request.query.get("device")?.trim();
+    if raw.is_empty() || raw.len() > 16 * 1024 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let ip = value.get("ip")?.as_str()?.trim();
+    let lower = ip.to_ascii_lowercase();
+    if ip.len() > 2048
+        || ip.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        || !(lower.starts_with("http://") || lower.starts_with("https://"))
+    {
+        return None;
+    }
+    Some(ip.trim_end_matches('/').to_owned())
 }
 
 /// `/action?do=cast&history=&device=&config=`：`history` 必填（≤256 KiB），`device` ≤16 KiB，`config` 只校验大小（≤2 MiB）。
@@ -1518,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_action_receives_history_and_keep_but_rejects_send_only() {
+    fn sync_action_receives_history_and_keep_and_sends_to_a_device() {
         let (commands, _command_rx) = std::sync::mpsc::channel();
         let (actions, action_rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status::default());
@@ -1577,26 +1617,98 @@ mod tests {
                 "{query:?}"
             );
         }
+        let device = r#"{"name":"客厅","ip":"http://192.168.1.8:9978"}"#;
+        let response = dispatch(
+            &request(
+                "/action",
+                &[
+                    ("k", "t"),
+                    ("do", "sync"),
+                    ("type", "history"),
+                    ("mode", "2"),
+                    ("device", device),
+                ],
+            ),
+            "t",
+            &enabled,
+            &commands,
+            &actions,
+            &status,
+        );
+        assert_eq!(response.status, 200);
         assert_eq!(
-            dispatch(
-                &request(
-                    "/action",
-                    &[
-                        ("k", "t"),
-                        ("do", "sync"),
-                        ("type", "history"),
-                        ("mode", "2"),
-                        ("targets", "[]")
-                    ],
-                ),
-                "t",
-                &enabled,
-                &commands,
-                &actions,
-                &status
-            )
-            .status,
-            501
+            action_rx.try_recv().unwrap(),
+            Action::SyncSend {
+                kind: SyncKind::History,
+                force: false,
+                device: "http://192.168.1.8:9978".to_owned(),
+            }
+        );
+        for bad_device in [
+            "",
+            "{}",
+            r#"{"ip":"file:///etc"}"#,
+            r#"{"ip":"http://a b"}"#,
+        ] {
+            assert_eq!(
+                dispatch(
+                    &request(
+                        "/action",
+                        &[
+                            ("k", "t"),
+                            ("do", "sync"),
+                            ("type", "keep"),
+                            ("mode", "2"),
+                            ("device", bad_device),
+                        ],
+                    ),
+                    "t",
+                    &enabled,
+                    &commands,
+                    &actions,
+                    &status
+                )
+                .status,
+                400,
+                "{bad_device:?}"
+            );
+        }
+        // mode 0 带 device 时先发送，再接收 targets。
+        let response = dispatch(
+            &request(
+                "/action",
+                &[
+                    ("k", "t"),
+                    ("do", "sync"),
+                    ("type", "keep"),
+                    ("mode", "0"),
+                    ("force", "true"),
+                    ("device", device),
+                    ("targets", "[]"),
+                ],
+            ),
+            "t",
+            &enabled,
+            &commands,
+            &actions,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::SyncSend {
+                kind: SyncKind::Keep,
+                force: true,
+                device: "http://192.168.1.8:9978".to_owned(),
+            }
+        );
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::Sync {
+                kind: SyncKind::Keep,
+                force: true,
+                targets: "[]".to_owned(),
+            }
         );
     }
 
