@@ -2,11 +2,12 @@
 //!
 //! 只监听局域网地址；每个请求都要带启动时生成的 token，关闭开关后立即拒绝命令。
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pholix_server::{Request, Response, Server};
 
@@ -205,13 +206,20 @@ pub struct Remote {
     server: Server,
     url: String,
     enabled: Arc<AtomicBool>,
+    pairing_code: String,
 }
 
 impl Remote {
-    /// 遥控页地址（带 token）。
+    /// 遥控页地址（不含 token；浏览器首次打开需输入配对码）。
     #[must_use]
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// 电视上显示的 6 位配对码。
+    #[must_use]
+    pub fn pairing_code(&self) -> &str {
+        &self.pairing_code
     }
 
     #[must_use]
@@ -225,7 +233,182 @@ impl Remote {
     }
 }
 
-/// 启动遥控服务：监听所有网卡的随机端口。
+/// 配对会话 Cookie 名。
+const SESSION_COOKIE: &str = "pholix_remote";
+/// 每个配对会话的空闲有效期。
+const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 同时保留的配对会话上限；超出时淘汰最久未使用的。
+const SESSION_LIMIT: usize = 16;
+/// 连续输错配对码多少次后锁定。
+const PAIR_ATTEMPTS: u32 = 5;
+/// 锁定持续时间。
+const PAIR_LOCKOUT: Duration = Duration::from_secs(60);
+
+/// 配对码校验失败原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairError {
+    Invalid,
+    Locked,
+}
+
+#[derive(Debug, Default)]
+struct PairFailures {
+    count: u32,
+    locked_until: Option<Instant>,
+}
+
+/// 网页遥控配对：电视显示 6 位配对码，浏览器换取独立会话 Cookie。
+///
+/// 多台设备各自配对、各自持有会话；启动时的 token 仍可直接使用（TV 遥控协议）。
+#[derive(Debug)]
+struct Pairing {
+    code: String,
+    sessions: Mutex<BTreeMap<String, Instant>>,
+    failures: Mutex<PairFailures>,
+}
+
+impl Pairing {
+    fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            sessions: Mutex::new(BTreeMap::new()),
+            failures: Mutex::new(PairFailures::default()),
+        }
+    }
+
+    fn random() -> Self {
+        Self::new(random_code())
+    }
+
+    fn code(&self) -> &str {
+        &self.code
+    }
+
+    /// 校验配对码并签发会话；连续输错达到上限后锁定一段时间。
+    fn pair(&self, code: &str) -> Result<String, PairError> {
+        let now = Instant::now();
+        let mut failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(until) = failures.locked_until {
+            if now < until {
+                return Err(PairError::Locked);
+            }
+            failures.locked_until = None;
+        }
+        if !code_matches(&self.code, code.trim()) {
+            failures.count += 1;
+            if failures.count >= PAIR_ATTEMPTS {
+                failures.count = 0;
+                failures.locked_until = Some(now + PAIR_LOCKOUT);
+            }
+            return Err(PairError::Invalid);
+        }
+        failures.count = 0;
+        drop(failures);
+
+        let token = random_hex(32);
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, seen| now.saturating_duration_since(*seen) < SESSION_TTL);
+        if sessions.len() >= SESSION_LIMIT
+            && let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, seen)| **seen)
+                .map(|(token, _)| token.clone())
+        {
+            sessions.remove(&oldest);
+        }
+        sessions.insert(token.clone(), now);
+        Ok(token)
+    }
+
+    /// 请求携带的 Cookie 是否是有效会话；有效时刷新最近使用时间。
+    fn touch(&self, request: &Request) -> Option<String> {
+        let token = session_cookie(request)?.to_owned();
+        let now = Instant::now();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, seen| now.saturating_duration_since(*seen) < SESSION_TTL);
+        let seen = sessions.get_mut(&token)?;
+        *seen = now;
+        Some(token)
+    }
+}
+
+/// 比较配对码：长度不同直接失败，长度相同时按字节累积差异。
+fn code_matches(expected: &str, input: &str) -> bool {
+    let expected = expected.as_bytes();
+    let input = input.as_bytes();
+    if expected.len() != input.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (left, right) in expected.iter().zip(input) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
+/// 6 位数字配对码。
+fn random_code() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos()),
+    );
+    hasher.write_u32(std::process::id());
+    format!("{:06}", hasher.finish() % 1_000_000)
+}
+
+/// 小写十六进制随机串。
+fn random_hex(len: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut out = String::with_capacity(len);
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    while out.len() < len {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(seed);
+        hasher.write_u32(std::process::id());
+        seed = hasher.finish();
+        for byte in seed.to_be_bytes() {
+            if out.len() >= len {
+                break;
+            }
+            out.push_str(&format!("{byte:02x}"));
+        }
+    }
+    out
+}
+
+/// 从 `Cookie` 头取配对会话。
+fn session_cookie(request: &Request) -> Option<&str> {
+    let header = request.headers.get("cookie")?;
+    for part in header.split(';') {
+        if let Some((name, value)) = part.trim().split_once('=')
+            && name.trim() == SESSION_COOKIE
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// 启动遥控服务：监听所有网卡的随机端口。/// 启动遥控服务：监听所有网卡的随机端口。
 ///
 /// # Errors
 /// 监听失败或取不到局域网地址。
@@ -238,16 +421,19 @@ pub fn start(
     let enabled = Arc::new(AtomicBool::new(true));
     let screenshot_busy = Arc::new(AtomicBool::new(false));
     let keys = Arc::new(Mutex::new(KeyState::default()));
+    let pairing = Arc::new(Pairing::random());
+    let pairing_code = pairing.code().to_owned();
     let handler = {
         let token = token.clone();
         let enabled = Arc::clone(&enabled);
         let screenshot_busy = Arc::clone(&screenshot_busy);
         let keys = Arc::clone(&keys);
+        let pairing = Arc::clone(&pairing);
         Arc::new(move |request: Request| -> Response {
             if request.method == "GET" && request.path == "/remote/ws" {
-                return websocket(request, &token, &enabled, &status);
+                return websocket(request, &token, &enabled, &status, Some(&pairing));
             }
-            dispatch(
+            dispatch_with(
                 &request,
                 &token,
                 &enabled,
@@ -256,16 +442,18 @@ pub fn start(
                 &status,
                 &screenshot_busy,
                 &keys,
+                Some(&pairing),
             )
         })
     };
     let server = pholix_server::serve_on(("0.0.0.0", 0), handler)?;
     let ip = lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    let url = format!("http://{ip}:{}/?k={token}", server.addr().port());
+    let url = format!("http://{ip}:{}/", server.addr().port());
     Ok(Remote {
         server,
         url,
         enabled,
+        pairing_code,
     })
 }
 
@@ -286,6 +474,7 @@ fn handle(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn dispatch(
     request: &Request,
@@ -297,8 +486,48 @@ fn dispatch(
     screenshot_busy: &AtomicBool,
     keys: &Mutex<KeyState>,
 ) -> Response {
+    dispatch_with(
+        request,
+        token,
+        enabled,
+        commands,
+        actions,
+        status,
+        screenshot_busy,
+        keys,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_with(
+    request: &Request,
+    token: &str,
+    enabled: &AtomicBool,
+    commands: &Sender<Command>,
+    actions: &Sender<Action>,
+    status: &Mutex<Status>,
+    screenshot_busy: &AtomicBool,
+    keys: &Mutex<KeyState>,
+    pairing: Option<&Pairing>,
+) -> Response {
     if request.path == "/" && request.method == "GET" {
+        if let Some(pairing) = pairing {
+            if request.query.get("k").map(String::as_str) == Some(token) {
+                return page(token);
+            }
+            if pairing.touch(request).is_some() {
+                return page("");
+            }
+            return pair_page();
+        }
         return page(&request.query.get("k").cloned().unwrap_or_default());
+    }
+    if request.path == "/pair" && request.method == "POST" {
+        let Some(pairing) = pairing else {
+            return Response::text(404, "text/plain; charset=utf-8", "not found");
+        };
+        return pair(request, pairing, enabled);
     }
     let merged = if request.method == "POST"
         && matches!(
@@ -328,7 +557,9 @@ fn dispatch(
         None
     };
     let request = merged.as_ref().unwrap_or(request);
-    if request.query.get("k").map(String::as_str) != Some(token) {
+    let authorized = request.query.get("k").map(String::as_str) == Some(token)
+        || pairing.is_some_and(|pairing| pairing.touch(request).is_some());
+    if !authorized {
         return Response::text(403, "text/plain; charset=utf-8", "forbidden");
     }
     if !enabled.load(Ordering::Relaxed) {
@@ -901,8 +1132,11 @@ fn websocket(
     token: &str,
     enabled: &Arc<AtomicBool>,
     status: &Arc<Mutex<Status>>,
+    pairing: Option<&Pairing>,
 ) -> Response {
-    if request.query.get("k").map(String::as_str) != Some(token) {
+    let authorized = request.query.get("k").map(String::as_str) == Some(token)
+        || pairing.is_some_and(|pairing| pairing.touch(&request).is_some());
+    if !authorized {
         return Response::text(403, "text/plain; charset=utf-8", "forbidden");
     }
     if !enabled.load(Ordering::Relaxed) {
@@ -1402,6 +1636,72 @@ fn page(token: &str) -> Response {
     Response::text(200, "text/html; charset=utf-8", html)
 }
 
+fn pair_page() -> Response {
+    Response::text(200, "text/html; charset=utf-8", PAIR_PAGE)
+}
+
+/// `POST /pair`：校验配对码并下发会话 Cookie。
+fn pair(request: &Request, pairing: &Pairing, enabled: &AtomicBool) -> Response {
+    if !enabled.load(Ordering::Relaxed) {
+        return Response::text(403, "text/plain; charset=utf-8", "disabled");
+    }
+    let form = request.headers.get("content-type").is_some_and(|value| {
+        value
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+    });
+    if !form {
+        return Response::text(400, "text/plain; charset=utf-8", "Invalid form");
+    }
+    let code = pholix_server::parse_form(&request.body)
+        .into_iter()
+        .find(|(name, _)| name == "code")
+        .map_or(String::new(), |(_, value)| value);
+    match pairing.pair(&code) {
+        Ok(session) => {
+            let mut response = Response::text(303, "text/plain; charset=utf-8", "");
+            response
+                .headers
+                .insert("Location".to_owned(), "/".to_owned());
+            response.headers.insert(
+                "Set-Cookie".to_owned(),
+                format!(
+                    "{SESSION_COOKIE}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+                    SESSION_TTL.as_secs()
+                ),
+            );
+            response
+        }
+        Err(PairError::Invalid) => Response::text(403, "text/plain; charset=utf-8", "配对码错误"),
+        Err(PairError::Locked) => {
+            Response::text(429, "text/plain; charset=utf-8", "尝试次数过多，请稍后再试")
+        }
+    }
+}
+
+const PAIR_PAGE: &str = r##"<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pholix 遥控配对</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;padding:24px}
+h1{margin:0 0 8px;font-size:20px}
+p{margin:0 0 20px;color:#9a9a9a;font-size:14px;text-align:center}
+form{display:flex;gap:8px;width:100%;max-width:360px}
+input{flex:1;min-width:0;min-height:52px;border:0;border-radius:12px;background:#262626;color:#eee;font-size:22px;text-align:center;letter-spacing:8px;padding:0 10px}
+button{border:0;border-radius:12px;background:#345;color:#eee;font-size:16px;padding:0 18px;min-height:52px}
+</style></head>
+<body>
+<h1>Pholix 遥控</h1>
+<p>输入电视上显示的 6 位配对码</p>
+<form method="post" action="/pair">
+<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required autofocus aria-label="配对码">
+<button type="submit">配对</button>
+</form>
+</body></html>
+"##;
+
 const PAGE: &str = r##"<!doctype html>
 <html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
@@ -1482,27 +1782,26 @@ button:active{background:#333}
 <pre id="logs" hidden aria-label="日志"></pre>
 <script>
 const K="__TOKEN__";
+function api(path,params){const q=new URLSearchParams(params||{});if(K)q.set("k",K);const s=q.toString();return path+(s?"?"+s:"")}
 const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume"),speed=document.getElementById("speed");
 const subtitle=document.getElementById("subtitle"),danmaku=document.getElementById("danmaku"),scale=document.getElementById("scale");
 const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus"),repeat=document.getElementById("repeat"),logs=document.getElementById("logs");
 let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0,repeat:false};
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
-seek.onchange=()=>{dragging=false;fetch("/remote/seek?k="+encodeURIComponent(K)+"&t="+Math.floor(Number(seek.value)*1000),{cache:"no-store"}).then(poll)};
+seek.onchange=()=>{dragging=false;fetch(api("/remote/seek",{t:Math.floor(Number(seek.value)*1000)}),{cache:"no-store"}).then(poll)};
 volume.oninput=()=>{draggingVolume=true};
-volume.onchange=()=>{draggingVolume=false;fetch("/remote/volume?k="+encodeURIComponent(K)+"&v="+Math.round(Number(volume.value)),{cache:"no-store"}).then(poll)};
+volume.onchange=()=>{draggingVolume=false;fetch(api("/remote/volume",{v:Math.round(Number(volume.value))}),{cache:"no-store"}).then(poll)};
 speed.oninput=()=>{draggingSpeed=true};
-speed.onchange=()=>{draggingSpeed=false;fetch("/remote/speed?k="+encodeURIComponent(K)+"&r="+Number(speed.value),{cache:"no-store"}).then(poll)};
+speed.onchange=()=>{draggingSpeed=false;fetch(api("/remote/speed",{r:Number(speed.value)}),{cache:"no-store"}).then(poll)};
 function fmt(n){if(!isFinite(n)||n<=0)return "0:00";n=Math.floor(n);const m=Math.floor(n/60),s=n%60;return m+":"+String(s).padStart(2,"0")}
-function k(c){fetch("/remote/key?k="+encodeURIComponent(K)+"&code="+c,{cache:"no-store"}).then(poll)}
-function track(what){fetch("/remote/"+what+"-track?k="+encodeURIComponent(K),{cache:"no-store"}).then(poll)}
+function k(c){fetch(api("/remote/key",{code:c}),{cache:"no-store"}).then(poll)}
+function track(what){fetch(api("/remote/"+what+"-track"),{cache:"no-store"}).then(poll)}
 function toggle(what){
-  let q;
-  if(what==="scale")q="mode="+((last.scale+1)%3);
-  else q="on="+(last[what]?0:1);
-  fetch("/remote/"+what+"?k="+encodeURIComponent(K)+"&"+q,{cache:"no-store"}).then(poll)
+  const p=what==="scale"?{mode:(last.scale+1)%3}:{on:last[what]?0:1};
+  fetch(api("/remote/"+what,p),{cache:"no-store"}).then(poll)
 }
-async function act(params){params.k=K;const r=await fetch("/action?"+new URLSearchParams(params),{cache:"no-store"});return r.ok}
+async function act(params){const r=await fetch(api("/action",params),{cache:"no-store"});return r.ok}
 async function sendDanmaku(e){
   e.preventDefault();
   const input=document.getElementById("dm_text"),text=input.value.trim();
@@ -1517,7 +1816,7 @@ async function sendRefresh(e){e.preventDefault();const type=document.getElementB
 async function sendSetting(e){e.preventDefault();const name=document.getElementById("key_name").value,i=document.getElementById("key_text"),text=i.value.trim();if(text&&await act({do:"setting",name,text})){i.value="";pollLogs()}}
 async function sendFile(e){e.preventDefault();const i=document.getElementById("file_path"),path=i.value.trim();if(path&&await act({do:"file",path})){i.value="";pollLogs()}}
 async function shot(){
-  const r=await fetch("/remote/screenshot?k="+encodeURIComponent(K),{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"});
+  const r=await fetch(api("/remote/screenshot"),{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"});
   if(!r.ok){meta.textContent="截图失败："+(await r.text());return}
   const img=document.getElementById("shot"),blob=await r.blob();
   if(img.dataset.url)URL.revokeObjectURL(img.dataset.url);
@@ -1525,7 +1824,7 @@ async function shot(){
 }
 function render(s){
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
-  if(s.artwork){const src=s.artwork+"&k="+encodeURIComponent(K);if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
+  if(s.artwork){const src=s.artwork+(K?"&k="+encodeURIComponent(K):"");if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
   const total=Math.max(1,Math.floor(s.duration||0));
   if(!dragging){if(seek.max!==String(total))seek.max=String(total);seek.value=String(Math.min(total,Math.max(0,Math.floor(s.position||0))));}
@@ -1542,19 +1841,19 @@ function render(s){
 }
 let live=false;
 async function poll(){if(live)return;try{
-  const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
+  const r=await fetch(api("/remote/status"),{cache:"no-store"});
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
   render(await r.json());
 }catch(e){meta.textContent="连接失败"}}
 function connect(){try{
-  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/remote/ws?k="+encodeURIComponent(K));
+  const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+api("/remote/ws"));
   ws.onopen=()=>{live=true};
   ws.onmessage=e=>{try{render(JSON.parse(e.data))}catch{}};
   ws.onerror=()=>{try{ws.close()}catch{}};
   ws.onclose=()=>{live=false;setTimeout(connect,2000)};
 }catch{}}
 async function pollLogs(){try{
-  const r=await fetch("/log/info?k="+encodeURIComponent(K),{cache:"no-store"});
+  const r=await fetch(api("/log/info"),{cache:"no-store"});
   if(!r.ok){logs.hidden=true;return}
   const data=await r.json(),lines=Array.isArray(data.lines)?data.lines:[];
   logs.textContent=lines.slice(-80).join("\n");
@@ -2228,6 +2527,46 @@ mod tests {
     }
 
     #[test]
+    fn started_server_pairs_over_http_and_accepts_the_session_cookie() {
+        use std::io::{Read, Write};
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let status = Arc::new(Mutex::new(Status {
+            title: "片名".to_owned(),
+            ..Status::default()
+        }));
+        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
+        let addr = remote.addr();
+        let send = |request: &str| {
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        };
+        let gate = send("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert!(gate.contains(r#"action="/pair""#), "{gate}");
+        let body = format!("code={}", remote.pairing_code());
+        let paired = send(&format!(
+            "POST /pair HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(paired.contains("303"), "{paired}");
+        let cookie = paired
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("set-cookie")
+                    .then(|| value.trim().split(';').next().unwrap().to_owned())
+            })
+            .unwrap();
+        let status = send(&format!(
+            "GET /remote/status HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ));
+        assert!(status.contains(r#""title":"片名""#), "{status}");
+    }
+
+    #[test]
     fn websocket_pushes_status_frames_and_requires_the_token() {
         use std::io::{Read, Write};
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -2278,6 +2617,124 @@ mod tests {
         let mut reply = String::new();
         denied.read_to_string(&mut reply).unwrap();
         assert!(reply.contains("403"), "{reply}");
+    }
+
+    #[test]
+    fn pairing_code_issues_sessions_and_locks_out_guesses() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let enabled = AtomicBool::new(true);
+        let status = Mutex::new(Status {
+            title: "片名".to_owned(),
+            ..Status::default()
+        });
+        let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
+        let pairing = Pairing::new("123456");
+        let call = |request: &Request| {
+            dispatch_with(
+                request,
+                "tok",
+                &enabled,
+                &tx,
+                &actions,
+                &status,
+                &busy,
+                &keys,
+                Some(&pairing),
+            )
+        };
+
+        // 无凭据打开首页只给配对表单；token 不符的命令仍 403。
+        let gate = String::from_utf8(call(&request("/", &[])).body).unwrap();
+        assert!(gate.contains(r#"action="/pair""#));
+        assert!(!gate.contains("const K="));
+        assert_eq!(
+            call(&request("/remote/status", &[("k", "bad")])).status,
+            403
+        );
+
+        // 错误配对码 403 且不发 Cookie。
+        let wrong = call(&form_request("/pair", &[("code", "000000")]));
+        assert_eq!(wrong.status, 403);
+        assert!(!wrong.headers.contains_key("Set-Cookie"));
+
+        // 正确配对码 303 重定向并下发 HttpOnly 会话 Cookie。
+        let paired = call(&form_request("/pair", &[("code", "123456")]));
+        assert_eq!(paired.status, 303);
+        assert_eq!(
+            paired.headers.get("Location").map(String::as_str),
+            Some("/")
+        );
+        let cookie = paired.headers.get("Set-Cookie").unwrap().clone();
+        assert!(cookie.contains("pholix_remote="));
+        assert!(cookie.contains("HttpOnly"));
+        let session = cookie.split(';').next().unwrap().to_owned();
+        let token = session.split_once('=').unwrap().1;
+        assert_eq!(token.len(), 32);
+
+        // 带会话 Cookie 可以读状态、下命令并直接打开遥控页。
+        let mut status_request = request("/remote/status", &[]);
+        status_request
+            .headers
+            .insert("cookie".to_owned(), session.clone());
+        let response = call(&status_request);
+        assert_eq!(response.status, 200);
+        assert!(
+            String::from_utf8(response.body)
+                .unwrap()
+                .contains(r#""title":"片名""#)
+        );
+        let mut key_request = request("/remote/key", &[("code", "down")]);
+        key_request
+            .headers
+            .insert("cookie".to_owned(), session.clone());
+        assert_eq!(call(&key_request).status, 200);
+        assert_eq!(rx.try_recv().unwrap(), Command::Down);
+        let mut home = request("/", &[]);
+        home.headers.insert("cookie".to_owned(), session);
+        let home = String::from_utf8(call(&home).body).unwrap();
+        assert!(home.contains("Pholix 遥控"));
+        assert!(home.contains("const K=\"\";"));
+
+        // 连续输错后锁定，正确配对码也暂时拒绝。
+        for _ in 0..PAIR_ATTEMPTS {
+            assert_eq!(
+                call(&form_request("/pair", &[("code", "000000")])).status,
+                403
+            );
+        }
+        assert_eq!(
+            call(&form_request("/pair", &[("code", "123456")])).status,
+            429
+        );
+    }
+
+    #[test]
+    fn pairing_sessions_are_capped() {
+        let pairing = Pairing::new("123456");
+        let mut tokens = Vec::new();
+        for _ in 0..SESSION_LIMIT {
+            tokens.push(pairing.pair("123456").unwrap());
+        }
+        for _ in 0..3 {
+            pairing.pair("123456").unwrap();
+        }
+        let sessions = pairing.sessions.lock().unwrap();
+        assert_eq!(sessions.len(), SESSION_LIMIT);
+        assert!(tokens.iter().any(|token| !sessions.contains_key(token)));
+    }
+
+    #[test]
+    fn remote_url_omits_the_token_and_exposes_the_pairing_code() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let remote = start("secret".to_owned(), tx, actions, status).unwrap();
+        assert!(!remote.url().contains("secret"));
+        assert!(remote.url().ends_with('/'));
+        assert_eq!(remote.pairing_code().len(), 6);
+        assert!(remote.pairing_code().chars().all(|ch| ch.is_ascii_digit()));
     }
 
     #[test]
