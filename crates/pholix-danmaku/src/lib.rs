@@ -8,6 +8,7 @@ pub mod parser;
 pub mod source;
 
 pub mod fetch;
+pub mod search;
 
 pub use parser::{parse_iqiyi, parse_mgtv, parse_qq, parse_youku};
 pub use source::{Source, segment_count};

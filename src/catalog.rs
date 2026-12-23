@@ -929,6 +929,48 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
     }
 }
 
+/// 弹幕库搜索（TV `DanmakuApi.search`）：按弹幕库地址查 `[{name,url}]`。
+pub fn search_danmaku(
+    api_url: String,
+    name: String,
+    episode: String,
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<Vec<pholix_danmaku::search::ApiItem>, String>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("pholix-danmaku-search".to_owned())
+            .spawn(move || {
+                let result = with_client(|client| {
+                    pholix_danmaku::search::fetch(&api_url, &name, &episode, client)
+                        .map_err(pholix_spider::SpiderError::new)
+                })
+                .map_err(|error| error.to_string());
+                let _ = tx.send(result);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            })
+            .ok()?;
+        Some(rx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let result = with_client(|client| {
+            pholix_danmaku::search::fetch(&api_url, &name, &episode, client)
+                .map_err(pholix_spider::SpiderError::new)
+        })
+        .map_err(|error| error.to_string());
+        let (tx, rx) = mpsc::channel();
+        tx.send(result).ok()?;
+        if let Some(wake) = wake {
+            wake();
+        }
+        Some(rx)
+    }
+}
+
 /// `spider://<siteKey>/<id>`：站点 key 与 id（百分号解码）。
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_live_source(url: &str) -> Option<(String, String)> {

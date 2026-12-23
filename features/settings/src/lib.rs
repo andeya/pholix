@@ -64,6 +64,14 @@ pub struct Settings {
     pub live_invert: bool,
     /// 启动后直接进入直播页（TV `LiveSetting.isBoot`，默认关）。
     pub boot_live: bool,
+    /// 加载弹幕源（TV `danmaku_load`，默认关）：关闭时忽略插件下发的弹幕源。
+    pub danmaku_load: bool,
+    /// 起播时自动搜索弹幕库（TV `danmaku_auto`，默认关）。
+    pub danmaku_auto: bool,
+    /// 插件下发的弹幕源优先于弹幕库搜索结果（TV `danmaku_spider_first`，默认关）。
+    pub danmaku_spider_first: bool,
+    /// 弹幕库搜索地址模板（TV `danmaku_api_url`）；空串使用配置里的 `danmaku`。
+    pub danmaku_api_url: String,
 }
 
 impl Default for Settings {
@@ -98,6 +106,10 @@ impl Default for Settings {
             live_change: true,
             live_invert: false,
             boot_live: false,
+            danmaku_load: false,
+            danmaku_auto: false,
+            danmaku_spider_first: false,
+            danmaku_api_url: String::new(),
         }
     }
 }
@@ -124,10 +136,12 @@ pub enum SettingsAction {
     Plugins,
     /// 编辑自定义 User-Agent。
     UserAgent,
+    /// 编辑弹幕库搜索地址。
+    DanmakuApiUrl,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 31;
+const ROWS: usize = 35;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -311,6 +325,11 @@ impl SettingsState {
         self.settings.config_url = url;
     }
 
+    /// 保存弹幕库地址；空串使用配置里的 `danmaku`。
+    pub fn set_danmaku_api_url(&mut self, url: String) {
+        self.settings.danmaku_api_url = url;
+    }
+
     /// 自定义 UA；空白表示使用内置移动端 UA。
     #[must_use]
     pub fn user_agent(&self) -> &str {
@@ -439,6 +458,25 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Changed);
                 true
             }
+            31 => {
+                self.settings.danmaku_load = !self.settings.danmaku_load;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            32 => {
+                self.settings.danmaku_auto = !self.settings.danmaku_auto;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            33 => {
+                self.settings.danmaku_spider_first = !self.settings.danmaku_spider_first;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            34 => {
+                self.action = Some(SettingsAction::DanmakuApiUrl);
+                true
+            }
             _ => false,
         }
     }
@@ -446,7 +484,9 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 => self.activate(),
+            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 => {
+                self.activate()
+            }
             2 => self.cycle_speed(step),
             15 => self.cycle_scale(step),
             16 => self.cycle_subtitle_size(step),
@@ -599,6 +639,10 @@ impl SettingsState {
             ("直播失败换线", on_off(self.settings.live_change)),
             ("直播上下台反转", on_off(self.settings.live_invert)),
             ("启动进入直播", on_off(self.settings.boot_live)),
+            ("加载弹幕", on_off(self.settings.danmaku_load)),
+            ("自动搜索弹幕", on_off(self.settings.danmaku_auto)),
+            ("插件弹幕优先", on_off(self.settings.danmaku_spider_first)),
+            ("弹幕库地址", api_summary(&self.settings)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -638,6 +682,22 @@ impl SettingsState {
 /// 配置地址摘要：只显示 host，避免设置页被长 URL 撑开。
 fn config_summary(settings: &Settings) -> String {
     let url = settings.config_url.trim();
+    if url.is_empty() {
+        return String::new();
+    }
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    format!("已配置 {host}")
+}
+
+/// 弹幕库地址摘要：只显示 host，避免长模板撑开设置页。
+fn api_summary(settings: &Settings) -> String {
+    let url = settings.danmaku_api_url.trim();
     if url.is_empty() {
         return String::new();
     }
@@ -806,6 +866,7 @@ impl SubtitleKeysState {
 pub enum TextSettingKind {
     ConfigUrl,
     UserAgent,
+    DanmakuApiUrl,
 }
 
 /// 单行文本设置页：Enter 保存，Esc 返回由宿主处理。
@@ -825,6 +886,11 @@ impl TextSettingState {
     #[must_use]
     pub fn user_agent(value: &str) -> Self {
         Self::new(TextSettingKind::UserAgent, value)
+    }
+
+    #[must_use]
+    pub fn danmaku_api_url(value: &str) -> Self {
+        Self::new(TextSettingKind::DanmakuApiUrl, value)
     }
 
     fn new(kind: TextSettingKind, value: &str) -> Self {
@@ -863,6 +929,12 @@ impl TextSettingState {
                 "自定义 UA",
                 "ua",
                 "空串使用内置移动端 UA；修改后封面、插件请求与 getUserAgent 立即生效。",
+                "Enter 保存 · Esc 返回",
+            ),
+            TextSettingKind::DanmakuApiUrl => (
+                "弹幕库地址",
+                "danmaku-api",
+                "含 {name}/{episode} 占位符时 GET，否则 POST 表单 name/episode；留空使用配置里的 danmaku。",
                 "Enter 保存 · Esc 返回",
             ),
         }
@@ -1252,6 +1324,31 @@ mod tests {
         assert!(state.select(30));
         assert!(state.activate());
         assert!(state.settings().boot_live);
+    }
+
+    #[test]
+    fn danmaku_api_rows_toggle_and_open_the_url_editor() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(!state.settings().danmaku_load);
+        assert!(!state.settings().danmaku_auto);
+        assert!(!state.settings().danmaku_spider_first);
+        assert!(state.settings().danmaku_api_url.is_empty());
+        assert!(state.select(31));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().danmaku_load);
+        assert!(state.select(32));
+        assert!(state.cycle(1));
+        assert!(state.settings().danmaku_auto);
+        assert!(state.select(33));
+        assert!(state.activate());
+        assert!(state.settings().danmaku_spider_first);
+        assert!(state.select(34));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::DanmakuApiUrl));
+        let editor = TextSettingState::danmaku_api_url(" https://api.test/s?name={name} ");
+        assert_eq!(editor.kind(), TextSettingKind::DanmakuApiUrl);
+        assert_eq!(editor.value(), "https://api.test/s?name={name}");
     }
 
     #[test]

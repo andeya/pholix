@@ -1981,6 +1981,8 @@ pub struct AppState {
     parses: Vec<Parse>,
     /// 配置 `flags`：这些线路的播放地址必须再走解析服务。
     config_flags: Vec<String>,
+    /// 配置 `danmaku`：弹幕库搜索地址模板，设置页填写优先。
+    config_danmaku: String,
     browse: BrowseState,
     list: Option<ListState>,
     detail: Option<DetailState>,
@@ -2049,6 +2051,10 @@ pub struct AppState {
     /// 起播地址：没有插件弹幕源时按它识别平台。
     danmaku_fallback: String,
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
+    /// 弹幕库自动搜索（TV `DanmakuApi.search`）。
+    danmaku_search: Option<Receiver<Result<Vec<pholix_danmaku::search::ApiItem>, String>>>,
+    /// 发起搜索时的 `history_key + episode_url`；切集后丢弃旧结果。
+    danmaku_search_key: Option<(String, String)>,
     /// 插件直播弹幕：持续到达的小批次，时间按当前播放进度填充。
     danmaku_stream: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
@@ -3066,6 +3072,7 @@ impl Default for AppState {
                 let mut state = Self {
                     parses: config.parses.clone(),
                     config_flags: config.flags.clone(),
+                    config_danmaku: config.danmaku.clone(),
                     ..Self::with_home(home)
                 };
                 state.remember_config(&config);
@@ -3119,6 +3126,7 @@ impl AppState {
             depot: None,
             parses: Vec::new(),
             config_flags: Vec::new(),
+            config_danmaku: String::new(),
             browse: BrowseState::default(),
             list: None,
             detail: None,
@@ -3171,6 +3179,8 @@ impl AppState {
             danmaku_index: 0,
             danmaku_fallback: String::new(),
             danmaku_pending: None,
+            danmaku_search: None,
+            danmaku_search_key: None,
             danmaku_stream: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
@@ -3835,6 +3845,7 @@ impl AppState {
         self.remember_config(&config);
         self.parses = config.parses;
         self.config_flags = config.flags;
+        self.config_danmaku = config.danmaku;
         self.home = HomeState::new(config.sites);
         self.home.set_notice(&config.notice);
         self.home_menu = None;
@@ -4208,7 +4219,7 @@ impl AppState {
                 if self.screen != Screen::Detail {
                     return false;
                 }
-                self.danmaku_sources = danmaku;
+                self.set_danmaku_sources(danmaku);
                 let pic = vod.vod_pic.clone();
                 let headers = self
                     .current_site
@@ -4443,6 +4454,19 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.danmaku_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
+    if let Some(rx) = state.danmaku_search.take() {
+        match rx.try_recv() {
+            Ok(result) => {
+                state.apply_danmaku_search(result);
+                dirty = true;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.danmaku_search = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.danmaku_search_key = None;
+                dirty = true;
+            }
         }
     }
     if let Some(rx) = state.danmaku_stream.take() {
@@ -5321,7 +5345,7 @@ impl AppState {
                     if self.screen != Screen::Player || self.history_key != from_key {
                         return false;
                     }
-                    self.danmaku_sources = danmaku;
+                    self.set_danmaku_sources(danmaku);
                     self.play_fallback_detail(*vod, *site, &episode)
                 }
                 Ok(Loaded::Failed(_)) => self.next_fallback_source(),
@@ -6003,6 +6027,7 @@ impl AppState {
         self.result_position_ms = 0;
         if !self.player_from_live {
             self.load_danmaku(source);
+            self.start_danmaku_search();
         }
         self.media = Some(clip);
         self.error = None;
@@ -6252,14 +6277,8 @@ impl AppState {
             .iter()
             .filter_map(pholix_playback::skip::Segment::from_model)
             .collect();
-        self.danmaku_sources.clone_from(&play.danmaku);
-        self.danmaku_tracks = play
-            .danmaku
-            .iter()
-            .map(|item| item.url.clone())
-            .filter(|url| is_danmaku_source(url))
-            .collect();
-        self.danmaku_index = 0;
+        self.set_danmaku_sources(play.danmaku.clone());
+        self.rebuild_danmaku_tracks();
         self.result_position_ms = play.position.unwrap_or(0).max(0);
         self.apply_playback_metadata(Some(play));
     }
@@ -6282,6 +6301,116 @@ impl AppState {
             return;
         }
         self.danmaku_pending = catalog::danmaku(target, self.wake.0.clone());
+    }
+
+    /// 记录插件下发的弹幕源；关闭「加载弹幕」时忽略（TV `Result.getDanmaku`）。
+    fn set_danmaku_sources(&mut self, sources: Vec<Danmaku>) {
+        if self.settings.settings().danmaku_load {
+            self.danmaku_sources = sources;
+        } else {
+            self.danmaku_sources.clear();
+        }
+    }
+
+    /// 按 `danmaku_sources` 顺序重建可识别的弹幕轨，并选中第一条。
+    fn rebuild_danmaku_tracks(&mut self) {
+        self.danmaku_tracks = self
+            .danmaku_sources
+            .iter()
+            .map(|item| item.url.clone())
+            .filter(|url| is_danmaku_source(url))
+            .collect();
+        self.danmaku_index = 0;
+    }
+
+    /// 有效弹幕库地址：设置页填写优先，其次配置里的 `danmaku`。
+    fn effective_danmaku_api(&self) -> String {
+        let prefs = self.settings.settings();
+        pholix_danmaku::search::effective_api_url(&prefs.danmaku_api_url, &self.config_danmaku)
+    }
+
+    /// 起播时自动搜索弹幕库（TV `VodPlaybackMedia.searchDanmaku`）。
+    fn start_danmaku_search(&mut self) {
+        self.danmaku_search = None;
+        self.danmaku_search_key = None;
+        if self.player_from_live {
+            return;
+        }
+        let prefs = self.settings.settings();
+        if !prefs.danmaku_load || !prefs.danmaku_auto {
+            return;
+        }
+        if self.current_site.as_ref().and_then(|site| site.danmaku) == Some(0) {
+            return;
+        }
+        let api_url = self.effective_danmaku_api();
+        if api_url.is_empty() || self.player_title.is_empty() {
+            return;
+        }
+        let episode = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode)
+            .map(|episode| episode.name.clone())
+            .unwrap_or_default();
+        let key = (self.history_key.clone(), self.episode_url.clone());
+        let Some(rx) = catalog::search_danmaku(
+            api_url,
+            self.player_title.clone(),
+            episode,
+            self.wake.0.clone(),
+        ) else {
+            return;
+        };
+        self.danmaku_search_key = Some(key);
+        self.danmaku_search = Some(rx);
+    }
+
+    /// 收下弹幕库搜索结果：只取首条可识别源；插件源优先时追加而不切换。
+    fn apply_danmaku_search(
+        &mut self,
+        result: Result<Vec<pholix_danmaku::search::ApiItem>, String>,
+    ) {
+        let Some((history_key, episode_url)) = self.danmaku_search_key.take() else {
+            return;
+        };
+        if self.screen != Screen::Player
+            || self.player_from_live
+            || self.history_key != history_key
+            || self.episode_url != episode_url
+        {
+            return;
+        }
+        let Ok(items) = result else {
+            return;
+        };
+        let Some(item) = items
+            .into_iter()
+            .find(|item| !item.is_empty() && is_danmaku_source(item.url.trim()))
+        else {
+            return;
+        };
+        let source = Danmaku {
+            name: item.name.trim().to_owned(),
+            url: item.url.trim().to_owned(),
+        };
+        if self.settings.settings().danmaku_spider_first && !self.danmaku_sources.is_empty() {
+            if !self
+                .danmaku_sources
+                .iter()
+                .any(|existing| existing.url == source.url)
+            {
+                self.danmaku_sources.push(source);
+                self.rebuild_danmaku_tracks();
+            }
+            return;
+        }
+        self.danmaku_sources
+            .retain(|existing| existing.url != source.url);
+        self.danmaku_sources.insert(0, source);
+        self.rebuild_danmaku_tracks();
+        let fallback = self.danmaku_fallback.clone();
+        self.load_danmaku(&fallback);
     }
 
     /// 多条插件弹幕源时给出「序号/总数」，供播放页按钮显示。
@@ -7371,6 +7500,16 @@ impl AppState {
                 });
                 true
             }
+            TextSettingKind::DanmakuApiUrl => {
+                self.settings.set_danmaku_api_url(value.clone());
+                save_settings(self.settings.settings());
+                self.settings.set_note(if value.is_empty() {
+                    "已恢复默认弹幕库"
+                } else {
+                    "弹幕库已保存"
+                });
+                true
+            }
         }
     }
 
@@ -7425,6 +7564,11 @@ impl AppState {
             }
             SettingsAction::UserAgent => {
                 self.text_edit = Some(TextSettingState::user_agent(self.settings.user_agent()));
+            }
+            SettingsAction::DanmakuApiUrl => {
+                self.text_edit = Some(TextSettingState::danmaku_api_url(
+                    &self.settings.settings().danmaku_api_url,
+                ));
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -12451,6 +12595,93 @@ mod tests {
             danmaku_target(&sources[..1], "https://v.qq.com/x"),
             "https://v.qq.com/x"
         );
+    }
+
+    #[test]
+    fn danmaku_sources_respect_the_load_switch() {
+        use pholix_core::model::Danmaku;
+        let source = Danmaku {
+            name: "插件".to_owned(),
+            url: "https://www.bilibili.com/video/BV1".to_owned(),
+        };
+        let mut state = AppState::default();
+        state.set_danmaku_sources(vec![source.clone()]);
+        assert!(
+            state.danmaku_sources.is_empty(),
+            "关闭「加载弹幕」时忽略插件下发的弹幕源"
+        );
+        state.settings = SettingsState::new(Settings {
+            danmaku_load: true,
+            ..Settings::default()
+        });
+        state.set_danmaku_sources(vec![source]);
+        state.rebuild_danmaku_tracks();
+        assert_eq!(state.danmaku_sources.len(), 1);
+        assert_eq!(state.danmaku_tracks, vec![source_url()]);
+    }
+
+    fn source_url() -> String {
+        "https://www.bilibili.com/video/BV1".to_owned()
+    }
+
+    #[test]
+    fn danmaku_search_respects_spider_first_and_stale_episodes() {
+        use pholix_danmaku::search::ApiItem;
+        let plugin = pholix_core::model::Danmaku {
+            name: "插件".to_owned(),
+            url: "https://www.bilibili.com/video/BV1".to_owned(),
+        };
+        let mut state = AppState {
+            screen: Screen::Player,
+            history_key: "site@@@100@@@0".to_owned(),
+            episode_url: "https://example.com/1.m3u8".to_owned(),
+            settings: SettingsState::new(Settings {
+                danmaku_load: true,
+                danmaku_spider_first: true,
+                ..Settings::default()
+            }),
+            danmaku_sources: vec![plugin],
+            ..AppState::default()
+        };
+        state.rebuild_danmaku_tracks();
+        state.config_danmaku = "https://api.test/s?name={name}".to_owned();
+        assert_eq!(
+            state.effective_danmaku_api(),
+            "https://api.test/s?name={name}"
+        );
+
+        state.danmaku_search_key = Some((state.history_key.clone(), state.episode_url.clone()));
+        state.apply_danmaku_search(Ok(vec![ApiItem {
+            name: "弹幕库".to_owned(),
+            url: "https://www.bilibili.com/video/BV2".to_owned(),
+        }]));
+        assert_eq!(state.danmaku_sources.len(), 2, "插件优先时追加搜索结果");
+        assert_eq!(state.danmaku_tracks[0], source_url());
+        assert_eq!(state.danmaku_index, 0, "插件源仍保持选中");
+
+        state.danmaku_search_key = Some((
+            state.history_key.clone(),
+            "https://example.com/2.m3u8".to_owned(),
+        ));
+        state.apply_danmaku_search(Ok(vec![ApiItem {
+            name: "过期".to_owned(),
+            url: "https://www.bilibili.com/video/BV3".to_owned(),
+        }]));
+        assert_eq!(state.danmaku_sources.len(), 2, "切集后的旧结果应丢弃");
+
+        state.settings = SettingsState::new(Settings {
+            danmaku_load: true,
+            danmaku_spider_first: false,
+            ..Settings::default()
+        });
+        state.danmaku_search_key = Some((state.history_key.clone(), state.episode_url.clone()));
+        state.apply_danmaku_search(Ok(vec![ApiItem {
+            name: "弹幕库".to_owned(),
+            url: "spider://missing/1".to_owned(),
+        }]));
+        assert_eq!(state.danmaku_sources[0].url, "spider://missing/1");
+        assert_eq!(state.danmaku_tracks[0], "spider://missing/1");
+        assert_eq!(state.danmaku_tracks.len(), 3);
     }
 
     #[test]
