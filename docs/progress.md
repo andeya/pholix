@@ -158,6 +158,7 @@
 | 3.7p | 历史进度统一为毫秒 | 完成 | 对齐 TV `History.position/duration` 的毫秒单位：`save_history` 存 `(秒*1000)`，`pholix_playback::history::resume_ms` 直接返回毫秒（去掉 app 侧 ×1000），历史列表进度按 `position/1000` 显示，同名合并窗口改为 `10*60*1000`；TV 备份/同步 JSON 与 pholix 互导不再出现续播位置错位（42 秒不再被 TV 当 42ms，TV 的 42_000ms 不再被当 42_000 秒）；旧 pholix 库中的秒值不做自动迁移（无法可靠区分）；更新 2 个根测试与 1 个 playback 测试；wasm check、clippy、arch-check 通过 |
 | 3.7o | 同名历史合并 | 完成 | 复刻 TV `History.merge`/`History.findByName`：保存历史前按片名查同配置旧记录，排除同键、要求双方时长有效且差值 ≤10 分钟；首个命中记录的片头/片尾在目标未设置时被继承，命中的旧记录全部删除；`Database::histories_named` + `pholix_playback::history::merge_same_name`，native 走 SQLite、wasm 过滤 localStorage；1 个存储测试 + 1 个 playback 测试 + 1 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7n | 历史页 60 天过滤 | 完成 | 复刻 TV `Constant.HISTORY_TIME`：`LocalDb::recent`（SQLite 与 Web localStorage）只返回最近 60 天内的历史，备份仍导出全部；更新 2 个历史测试的时间戳并新增 `history_hides_records_older_than_sixty_days`；wasm check、clippy、arch-check 通过 |
+| 3.7y | 导出字幕 | 完成（保存对话框） | `pholix-subtitle::format_srt` 把 `Cue` 序列化为 SRT（序号、`hh:mm:ss,mmm`、空文本跳过、负/非有限时间归 0、毫秒四舍五入、条目间空行）；播放页字幕行新增「导出字幕」（`player-subtitle-export`），经 Rune `Tx::pick_save_file` 选保存位置，默认文件名由 `player_title` 清洗路径/保留/控制字符后加 `.srt`（空则 `subtitle`），成功写「已导出字幕 <名字>」到状态行与日志、失败/无字幕写原因；Android 等无路径对话框平台提示无法打开保存对话框；2 个 crate 测试 + 3 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7g | 本地字幕文件 | 完成（文件选择器） | 播放页新增「本地字幕 / 字幕 −0.5s / 字幕 +0.5s」一行；`Tx::pick_file` 弹系统选择器（srt/vtt/ass/ssa，Rune 在桌面/Android/iOS/Web 都实现），`pholix-subtitle::decode` 按 BOM/UTF-8/GBK 解码，上限 8 MiB；解析结果挂为 `local:<文件名>` 轨道并立即启用，`C` 可在本地/在线轨间切换，轨道标签计入本地字幕；测试覆盖 GBK 解码、扩展名/大小拒绝与切轨复用缓存 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，当前句叠在视频画面底部（`player-subtitle-layer`），`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
 | 3.7t | zip 字幕包多条选择 | 完成 | `pholix_subtitle::archive::extract_all` 解压包内全部文本轨并按格式（SRT→ASS→VTT→TTML）、同格式大小降序、文件名排序（`extract` 仍取第一条），`__MACOSX/` 与空文本跳过；播放页选中 zip 轨下载后由 `apply_archive_subtitles` 就地展开为多条本地字幕轨（`local:<url>#<序号>` + `format`），自动选中第一条并提示「压缩包字幕 N 条 · C 切换」，单条直接载入，包内无可解析条目时保留压缩包轨并提示；`C` 在展开后的轨道间切换复用缓存；1 个 crate 测试 + 2 个根测试；wasm check、clippy、arch-check 通过 |
@@ -230,7 +231,7 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：字幕导出/外部字体；字幕翻译/OCR。
+1. 字幕：外部字体；字幕翻译/OCR。
 2. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
 4. JS 插件：按插件配额。

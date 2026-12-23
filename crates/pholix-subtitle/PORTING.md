@@ -22,6 +22,7 @@
 4. 丢弃 `end <= start` 或文本为空的条目，结果按开始时间稳定排序。
 5. `active(cues, t)` 命中 `[start, end)` 的第一条。
 6. 播放器取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。本地字幕由播放页「本地字幕」调用 Rune `Tx::pick_file` 选择，`decode` 按 BOM/UTF-8/GBK 解码后以 `local:<文件名>` 轨道挂到列表末尾。
+6.1 播放页「导出字幕」调用 Rune `Tx::pick_save_file`，把当前 `subtitles` 经 `format_srt` 写成 SRT（序号从 1 起、`hh:mm:ss,mmm`、空文本跳过、负/非有限时间归 0、毫秒四舍五入、条目间空行），成功/失败写状态行与日志。
 7. `service::Query`：从片名尾部 `S01E02` 提取季集（大小写与 `S1 E2`/`S01_E02` 均可），`matches_episode` 对发布名做同样匹配；`with_episode_input` 接受 `S1E2`、`第1季第2集`、单独集号。
 8. 字幕站请求与解析全部是纯函数，返回 `Request { method,url,headers,body }` 和 `Page { items,next_offset }`；HTTP 由调用方执行，便于语料测试。
 9. 安全边界：只接受 https；下载链接必须与站点同 host、同端口且路径前缀匹配；Shooter 只取 https，SubDL 只收 zip；OpenSubtitles 先取 `file_id` 再解析 `link`。
@@ -39,5 +40,6 @@
 - 字幕站排序按固定中文显示名拼音序与英文 ASCII 序，不用 Android `Collator`，英文系统语言下不随 TV 变成纯英文名排序；OpenSubtitles 只用 API Key（TV 亦无登录 JWT 刷新流程），不做跨进程配额持久化。
 - TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
-- 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
+- 外部字体（`ExternalFont`）。
+- 导出字幕（`SubtitleExport`）对齐：TV 把原始字幕文件复制到 Downloads/MediaStore；pholix 把当前已解析的 `Cue` 列表经 `format_srt` 重新序列化为 SRT，通过 Rune 保存对话框（`Tx::pick_save_file`）写出，默认文件名为片名（去路径/保留字符）+ `.srt`；Android 等无路径对话框平台会提示无法打开保存对话框。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。
