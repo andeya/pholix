@@ -908,6 +908,8 @@ enum SubtitlePayload {
     Translated {
         target: String,
         cues: Vec<pholix_subtitle::Cue>,
+        /// 成功服务对应的缓存键；测试/无配置时为 `None`。
+        cache_key: Option<String>,
     },
     Failed(String),
 }
@@ -1621,27 +1623,63 @@ where
     Ok(result)
 }
 
-/// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，全部失败返回最后一个错误。
+/// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，
+/// 全部失败返回最后一个错误；成功时同时返回命中的配置下标。
 fn translate_cues(
     cues: &[pholix_subtitle::Cue],
     language: &str,
     configs: &[pholix_subtitle::translate::Config],
-) -> Result<Vec<pholix_subtitle::Cue>, String> {
+) -> Result<(Vec<pholix_subtitle::Cue>, usize), String> {
     if configs.is_empty() {
         return Err("请先在设置页配置并启用翻译服务".to_owned());
     }
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
     let mut last_error = "没有可用的翻译服务".to_owned();
-    for config in configs {
+    for (index, config) in configs.iter().enumerate() {
         match translate_cues_batched(cues, |texts| {
             translate_texts(&client, config, texts, language)
         }) {
-            Ok(translated) => return Ok(translated),
+            Ok(translated) => return Ok((translated, index)),
             Err(error) => last_error = error,
         }
     }
     Err(last_error)
+}
+
+/// 翻译缓存键：服务配置（服务名/地址/模型/密钥）+ 目标语言 + 原文时间轴与文本。
+fn translation_cache_key(
+    config: &pholix_subtitle::translate::Config,
+    language: &str,
+    cues: &[pholix_subtitle::Cue],
+) -> String {
+    use sha2::{Digest, Sha256};
+
+    let endpoint = config.url().map_or_else(String::new, |url| url.to_string());
+    let model = config.model();
+    let mut hasher = Sha256::new();
+    for value in [
+        config.service.name(),
+        endpoint.as_str(),
+        model.as_str(),
+        config.key.as_str(),
+        language,
+    ] {
+        hasher.update((value.len() as u64).to_be_bytes());
+        hasher.update(value.as_bytes());
+    }
+    hasher.update((cues.len() as u64).to_be_bytes());
+    for cue in cues {
+        hasher.update(cue.start.to_bits().to_be_bytes());
+        hasher.update(cue.end.to_bits().to_be_bytes());
+        hasher.update((cue.text.len() as u64).to_be_bytes());
+        hasher.update(cue.text.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// 发一次翻译请求并检查状态码；429 映射为限流错误。
@@ -1657,6 +1695,118 @@ fn send_translation_request(
         return Err(format!("翻译 HTTP {status}"));
     }
     Ok(body)
+}
+
+/// 内存中保留的翻译缓存条数。
+const TRANSLATION_CACHE_MEMORY: usize = 8;
+/// 磁盘翻译缓存最多保留的文件数（TV `SubtitleTranslationCache.MAX_FILES`）。
+#[cfg(not(target_arch = "wasm32"))]
+const TRANSLATION_CACHE_FILES: usize = 32;
+/// 单个翻译缓存文件上限（TV `SubtitleTranslationCache.MAX_FILE_BYTES`）。
+#[cfg(not(target_arch = "wasm32"))]
+const TRANSLATION_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// 磁盘上的译文条目。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedCue {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
+/// 翻译缓存目录：与数据库同级的 `translation-cache/`。
+#[cfg(not(target_arch = "wasm32"))]
+fn translation_cache_dir() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    history_path().and_then(|path| path.parent().map(|parent| parent.join("translation-cache")))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_translation_cache(key: &str, expected: usize) -> Option<Vec<pholix_subtitle::Cue>> {
+    let dir = translation_cache_dir()?;
+    let path = dir.join(format!("{key}.json"));
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > TRANSLATION_CACHE_MAX_BYTES as u64 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let cached: Vec<CachedCue> = serde_json::from_str(&text).ok()?;
+    if cached.len() != expected {
+        return None;
+    }
+    Some(
+        cached
+            .into_iter()
+            .map(|cue| pholix_subtitle::Cue {
+                start: cue.start,
+                end: cue.end,
+                text: cue.text,
+            })
+            .collect(),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_translation_cache(_key: &str, _expected: usize) -> Option<Vec<pholix_subtitle::Cue>> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_translation_cache(key: &str, cues: &[pholix_subtitle::Cue]) {
+    let Some(dir) = translation_cache_dir() else {
+        return;
+    };
+    let cached: Vec<CachedCue> = cues
+        .iter()
+        .map(|cue| CachedCue {
+            start: cue.start,
+            end: cue.end,
+            text: cue.text.clone(),
+        })
+        .collect();
+    let Ok(text) = serde_json::to_string(&cached) else {
+        return;
+    };
+    if text.len() > TRANSLATION_CACHE_MAX_BYTES || std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if std::fs::write(dir.join(format!("{key}.json")), text).is_err() {
+        return;
+    }
+    trim_translation_cache(&dir);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_translation_cache(_key: &str, _cues: &[pholix_subtitle::Cue]) {}
+
+/// 超过文件数上限时按修改时间删除最旧的缓存。
+#[cfg(not(target_arch = "wasm32"))]
+fn trim_translation_cache(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= TRANSLATION_CACHE_FILES {
+        return;
+    }
+    let excess = files.len().saturating_sub(TRANSLATION_CACHE_FILES);
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// 按服务能力翻译一批文本（TV `translateSegments`）：DeepL/Custom 16 条一批，
@@ -2441,6 +2591,8 @@ pub struct AppState {
     sub_tracks: Vec<pholix_core::model::Sub>,
     sub_index: usize,
     subtitle_pending: Option<Receiver<SubtitlePayload>>,
+    /// 最近成功的字幕翻译（缓存键 → 译文），避免同一字幕重复调用服务。
+    translation_cache: Vec<(String, Vec<pholix_subtitle::Cue>)>,
     subtitle_search: Option<Receiver<SubtitleBatch>>,
     /// SubtitleDB 的下一页：查询条件 + offset。
     subtitle_more: SubtitleMore,
@@ -4068,6 +4220,7 @@ impl AppState {
             sub_tracks: Vec::new(),
             sub_index: 0,
             subtitle_pending: None,
+            translation_cache: Vec::new(),
             subtitle_search: None,
             subtitle_more: None,
             subtitle_note: String::new(),
@@ -7287,21 +7440,33 @@ impl AppState {
             self.subtitle_note = "当前没有可翻译的字幕".to_owned();
             return;
         }
-        let configs = self.settings.settings().translation_configs();
+        let settings = self.settings.settings();
+        let configs = settings.translation_configs();
         if configs.is_empty() {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
         let cues = self.subtitles.clone();
-        let language = subtitle_translate_language(&self.settings.settings());
+        let language = subtitle_translate_language(&settings);
+        if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
+            self.apply_translated_subtitle(&language, translated);
+            self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         std::thread::spawn(move || {
             let payload = match translate_cues(&cues, &language, &configs) {
-                Ok(cues) => SubtitlePayload::Translated {
-                    target: language,
-                    cues,
-                },
+                Ok((translated, index)) => {
+                    let cache_key = configs
+                        .get(index)
+                        .map(|config| translation_cache_key(config, &language, &cues));
+                    SubtitlePayload::Translated {
+                        target: language,
+                        cues: translated,
+                        cache_key,
+                    }
+                }
                 Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
             };
             let _ = tx.send(payload);
@@ -7319,24 +7484,69 @@ impl AppState {
             self.subtitle_note = "当前没有可翻译的字幕".to_owned();
             return;
         }
-        let configs = self.settings.settings().translation_configs();
+        let settings = self.settings.settings();
+        let configs = settings.translation_configs();
         if configs.is_empty() {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
         let cues = self.subtitles.clone();
-        let language = subtitle_translate_language(&self.settings.settings());
+        let language = subtitle_translate_language(&settings);
+        if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
+            self.apply_translated_subtitle(&language, translated);
+            self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
+            return;
+        }
         let payload = match translate_cues(&cues, &language, &configs) {
-            Ok(cues) => SubtitlePayload::Translated {
-                target: language,
-                cues,
-            },
+            Ok((translated, index)) => {
+                let cache_key = configs
+                    .get(index)
+                    .map(|config| translation_cache_key(config, &language, &cues));
+                SubtitlePayload::Translated {
+                    target: language,
+                    cues: translated,
+                    cache_key,
+                }
+            }
             Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
         };
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(payload);
         self.subtitle_pending = Some(rx);
         self.subtitle_note = "正在翻译字幕…".to_owned();
+    }
+
+    /// 命中翻译缓存时直接返回译文；未命中返回 `None`。
+    fn cached_translation(
+        &mut self,
+        cues: &[pholix_subtitle::Cue],
+        language: &str,
+        configs: &[pholix_subtitle::translate::Config],
+    ) -> Option<Vec<pholix_subtitle::Cue>> {
+        for config in configs {
+            let key = translation_cache_key(config, language, cues);
+            if let Some((_, cached)) = self
+                .translation_cache
+                .iter()
+                .find(|(cached_key, _)| cached_key == &key)
+            {
+                return Some(cached.clone());
+            }
+            if let Some(cached) = read_translation_cache(&key, cues.len()) {
+                self.remember_translation_cache(key, &cached);
+                return Some(cached);
+            }
+        }
+        None
+    }
+
+    /// 记录一条翻译缓存；内存只保留最近几条。
+    fn remember_translation_cache(&mut self, key: String, cues: &[pholix_subtitle::Cue]) {
+        self.translation_cache.retain(|(cached, _)| cached != &key);
+        self.translation_cache.push((key, cues.to_vec()));
+        if self.translation_cache.len() > TRANSLATION_CACHE_MEMORY {
+            self.translation_cache.remove(0);
+        }
     }
 
     /// 选中 zip 字幕时下载整包，解压全部文本轨交给 `apply_archive_subtitles` 展开。
@@ -7466,7 +7676,15 @@ impl AppState {
             SubtitlePayload::Archive { url, entries } => {
                 self.apply_archive_subtitles(&url, entries)
             }
-            SubtitlePayload::Translated { target, cues } => {
+            SubtitlePayload::Translated {
+                target,
+                cues,
+                cache_key,
+            } => {
+                if let Some(key) = cache_key {
+                    self.remember_translation_cache(key.clone(), &cues);
+                    write_translation_cache(&key, &cues);
+                }
                 self.apply_translated_subtitle(&target, cues)
             }
             SubtitlePayload::Failed(message) => {
@@ -15878,6 +16096,7 @@ mod tests {
                 end: 2.0,
                 text: "你好".to_owned(),
             }],
+            cache_key: None,
         }));
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_index, 1);
@@ -17163,6 +17382,47 @@ mod tests {
         assert!(!state.apply_tap(pholix_ui::Tap::TranslationModel(9)));
         assert!(state.back());
         assert_eq!(state.screen, Screen::TranslationServices);
+    }
+
+    #[test]
+    fn translation_cache_reuses_a_previous_translation() {
+        use pholix_subtitle::translate::Service;
+        let mut state = AppState::default();
+        let cues = vec![pholix_subtitle::Cue {
+            start: 1.0,
+            end: 2.0,
+            text: "hello".to_owned(),
+        }];
+        state.subtitles = cues.clone();
+        let configs = state.settings.settings().translation_configs();
+        let config = &configs[0];
+        let key = translation_cache_key(config, "zh-CN", &cues);
+        let translated = vec![pholix_subtitle::Cue {
+            start: 1.0,
+            end: 2.0,
+            text: "你好".to_owned(),
+        }];
+        assert!(state.apply_subtitle_payload(SubtitlePayload::Translated {
+            target: "zh-CN".to_owned(),
+            cues: translated.clone(),
+            cache_key: Some(key.clone()),
+        }));
+        assert_eq!(state.translation_cache.len(), 1);
+        state.subtitles = cues.clone();
+        state.sub_tracks.clear();
+        state.translate_subtitles();
+        assert!(state.subtitle_pending.is_none(), "命中缓存不再发请求");
+        assert_eq!(state.subtitles[0].text, "你好");
+        assert_eq!(state.subtitle_note, "已翻译字幕（zh-CN，缓存）");
+        assert_eq!(state.sub_tracks[0].url, "local:translate-zh-CN.srt");
+
+        let other_language = translation_cache_key(config, "en", &cues);
+        assert_ne!(other_language, key);
+        let other_config = state
+            .settings
+            .settings()
+            .translation_config(Service::MyMemory);
+        assert_ne!(translation_cache_key(&other_config, "zh-CN", &cues), key);
     }
 
     #[test]
