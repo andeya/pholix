@@ -1,7 +1,7 @@
 //! 字幕解析（SRT/VTT/ASS/TTML）与当前字幕查询。
 //!
 //! 只做文本轨：输入字幕文件内容，产出按开始时间排序的 `Cue`；
-//! 播放器把 `clip.time()` 传进来取当前句。服务端搜索协议见 [`service`]，公共翻译 API 请求/解析见 [`translate`]；OCR 未移植。
+//! 播放器把 `clip.time()` 传进来取当前句。服务端搜索协议见 [`service`]，翻译请求/解析与模型列表见 [`translate`]；OCR 未移植。
 
 pub mod archive;
 pub mod service;
