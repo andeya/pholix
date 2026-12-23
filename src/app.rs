@@ -5,8 +5,8 @@
 
 use std::fmt;
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -914,6 +914,33 @@ enum SubtitlePayload {
     Failed(String),
 }
 
+/// 正在进行的字幕翻译：取消标志与进度（已完成/总数）。
+#[derive(Debug, Default)]
+struct TranslationTask {
+    cancel: AtomicBool,
+    progress: Mutex<(usize, usize)>,
+}
+
+impl TranslationTask {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn report(&self, done: usize, total: usize) {
+        *self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (done, total);
+    }
+
+    fn progress(&self) -> (usize, usize) {
+        *self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// 其它站点只有一页；统一成「条目 + 下一页 offset」。
 fn one_page(
     result: Result<Vec<pholix_subtitle::service::Item>, String>,
@@ -1601,26 +1628,47 @@ fn translate_cues_batched<F>(
 where
     F: FnMut(&[String]) -> Result<Vec<String>, String>,
 {
-    let mut texts = Vec::new();
-    let mut indices = Vec::new();
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut slots: Vec<Option<usize>> = vec![None; cues.len()];
     for (index, cue) in cues.iter().enumerate() {
-        if !cue.text.trim().is_empty() {
-            texts.push(cue.text.clone());
-            indices.push(index);
+        let text = cue.text.trim();
+        if text.is_empty() {
+            continue;
         }
+        let slot = if let Some(&slot) = seen.get(text) {
+            slot
+        } else {
+            let slot = unique.len();
+            unique.push(text.to_owned());
+            seen.insert(text.to_owned(), slot);
+            slot
+        };
+        slots[index] = Some(slot);
     }
-    if texts.is_empty() {
+    if unique.is_empty() {
         return Ok(cues.to_vec());
     }
-    let translated = translate(&texts)?;
-    if translated.len() != texts.len() {
+    let translated = translate(&unique)?;
+    if translated.len() != unique.len() {
         return Err("翻译结果条数不符".to_owned());
     }
     let mut result = cues.to_vec();
-    for (index, text) in indices.into_iter().zip(translated) {
-        result[index].text = text;
+    for (index, slot) in slots.into_iter().enumerate() {
+        if let Some(slot) = slot {
+            result[index].text = translated[slot].clone();
+        }
     }
     Ok(result)
+}
+
+/// 翻译任务已取消时提前结束请求。
+fn ensure_not_cancelled(task: &TranslationTask) -> Result<(), String> {
+    if task.cancelled() {
+        Err("已取消翻译".to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 /// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，
@@ -1629,19 +1677,25 @@ fn translate_cues(
     cues: &[pholix_subtitle::Cue],
     language: &str,
     configs: &[pholix_subtitle::translate::Config],
+    task: &TranslationTask,
 ) -> Result<(Vec<pholix_subtitle::Cue>, usize), String> {
     if configs.is_empty() {
         return Err("请先在设置页配置并启用翻译服务".to_owned());
     }
+    ensure_not_cancelled(task)?;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
     let mut last_error = "没有可用的翻译服务".to_owned();
     for (index, config) in configs.iter().enumerate() {
+        ensure_not_cancelled(task)?;
         match translate_cues_batched(cues, |texts| {
-            translate_texts(&client, config, texts, language)
+            translate_texts(&client, config, texts, language, task)
         }) {
             Ok(translated) => return Ok((translated, index)),
-            Err(error) => last_error = error,
+            Err(error) => {
+                ensure_not_cancelled(task)?;
+                last_error = error;
+            }
         }
     }
     Err(last_error)
@@ -1816,16 +1870,19 @@ fn translate_texts(
     config: &pholix_subtitle::translate::Config,
     texts: &[String],
     language: &str,
+    task: &TranslationTask,
 ) -> Result<Vec<String>, String> {
     use pholix_subtitle::translate::{self, Service};
 
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let mut translated = Vec::with_capacity(texts.len());
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
     if config.service == Service::DeepL {
         let mut start = 0;
         while start < texts.len() {
+            ensure_not_cancelled(task)?;
             let (request, count) =
                 translate::deep_l_batch_request(config, &texts[start..], language)
                     .map_err(|error| error.to_string())?;
@@ -1833,22 +1890,26 @@ fn translate_texts(
             let batch = translate::parse_deep_l(&body, count).map_err(|error| error.to_string())?;
             translated.extend(batch);
             start += count;
+            task.report(translated.len(), total);
         }
         return Ok(translated);
     }
     if config.service == Service::Custom {
         for chunk in texts.chunks(translate::batch_size(config)) {
+            ensure_not_cancelled(task)?;
             let request = translate::subtitle_batch_request(config, chunk, language)
                 .map_err(|error| error.to_string())?;
             let body = send_translation_request(client, &request)?;
             let batch =
                 translate::parse_custom(&body, chunk.len()).map_err(|error| error.to_string())?;
             translated.extend(batch);
+            task.report(translated.len(), total);
         }
         return Ok(translated);
     }
     if translate::uses_numbered_batches(config) {
         for chunk in texts.chunks(translate::batch_size(config)) {
+            ensure_not_cancelled(task)?;
             let request = translate::subtitle_batch_request(config, chunk, language)
                 .map_err(|error| error.to_string())?;
             let body = send_translation_request(client, &request)?;
@@ -1856,10 +1917,12 @@ fn translate_texts(
             let batch =
                 translate::parse_numbered(&json, chunk.len()).map_err(|error| error.to_string())?;
             translated.extend(batch);
+            task.report(translated.len(), total);
         }
         return Ok(translated);
     }
     for text in texts {
+        ensure_not_cancelled(task)?;
         let request =
             translate::request_for(config, text, language).map_err(|error| error.to_string())?;
         let body = send_translation_request(client, &request)?;
@@ -1868,6 +1931,7 @@ fn translate_texts(
             return Err("翻译结果为空".to_owned());
         }
         translated.push(result);
+        task.report(translated.len(), total);
     }
     Ok(translated)
 }
@@ -2591,6 +2655,9 @@ pub struct AppState {
     sub_tracks: Vec<pholix_core::model::Sub>,
     sub_index: usize,
     subtitle_pending: Option<Receiver<SubtitlePayload>>,
+    /// 正在进行的字幕翻译任务；None 表示未在翻译。
+    translation_task: Option<Arc<TranslationTask>>,
+    translation_progress_shown: (usize, usize),
     /// 最近成功的字幕翻译（缓存键 → 译文），避免同一字幕重复调用服务。
     translation_cache: Vec<(String, Vec<pholix_subtitle::Cue>)>,
     subtitle_search: Option<Receiver<SubtitleBatch>>,
@@ -4220,6 +4287,8 @@ impl AppState {
             sub_tracks: Vec::new(),
             sub_index: 0,
             subtitle_pending: None,
+            translation_task: None,
+            translation_progress_shown: (0, 0),
             translation_cache: Vec::new(),
             subtitle_search: None,
             subtitle_more: None,
@@ -5297,6 +5366,7 @@ impl AppState {
             }
             Screen::Player => {
                 self.clear_preload();
+                self.cancel_translation_task();
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
@@ -5608,9 +5678,13 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         match rx.try_recv() {
             Ok(payload) => dirty |= state.apply_subtitle_payload(payload),
             Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_pending = Some(rx),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.cancel_translation_task();
+                dirty = true;
+            }
         }
     }
+    dirty |= state.poll_translation_progress();
     state.poll_playback_report(now);
     if let Some(rx) = state.subtitle_search.take() {
         match rx.try_recv() {
@@ -7073,6 +7147,7 @@ impl AppState {
         self.local_subtitles.clear();
         self.local_subtitles.insert(url, cues.clone());
         self.subtitles = cues;
+        self.cancel_translation_task();
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
@@ -7115,6 +7190,7 @@ impl AppState {
         }
         if tracks.is_empty() {
             self.subtitle_note = "压缩包内没有可用字幕".to_owned();
+            self.cancel_translation_task();
             self.subtitle_pending = None;
             return true;
         }
@@ -7127,6 +7203,7 @@ impl AppState {
         self.sub_tracks.splice(index..=index, tracks);
         self.sub_index = index;
         self.subtitles = first;
+        self.cancel_translation_task();
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
@@ -7142,6 +7219,7 @@ impl AppState {
     /// 拉取当前字幕轨；结果由 `poll` 收下。
     fn fetch_subtitle(&mut self) {
         self.subtitles.clear();
+        self.cancel_translation_task();
         self.subtitle_pending = None;
         let Some(sub) = self.sub_tracks.get(self.sub_index) else {
             return;
@@ -7446,6 +7524,10 @@ impl AppState {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
+        if self.translation_task.is_some() {
+            self.subtitle_note = "正在翻译字幕…".to_owned();
+            return;
+        }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
         if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
@@ -7453,10 +7535,13 @@ impl AppState {
             self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
             return;
         }
+        let task = Arc::new(TranslationTask::default());
+        self.translation_task = Some(Arc::clone(&task));
+        self.translation_progress_shown = (0, 0);
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
         std::thread::spawn(move || {
-            let payload = match translate_cues(&cues, &language, &configs) {
+            let payload = match translate_cues(&cues, &language, &configs, &task) {
                 Ok((translated, index)) => {
                     let cache_key = configs
                         .get(index)
@@ -7490,6 +7575,10 @@ impl AppState {
             self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
             return;
         }
+        if self.translation_task.is_some() {
+            self.subtitle_note = "正在翻译字幕…".to_owned();
+            return;
+        }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
         if let Some(translated) = self.cached_translation(&cues, &language, &configs) {
@@ -7497,7 +7586,10 @@ impl AppState {
             self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
             return;
         }
-        let payload = match translate_cues(&cues, &language, &configs) {
+        let task = Arc::new(TranslationTask::default());
+        self.translation_task = Some(Arc::clone(&task));
+        self.translation_progress_shown = (0, 0);
+        let payload = match translate_cues(&cues, &language, &configs, &task) {
             Ok((translated, index)) => {
                 let cache_key = configs
                     .get(index)
@@ -7514,6 +7606,28 @@ impl AppState {
         let _ = tx.send(payload);
         self.subtitle_pending = Some(rx);
         self.subtitle_note = "正在翻译字幕…".to_owned();
+    }
+
+    /// 取消正在进行的字幕翻译并清空进度。
+    fn cancel_translation_task(&mut self) {
+        if let Some(task) = self.translation_task.take() {
+            task.cancel.store(true, Ordering::Relaxed);
+        }
+        self.translation_progress_shown = (0, 0);
+    }
+
+    /// 把翻译线程上报的进度写进状态行。
+    fn poll_translation_progress(&mut self) -> bool {
+        let Some(task) = self.translation_task.as_ref() else {
+            return false;
+        };
+        let (done, total) = task.progress();
+        if done == 0 || (done, total) == self.translation_progress_shown {
+            return false;
+        }
+        self.translation_progress_shown = (done, total);
+        self.subtitle_note = format!("正在翻译字幕…（{done}/{total}）");
+        true
     }
 
     /// 命中翻译缓存时直接返回译文；未命中返回 `None`。
@@ -7681,6 +7795,8 @@ impl AppState {
                 cues,
                 cache_key,
             } => {
+                self.translation_task = None;
+                self.translation_progress_shown = (0, 0);
                 if let Some(key) = cache_key {
                     self.remember_translation_cache(key.clone(), &cues);
                     write_translation_cache(&key, &cues);
@@ -7688,6 +7804,8 @@ impl AppState {
                 self.apply_translated_subtitle(&target, cues)
             }
             SubtitlePayload::Failed(message) => {
+                self.translation_task = None;
+                self.translation_progress_shown = (0, 0);
                 self.subtitle_note = message;
                 true
             }
@@ -7697,6 +7815,7 @@ impl AppState {
     /// 把译文追加为一条本地字幕轨并选中；保留其它本地轨。
     fn apply_translated_subtitle(&mut self, target: &str, cues: Vec<pholix_subtitle::Cue>) -> bool {
         if cues.is_empty() {
+            self.cancel_translation_task();
             self.subtitle_pending = None;
             self.subtitle_note = "翻译结果为空".to_owned();
             return true;
@@ -7713,6 +7832,7 @@ impl AppState {
         self.sub_index = self.sub_tracks.len() - 1;
         self.local_subtitles.insert(url, cues.clone());
         self.subtitles = cues;
+        self.cancel_translation_task();
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
@@ -16157,6 +16277,47 @@ mod tests {
         }];
         let untouched = translate_cues_batched(&blank, |_| panic!("全空字幕不请求翻译")).unwrap();
         assert_eq!(untouched[0].text, " ");
+
+        let repeated = vec![
+            pholix_subtitle::Cue {
+                start: 0.0,
+                end: 1.0,
+                text: " hello ".to_owned(),
+            },
+            pholix_subtitle::Cue {
+                start: 1.0,
+                end: 2.0,
+                text: "hello".to_owned(),
+            },
+        ];
+        let mut requested = Vec::new();
+        let translated = translate_cues_batched(&repeated, |texts| {
+            requested = texts.to_vec();
+            Ok(texts.iter().map(|text| format!("[{text}]")).collect())
+        })
+        .unwrap();
+        assert_eq!(requested, vec!["hello".to_owned()], "重复文本只翻译一次");
+        assert_eq!(translated[0].text, "[hello]");
+        assert_eq!(translated[1].text, "[hello]");
+    }
+
+    #[test]
+    fn translation_task_reports_progress_and_cancels() {
+        let mut state = AppState::default();
+        let task = Arc::new(TranslationTask::default());
+        state.translation_task = Some(Arc::clone(&task));
+        task.report(1, 3);
+        assert!(state.poll_translation_progress());
+        assert_eq!(state.subtitle_note, "正在翻译字幕…（1/3）");
+        assert!(!state.poll_translation_progress(), "相同进度不重复刷新");
+        task.report(3, 3);
+        assert!(state.poll_translation_progress());
+        assert_eq!(state.subtitle_note, "正在翻译字幕…（3/3）");
+        state.cancel_translation_task();
+        assert!(task.cancelled());
+        assert!(state.translation_task.is_none());
+        assert_eq!(ensure_not_cancelled(&task).unwrap_err(), "已取消翻译");
+        assert!(!state.poll_translation_progress());
     }
 
     #[test]
@@ -17533,7 +17694,8 @@ mod tests {
         state.translate_subtitles();
         assert_eq!(state.subtitle_note, "请先在设置页配置并启用翻译服务");
         assert!(state.subtitle_pending.is_none());
-        let error = translate_cues(&state.subtitles, "zh-CN", &[]).unwrap_err();
+        let error = translate_cues(&state.subtitles, "zh-CN", &[], &TranslationTask::default())
+            .unwrap_err();
         assert_eq!(error, "请先在设置页配置并启用翻译服务");
     }
 }
