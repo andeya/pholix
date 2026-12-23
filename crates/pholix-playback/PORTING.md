@@ -16,6 +16,8 @@
 | `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；app 已接线路回退与跨站同名片源自动换源（见下） |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
 | `playback/vod/VodHistoryPolicy.java` | `history` | 完成（纯策略；落库/线程在 app） |
+| `player/effect/video/VideoEffectPreset.java` | `effect::{PRESET_*, clamp_preset}` | 完成 |
+| `player/effect/video/VideoEffectProfile.java` | `effect::{VideoEffectProfile, VideoAdjustment}` | 完成（纯参数；Media3 `VideoAdjustment` 换成同字段结构） |
 | `utils/SourceUrl.java` | `SourceUrl` | 完成（不含 `TorrentUrl.fromLegacy`） |
 | `utils/TorrentUrl.java` | `TorrentUrl` | 完成（不含旧版路径嗅探） |
 
@@ -27,6 +29,14 @@
 4. `resume_position` 复刻「片头从 0 开始且覆盖续播点则跳到片头末尾」。
 5. 播放页每 0.5s 检查命中区间，seek 到区间终点；`ending` 无终点时 seek 到总时长，交给片尾自动下一集。
 6. 手写片头/片尾：当前位置 ≤ 限制（<15 分钟视频 3 分钟、<30 分钟 6 分钟、其余 10 分钟）才能设为片头；距片尾 ≤ 限制才能设为片尾（存剩余时长）。复位写 `AUTO_SKIP`（`-1`）；手写片尾在播放中按「总时长 − 片尾」合成区间跳到片尾；单集循环从手写片头（>0）重播。
+
+## 画面特效
+
+1. 预设编号 0..13（`OFF`..`CUSTOM`），`clamp_preset` 夹到该区间；越界或 `OFF`/`CUSTOM` 返回中性参数（饱和度/对比度/伽马 1，其余 0，阈值 0.03）。
+2. 12 个预设的九项参数逐字复刻 TV `VideoEffectProfile.of`；`basic` 固定伽马 1、色相 0、色温 0，`style` 走 `custom`。
+3. 色温正负决定红/蓝增益：`temperature >= 0` 时红增益 `1 + t*0.0015`、蓝增益 `1 - t*0.0012`；负值时红增益 `1 + t*0.0012`、蓝增益 `1 - t*0.0015`。
+4. `to_adjustment` 输出与 Media3 `VideoAdjustment` 同字段的 `VideoAdjustment`（含红/蓝增益）；Rune `Player` 暂无画面调整接口，是否应用留给平台层。
+5. rust-anything：该 unit 为 `ready`，但 `record` 需要主机 JVM（本机 `java`/`javac` 缺失）且 TV 侧引用 Android Media3，未录制；按 `AGENTS.md` §6.2 以 Rust characterization 测试交付。
 
 ## 回退策略
 
