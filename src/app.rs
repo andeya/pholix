@@ -159,8 +159,24 @@ fn format_name(format: pholix_subtitle::Format) -> &'static str {
 /// 本地字幕上限；超过视为误选文件。
 const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
 
-/// 外部字幕字体上限；超过视为误选文件。
+/// 外部字体上限；超过视为误选文件。
 const MAX_SUBTITLE_FONT_BYTES: usize = 32 * 1024 * 1024;
+
+/// 外部字体槽位：字幕与弹幕各自独立选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontSlot {
+    Subtitle,
+    Danmaku,
+}
+
+impl FontSlot {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Subtitle => "字幕",
+            Self::Danmaku => "弹幕",
+        }
+    }
+}
 
 /// 文件名清洗：去掉路径分隔符、Windows 保留字符与控制字符；空则用 `fallback`。
 fn sanitize_file_stem(text: &str, fallback: &str) -> String {
@@ -2219,10 +2235,14 @@ pub struct AppState {
     subtitle_on: bool,
     /// 外部字幕字体的字体族名（已注册到 Rune）；`None` 用内置字体。
     subtitle_font_family: Option<String>,
-    /// 待注册的字体字节：启动时从数据目录读入，在 `poll` 里交给 Rune。
-    pending_font: Option<Vec<u8>>,
+    /// 外部弹幕字体的字体族名（已注册到 Rune）；`None` 用内置字体。
+    danmaku_font_family: Option<String>,
+    /// 待注册的字幕字体字节：启动时从数据目录读入，在 `poll` 里交给 Rune。
+    pending_subtitle_font: Option<Vec<u8>>,
+    /// 待注册的弹幕字体字节。
+    pending_danmaku_font: Option<Vec<u8>>,
     /// 设置页请求选择字体文件；`poll` 拿到 `Tx` 后弹出选择器。
-    pending_font_pick: bool,
+    pending_font_pick: Option<FontSlot>,
     playback_report: Option<report::Reporter>,
     report_item: Option<serde_json::Value>,
     report_site: Option<Site>,
@@ -3763,7 +3783,8 @@ fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
-        let pending_font = load_subtitle_font(&prefs.subtitle_font_file);
+        let pending_subtitle_font = load_subtitle_font(&prefs.subtitle_font_file);
+        let pending_danmaku_font = load_subtitle_font(&prefs.danmaku_font_file);
         if !prefs.user_agent.trim().is_empty() {
             apply_user_agent(&prefs.user_agent);
         }
@@ -3823,8 +3844,10 @@ impl AppState {
             subtitle_more: None,
             subtitle_note: String::new(),
             subtitle_font_family: None,
-            pending_font,
-            pending_font_pick: false,
+            danmaku_font_family: None,
+            pending_subtitle_font,
+            pending_danmaku_font,
+            pending_font_pick: None,
             local_subtitles: std::collections::BTreeMap::new(),
             resolved_subtitles: std::collections::BTreeMap::new(),
             subtitle_delay: 0.0,
@@ -5072,7 +5095,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             dirty |= state.apply_tap(tap);
         }
     }
-    if let Some(bytes) = state.pending_font.take() {
+    if let Some(bytes) = state.pending_subtitle_font.take() {
         let families = tx.add_font(bytes);
         match families.first().cloned() {
             Some(family) => state.subtitle_font_family = Some(family),
@@ -5080,9 +5103,16 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
         dirty = true;
     }
-    if state.pending_font_pick {
-        state.pending_font_pick = false;
-        state.pick_subtitle_font(tx);
+    if let Some(bytes) = state.pending_danmaku_font.take() {
+        let families = tx.add_font(bytes);
+        match families.first().cloned() {
+            Some(family) => state.danmaku_font_family = Some(family),
+            None => state.push_log("弹幕字体无法注册，已回退默认字体".to_owned()),
+        }
+        dirty = true;
+    }
+    if let Some(slot) = state.pending_font_pick.take() {
+        state.pick_external_font(slot, tx);
     }
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
@@ -6409,14 +6439,14 @@ impl AppState {
         true
     }
 
-    /// 选择外部字幕字体：读取字体文件后注册并落盘。
-    fn pick_subtitle_font(&mut self, tx: &mut Tx) {
+    /// 选择外部字体（字幕/弹幕）：读取字体文件后注册并落盘。
+    fn pick_external_font(&mut self, slot: FontSlot, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
-            title: "选择字幕字体".to_owned(),
+            title: format!("选择{}字体", slot.label()),
             ..Default::default()
         }
         .filter("字体", &["ttf", "otf", "ttc", "otc"]);
-        tx.pick_file(options, |state: &mut Self, result, tx: &mut Tx| {
+        tx.pick_file(options, move |state: &mut Self, result, tx: &mut Tx| {
             let handle = match result {
                 Ok(Some(handle)) => handle,
                 Ok(None) => return,
@@ -6438,13 +6468,14 @@ impl AppState {
                 }
             };
             let dir = subtitle_font_dir();
-            state.apply_subtitle_font(tx, &name, &bytes, dir.as_deref());
+            state.apply_external_font(slot, tx, &name, &bytes, dir.as_deref());
         });
     }
 
-    /// 校验并注册外部字幕字体：注册到 Rune、复制到 `dir` 并写入偏好。
-    fn apply_subtitle_font(
+    /// 校验并注册外部字体：注册到 Rune、复制到 `dir` 并写入偏好。
+    fn apply_external_font(
         &mut self,
+        slot: FontSlot,
         tx: &mut Tx,
         name: &str,
         bytes: &[u8],
@@ -6468,11 +6499,20 @@ impl AppState {
             return false;
         }
         let mut prefs = self.settings.settings();
-        prefs.subtitle_font_file = file.clone();
+        let target = match slot {
+            FontSlot::Subtitle => {
+                prefs.subtitle_font_file = file.clone();
+                &mut self.subtitle_font_family
+            }
+            FontSlot::Danmaku => {
+                prefs.danmaku_font_file = file.clone();
+                &mut self.danmaku_font_family
+            }
+        };
+        *target = Some(family);
         self.settings.replace_settings(prefs.clone());
         save_settings(prefs);
-        self.subtitle_font_family = Some(family);
-        let note = format!("已设置字幕字体 {file}");
+        let note = format!("已设置{}字体 {file}", slot.label());
         self.settings.set_note(note.clone());
         self.push_log(note);
         true
@@ -8871,6 +8911,9 @@ impl AppState {
                 if prefs.subtitle_font_file.is_empty() {
                     self.subtitle_font_family = None;
                 }
+                if prefs.danmaku_font_file.is_empty() {
+                    self.danmaku_font_family = None;
+                }
                 save_settings(prefs);
                 self.sync_cast_receive();
                 self.pump_cast_receive();
@@ -8917,7 +8960,10 @@ impl AppState {
                 ));
             }
             SettingsAction::SubtitleFont => {
-                self.pending_font_pick = true;
+                self.pending_font_pick = Some(FontSlot::Subtitle);
+            }
+            SettingsAction::DanmakuFont => {
+                self.pending_font_pick = Some(FontSlot::Danmaku);
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -9968,9 +10014,13 @@ fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usi
 }
 
 /// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32。
-fn danmaku_style(size: f32, scale: u8) -> TextStyle {
+fn danmaku_style(size: f32, scale: u8, family: Option<tok::Family>) -> TextStyle {
     let percent = f32::from(scale.clamp(50, 200)) / 100.0;
-    TextStyle::new(size.clamp(16.0, 32.0) * percent, 600.0)
+    let style = TextStyle::new(size.clamp(16.0, 32.0) * percent, 600.0);
+    match family {
+        Some(family) => style.family(family),
+        None => style,
+    }
 }
 
 /// 弹幕不透明度：20%..=100%，越界夹取。
@@ -9987,6 +10037,7 @@ struct DanmakuView {
     show_scroll: bool,
     show_top: bool,
     show_bottom: bool,
+    family: Option<tok::Family>,
 }
 
 /// 顶部固定弹幕第 `slot` 条的纵坐标；超过可用行数后叠在最后一行。
@@ -10013,6 +10064,7 @@ fn danmaku_layer(
         show_scroll,
         show_top,
         show_bottom,
+        family,
     } = view;
     let mut layer = el()
         .key("player-danmaku-layer")
@@ -10030,7 +10082,7 @@ fn danmaku_layer(
         if message.is_empty() {
             continue;
         }
-        let style = danmaku_style(entry.size, scale);
+        let style = danmaku_style(entry.size, scale, family);
         let color = Color::srgb_u8(
             ((entry.color >> 16) & 0xff) as u8,
             ((entry.color >> 8) & 0xff) as u8,
@@ -10451,6 +10503,10 @@ fn player_view(state: &AppState, dark: bool) -> El {
                             show_scroll: state.settings.danmaku_show_scroll(),
                             show_top: state.settings.danmaku_show_top(),
                             show_bottom: state.settings.danmaku_show_bottom(),
+                            family: state
+                                .danmaku_font_family
+                                .as_deref()
+                                .map(tok::Family::intern),
                         },
                     )
                 } else {
@@ -13081,10 +13137,12 @@ mod tests {
 
     #[test]
     fn danmaku_style_follows_size_and_opacity() {
-        assert!((danmaku_style(20.0, 100).size - 20.0).abs() < f32::EPSILON);
-        assert!((danmaku_style(20.0, 150).size - 30.0).abs() < 1e-6);
-        assert!((danmaku_style(8.0, 200).size - 32.0).abs() < 1e-6);
-        assert!((danmaku_style(40.0, 50).size - 16.0).abs() < 1e-6);
+        assert!((danmaku_style(20.0, 100, None).size - 20.0).abs() < f32::EPSILON);
+        assert!((danmaku_style(20.0, 150, None).size - 30.0).abs() < 1e-6);
+        assert!((danmaku_style(8.0, 200, None).size - 32.0).abs() < 1e-6);
+        assert!((danmaku_style(40.0, 50, None).size - 16.0).abs() < 1e-6);
+        let family = tok::Family::intern("思源黑体");
+        assert_eq!(danmaku_style(20.0, 100, Some(family)).family, family);
         assert!((danmaku_opacity(100) - 1.0).abs() < f32::EPSILON);
         assert!((danmaku_opacity(40) - 0.4).abs() < 1e-6);
         assert!((danmaku_opacity(0) - 0.2).abs() < 1e-6);
@@ -14688,7 +14746,13 @@ mod tests {
         rt.frame(0.0);
         let mut applied = false;
         rt.update(|state: &mut AppState, tx: &mut Tx| {
-            applied = state.apply_subtitle_font(tx, "测试 字体.ttf", &bytes, Some(&dir));
+            applied = state.apply_external_font(
+                FontSlot::Subtitle,
+                tx,
+                "测试 字体.ttf",
+                &bytes,
+                Some(&dir),
+            );
         });
         assert!(applied);
         let family = rt.state.subtitle_font_family.clone().unwrap();
@@ -14714,12 +14778,64 @@ mod tests {
     }
 
     #[test]
+    fn applying_a_danmaku_font_registers_and_resets_it() {
+        let Some(bytes) = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok()) else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-danmaku-font-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let state = AppState::with_home(HomeState::new(Vec::new()));
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let mut applied = false;
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            applied = state.apply_external_font(
+                FontSlot::Danmaku,
+                tx,
+                "弹幕 字体.OTF",
+                &bytes,
+                Some(&dir),
+            );
+        });
+        assert!(applied);
+        assert!(rt.state.danmaku_font_family.is_some());
+        assert!(rt.state.subtitle_font_family.is_none());
+        assert_eq!(
+            rt.state.settings.settings().danmaku_font_file,
+            "弹幕 字体.otf"
+        );
+        assert_eq!(std::fs::read(dir.join("弹幕 字体.otf")).unwrap(), bytes);
+        assert!(
+            rt.state
+                .logs
+                .iter()
+                .any(|line| line.contains("已设置弹幕字体")),
+            "设置成功要写日志"
+        );
+        assert!(rt.state.settings.select(39));
+        assert!(rt.state.settings.activate());
+        assert!(rt.state.handle_settings_action());
+        assert!(rt.state.danmaku_font_family.is_none());
+        assert_eq!(rt.state.settings.settings().danmaku_font_file, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn picking_a_subtitle_font_rejects_non_font_files() {
         let mut state = AppState {
             screen: Screen::Settings,
             ..AppState::default()
         };
-        state.pending_font_pick = true;
+        state.pending_font_pick = Some(FontSlot::Subtitle);
         let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
         rt.poll = Some(poll);
         rt.frame(0.0);
