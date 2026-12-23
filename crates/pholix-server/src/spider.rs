@@ -5,11 +5,13 @@
 //! JS 执行由宿主通过 [`SpiderHost`] 注入。
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
+use crate::spider_source::{SourceError, SpiderSource};
 use crate::{Request, Response};
 
 const API: &str = "/spider-api";
@@ -74,6 +76,12 @@ pub trait SpiderInstance: Send {
 pub trait SpiderHost: Send + Sync {
     /// 调试源码根目录（创建会话返回的 `root`）；没有时为空串。
     fn root(&self) -> String {
+        String::new()
+    }
+
+    /// 源码版本历史的存放目录（TV `Path.cache()/spider-source-history`）；
+    /// 空串时用根目录下的 `.spider-source-history`。
+    fn history_root(&self) -> String {
         String::new()
     }
 
@@ -166,10 +174,17 @@ impl SpiderTestService {
             return self.files(request);
         }
         if method == "GET" && request.path == format!("{API}/versions") {
-            return Err(Failure::unsupported(
-                "Source files are not available on this platform",
-                "source_files_unavailable",
-            ));
+            let state = session
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            require_idle(&state)?;
+            let source = state
+                .source
+                .as_ref()
+                .ok_or_else(|| Failure::Conflict("Open a source file first".to_owned()))?;
+            let versions = source.versions().map_err(source_failure)?;
+            return Ok(json_response(200, &json!({"versions": versions})));
         }
         if method != "POST" {
             return Ok(json_response(405, &json!({"error": "POST required"})));
@@ -301,12 +316,11 @@ impl SpiderTestService {
             "/spiders" => Err(Failure::BadRequest(
                 "Java crawler JAR is required".to_owned(),
             )),
-            "/file" | "/save" | "/checkpoint" | "/version" | "/restore" => {
-                Err(Failure::unsupported(
-                    "Source files are not available on this platform",
-                    "source_files_unavailable",
-                ))
-            }
+            "/file" => self.select_source(session, &body),
+            "/save" => self.save_source(session, &body),
+            "/checkpoint" => self.checkpoint_source(session),
+            "/version" => self.version_source(session, &body),
+            "/restore" => self.restore_source(session, &body),
             _ => Err(Failure::BadRequest("Unknown crawler request".to_owned())),
         }
     }
@@ -397,6 +411,165 @@ impl SpiderTestService {
             Err(Failure::Unavailable("Playback unavailable".to_owned()))
         }
     }
+
+    /// 选择源码文件（TV `Client.select`）：规范化后须在根目录内且是 `.js` 文件。
+    fn select_source(
+        &self,
+        session: &Arc<Session>,
+        body: &Map<String, Value>,
+    ) -> Result<Response, Failure> {
+        let path = body_string(body, "path")?;
+        let root = self.host.root();
+        let history = self.source_history(&root);
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let file = resolve_source(&root, path)?;
+        let supported = file.is_file() && file.to_string_lossy().ends_with(".js");
+        if !supported {
+            return Err(Failure::BadRequest("Choose a .js file".to_owned()));
+        }
+        let source = SpiderSource::open(&file, &history).map_err(source_failure)?;
+        release(&mut state);
+        let snapshot = source.snapshot();
+        state.source = Some(source);
+        state.state = "idle".to_owned();
+        Ok(json_response(200, &snapshot))
+    }
+
+    /// 保存源码（TV `Client.save`）：版本不符或文件已变返回 409。
+    fn save_source(
+        &self,
+        session: &Arc<Session>,
+        body: &Map<String, Value>,
+    ) -> Result<Response, Failure> {
+        let version = body_string(body, "version")?;
+        let text = body_string(body, "text")?;
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let source = state
+            .source
+            .as_mut()
+            .ok_or_else(|| Failure::Conflict("Open a source file first".to_owned()))?;
+        let saved = source.save(version, text).map_err(source_failure)?;
+        release(&mut state);
+        state.state = "idle".to_owned();
+        Ok(json_response(200, &saved))
+    }
+
+    /// 为当前版本留快照（TV `Client.checkpoint`）。
+    fn checkpoint_source(&self, session: &Arc<Session>) -> Result<Response, Failure> {
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let source = state
+            .source
+            .as_mut()
+            .ok_or_else(|| Failure::Conflict("Open a source file first".to_owned()))?;
+        let versions = source.checkpoint().map_err(source_failure)?;
+        Ok(json_response(200, &json!({"versions": versions})))
+    }
+
+    /// 读取某个版本的源码（TV `Client.version`）。
+    fn version_source(
+        &self,
+        session: &Arc<Session>,
+        body: &Map<String, Value>,
+    ) -> Result<Response, Failure> {
+        let id = body_string(body, "id")?;
+        let state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let source = state
+            .source
+            .as_ref()
+            .ok_or_else(|| Failure::Conflict("Open a source file first".to_owned()))?;
+        let version = source.version(id).map_err(source_failure)?;
+        Ok(json_response(200, &version))
+    }
+
+    /// 恢复某个版本（TV `Client.restore`）。
+    fn restore_source(
+        &self,
+        session: &Arc<Session>,
+        body: &Map<String, Value>,
+    ) -> Result<Response, Failure> {
+        let path = body_string(body, "path")?;
+        let version = body_string(body, "version")?;
+        let id = body_string(body, "id")?;
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let source = state
+            .source
+            .as_mut()
+            .ok_or_else(|| Failure::Conflict("Open a source file first".to_owned()))?;
+        let restored = source.restore(path, version, id).map_err(source_failure)?;
+        release(&mut state);
+        state.state = "idle".to_owned();
+        Ok(json_response(200, &restored))
+    }
+
+    fn source_history(&self, root: &str) -> PathBuf {
+        let history = self.host.history_root();
+        if history.is_empty() {
+            Path::new(root).join(".spider-source-history")
+        } else {
+            PathBuf::from(history)
+        }
+    }
+}
+
+/// 请求体里的必填字符串字段（TV `body.getString`）。
+fn body_string<'a>(body: &'a Map<String, Value>, name: &str) -> Result<&'a str, Failure> {
+    body.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Failure::BadRequest("Invalid request body".to_owned()))
+}
+
+/// 规范化源码路径并确认它在根目录内（TV `SpiderTest.resolve`）。
+fn resolve_source(root: &str, path: &str) -> Result<PathBuf, Failure> {
+    let root = std::fs::canonicalize(root)
+        .map_err(|_| Failure::Forbidden("Choose a file in shared storage".to_owned()))?;
+    let file = std::fs::canonicalize(path)
+        .map_err(|_| Failure::BadRequest("Choose a .js file".to_owned()))?;
+    if !file.starts_with(&root) {
+        return Err(Failure::Forbidden(
+            "Choose a file in shared storage".to_owned(),
+        ));
+    }
+    Ok(file)
+}
+
+/// 源码错误映射为 HTTP 失败（TV 异常 → 400/403/409/500）。
+fn source_failure(error: SourceError) -> Failure {
+    match error.status() {
+        400 => Failure::BadRequest(error.to_string()),
+        403 => Failure::Forbidden(error.to_string()),
+        409 => Failure::Conflict(error.to_string()),
+        _ => Failure::Internal(error.to_string()),
+    }
+}
+
+/// 释放运行中的实例并把状态复位（TV `Client.release`）。
+fn release(state: &mut State) {
+    state.generation += 1;
+    if let Some(cancel) = state.cancel.take() {
+        cancel.cancel();
+    }
+    state.instance = None;
+    state.loaded = false;
 }
 
 struct Session {
@@ -415,6 +588,7 @@ struct State {
     generation: u64,
     instance: Option<Box<dyn SpiderInstance>>,
     cancel: Option<SpiderCancel>,
+    source: Option<SpiderSource>,
     last_access: u64,
     closed: bool,
 }
@@ -434,6 +608,7 @@ impl Session {
                 generation: 0,
                 instance: None,
                 cancel: None,
+                source: None,
                 last_access: now_millis(),
                 closed: false,
             }),
@@ -1505,8 +1680,8 @@ mod tests {
                 None,
             ))
             .unwrap();
-        assert_eq!(versions.status, 501);
-        assert_eq!(body_json(&versions)["code"], "source_files_unavailable");
+        assert_eq!(versions.status, 409);
+        assert_eq!(body_json(&versions)["error"], "Open a source file first");
 
         let unknown = service
             .handle(&request(
@@ -1633,5 +1808,210 @@ mod tests {
         assert_eq!(service.handle(&missing).unwrap().status, 500);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn selects_saves_and_restores_source_versions() {
+        let root =
+            std::env::temp_dir().join(format!("pholix-spider-source-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("crawler.js");
+        std::fs::write(&file, "v1").unwrap();
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        let outside =
+            std::env::temp_dir().join(format!("pholix-spider-outside-{}.js", std::process::id()));
+        std::fs::write(&outside, "x").unwrap();
+        let host = FakeHost::with_root("echo", &root.to_string_lossy());
+        let service = SpiderTestService::new(host);
+        let session = create(&service);
+        let canonical = std::fs::canonicalize(&root).unwrap();
+        let path = canonical.join("crawler.js").to_string_lossy().into_owned();
+
+        let versions = service
+            .handle(&request(
+                "GET",
+                "/spider-api/versions",
+                Some(&session),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(versions.status, 409);
+        assert_eq!(body_json(&versions)["error"], "Open a source file first");
+        let save = service
+            .handle(&request(
+                "POST",
+                "/spider-api/save",
+                Some(&session),
+                Some(&json!({"version": "x", "text": "y"})),
+            ))
+            .unwrap();
+        assert_eq!(save.status, 409);
+
+        let rejected = service
+            .handle(&request(
+                "POST",
+                "/spider-api/file",
+                Some(&session),
+                Some(&json!({"path": outside.to_string_lossy()})),
+            ))
+            .unwrap();
+        assert_eq!(rejected.status, 403);
+        assert_eq!(
+            body_json(&rejected)["error"],
+            "Choose a file in shared storage"
+        );
+        for path in [
+            canonical.join("notes.txt").to_string_lossy().into_owned(),
+            canonical.join("nope.js").to_string_lossy().into_owned(),
+        ] {
+            let bad = service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/file",
+                    Some(&session),
+                    Some(&json!({"path": path})),
+                ))
+                .unwrap();
+            assert_eq!(bad.status, 400);
+            assert_eq!(body_json(&bad)["error"], "Choose a .js file");
+        }
+
+        let selected = service
+            .handle(&request(
+                "POST",
+                "/spider-api/file",
+                Some(&session),
+                Some(&json!({"path": path})),
+            ))
+            .unwrap();
+        assert_eq!(selected.status, 200);
+        let body = body_json(&selected);
+        assert_eq!(body["name"], "crawler.js");
+        assert_eq!(body["path"], path.as_str());
+        assert_eq!(body["text"], "v1");
+        assert_eq!(body["writable"], true);
+        let version = body["version"].as_str().unwrap().to_owned();
+
+        let stale = service
+            .handle(&request(
+                "POST",
+                "/spider-api/save",
+                Some(&session),
+                Some(&json!({"version": "stale", "text": "v2"})),
+            ))
+            .unwrap();
+        assert_eq!(stale.status, 409);
+        assert_eq!(
+            body_json(&stale)["error"],
+            "Source changed. Reopen the file before saving."
+        );
+
+        let saved = service
+            .handle(&request(
+                "POST",
+                "/spider-api/save",
+                Some(&session),
+                Some(&json!({"version": version, "text": "v2"})),
+            ))
+            .unwrap();
+        assert_eq!(saved.status, 200);
+        let saved_version = body_json(&saved)["version"].as_str().unwrap().to_owned();
+        assert_ne!(saved_version, version);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
+
+        let versions = service
+            .handle(&request(
+                "GET",
+                "/spider-api/versions",
+                Some(&session),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(versions.status, 200);
+        let entries = body_json(&versions)["versions"].as_array().unwrap().clone();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["current"], false);
+        let old_id = entries[0]["id"].as_str().unwrap().to_owned();
+
+        let old = service
+            .handle(&request(
+                "POST",
+                "/spider-api/version",
+                Some(&session),
+                Some(&json!({"id": old_id})),
+            ))
+            .unwrap();
+        assert_eq!(old.status, 200);
+        assert_eq!(body_json(&old)["text"], "v1");
+        let invalid = service
+            .handle(&request(
+                "POST",
+                "/spider-api/version",
+                Some(&session),
+                Some(&json!({"id": "short"})),
+            ))
+            .unwrap();
+        assert_eq!(invalid.status, 400);
+        assert_eq!(body_json(&invalid)["error"], "Invalid source version");
+
+        let checkpoint = service
+            .handle(&request(
+                "POST",
+                "/spider-api/checkpoint",
+                Some(&session),
+                Some(&json!({})),
+            ))
+            .unwrap();
+        assert_eq!(checkpoint.status, 200);
+        let entries = body_json(&checkpoint)["versions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(entries.len(), 2);
+        let current = entries
+            .iter()
+            .find(|entry| entry["current"] == true)
+            .unwrap();
+        assert_eq!(current["size"], 2);
+
+        let wrong_path = service
+            .handle(&request(
+                "POST",
+                "/spider-api/restore",
+                Some(&session),
+                Some(&json!({"path": format!("{path}.other"), "version": saved_version, "id": old_id})),
+            ))
+            .unwrap();
+        assert_eq!(wrong_path.status, 409);
+        assert_eq!(
+            body_json(&wrong_path)["error"],
+            "Selected source changed. Reopen the file before restoring."
+        );
+        let restored = service
+            .handle(&request(
+                "POST",
+                "/spider-api/restore",
+                Some(&session),
+                Some(&json!({"path": path, "version": saved_version, "id": old_id})),
+            ))
+            .unwrap();
+        assert_eq!(restored.status, 200);
+        assert_eq!(body_json(&restored)["text"], "v1");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
+
+        let next = body_json(&restored)["version"].as_str().unwrap().to_owned();
+        let saved_again = service
+            .handle(&request(
+                "POST",
+                "/spider-api/save",
+                Some(&session),
+                Some(&json!({"version": next, "text": "v3"})),
+            ))
+            .unwrap();
+        assert_eq!(saved_again.status, 200);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v3");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
     }
 }
