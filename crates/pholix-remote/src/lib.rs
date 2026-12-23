@@ -67,6 +67,15 @@ impl Command {
     }
 }
 
+/// 带载荷的 `/action` 请求；与按键分开，避免把字符串塞进 `Copy` 的 `Command`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// 直接播放一个 HTTP(S) 地址。
+    Push(String),
+    /// 打开搜索页并立即搜索该关键词。
+    Search(String),
+}
+
 /// 页面轮询的播放状态。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
@@ -132,6 +141,7 @@ impl Remote {
 pub fn start(
     token: String,
     commands: Sender<Command>,
+    actions: Sender<Action>,
     status: Arc<Mutex<Status>>,
 ) -> Result<Remote, String> {
     let enabled = Arc::new(AtomicBool::new(true));
@@ -139,7 +149,7 @@ pub fn start(
         let token = token.clone();
         let enabled = Arc::clone(&enabled);
         Arc::new(move |request: Request| -> Response {
-            handle(&request, &token, &enabled, &commands, &status)
+            dispatch(&request, &token, &enabled, &commands, &actions, &status)
         })
     };
     let server = pholix_server::serve_on(("0.0.0.0", 0), handler)?;
@@ -152,11 +162,25 @@ pub fn start(
     })
 }
 
+/// 测试用的无载荷入口：只有控制类请求能发命令，动作请求会被丢弃。
+#[cfg(test)]
 fn handle(
     request: &Request,
     token: &str,
     enabled: &AtomicBool,
     commands: &Sender<Command>,
+    status: &Mutex<Status>,
+) -> Response {
+    let (actions, _rx) = std::sync::mpsc::channel();
+    dispatch(request, token, enabled, commands, &actions, status)
+}
+
+fn dispatch(
+    request: &Request,
+    token: &str,
+    enabled: &AtomicBool,
+    commands: &Sender<Command>,
+    actions: &Sender<Action>,
     status: &Mutex<Status>,
 ) -> Response {
     if request.path == "/" && request.method == "GET" {
@@ -287,7 +311,7 @@ fn handle(
             Response::text(200, "application/json", body)
         }
         ("GET", "/media") => media_json(status),
-        ("GET", "/action") => action(request, commands),
+        ("GET", "/action") => action(request, commands, actions),
         ("GET", "/remote/info") => {
             let body = format!(
                 r#"{{"name":"Pholix","version":{},"os":{},"arch":{}}}"#,
@@ -352,13 +376,38 @@ fn media_json(status: &Mutex<Status>) -> Response {
 }
 
 /// `/action?do=control&type=…`：只支持播放控制；其余动作明确回 501。
-fn action(request: &Request, commands: &Sender<Command>) -> Response {
-    if request.query.get("do").map(String::as_str) != Some("control") {
-        return Response::text(
-            501,
-            "application/json",
-            r#"{"ok":false,"error":"unsupported"}"#,
-        );
+fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action>) -> Response {
+    let job = request.query.get("do").map(String::as_str);
+    if job != Some("control") {
+        let action = match job {
+            Some("push") => request
+                .query
+                .get("url")
+                .map(|url| url.trim())
+                .filter(|url| playable_url(url))
+                .map(|url| Action::Push(url.to_owned())),
+            Some("search") => request
+                .query
+                .get("word")
+                .map(|word| word.trim())
+                .filter(|word| !word.is_empty() && word.chars().count() <= 100)
+                .map(|word| Action::Search(word.to_owned())),
+            _ => None,
+        };
+        return match action {
+            Some(action) => match actions.send(action) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None if job.is_some_and(|job| job == "push" || job == "search") => {
+                Response::text(400, "application/json", r#"{"ok":false}"#)
+            }
+            None => Response::text(
+                501,
+                "application/json",
+                r#"{"ok":false,"error":"unsupported"}"#,
+            ),
+        };
     }
     let command = match request.query.get("type").map(String::as_str) {
         Some("play") => Command::Play,
@@ -373,6 +422,14 @@ fn action(request: &Request, commands: &Sender<Command>) -> Response {
         Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
         Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
     }
+}
+
+/// `push` 只接受可直接播放的 HTTP(S) 地址，避免遥控端把本机文件路径塞进播放器。
+fn playable_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    url.len() <= 4096
+        && !url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        && (lower.starts_with("http://") || lower.starts_with("https://"))
 }
 
 /// 海报字节代理：浏览器直连图床常被 Referer/CORS 挡住，改由局域网服务取回。
@@ -862,11 +919,12 @@ mod tests {
     #[test]
     fn started_server_serves_the_page_and_accepts_keys() {
         let (tx, rx) = std::sync::mpsc::channel();
+        let (actions, _action_rx) = std::sync::mpsc::channel();
         let status = Arc::new(Mutex::new(Status {
             title: "片名".to_owned(),
             ..Status::default()
         }));
-        let remote = start("tok".to_owned(), tx, status).unwrap();
+        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
         let addr = remote.addr();
         let get = |path: &str| {
             use std::io::{Read, Write};
@@ -963,6 +1021,60 @@ mod tests {
             .status,
             403
         );
+    }
+
+    #[test]
+    fn action_push_and_search_validate_and_reach_the_host() {
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        for (query, expected) in [
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "push"),
+                    ("url", " https://cdn.test/a.m3u8 "),
+                ],
+                Action::Push("https://cdn.test/a.m3u8".to_owned()),
+            ),
+            (
+                vec![("k", "t"), ("do", "search"), ("word", " 漫长的季节 ")],
+                Action::Search("漫长的季节".to_owned()),
+            ),
+        ] {
+            let response = dispatch(
+                &request("/action", &query),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+            );
+            assert_eq!(response.status, 200);
+            assert_eq!(action_rx.try_recv().unwrap(), expected);
+        }
+        for query in [
+            vec![("k", "t"), ("do", "push")],
+            vec![("k", "t"), ("do", "push"), ("url", "file:///etc/passwd")],
+            vec![("k", "t"), ("do", "push"), ("url", "https://a/b c")],
+            vec![("k", "t"), ("do", "search"), ("word", "  ")],
+        ] {
+            assert_eq!(
+                dispatch(
+                    &request("/action", &query),
+                    "t",
+                    &enabled,
+                    &commands,
+                    &actions,
+                    &status
+                )
+                .status,
+                400,
+                "{query:?}"
+            );
+        }
+        assert!(action_rx.try_recv().is_err());
     }
 
     #[test]

@@ -1990,6 +1990,9 @@ pub struct AppState {
     remote: Option<pholix_remote::Remote>,
     #[cfg(not(target_arch = "wasm32"))]
     remote_rx: Option<Receiver<pholix_remote::Command>>,
+    /// `/action?do=push|search`：带字符串载荷，走独立通道。
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_actions: Option<Receiver<pholix_remote::Action>>,
     #[cfg(not(target_arch = "wasm32"))]
     remote_status: Arc<Mutex<pholix_remote::Status>>,
     web: Option<WebState>,
@@ -3085,6 +3088,8 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             remote_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
+            remote_actions: None,
+            #[cfg(not(target_arch = "wasm32"))]
             remote_status: Arc::new(Mutex::new(pholix_remote::Status::default())),
             web: None,
             web_back: Screen::Home,
@@ -3261,11 +3266,14 @@ impl AppState {
         let enabled = self.settings.settings().remote_enabled;
         if enabled && self.remote.is_none() {
             let (tx, rx) = mpsc::channel();
-            match pholix_remote::start(remote_token(), tx, Arc::clone(&self.remote_status)) {
+            let (actions, action_rx) = mpsc::channel();
+            match pholix_remote::start(remote_token(), tx, actions, Arc::clone(&self.remote_status))
+            {
                 Ok(remote) => {
                     self.settings
                         .set_note(format!("网页遥控：{}", remote.url()));
                     self.remote_rx = Some(rx);
+                    self.remote_actions = Some(action_rx);
                     self.remote = Some(remote);
                 }
                 Err(error) => {
@@ -3302,6 +3310,15 @@ impl AppState {
             return false;
         }
         let mut dirty = false;
+        let mut actions = Vec::new();
+        if let Some(rx) = self.remote_actions.as_ref() {
+            while let Ok(action) = rx.try_recv() {
+                actions.push(action);
+            }
+        }
+        for action in actions {
+            dirty |= self.apply_remote_action(action);
+        }
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.push_log(format!("遥控：{command:?}"));
             if let pholix_remote::Command::Play = command {
@@ -6215,6 +6232,43 @@ impl AppState {
         false
     }
 
+    /// 遥控端发起的带载荷动作：直接起播或带关键词进搜索页。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_remote_action(&mut self, action: pholix_remote::Action) -> bool {
+        match action {
+            pholix_remote::Action::Push(url) => {
+                self.push_log(format!("遥控：推送 {url}"));
+                self.play_external(&url, "推送播放");
+                true
+            }
+            pholix_remote::Action::Search(word) => {
+                self.search = Some(SearchState::with_keyword(&word));
+                self.screen = Screen::Search;
+                self.handle_search_action(SearchAction::Start(word))
+            }
+        }
+    }
+
+    /// 接管外部地址（投屏、遥控推送）：清掉上一部影片的剧集/历史状态后起播。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_external(&mut self, source: &str, title: &str) {
+        self.player_title = title.to_owned();
+        self.player_artist.clear();
+        self.player_episode_label.clear();
+        self.player_artwork.clear();
+        self.player_from_live = false;
+        self.fallback_resume_ms = 0;
+        self.result_position_ms = 0;
+        if self.screen != Screen::Player {
+            self.player_back = self.screen;
+        }
+        self.screen = Screen::Player;
+        self.history_key.clear();
+        self.episode_url.clear();
+        self.skip_segments.clear();
+        self.start_player(source, &std::collections::BTreeMap::new(), false);
+    }
+
     /// 把 DLNA 控制命令应用到本地播放器，并把实际进度回填给控制点。
     #[cfg(not(target_arch = "wasm32"))]
     fn pump_cast_receive(&mut self) -> bool {
@@ -6246,19 +6300,7 @@ impl AppState {
                     clip.pause();
                 }
             } else {
-                self.player_title = "DLNA 投屏".to_owned();
-                self.player_artist.clear();
-                self.player_episode_label.clear();
-                self.player_artwork.clear();
-                self.player_from_live = false;
-                if self.screen != Screen::Player {
-                    self.player_back = self.screen;
-                }
-                self.screen = Screen::Player;
-                self.history_key.clear();
-                self.episode_url.clear();
-                self.skip_segments.clear();
-                self.start_player(&uri, &std::collections::BTreeMap::new(), false);
+                self.play_external(&uri, "DLNA 投屏");
             }
             dirty = true;
         }
@@ -11300,6 +11342,19 @@ mod tests {
         assert_eq!(fallback_episode_indices(&flags, "高清"), Some((2, 0)));
         assert_eq!(fallback_episode_indices(&flags, ""), Some((1, 0)));
         assert_eq!(fallback_episode_indices(&flags[..1], ""), None);
+    }
+
+    #[test]
+    fn remote_search_action_opens_the_search_page_with_the_word() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(
+            state.apply_remote_action(pholix_remote::Action::Search(" 漫长的季节 ".to_owned()))
+        );
+        assert_eq!(state.screen, Screen::Search);
+        assert_eq!(
+            state.search.as_ref().map(SearchState::keyword),
+            Some("漫长的季节")
+        );
     }
 
     #[test]
