@@ -1114,7 +1114,7 @@ fn fetch_online_subtitles(
         return Err(if errors.is_empty() {
             pholix_ui::t!("subtitle.err_not_found").to_owned()
         } else {
-            errors.join("；")
+            errors.join(pholix_ui::t!("app.error_separator"))
         });
     }
     Ok((found, more))
@@ -2467,14 +2467,18 @@ fn soap_call_text(
 #[cfg(target_arch = "wasm32")]
 fn spawn_cast_volume(_control: String, _volume: u8, _wake: Option<Waker>) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    let _ = tx.send(CastMsg::Status(
+        pholix_ui::t!("cast.web_unsupported").to_owned(),
+    ));
     rx
 }
 
 #[cfg(target_arch = "wasm32")]
 fn spawn_cast_seek(_control: String, _seconds: u64, _wake: Option<Waker>) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    let _ = tx.send(CastMsg::Status(
+        pholix_ui::t!("cast.web_unsupported").to_owned(),
+    ));
     rx
 }
 
@@ -2486,7 +2490,9 @@ fn spawn_cast_position(_control: String, _wake: Option<Waker>) -> Receiver<CastM
 #[cfg(target_arch = "wasm32")]
 fn spawn_cast_stop(_control: String, _wake: Option<Waker>) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    let _ = tx.send(CastMsg::Status(
+        pholix_ui::t!("cast.web_unsupported").to_owned(),
+    ));
     rx
 }
 
@@ -2499,14 +2505,18 @@ fn spawn_cast(
 ) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(CastMsg::Devices(Vec::new()));
-    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    let _ = tx.send(CastMsg::Status(
+        pholix_ui::t!("cast.web_unsupported").to_owned(),
+    ));
     rx
 }
 
 #[cfg(target_arch = "wasm32")]
 fn spawn_cast_search(_wake: Option<Waker>) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status("Web 宿主暂不支持投屏".to_owned()));
+    let _ = tx.send(CastMsg::Status(
+        pholix_ui::t!("cast.web_unsupported").to_owned(),
+    ));
     rx
 }
 
@@ -3382,14 +3392,14 @@ impl CastState {
                         pholix_ui::Tap::CastMute,
                     ))
                     .child(pholix_ui::tap_button(
-                        "−10s",
+                        pholix_ui::t!("cast.seek_back"),
                         "cast-seek-back".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::CastSeekBack,
                     ))
                     .child(pholix_ui::tap_button(
-                        "+10s",
+                        pholix_ui::t!("cast.seek_forward"),
                         "cast-seek-forward".to_owned(),
                         dark,
                         taps,
@@ -4607,7 +4617,7 @@ fn dialog_flag(
     match object.get(name) {
         None | Some(serde_json::Value::Null) => Ok(fallback),
         Some(serde_json::Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(format!("对话框 {name} 必须是布尔值")),
+        Some(_) => Err(pholix_ui::tf!("dialog.err_flag", ("name", &name))),
     }
 }
 
@@ -4622,7 +4632,7 @@ fn dialog_limit(
         Some(value) => value
             .as_u64()
             .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| format!("对话框输入项 {name} 必须是非负整数")),
+            .ok_or_else(|| pholix_ui::tf!("dialog.err_limit", ("name", &name))),
     }
 }
 
@@ -5054,10 +5064,10 @@ impl AppState {
             match pholix_remote::start(remote_token(), tx, actions, Arc::clone(&self.remote_status))
             {
                 Ok(remote) => {
-                    self.settings.set_note(format!(
-                        "网页遥控：{}（配对码 {}）",
-                        remote.url(),
-                        remote.pairing_code()
+                    self.settings.set_note(pholix_ui::tf!(
+                        "remote.started",
+                        ("url", &remote.url()),
+                        ("code", &remote.pairing_code())
                     ));
                     self.remote_rx = Some(rx);
                     self.remote_actions = Some(action_rx);
@@ -5065,7 +5075,8 @@ impl AppState {
                 }
                 Err(error) => {
                     self.settings.set_remote_enabled(false);
-                    self.settings.set_note(format!("网页遥控启动失败：{error}"));
+                    self.settings
+                        .set_note(pholix_ui::tf!("remote.start_failed", ("error", &error)));
                     save_settings(self.settings.settings());
                     return;
                 }
@@ -5074,7 +5085,7 @@ impl AppState {
         if let Some(remote) = self.remote.as_ref() {
             remote.set_enabled(enabled);
             if !enabled {
-                self.settings.set_note("网页遥控已关闭");
+                self.settings.set_note(pholix_ui::t!("remote.closed"));
             }
         }
     }
@@ -5091,22 +5102,22 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_remote(&mut self, tx: &mut Tx) -> bool {
         for line in pholix_js::take_plugin_logs() {
-            self.push_log(format!("插件：{line}"));
+            self.push_log(pholix_ui::tf!("log.plugin", ("line", &line)));
         }
         let mut dirty = false;
         if let Some(rx) = self.sync_send.take() {
             match rx.try_recv() {
                 Ok(Ok(())) => {
-                    self.push_log("同步：发送完成".to_owned());
+                    self.push_log(pholix_ui::t!("remote.sync_sent"));
                     dirty = true;
                 }
                 Ok(Err(error)) => {
-                    self.set_error(format!("同步发送失败：{error}"));
+                    self.set_error(pholix_ui::tf!("remote.sync_send_failed", ("error", &error)));
                     dirty = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => self.sync_send = Some(rx),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.set_error("同步发送中断");
+                    self.set_error(pholix_ui::t!("remote.sync_send_interrupted"));
                     dirty = true;
                 }
             }
@@ -5130,7 +5141,10 @@ impl AppState {
             }
         }
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.push_log(format!("遥控：{command:?}"));
+            self.push_log(pholix_ui::tf!(
+                "log.remote",
+                ("command", &format!("{command:?}"))
+            ));
             if let pholix_remote::Command::Play = command {
                 if let Some(clip) = self.media.as_ref() {
                     clip.play();
@@ -5287,7 +5301,7 @@ impl AppState {
     /// 设置用户可见错误，同时写一条日志，供遥控页回看。
     fn set_error(&mut self, message: impl Into<String>) {
         let message = message.into();
-        self.push_log(format!("错误：{message}"));
+        self.push_log(pholix_ui::tf!("log.error", ("message", &message)));
         self.error = Some(message);
     }
 
@@ -5360,8 +5374,8 @@ impl AppState {
     fn poll_spider_play(&mut self) -> bool {
         let mut dirty = false;
         while let Ok(url) = self.spider_rx.try_recv() {
-            self.push_log(format!("插件调试：播放 {url}"));
-            self.play_external(&url, "插件调试");
+            self.push_log(pholix_ui::tf!("log.debug_play", ("url", &url)));
+            self.play_external(&url, pholix_ui::t!("app.debug_title"));
             dirty = true;
         }
         dirty
@@ -5380,9 +5394,12 @@ impl AppState {
         self.settings
             .set_subtitle_keys(subdl, opensubtitles, subsource, assrt);
         save_settings(self.settings.settings());
-        self.settings.set_note(format!(
-            "已保存字幕站点密钥：{} 个",
-            pholix_feature_settings::key_count(&self.settings.settings())
+        self.settings.set_note(pholix_ui::tf!(
+            "settings.keys_saved",
+            (
+                "count",
+                &pholix_feature_settings::key_count(&self.settings.settings())
+            )
         ));
         self.screen = Screen::Settings;
         true
@@ -5404,7 +5421,7 @@ impl AppState {
             return false;
         };
         if let Err(error) = tx.open_url(&url) {
-            self.set_error(format!("无法打开浏览器：{error}"));
+            self.set_error(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
         }
         true
     }
@@ -5577,7 +5594,7 @@ impl AppState {
             time: now_millis(),
             url: (!url.is_empty()).then_some(url),
             json: Some(json),
-            name: Some("当前配置".to_owned()),
+            name: Some(pholix_ui::t!("config.current").to_owned()),
             ..pholix_store::model::ConfigRecord::default()
         });
     }
@@ -5655,7 +5672,7 @@ impl AppState {
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 if let Some(depot) = self.depot.as_mut() {
-                    depot.error = Some("配置加载线程已退出".to_owned());
+                    depot.error = Some(pholix_ui::t!("config.thread_exited").to_owned());
                 }
                 true
             }
@@ -5967,7 +5984,7 @@ impl AppState {
                     return false;
                 }
                 let Some(url) = play.url.as_ref() else {
-                    self.set_error("播放地址为空");
+                    self.set_error(pholix_ui::t!("player.empty_url"));
                     return true;
                 };
                 let index = usize::try_from(url.position).unwrap_or_default();
@@ -5978,7 +5995,7 @@ impl AppState {
                     .map(|value| value.v.clone())
                     .unwrap_or_default();
                 if source.is_empty() {
-                    self.set_error("播放地址为空");
+                    self.set_error(pholix_ui::t!("player.empty_url"));
                     return true;
                 }
                 if needs_parse(&play, &self.config_flags) {
@@ -5996,7 +6013,7 @@ impl AppState {
                         .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
                         .cloned();
                     let Some(parse) = parse else {
-                        self.set_error("配置里没有可用的 JSON 解析服务");
+                        self.set_error(pholix_ui::t!("config.no_parse"));
                         return true;
                     };
                     self.pending = catalog::parse_json(
@@ -6076,7 +6093,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let families = tx.add_font(bytes);
         match families.first().cloned() {
             Some(family) => state.subtitle_font_family = Some(family),
-            None => state.push_log("字幕字体无法注册，已回退默认字体".to_owned()),
+            None => state.push_log(pholix_ui::t!("font.register_failed_subtitle")),
         }
         dirty = true;
     }
@@ -6084,7 +6101,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let families = tx.add_font(bytes);
         match families.first().cloned() {
             Some(family) => state.danmaku_font_family = Some(family),
-            None => state.push_log("弹幕字体无法注册，已回退默认字体".to_owned()),
+            None => state.push_log(pholix_ui::t!("font.register_failed_danmaku")),
         }
         dirty = true;
     }
@@ -6375,7 +6392,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             && !state.playback_failed
         {
             state.playback_failed = true;
-            state.error = Some(format!("播放失败：{message}"));
+            state.error = Some(pholix_ui::tf!("player.failed", ("message", &message)));
             dirty = true;
             if state.player_from_live {
                 if state.settings.settings().live_change && state.next_live_line() {
@@ -6430,16 +6447,18 @@ fn config_candidates() -> Vec<std::path::PathBuf> {
 /// 下载/读取子配置并解析；支持 http(s) 与本地路径。
 fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
     let text = if url.starts_with("http://") || url.starts_with("https://") {
-        catalog::fetch_text(url).ok_or_else(|| format!("下载配置失败：{url}"))?
+        catalog::fetch_text(url)
+            .ok_or_else(|| pholix_ui::tf!("config.download_failed", ("url", &url)))?
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let path = url.strip_prefix("file://").unwrap_or(url);
-            std::fs::read_to_string(path).map_err(|error| format!("读取配置失败：{error}"))?
+            std::fs::read_to_string(path)
+                .map_err(|error| pholix_ui::tf!("config.read_failed", ("error", &error)))?
         }
         #[cfg(target_arch = "wasm32")]
         {
-            return Err("Web 宿主无法读取本地配置，请使用 http(s) 地址".to_owned());
+            return Err(pholix_ui::t!("config.web_local_unsupported").to_owned());
         }
     };
     parse_json(&text).map_err(|error| error.to_string())
@@ -6467,7 +6486,7 @@ fn remote_depot(value: &str) -> Option<Depot> {
         return None;
     }
     Some(Depot {
-        name: "远程配置".to_owned(),
+        name: pholix_ui::t!("config.remote_name").to_owned(),
         url: url.to_owned(),
     })
 }
@@ -6500,7 +6519,7 @@ fn load_config_preferring(config_url: &str) -> ConfigDocument {
     if let Some(url) = web_config_url() {
         return fetch_config(&url).unwrap_or_else(|_| {
             ConfigDocument::Depot(vec![Depot {
-                name: "URL 配置".to_owned(),
+                name: pholix_ui::t!("config.url_name").to_owned(),
                 url,
             }])
         });
@@ -6580,7 +6599,7 @@ fn post_sync(
         return Err(format!("HTTP {}", response.status));
     }
     if response.text().trim() != "OK" {
-        return Err("无效的同步响应".to_owned());
+        return Err(pholix_ui::t!("remote.invalid_sync_response").to_owned());
     }
     Ok(())
 }
@@ -6859,11 +6878,21 @@ fn run_chatgpt_sign_in(
     let unchanged = || account.clone();
     let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => listener,
-        Err(error) => return (unchanged(), Err(format!("登录监听失败：{error}"))),
+        Err(error) => {
+            return (
+                unchanged(),
+                Err(pholix_ui::tf!("chatgpt.listen_failed", ("error", &error))),
+            );
+        }
     };
     let port = match listener.local_addr() {
         Ok(address) => address.port(),
-        Err(error) => return (unchanged(), Err(format!("登录监听失败：{error}"))),
+        Err(error) => {
+            return (
+                unchanged(),
+                Err(pholix_ui::tf!("chatgpt.listen_failed", ("error", &error))),
+            );
+        }
     };
     let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
     let state = random_token(32);
@@ -6914,7 +6943,10 @@ fn run_chatgpt_sign_in(
     if !(200..300).contains(&keys_status) {
         return (
             unchanged(),
-            Err(format!("无法获取 ChatGPT 公钥（HTTP {keys_status}）")),
+            Err(pholix_ui::tf!(
+                "chatgpt.keys_failed",
+                ("status", &keys_status)
+            )),
         );
     }
     let id_token = match chatgpt::id_token(&token_body) {
@@ -6934,7 +6966,7 @@ fn run_chatgpt_sign_in(
     let (token, result) = match grant {
         chatgpt::TokenGrant::Granted(token) => (Some(token), Ok(())),
         chatgpt::TokenGrant::PermissionMissing => {
-            (None, Err("该账号没有 ChatGPT 翻译权限".to_owned()))
+            (None, Err(pholix_ui::t!("chatgpt.no_permission").to_owned()))
         }
     };
     let mut next = account.clone();
@@ -6960,10 +6992,10 @@ fn wait_for_callback(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消登录".to_owned());
+            return Err(pholix_ui::t!("chatgpt.cancelled").to_owned());
         }
         if std::time::Instant::now() >= deadline {
-            return Err("登录超时，请重试".to_owned());
+            return Err(pholix_ui::t!("chatgpt.timeout").to_owned());
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -6979,11 +7011,11 @@ fn wait_for_callback(
                     Some(Ok(None)) => respond_callback(&mut stream, false),
                     Some(Err(CallbackError::Denied)) => {
                         respond_callback(&mut stream, false);
-                        return Err("已拒绝授权".to_owned());
+                        return Err(pholix_ui::t!("chatgpt.denied").to_owned());
                     }
                     Some(Err(CallbackError::Invalid)) => {
                         respond_callback(&mut stream, false);
-                        return Err("授权回调无效".to_owned());
+                        return Err(pholix_ui::t!("chatgpt.invalid_callback").to_owned());
                     }
                     None => respond_callback(&mut stream, false),
                 }
@@ -6991,7 +7023,7 @@ fn wait_for_callback(
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(error) => return Err(format!("登录监听失败：{error}")),
+            Err(error) => return Err(pholix_ui::tf!("chatgpt.listen_failed", ("error", &error))),
         }
     }
 }
@@ -7594,7 +7626,7 @@ impl AppState {
             .media
             .as_ref()
             .map_or(0, |clip| resume_position_ms(clip.time(), clip.duration()));
-        self.error = Some("所有线路播放失败，正在搜索其他源…".to_owned());
+        self.error = Some(pholix_ui::t!("player.all_lines_failed").to_owned());
         self.fallback_hits.clear();
         self.fallback_stage = Some(FallbackStage::Search(rx));
         true
@@ -7628,7 +7660,10 @@ impl AppState {
                     self.next_fallback_source()
                 }
                 Ok(Loaded::Failed(message)) => {
-                    self.error = Some(format!("其他源搜索失败：{message}"));
+                    self.error = Some(pholix_ui::tf!(
+                        "player.fallback_search_failed",
+                        ("message", &message)
+                    ));
                     true
                 }
                 Ok(_) => false,
@@ -7637,7 +7672,8 @@ impl AppState {
                     false
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.error = Some("其他源搜索失败".to_owned());
+                    self.error =
+                        Some(pholix_ui::t!("player.fallback_search_failed_plain").to_owned());
                     true
                 }
             },
@@ -7694,10 +7730,13 @@ impl AppState {
                 from_key: self.history_key.clone(),
                 rx,
             });
-            self.error = Some(format!("正在切换源：{}", hit.vod.vod_name));
+            self.error = Some(pholix_ui::tf!(
+                "player.switching_source",
+                ("name", &hit.vod.vod_name)
+            ));
             return true;
         }
-        self.error = Some("没有找到可用的其他源".to_owned());
+        self.error = Some(pholix_ui::t!("player.no_fallback_source").to_owned());
         true
     }
 
@@ -8562,7 +8601,7 @@ impl AppState {
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(payload);
         self.subtitle_pending = Some(rx);
-        self.subtitle_note = "正在翻译字幕…".to_owned();
+        self.subtitle_note = pholix_ui::t!("translate.in_progress").to_owned();
     }
 
     /// 取消正在进行的字幕翻译并清空进度。
@@ -9120,7 +9159,7 @@ impl AppState {
 
     /// 播放载荷里与当前会话有关的字段。
     fn apply_play_metadata(&mut self, play: &VodResult) {
-        self.push_log(format!("播放：{}", self.player_title));
+        self.push_log(pholix_ui::tf!("log.play", ("title", &self.player_title)));
         self.finish_playback_report();
         self.report_item = play.playback_report.clone();
         self.report_site = self.current_site.clone();
@@ -9791,7 +9830,10 @@ impl AppState {
             Err(error) => {
                 self.settings.set_cast_receive(false);
                 save_settings(self.settings.settings());
-                self.set_error(format!("接收投屏启动失败：{error}"));
+                self.set_error(pholix_ui::tf!(
+                    "cast.receive_start_failed",
+                    ("error", &error)
+                ));
                 true
             }
         }
@@ -9809,12 +9851,17 @@ impl AppState {
             Ok(pixels) => match pixels.to_png() {
                 Some(png) => request.reply(Ok(png)),
                 None => {
-                    state.push_log("遥控截图编码失败".to_owned());
-                    request.reply(Err("截图编码失败".to_owned()));
+                    state.push_log(pholix_ui::t!("remote.screenshot_encode_failed"));
+                    request.reply(Err(
+                        pholix_ui::t!("remote.screenshot_encode_error").to_owned()
+                    ));
                 }
             },
             Err(error) => {
-                state.push_log(format!("遥控截图失败：{error}"));
+                state.push_log(pholix_ui::tf!(
+                    "remote.screenshot_failed",
+                    ("error", &error)
+                ));
                 request.reply(Err(error.to_string()));
             }
         });
@@ -9827,8 +9874,8 @@ impl AppState {
             // 截图需要 `Tx::capture_frame`，在 `poll_remote` 里先行分派。
             pholix_remote::Action::Screenshot(_) => false,
             pholix_remote::Action::Push(url) => {
-                self.push_log(format!("遥控：推送 {url}"));
-                self.play_external(&url, "推送播放");
+                self.push_log(pholix_ui::tf!("log.remote_push", ("url", &url)));
+                self.play_external(&url, pholix_ui::t!("app.push_title"));
                 true
             }
             pholix_remote::Action::Search(word) => {
@@ -9845,7 +9892,7 @@ impl AppState {
                 if !keys.apply_setting(&name, &text) {
                     return false;
                 }
-                self.push_log(format!("遥控：设置字幕密钥 {name}"));
+                self.push_log(pholix_ui::tf!("log.remote_set_key", ("name", &name)));
                 true
             }
             pholix_remote::Action::File(path) => self.apply_remote_file(&path),
@@ -9876,14 +9923,22 @@ impl AppState {
                             .count();
                         self.history_db.sync_history(&records, force);
                         self.history_state = None;
-                        self.push_log(format!(
-                            "同步：接收历史 {count} 条{}",
-                            if force { "（覆盖）" } else { "" }
+                        self.push_log(pholix_ui::tf!(
+                            "log.sync_receive_history",
+                            ("count", &count),
+                            (
+                                "suffix",
+                                &if force {
+                                    pholix_ui::t!("remote.overwrite_suffix")
+                                } else {
+                                    ""
+                                }
+                            )
                         ));
                         true
                     }
                     Err(_) => {
-                        self.set_error("同步历史数据无效");
+                        self.set_error(pholix_ui::t!("remote.invalid_history"));
                         true
                     }
                 }
@@ -9897,14 +9952,22 @@ impl AppState {
                             .count();
                         self.history_db.sync_keeps(&records, force);
                         self.favorites_state = None;
-                        self.push_log(format!(
-                            "同步：接收收藏 {count} 条{}",
-                            if force { "（覆盖）" } else { "" }
+                        self.push_log(pholix_ui::tf!(
+                            "log.sync_receive_keep",
+                            ("count", &count),
+                            (
+                                "suffix",
+                                &if force {
+                                    pholix_ui::t!("remote.overwrite_suffix")
+                                } else {
+                                    ""
+                                }
+                            )
                         ));
                         true
                     }
                     Err(_) => {
-                        self.set_error("同步收藏数据无效");
+                        self.set_error(pholix_ui::t!("remote.invalid_keep"));
                         true
                     }
                 }
@@ -9916,16 +9979,26 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn send_sync(&mut self, kind: pholix_remote::SyncKind, force: bool, device: &str) -> bool {
         let Some((form, count)) = self.sync_send_form(kind) else {
-            self.set_error("同步数据无效");
+            self.set_error(pholix_ui::t!("remote.invalid_sync"));
             return true;
         };
         let label = match kind {
-            pholix_remote::SyncKind::History => "历史",
-            pholix_remote::SyncKind::Keep => "收藏",
+            pholix_remote::SyncKind::History => pholix_ui::t!("remote.sync_history_label"),
+            pholix_remote::SyncKind::Keep => pholix_ui::t!("favorites.title"),
         };
-        self.push_log(format!(
-            "同步：向 {device} 发送{label} {count} 条{}",
-            if force { "（覆盖）" } else { "" }
+        self.push_log(pholix_ui::tf!(
+            "log.sync_send",
+            ("device", &device),
+            ("label", &label),
+            ("count", &count),
+            (
+                "suffix",
+                &if force {
+                    pholix_ui::t!("remote.overwrite_suffix")
+                } else {
+                    ""
+                }
+            )
         ));
         let wake = self.wake.0.clone();
         let target = device.to_owned();
@@ -10013,7 +10086,11 @@ impl AppState {
             }
         };
         let from = cast_device_name(device);
-        self.push_log(format!("投屏：{from} → {}", cast.title));
+        self.push_log(pholix_ui::tf!(
+            "log.cast_receive",
+            ("from", &from),
+            ("title", &cast.title)
+        ));
         let site = self
             .home
             .sites()
@@ -10048,11 +10125,11 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_remote_file(&mut self, path: &str) -> bool {
         if path.to_ascii_lowercase().ends_with(".apk") {
-            self.set_error("当前平台不支持安装 APK");
+            self.set_error(pholix_ui::t!("remote.apk_unsupported"));
             return true;
         }
         if pholix_subtitle::Format::detect(path).is_none() {
-            self.set_error("遥控文件仅支持字幕");
+            self.set_error(pholix_ui::t!("remote.file_subtitle_only"));
             return true;
         }
         if self.screen != Screen::Player {
@@ -10065,21 +10142,29 @@ impl AppState {
             .to_owned();
         let bytes = match std::fs::metadata(path).and_then(|meta| {
             if meta.len() > MAX_LOCAL_SUBTITLE_BYTES as u64 {
-                Err(std::io::Error::other("字幕文件超过 8 MiB"))
+                Err(std::io::Error::other(pholix_ui::t!(
+                    "subtitle.err_too_large"
+                )))
             } else {
                 std::fs::read(path)
             }
         }) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.subtitle_note = format!("读取字幕失败：{error}");
-                self.push_log(format!("遥控：读取字幕失败 {error}"));
+                self.subtitle_note = pholix_ui::tf!("subtitle.err_read_failed", ("error", &error));
+                self.push_log(pholix_ui::tf!(
+                    "log.remote_subtitle_failed",
+                    ("error", &error)
+                ));
                 return true;
             }
         };
         match local_subtitle(&name, &bytes) {
             Ok(cues) => {
-                self.push_log(format!("遥控：载入字幕 {name}"));
+                self.push_log(pholix_ui::tf!(
+                    "log.remote_subtitle_loaded",
+                    ("name", &name)
+                ));
                 self.apply_local_subtitle(name, cues);
                 true
             }
@@ -10132,7 +10217,7 @@ impl AppState {
             pholix_remote::Refresh::Live => {
                 let was_live = self.screen == Screen::Live;
                 if !self.load_live_sources() {
-                    self.set_error("直播源加载失败");
+                    self.set_error(pholix_ui::t!("live.load_failed"));
                     return true;
                 }
                 if was_live {
@@ -10188,7 +10273,7 @@ impl AppState {
                     return false;
                 }
                 if !is_danmaku_source(&path) {
-                    self.set_error("不支持的弹幕源");
+                    self.set_error(pholix_ui::t!("danmaku_search.err_unsupported"));
                     return true;
                 }
                 self.danmaku_sources.clear();
@@ -10206,14 +10291,14 @@ impl AppState {
                     ..pholix_core::model::Sub::default()
                 };
                 if track_format(&sub).is_none() && !is_zip_track(&sub) {
-                    self.set_error("不支持的字幕地址");
+                    self.set_error(pholix_ui::t!("subtitle.err_unsupported_url"));
                     return true;
                 }
                 self.sub_tracks.push(sub);
                 self.sub_index = self.sub_tracks.len() - 1;
                 self.subtitle_on = true;
                 self.subtitle_delay = 0.0;
-                self.subtitle_note = "已载入遥控字幕".to_owned();
+                self.subtitle_note = pholix_ui::t!("subtitle.remote_loaded").to_owned();
                 self.persist_play_prefs();
                 self.fetch_subtitle();
                 true
@@ -10246,7 +10331,7 @@ impl AppState {
         let Some(entry) = pholix_danmaku::parse_inline(payload) else {
             return false;
         };
-        self.push_log(format!("遥控：弹幕 {}", entry.text));
+        self.push_log(pholix_ui::tf!("log.remote_danmaku", ("text", &entry.text)));
         insert_inline_danmaku(&mut self.danmaku, entry, now);
         self.danmaku_lanes =
             danmaku_lane_plan(&self.danmaku, f64::from(self.settings.danmaku_seconds()));
@@ -10303,7 +10388,7 @@ impl AppState {
                     clip.pause();
                 }
             } else {
-                self.play_external(&uri, "DLNA 投屏");
+                self.play_external(&uri, pholix_ui::t!("app.dlna_title"));
             }
             dirty = true;
         }
@@ -10393,11 +10478,11 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn export_backup(&mut self) -> bool {
         let Some(db) = self.history_db.0.as_ref() else {
-            self.settings.set_note("备份失败：本地数据库不可用");
+            self.settings.set_note(pholix_ui::t!("backup.err_no_db"));
             return true;
         };
         let Some(dir) = backup_dir() else {
-            self.settings.set_note("备份失败：找不到数据目录");
+            self.settings.set_note(pholix_ui::t!("backup.err_no_dir"));
             return true;
         };
         match pholix_store::backup_file::save(
@@ -10411,16 +10496,20 @@ impl AppState {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or("");
-                self.settings.set_note(format!("已导出备份：{name}"));
+                self.settings
+                    .set_note(pholix_ui::tf!("backup.exported", ("name", &name)));
             }
-            Err(error) => self.settings.set_note(format!("备份失败：{error}")),
+            Err(error) => self
+                .settings
+                .set_note(pholix_ui::tf!("backup.failed", ("error", &error))),
         }
         true
     }
 
     #[cfg(target_arch = "wasm32")]
     fn export_backup(&mut self) -> bool {
-        self.settings.set_note("Web 宿主不支持备份");
+        self.settings
+            .set_note(pholix_ui::t!("backup.web_unsupported"));
         true
     }
 
@@ -10428,11 +10517,13 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn import_backup(&mut self) -> bool {
         let Some(db) = self.history_db.0.as_ref() else {
-            self.settings.set_note("恢复失败：本地数据库不可用");
+            self.settings
+                .set_note(pholix_ui::t!("backup.restore_no_db"));
             return true;
         };
         let Some(dir) = backup_dir() else {
-            self.settings.set_note("恢复失败：找不到数据目录");
+            self.settings
+                .set_note(pholix_ui::t!("backup.restore_no_dir"));
             return true;
         };
         if let Some(root) = dir.parent() {
@@ -10440,26 +10531,29 @@ impl AppState {
         }
         let files = pholix_store::backup_file::files(&dir).unwrap_or_default();
         let Some(path) = files.first() else {
-            self.settings.set_note("没有可恢复的备份");
+            self.settings.set_note(pholix_ui::t!("backup.none"));
             return true;
         };
         match pholix_store::backup_file::restore(db, path) {
             Ok(backup) => {
                 self.history_state = None;
                 self.favorites_state = None;
-                self.settings.set_note(format!(
-                    "已恢复 {} 条历史；重启后生效",
-                    backup.history.len()
+                self.settings.set_note(pholix_ui::tf!(
+                    "backup.restored",
+                    ("count", &backup.history.len())
                 ));
             }
-            Err(error) => self.settings.set_note(format!("恢复失败：{error}")),
+            Err(error) => self
+                .settings
+                .set_note(pholix_ui::tf!("backup.restore_failed", ("error", &error))),
         }
         true
     }
 
     #[cfg(target_arch = "wasm32")]
     fn import_backup(&mut self) -> bool {
-        self.settings.set_note("Web 宿主不支持备份");
+        self.settings
+            .set_note(pholix_ui::t!("backup.web_unsupported"));
         true
     }
 
@@ -10530,7 +10624,7 @@ impl AppState {
         if let Some(plugins) = self.plugins.as_mut() {
             plugins.mark_cleared();
             if !removed {
-                plugins.set_note("没有可删除的缓存，下次进入站点会重新下载");
+                plugins.set_note(pholix_ui::t!("plugins.no_cache"));
             }
         }
         true
@@ -10557,9 +10651,9 @@ impl AppState {
                 save_settings(self.settings.settings());
                 apply_user_agent(&value);
                 self.settings.set_note(if value.is_empty() {
-                    "已恢复默认 UA"
+                    pholix_ui::t!("settings.ua_reset")
                 } else {
-                    "UA 已保存"
+                    pholix_ui::t!("settings.ua_saved")
                 });
                 true
             }
@@ -10575,17 +10669,17 @@ impl AppState {
                         self.start_manual_danmaku_search(&keyword, &episode);
                     } else if let Some(page) = self.danmaku_search_page.as_mut() {
                         page.set_note(if value.is_empty() {
-                            "已恢复默认弹幕库"
+                            pholix_ui::t!("settings.danmaku_api_reset")
                         } else {
-                            "弹幕库已保存"
+                            pholix_ui::t!("settings.danmaku_api_saved")
                         });
                     }
                     return true;
                 }
                 self.settings.set_note(if value.is_empty() {
-                    "已恢复默认弹幕库"
+                    pholix_ui::t!("settings.danmaku_api_reset")
                 } else {
-                    "弹幕库已保存"
+                    pholix_ui::t!("settings.danmaku_api_saved")
                 });
                 true
             }
@@ -10750,7 +10844,7 @@ impl AppState {
         {
             let _ = (client_id, consent);
             if let Some(page) = self.chatgpt_page.as_mut() {
-                page.set_note("当前平台不支持 ChatGPT 账号登录".to_owned());
+                page.set_note(pholix_ui::t!("chatgpt.sign_in_unsupported").to_owned());
             }
             true
         }
@@ -10758,13 +10852,13 @@ impl AppState {
         {
             if cfg!(test) {
                 if let Some(page) = self.chatgpt_page.as_mut() {
-                    page.set_note("测试环境跳过登录".to_owned());
+                    page.set_note(pholix_ui::t!("chatgpt.test_skip").to_owned());
                 }
                 return true;
             }
             if let Some(page) = self.chatgpt_page.as_mut() {
                 page.set_signing_in(true);
-                page.set_note("已打开浏览器，请完成授权…".to_owned());
+                page.set_note(pholix_ui::t!("chatgpt.browser_opened").to_owned());
             }
             let (tx, rx) = mpsc::channel();
             self.chatgpt_rx = Some(rx);
@@ -10787,7 +10881,7 @@ impl AppState {
         self.chatgpt_rx = None;
         if let Some(page) = self.chatgpt_page.as_mut() {
             page.set_signing_in(false);
-            page.set_note("已取消登录".to_owned());
+            page.set_note(pholix_ui::t!("chatgpt.cancelled").to_owned());
         }
         true
     }
@@ -10820,7 +10914,7 @@ impl AppState {
         {
             let _ = (client_id, refresh);
             if let Some(page) = self.chatgpt_page.as_mut() {
-                page.set_note("已退出登录".to_owned());
+                page.set_note(pholix_ui::t!("chatgpt.signed_out").to_owned());
             }
             true
         }
@@ -10828,13 +10922,13 @@ impl AppState {
         {
             if cfg!(test) {
                 if let Some(page) = self.chatgpt_page.as_mut() {
-                    page.set_note("已退出登录".to_owned());
+                    page.set_note(pholix_ui::t!("chatgpt.signed_out").to_owned());
                 }
                 return true;
             }
             if let Some(page) = self.chatgpt_page.as_mut() {
                 page.set_signing_out(true);
-                page.set_note("正在退出登录…".to_owned());
+                page.set_note(pholix_ui::t!("chatgpt.signing_out").to_owned());
             }
             let (tx, rx) = mpsc::channel();
             self.chatgpt_rx = Some(rx);
@@ -10853,7 +10947,7 @@ impl AppState {
             if let Err(error) = tx.open_url(&url)
                 && let Some(page) = self.chatgpt_page.as_mut()
             {
-                page.set_note(format!("无法打开浏览器：{error}"));
+                page.set_note(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
             }
             dirty = true;
         }
@@ -10867,7 +10961,10 @@ impl AppState {
                     if let Err(error) = tx.open_url(&url) {
                         self.cancel_chatgpt_sign_in();
                         if let Some(page) = self.chatgpt_page.as_mut() {
-                            page.set_note(format!("无法打开浏览器：{error}"));
+                            page.set_note(pholix_ui::tf!(
+                                "app.open_browser_failed",
+                                ("error", &error)
+                            ));
                         }
                     }
                     dirty = true;
@@ -10885,9 +10982,9 @@ impl AppState {
                     if let Some(page) = self.chatgpt_page.as_mut() {
                         page.set_signing_in(false);
                         page.set_note(match result {
-                            Ok(()) => format!(
-                                "已登录 ChatGPT 账号：{}",
-                                label.unwrap_or_else(|| "ChatGPT".to_owned())
+                            Ok(()) => pholix_ui::tf!(
+                                "chatgpt.signed_in",
+                                ("account", &label.unwrap_or_else(|| "ChatGPT".to_owned()))
                             ),
                             Err(message) => message,
                         });
@@ -10900,9 +10997,9 @@ impl AppState {
                         page.set_signing_out(false);
                         page.set_note(
                             if revoked {
-                                "已退出登录"
+                                pholix_ui::t!("chatgpt.signed_out")
                             } else {
-                                "已退出登录（未能吊销令牌）"
+                                pholix_ui::t!("chatgpt.signed_out_revoke_failed")
                             }
                             .to_owned(),
                         );
@@ -11021,7 +11118,7 @@ impl AppState {
             .collect();
         if ready.is_empty() {
             if let Some(page) = self.translation_services.as_mut() {
-                page.set_note("没有可测速的翻译服务");
+                page.set_note(pholix_ui::t!("translate.no_probe_services"));
             }
             return true;
         }
@@ -11135,9 +11232,9 @@ impl AppState {
             page.replace_settings(settings);
             page.set_sorting(false);
             page.set_note(if applied {
-                "已按测速排序"
+                pholix_ui::t!("translate.sorted_by_probe")
             } else {
-                "自动排序失败：没有服务测速成功"
+                pholix_ui::t!("translate.sort_failed")
             });
         }
     }
@@ -11186,7 +11283,9 @@ impl AppState {
         let result = match rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => Err("测试已中断".to_owned()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(pholix_ui::t!("translate.test_interrupted").to_owned())
+            }
         };
         self.translation_probe_rx = None;
         if let Some(edit) = self.translation_edit.as_mut() {
@@ -11281,10 +11380,20 @@ impl AppState {
         if let Some(page) = self.translation_services.as_mut() {
             page.replace_settings(settings);
         }
-        self.settings.set_note(format!(
-            "已保存{}配置：{}",
-            pholix_feature_settings::translation_service_label(service),
-            if ready { "可用" } else { "待补全" }
+        self.settings.set_note(pholix_ui::tf!(
+            "settings.translation_saved",
+            (
+                "service",
+                &pholix_feature_settings::translation_service_label(service)
+            ),
+            (
+                "status",
+                &if ready {
+                    pholix_ui::t!("settings.translation_service_available")
+                } else {
+                    pholix_ui::t!("settings.translation_service_incomplete")
+                }
+            )
         ));
         self.screen = Screen::TranslationServices;
         true
@@ -11392,7 +11501,7 @@ impl AppState {
             return false;
         };
         if self.episode_url.is_empty() {
-            self.cast.status = "当前没有正在播放的剧集".to_owned();
+            self.cast.status = pholix_ui::t!("cast.no_episode").to_owned();
             return true;
         }
         if self.cast.searching {
@@ -11400,7 +11509,7 @@ impl AppState {
         }
         let uri = self.cast_url();
         self.cast.searching = true;
-        self.cast.status = format!("正在投屏到 {}…", device.name);
+        self.cast.status = pholix_ui::tf!("cast.connecting_to", ("name", &device.name));
         let title = if self.player_artist.is_empty() {
             self.player_title.clone()
         } else {
@@ -11417,7 +11526,7 @@ impl AppState {
             match pholix_dlna::media::MediaProxy::start() {
                 Ok(proxy) => self.cast_proxy = Some(proxy),
                 Err(error) => {
-                    self.cast.status = format!("媒体代理启动失败，直接投屏：{error}");
+                    self.cast.status = pholix_ui::tf!("cast.proxy_failed", ("error", &error));
                 }
             }
         }
@@ -11446,7 +11555,7 @@ impl AppState {
             return false;
         };
         let Some(control) = device.rendering_control.clone() else {
-            self.cast.status = "当前设备不支持音量控制".to_owned();
+            self.cast.status = pholix_ui::t!("cast.no_volume_control").to_owned();
             return true;
         };
         let target = (i16::from(self.cast.volume) + delta).clamp(0, 100) as u8;
@@ -11464,7 +11573,7 @@ impl AppState {
             return false;
         };
         let Some(control) = device.rendering_control.clone() else {
-            self.cast.status = "当前设备不支持音量控制".to_owned();
+            self.cast.status = pholix_ui::t!("cast.no_volume_control").to_owned();
             return true;
         };
         let target = if self.cast.muted || self.cast.volume == 0 {
@@ -11477,9 +11586,9 @@ impl AppState {
         self.cast.muted = target == 0;
         self.cast.searching = true;
         self.cast.status = if target == 0 {
-            "正在静音…".to_owned()
+            pholix_ui::t!("cast.muting").to_owned()
         } else {
-            format!("正在恢复音量为 {target}%…")
+            pholix_ui::tf!("cast.unmuting", ("volume", &target))
         };
         self.cast_rx = Some(spawn_cast_volume(control, target, self.wake.0.clone()));
         true
@@ -11502,7 +11611,7 @@ impl AppState {
             target
         };
         self.cast.searching = true;
-        self.cast.status = format!("正在跳转到 {}…", format_seconds(target as i64));
+        self.cast.status = pholix_ui::tf!("cast.seeking", ("time", &format_seconds(target as i64)));
         self.cast_rx = Some(spawn_cast_seek(
             device.av_control,
             target,
@@ -11723,12 +11832,12 @@ impl AppState {
         };
         if clip.is_picture_in_picture() {
             clip.exit_picture_in_picture();
-            self.subtitle_note = "已退出画中画".to_owned();
+            self.subtitle_note = pholix_ui::t!("player.pip_exited").to_owned();
         } else if clip.can_enter_picture_in_picture() {
             clip.request_picture_in_picture();
-            self.subtitle_note = "正在进入画中画".to_owned();
+            self.subtitle_note = pholix_ui::t!("player.pip_entering").to_owned();
         } else {
-            self.subtitle_note = "当前平台不支持画中画".to_owned();
+            self.subtitle_note = pholix_ui::t!("player.pip_unsupported").to_owned();
         }
         true
     }
@@ -11745,7 +11854,7 @@ impl AppState {
             self.history_db
                 .set_favorite(&pholix_store::model::KeepRecord {
                     key: name.clone(),
-                    site_name: Some("直播".to_owned()),
+                    site_name: Some(pholix_ui::t!("live.title").to_owned()),
                     vod_name: Some(name.clone()),
                     create_time: now_millis(),
                     kind: 1,
@@ -11877,7 +11986,7 @@ impl AppState {
                 let pending = catalog::search_all(sites, keyword, self.wake.0.clone());
                 if pending.is_none() {
                     search.set_loading(false);
-                    self.set_error("搜索不可用");
+                    self.set_error(pholix_ui::t!("search.unavailable"));
                     return true;
                 }
                 self.pending = pending;
@@ -12269,32 +12378,74 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             }
         }
         Screen::Keys => state.keys.as_ref().map_or_else(
-            || status_page(dark, "字幕站点密钥", "", "keys-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("settings.subtitle_keys"),
+                    "",
+                    "keys-empty",
+                )
+            },
             |keys| keys.view(dark),
         ),
         Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
-            || status_page(dark, "字幕站点", "", "subtitle-services-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("settings.subtitle_sites"),
+                    "",
+                    "subtitle-services-empty",
+                )
+            },
             |page| page.view(dark, &state.taps),
         ),
         Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
-            || status_page(dark, "翻译服务", "", "translation-services-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-services-empty",
+                )
+            },
             |page| page.view(dark, &state.taps),
         ),
         Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
-            || status_page(dark, "翻译服务", "", "translation-edit-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-edit-empty",
+                )
+            },
             |edit| edit.view(dark, &state.taps),
         ),
         Screen::ChatGptAccount => state.chatgpt_page.as_ref().map_or_else(
-            || status_page(dark, "ChatGPT 账号", "", "chatgpt-account-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("settings.chatgpt_title"),
+                    "",
+                    "chatgpt-account-empty",
+                )
+            },
             |page| page.view(dark, &state.taps),
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
-            || status_page(dark, "网页登录", "", "web-empty"),
+            || status_page(dark, pholix_ui::t!("app.web_title"), "", "web-empty"),
             |web| web_view(web, dark, &state.taps),
         ),
         Screen::Dialog => state.dialog.as_ref().map_or_else(
-            || status_page(dark, "插件对话框", "", "dialog-empty"),
+            || {
+                status_page(
+                    dark,
+                    pholix_ui::t!("dialog.default_title"),
+                    "",
+                    "dialog-empty",
+                )
+            },
             |dialog| dialog.view(dark, &state.taps),
         ),
         Screen::Player => return player_view(state, dark),
@@ -12303,7 +12454,14 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 edit.view(dark)
             } else {
                 state.danmaku_search_page.as_ref().map_or_else(
-                    || status_page(dark, "弹幕搜索", "", "danmaku-search-empty"),
+                    || {
+                        status_page(
+                            dark,
+                            pholix_ui::t!("danmaku_search.title"),
+                            "",
+                            "danmaku-search-empty",
+                        )
+                    },
                     |page| page.view(dark, &state.taps),
                 )
             }
@@ -12311,7 +12469,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Picker => {
             return match (state.picker, state.detail.as_ref()) {
                 (Some(kind), Some(detail)) => detail.picker_view(kind, dark, &state.taps),
-                _ => loading(dark, "播放"),
+                _ => loading(dark, pholix_ui::t!("player.title")),
             };
         }
     };
@@ -12325,10 +12483,13 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     .video(clip, SurfaceFit::Fit),
             )
             .child(
-                text(format!("媒体状态：{:?}", clip.state()))
-                    .key("media-status")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                text(pholix_ui::tf!(
+                    "app.media_status",
+                    ("state", &format!("{:?}", clip.state()))
+                ))
+                .key("media-status")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
             );
     }
     root
@@ -13955,9 +14116,11 @@ fn spider_debug_source(api: &str) -> Result<String, String> {
         .strip_prefix("file://")
         .or_else(|| api.starts_with('/').then_some(api));
     if let Some(path) = path {
-        return std::fs::read_to_string(path).map_err(|error| format!("读取插件源码失败：{error}"));
+        return std::fs::read_to_string(path)
+            .map_err(|error| pholix_ui::tf!("plugins.read_source_failed", ("error", &error)));
     }
-    catalog::fetch_text(&catalog::convert_url(api)).ok_or_else(|| "下载插件源码失败".to_owned())
+    catalog::fetch_text(&catalog::convert_url(api))
+        .ok_or_else(|| pholix_ui::t!("plugins.download_source_failed").to_owned())
 }
 
 /// 启动 `/proxy` 服务并把基址交给 JS 宿主；进程内只启动一次。
@@ -14096,23 +14259,26 @@ fn fallback_episode_indices(
 fn parse_open_url(url: &str) -> Result<(String, String), String> {
     let url = url.trim();
     if playable_media_url(url) {
-        return Ok((url.to_owned(), "外部播放".to_owned()));
+        return Ok((
+            url.to_owned(),
+            pholix_ui::t!("app.external_title").to_owned(),
+        ));
     }
     let Some(rest) = url
         .get(.."pholix://".len())
         .filter(|prefix| prefix.eq_ignore_ascii_case("pholix://"))
         .map(|_| &url["pholix://".len()..])
     else {
-        return Err("不支持的链接".to_owned());
+        return Err(pholix_ui::t!("app.link_unsupported").to_owned());
     };
     let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
     if !action.trim_end_matches('/').eq_ignore_ascii_case("play") {
-        return Err("不支持的链接动作".to_owned());
+        return Err(pholix_ui::t!("app.link_action_unsupported").to_owned());
     }
     let params = pholix_core::query::parse_query(query);
     let target = params.get("url").map_or("", |value| value.trim());
     if !playable_media_url(target) {
-        return Err("链接缺少有效的播放地址".to_owned());
+        return Err(pholix_ui::t!("app.link_missing_url").to_owned());
     }
     let title = params
         .get("title")
@@ -14122,7 +14288,7 @@ fn parse_open_url(url: &str) -> Result<(String, String), String> {
         .take(100)
         .collect::<String>();
     let title = if title.is_empty() {
-        "分享播放".to_owned()
+        pholix_ui::t!("app.share_title").to_owned()
     } else {
         title
     };
@@ -14192,10 +14358,10 @@ fn sniff_play_url(text: &str) -> Option<String> {
 fn on_open_url(state: &mut AppState, url: &str, _tx: &mut Tx) {
     match parse_open_url(url) {
         Ok((target, title)) => {
-            state.push_log(format!("深链：打开 {target}"));
+            state.push_log(pholix_ui::tf!("log.deeplink", ("target", &target)));
             state.play_external(&target, &title);
         }
-        Err(error) => state.set_error(format!("无法打开链接：{error}")),
+        Err(error) => state.set_error(pholix_ui::tf!("app.open_link_failed", ("error", &error))),
     }
 }
 
@@ -14204,9 +14370,9 @@ fn on_share(state: &mut AppState, content: rune::SharedContent, _tx: &mut Tx) {
     let text = content.text.unwrap_or_default();
     let Some(url) = sniff_play_url(&text) else {
         if !content.files.is_empty() {
-            state.set_error("暂不支持分享文件，请分享播放地址");
+            state.set_error(pholix_ui::t!("app.share_files_unsupported"));
         } else {
-            state.set_error("分享内容里没有可播放的地址");
+            state.set_error(pholix_ui::t!("app.share_no_url"));
         }
         return;
     };
@@ -14220,8 +14386,8 @@ fn on_share(state: &mut AppState, content: rune::SharedContent, _tx: &mut Tx) {
                 .collect::<String>()
         })
         .filter(|subject| !subject.trim().is_empty())
-        .unwrap_or_else(|| "分享播放".to_owned());
-    state.push_log(format!("分享：打开 {url}"));
+        .unwrap_or_else(|| pholix_ui::t!("app.share_title").to_owned());
+    state.push_log(pholix_ui::tf!("log.share", ("url", &url)));
     state.play_external(&url, &title);
 }
 
@@ -15766,7 +15932,7 @@ mod tests {
         assert_eq!(state.error.as_deref(), Some("测试失败"));
         assert_eq!(
             state.remote_snapshot().logs.last().map(String::as_str),
-            Some("错误：测试失败")
+            Some(pholix_ui::tf!("log.error", ("message", &"测试失败")).as_str())
         );
     }
 
@@ -16044,7 +16210,7 @@ mod tests {
             rendering_control: None,
         });
         assert!(state.cast_volume(10));
-        assert_eq!(state.cast.status, "当前设备不支持音量控制");
+        assert_eq!(state.cast.status, pholix_ui::t!("cast.no_volume_control"));
         assert_eq!(state.cast.volume, 0);
     }
 
@@ -16135,6 +16301,7 @@ mod tests {
 
     #[test]
     fn language_row_switches_locale_and_persists_preference() {
+        let previous = pholix_ui::i18n::current_locale();
         let mut state = AppState {
             screen: Screen::Settings,
             ..AppState::default()
@@ -16156,6 +16323,7 @@ mod tests {
         assert!(state.handle_settings_action());
         assert_eq!(state.settings.settings().language, "en");
         assert_eq!(pholix_ui::i18n::current_locale(), "en");
+        assert!(pholix_ui::i18n::set_locale(previous));
     }
 
     #[test]
@@ -17373,7 +17541,10 @@ mod tests {
             rt.state
                 .logs
                 .iter()
-                .any(|line| line.contains("遥控截图失败"))
+                .any(|line| line.contains(&pholix_ui::tf!(
+                    "remote.screenshot_failed",
+                    ("error", &"window closed before frame capture completed")
+                )))
         );
     }
 
@@ -17387,11 +17558,17 @@ mod tests {
         );
         assert_eq!(
             parse_open_url("PHOLIX://play/?url=https://cdn.test/a.m3u8"),
-            Ok(("https://cdn.test/a.m3u8".to_owned(), "分享播放".to_owned()))
+            Ok((
+                "https://cdn.test/a.m3u8".to_owned(),
+                pholix_ui::t!("app.share_title").to_owned()
+            ))
         );
         assert_eq!(
             parse_open_url("https://cdn.test/a.m3u8"),
-            Ok(("https://cdn.test/a.m3u8".to_owned(), "外部播放".to_owned()))
+            Ok((
+                "https://cdn.test/a.m3u8".to_owned(),
+                pholix_ui::t!("app.external_title").to_owned()
+            ))
         );
         assert_eq!(
             parse_open_url("pholix://play?url=https://cdn.test/a.m3u8&title=a%0Ab"),
@@ -17430,14 +17607,12 @@ mod tests {
             .unwrap();
         assert!(state.poll_spider_play());
         assert_eq!(state.screen, Screen::Player);
-        assert_eq!(state.player_title, "插件调试");
+        assert_eq!(state.player_title, pholix_ui::t!("app.debug_title"));
         assert!(state.media.is_some());
-        assert!(
-            state
-                .logs
-                .iter()
-                .any(|line| line.contains("插件调试：播放"))
-        );
+        assert!(state.logs.iter().any(|line| line.contains(&pholix_ui::tf!(
+            "log.debug_play",
+            ("url", &"https://cdn.test/spider.m3u8")
+        ))));
         assert!(!state.poll_spider_play());
     }
 
@@ -17482,7 +17657,10 @@ mod tests {
         let mut state = AppState::with_home(HomeState::new(Vec::new()));
         on_share(&mut state, content, &mut tx);
         assert_ne!(state.screen, Screen::Player);
-        assert_eq!(state.error.as_deref(), Some("分享内容里没有可播放的地址"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("app.share_no_url"))
+        );
     }
 
     #[test]
@@ -18366,7 +18544,7 @@ mod tests {
                 .danmaku_search_page
                 .as_ref()
                 .map(DanmakuSearchState::note),
-            Some("不支持的弹幕源")
+            Some(pholix_ui::t!("danmaku_search.err_unsupported"))
         );
     }
 
@@ -18867,14 +19045,20 @@ mod tests {
             force: false,
             targets: "{}".to_owned(),
         }));
-        assert_eq!(state.error.as_deref(), Some("同步历史数据无效"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("remote.invalid_history"))
+        );
         state.error = None;
         assert!(state.apply_remote_action(pholix_remote::Action::Sync {
             kind: pholix_remote::SyncKind::Keep,
             force: false,
             targets: "bad".to_owned(),
         }));
-        assert_eq!(state.error.as_deref(), Some("同步收藏数据无效"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("remote.invalid_keep"))
+        );
     }
 
     #[test]
@@ -19065,10 +19249,16 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert!(state.apply_remote_file("/tmp/app.apk"));
-        assert_eq!(state.error.as_deref(), Some("当前平台不支持安装 APK"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("remote.apk_unsupported"))
+        );
         state.error = None;
         assert!(state.apply_remote_file("/tmp/notes.txt"));
-        assert_eq!(state.error.as_deref(), Some("遥控文件仅支持字幕"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("remote.file_subtitle_only"))
+        );
     }
 
     #[test]
@@ -19135,7 +19325,10 @@ mod tests {
         assert!(state.apply_refresh(pholix_remote::Refresh::Subtitle(
             "https://example.com/a.bin".to_owned()
         )));
-        assert_eq!(state.error.as_deref(), Some("不支持的字幕地址"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("subtitle.err_unsupported_url"))
+        );
     }
 
     #[test]
