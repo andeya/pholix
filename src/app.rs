@@ -7254,7 +7254,7 @@ fn load_live(config_url: &str) -> Option<LiveLoad> {
             && (live_url.starts_with("http://") || live_url.starts_with("https://"))
             && let Some(inner) = catalog::fetch_text_with_headers(&live_url, &live.headers())
         {
-            pholix_live::parser::parse(live, &inner);
+            pholix_live::parser::parse_source(live, &inner);
         }
         if live.epg.is_empty() {
             // 部分直播配置只在顶层给 `epg`，选中源里没有。
@@ -12617,7 +12617,7 @@ impl AppState {
             let epg = live.epg.clone();
             let headers = live.headers();
             if let Some(text) = catalog::fetch_text_with_headers(&url, &headers) {
-                pholix_live::parser::parse(live, &text);
+                pholix_live::parser::parse_source(live, &text);
                 if live.name.is_empty() {
                     live.name = name;
                 }
