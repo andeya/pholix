@@ -206,6 +206,8 @@
 | 4.4c | 遥控日志接口 | 完成（应用级） | 根包 `logs: VecDeque` 上限 200，`set_error`/起播/遥控命令写入；`Status.logs` 随快照下发，`/log/info?k=` 校验 token 与开关后返回 `{"lines":[...]}`；页面 `#logs` 展示最近 80 条；`log_info_returns_escaped_lines_and_requires_the_token`、`remote_logs_keep_the_newest_entries`；插件 console 进同一队列（`plugin_logs_are_drained_by_the_host`） |
 | 4.3c | DLNA 接收端接入 | 完成（桌面） | 设置页「接收投屏」开关（`Settings.cast_receive`，落 `settings.json`）；开启启动 `pholix-dlna::host`，每帧消费 `Renderer`：URI 起播、Play/Pause/Stop 控制播放器、Seek、音量/静音双向同步，回填进度/时长/音量；关闭停止 SSDP 并 byebye；headless `settings-dark` 布局含新行（`接收投屏 关`）；62 个根测试；Web 无 UDP 不启动；GENA 事件已支持（`SUBSCRIBE`/`UNSUBSCRIBE` + `NOTIFY`，传输状态/URI/时长/音量/静音去重推送）；渲染器 UDN 首次启动生成并落 `settings.json`，同网多实例不再共用固定 UUID |
 
+| 4.5 | 分享与深链 | 完成（无真机 E2E） | 播放页主控制行新增「分享」（`player-share`），经 Rune `Tx::share` 调起系统分享面板，分享当前 `episode_url` 与「片名 集名」标题，结果（已分享到 X / 已取消分享 / 分享失败）写状态行与日志，无地址时提示「当前没有可分享的播放地址」；`App::on_open_url` 解析 `pholix://play?url=<编码地址>&title=<编码标题>`（也接受直接打开的 http(s) 地址）并起播，非法链接写错误；`App::on_share` 取分享文本里的第一个 http(s) 地址（去尾随标点）按 subject 作标题起播，无地址/仅文件分别提示；`run()` 用 `rune::url_schemes(["pholix"])` 限定桌面深链 scheme；Android 清单加 VIEW/BROWSABLE `pholix` 与 SEND text/plain intent-filter，iOS Info.plist 加 `CFBundleURLTypes`；5 个根测试（深链解析、链接嗅探、深链起播、分享起播、分享面板往返与无地址提示）；查询串解码抽到 `pholix-core::query`（server 与 app 共用，1 个 core 测试）；wasm check、clippy、arch-check 通过 |
+
 ## M5 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |
@@ -237,4 +239,4 @@
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
 4. JS 插件：按插件配额。
 5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/media`、`/image`、`/action`、`/screenshot`、`/ocr`、`/spider`）。
+6. 其他：i18n、更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/screenshot`、`/ocr`、`/spider`）。

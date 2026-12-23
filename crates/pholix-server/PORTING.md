@@ -4,7 +4,7 @@
 
 ## 已完成
 
-- 回环 `TcpListener` + 每连接线程；HTTP/1.1 请求行、查询串（`%XX`/`+`）、小写头名、`Content-Length` 正文，上限 64 KiB 头 / 8 MiB 正文。
+- 回环 `TcpListener` + 每连接线程；HTTP/1.1 请求行、查询串（`%XX`/`+`，解码统一在 `pholix-core::query`，server 与 app 深链共用）、小写头名、`Content-Length` 正文，上限 64 KiB 头 / 8 MiB 正文。
 - 响应：状态行、`Content-Type`、`Content-Length`、`Connection: close` 与自定义头；`HEAD` 只发头不发正文；文件正文从磁盘流式发送（`Response::file`）。
 - `pholix-app` 的 `setup` 启动服务（`0.0.0.0` 随机端口）并注入 `pholix-js::set_proxy_bases`；`/proxy` 转 `catalog::proxy`。
 - `/cache`：对齐 TV `Cache`（`do=get|set|del`、`rule`/`key`/`value`），`CacheStore` 落 `<data>/cache.json`，规则 ≤64、键 ≤256、值 ≤1 MiB，写入用临时文件替换；无文件时仅内存。
@@ -19,7 +19,7 @@
 ## 差异与后续
 
 1. 监听 `0.0.0.0`，与 TV 的局域网地址一致；没有鉴权，依赖局域网边界。
-2. 请求体仍要求 `Content-Length`，未实现分块请求体；`/upload` 受 8 MiB 正文上限约束，TV 的分块上传 `/upload/start|chunk|finish` 未移植。
+2. 请求体仍要求 `Content-Length`，未实现分块请求体；`/upload` 受 8 MiB 正文上限约束（TV 的分块上传 `/upload/start|chunk|finish` 已另列实现）。
 3. `/file` 请求的错误码比 TV 统一 500 更精确（400/403/404/405/409/416）；目录列表与 `Local.java` 字段一致。
-4. Nano 的 `/media`、`/image`、`/action`、`/parse`、`/screenshot`、`/ocr`、`/spider`、`/device`、`/tvbus` 未移植；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
+4. Nano 的 `/media`、`/image`、`/action`、`/screenshot`、`/ocr`、`/spider`、`/device`、`/tvbus` 未移植（`/parse` 与分块上传已实现；`/media`、`/action` 在 `pholix-remote` 提供）；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
 5. `/download` 只做单连接 + Range 续传，没有 TV `Download` 的失败自动重试与多连接；暂停/取消在下一个数据块到达时生效（阻塞读不能立即打断）。
