@@ -12767,6 +12767,15 @@ impl pholix_server::spider::SpiderHost for SpiderDebugHost {
         catalog::data_dir().map_or_else(String::new, |dir| dir.display().to_string())
     }
 
+    fn history_root(&self) -> String {
+        catalog::data_dir().map_or_else(String::new, |dir| {
+            dir.join("cache")
+                .join("spider-source-history")
+                .display()
+                .to_string()
+        })
+    }
+
     fn load(
         &self,
         api: &str,
