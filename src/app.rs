@@ -1943,6 +1943,8 @@ pub struct AppState {
     fallback_hits: Vec<catalog::SearchHit>,
     /// 已尝试过的 `站点键 + 影片 id`。
     fallback_failed: std::collections::BTreeSet<String>,
+    /// 自动换源要接续的播放位置（毫秒）；换源成功起播时消费。
+    fallback_resume_ms: i64,
     /// 触发搜索的片名；换片名时清空失败集合。
     fallback_keyword: String,
     /// 失败前的剧集名；所有候选源都按它接同一集。
@@ -3040,6 +3042,7 @@ impl AppState {
             fallback_stage: None,
             fallback_hits: Vec::new(),
             fallback_failed: std::collections::BTreeSet::new(),
+            fallback_resume_ms: 0,
             fallback_keyword: String::new(),
             fallback_episode: String::new(),
             tick: 0.0,
@@ -5032,6 +5035,10 @@ impl AppState {
         self.fallback_episode = detail
             .selected_episode()
             .map_or_else(String::new, |episode| episode.name.clone());
+        self.fallback_resume_ms = self
+            .media
+            .as_ref()
+            .map_or(0, |clip| resume_position_ms(clip.time(), clip.duration()));
         self.error = Some("所有线路播放失败，正在搜索其他源…".to_owned());
         self.fallback_hits.clear();
         self.fallback_stage = Some(FallbackStage::Search(rx));
@@ -5160,9 +5167,12 @@ impl AppState {
         self.reset_covers();
         self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
         self.error = None;
+        let resume = self.fallback_resume_ms;
         if self.play_selected() {
             true
         } else {
+            self.result_position_ms = 0;
+            self.fallback_resume_ms = resume;
             self.next_fallback_source()
         }
     }
@@ -5194,7 +5204,8 @@ impl AppState {
         self.error = None;
         self.apply_playback_metadata(None);
         self.player_from_live = false;
-        self.result_position_ms = 0;
+        // 自动换源会在这里交接待续位置；手动选集通常为 0。
+        self.result_position_ms = std::mem::take(&mut self.fallback_resume_ms);
         self.player_back = Screen::Detail;
         self.screen = Screen::Player;
         self.episode_url.clone_from(&episode.url);
@@ -8641,6 +8652,17 @@ fn ensure_proxy_server() {
     }
 }
 
+/// 换源续播位置：前 3 秒视为从头，片尾前 5 秒封顶，避免新源立即结束。
+fn resume_position_ms(position: f64, duration: Option<f64>) -> i64 {
+    if !position.is_finite() || position < 3.0 {
+        return 0;
+    }
+    let limit = duration
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map_or(f64::INFINITY, |value| (value - 5.0).max(0.0));
+    (position.min(limit).max(0.0) * 1000.0) as i64
+}
+
 /// 换源候选的稳定键：站点与影片 id 可能在不同站重复。
 fn source_key(site: &Site, vod_id: &str) -> String {
     format!("{}\u{0}{vod_id}", site.key)
@@ -11231,6 +11253,15 @@ mod tests {
         assert_eq!(fallback_episode_indices(&flags, "高清"), Some((2, 0)));
         assert_eq!(fallback_episode_indices(&flags, ""), Some((1, 0)));
         assert_eq!(fallback_episode_indices(&flags[..1], ""), None);
+    }
+
+    #[test]
+    fn fallback_resume_clamps_to_the_tail() {
+        assert_eq!(resume_position_ms(f64::NAN, None), 0);
+        assert_eq!(resume_position_ms(2.9, Some(600.0)), 0);
+        assert_eq!(resume_position_ms(30.0, None), 30_000);
+        assert_eq!(resume_position_ms(100.0, Some(60.0)), 55_000);
+        assert_eq!(resume_position_ms(100.0, Some(3.0)), 0);
     }
 
     #[test]
