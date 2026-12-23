@@ -161,6 +161,7 @@
 | 3.7aa | 外部弹幕字体 | 完成 | 设置页新增「弹幕字体」「恢复默认弹幕字体」两行，与字幕字体共用选择/清洗/落盘/启动重注册流程（`danmaku_font_file`）；弹幕 `TextStyle` 经 `DanmakuView.family` 指向注册字体族，未设置时回退内置字体；1 个 settings 测试 + 1 个根测试（注册落盘与重置）并更新弹幕样式断言；wasm check、clippy、arch-check 通过 |
 | 3.7z | 外部字幕字体 | 完成 | 设置页新增「字幕字体」「恢复默认字体」两行；「字幕字体」经 Rune `Tx::pick_file`（ttf/otf/ttc/otc，≤32 MiB）读取字体，`Tx::add_font` 注册到 Rune 字体集合并取首个族名，字幕 `TextStyle` 用 `Family::intern` 指向该族；字体字节复制到 `<data>/fonts/<清洗文件名>`（主名 ≤48 字符），文件名存 `settings.json` 的 `subtitle_font_file`，启动时在 `poll` 读回重新注册；「恢复默认字体」清空设置并回退内置字体；1 个 settings 测试 + 4 个根测试（文件名清洗、目录读取、注册落盘与重置、非字体文件拒绝）；wasm check、clippy、arch-check 通过 |
 | 3.7ab | 公共字幕翻译 API | 完成（纯请求/解析） | 复刻 TV `PublicSubtitleTranslationApi`：`pholix-subtitle::translate` 支持 MyMemory（`langpair=autodetect|<语言>`，单句 ≤500 UTF-8 字节）与 Google gtx（`client=gtx&sl=auto&tl=<语言>&dt=t&q=`）的请求构造与响应解析；MyMemory 429/`quotaFinished` 映射 `Error::RateLimited`，非 200/字段非法报错；Google 拼接非空译文、非字符串报错；目标语言为空或含控制字符拒绝；2 个 crate 测试；播放页接入与其余翻译服务待后续；clippy、arch-check、wasm check 通过 |
+| 3.7ap | ChatGPT 账号登录协议 | 完成（纯协议/校验） | 复刻 TV `ChatGptSignIn`/`ChatGptIdentity`/`ChatGptAccount` 的纯协议层：`pholix-subtitle::translate::chatgpt` 提供 PKCE `challenge`、`authorize_url`（动态客户端/重连同意页参数）、`parse_callback`（忽略/拒绝/非法分类与 `client_id` 校验）、令牌/刷新/吊销表单与端点、`parse_token_response`（套餐权限与凭据校验）、`oauth_error_code`/`is_invalid_refresh`、`verify_id_token`（RS256 JWKS 验签与声明校验）；`pholix-subtitle` 新增 `base64` 与 `rsa`（关闭默认 std 特性，sha2 开 `oid`）；5 个 crate 测试（含 RFC 7636 向量与自签 JWT）；clippy、arch-check、wasm check 通过 |
 | 3.7ao | Web 端自动测速排序 | 完成 | 复刻 TV `TranslationServiceAdapter` 测速语义到 Web：wasm 端 `start_translation_sort` 不再提示不支持，改为对全部可用服务同步逐个探测（`probe_translation`），用 `web-sys` `Performance::now()`（`Cargo.toml` 增加 `Performance` feature）计时，失败计 0 不计入排序，空列表仍提示「没有可测速的翻译服务」，测速后复用 `finish_translation_sort_with` 重排、落盘并提示「已按测速排序」/失败原因；原生线程路径不变；clippy、arch-check、wasm check 通过 |
 | 3.7an | 翻译服务手动排序 | 完成 | 复刻 TV `TranslationServiceAdapter` 拖拽排序语义：`Settings::move_translation_service` 把服务在 `translation_service_order` 中上移/下移一位并记录完整优先级（越界不变）；列表页新增「上移」「下移」按钮（`Tap::TranslationMoveUp`/`TranslationMoveDown`）与 Shift+↑/↓，测速中不重排，移动后光标跟随服务并落盘；新增 1 个 settings 测试 + 1 个根测试；clippy、arch-check、wasm check 通过 |
 | 3.7am | 翻译模型目录缓存与节流 | 完成 | 复刻 TV `TranslationModelCatalog`：`pholix-subtitle::translate::models` 新增 `fingerprint`（服务名/地址/密钥 SHA-256）与 `is_fresh`（成功 24h、失败 15min）；编辑页打开时先展示缓存列表，过期才后台拉取（同一指纹已在拉取时复用，关闭编辑页后结果仍缓存）；结果按指纹记入内存缓存（最近 16 条），原生端另落 `<data>/translation-models.json`（每服务只保留最近一次成功的来源，指纹不符忽略），失败保留旧列表并记失败；Web 仅内存；新增 1 个 crate 测试 + 1 个根测试并更新模型到达测试；clippy、arch-check、wasm check 通过 |
@@ -266,6 +267,6 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：流式输出、ChatGPT 登录与 OCR。
+1. 字幕：流式输出、ChatGPT 登录（协议/校验已完成，余本地回调监听、凭据加密存储、账号 UI 与流式翻译接入）与 OCR。
 2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
 3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时与源码文件管理。
