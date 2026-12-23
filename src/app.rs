@@ -6263,6 +6263,14 @@ fn web_config_url() -> Option<String> {
 #[cfg(target_arch = "wasm32")]
 const WEB_SETTINGS_KEY: &str = "pholix.settings";
 
+/// 浏览器高精度时钟（毫秒），用于 Web 端同步测速。
+#[cfg(target_arch = "wasm32")]
+fn wasm_now_ms() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or(0.0, |performance| performance.now())
+}
+
 #[cfg(target_arch = "wasm32")]
 fn web_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
@@ -9931,21 +9939,42 @@ impl AppState {
                 )
             })
             .collect();
-        let Some(page) = self.translation_services.as_mut() else {
-            return false;
-        };
         if ready.is_empty() {
-            page.set_note("没有可测速的翻译服务");
+            if let Some(page) = self.translation_services.as_mut() {
+                page.set_note("没有可测速的翻译服务");
+            }
             return true;
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = ready;
-            page.set_note("当前平台不支持自动测速");
-            return true;
+            if cfg!(test) {
+                return true;
+            }
+            if let Some(page) = self.translation_services.as_mut() {
+                page.set_note(String::new());
+            }
+            let language = subtitle_translate_language(&self.settings.settings());
+            let sample = translation_probe_sample(&language).to_owned();
+            let mut timings = Vec::with_capacity(ready.len());
+            for (service, config) in ready {
+                let start = wasm_now_ms();
+                let ok = probe_translation(&config, &sample, &language).is_ok();
+                let elapsed = (wasm_now_ms() - start).max(0.0);
+                let elapsed = if elapsed.is_finite() {
+                    elapsed.ceil() as u64
+                } else {
+                    0
+                };
+                timings.push((service, if ok { elapsed.max(1) } else { 0 }));
+            }
+            self.finish_translation_sort_with(timings);
+            true
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let Some(page) = self.translation_services.as_mut() else {
+                return false;
+            };
             page.set_sorting(true);
             page.set_note(String::new());
             if cfg!(test) {
@@ -10009,6 +10038,13 @@ impl AppState {
 
     fn finish_translation_sort(&mut self) {
         let timings = std::mem::take(&mut self.translation_sort_timings);
+        self.finish_translation_sort_with(timings);
+    }
+
+    fn finish_translation_sort_with(
+        &mut self,
+        timings: Vec<(pholix_subtitle::translate::Service, u64)>,
+    ) {
         let mut settings = self.settings.settings();
         let applied = settings.apply_translation_probe_order(&timings);
         self.settings.replace_settings(settings.clone());
