@@ -2542,6 +2542,9 @@ pub struct AppState {
     translation_edit: Option<TranslationServiceEditState>,
     translation_models_rx: Option<Receiver<Vec<String>>>,
     translation_probe_rx: Option<Receiver<Result<String, String>>>,
+    translation_sort_rx: Option<Receiver<(pholix_subtitle::translate::Service, u64)>>,
+    translation_sort_pending: usize,
+    translation_sort_timings: Vec<(pholix_subtitle::translate::Service, u64)>,
     /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
     text_edit: Option<TextSettingState>,
     history_key: String,
@@ -4130,6 +4133,9 @@ impl AppState {
             translation_edit: None,
             translation_models_rx: None,
             translation_probe_rx: None,
+            translation_sort_rx: None,
+            translation_sort_pending: 0,
+            translation_sort_timings: Vec::new(),
             text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -5122,6 +5128,9 @@ impl AppState {
             }
             Screen::TranslationServices => {
                 self.translation_services = None;
+                self.translation_sort_rx = None;
+                self.translation_sort_pending = 0;
+                self.translation_sort_timings.clear();
                 self.screen = Screen::Settings;
             }
             Screen::Dialog => {
@@ -5372,6 +5381,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_keys();
     dirty |= state.poll_translation_models();
     dirty |= state.poll_translation_probe();
+    dirty |= state.poll_translation_sort();
     dirty |= state.poll_translation_edit();
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
@@ -6347,6 +6357,9 @@ impl AppState {
                 .is_some_and(|edit| edit.select_model(index)),
             (Screen::TranslationServiceEdit, pholix_ui::Tap::TranslationTest) => {
                 self.test_translation_service()
+            }
+            (Screen::TranslationServices, pholix_ui::Tap::TranslationAutoSort) => {
+                self.start_translation_sort()
             }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
@@ -9364,6 +9377,121 @@ impl AppState {
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(models);
         self.translation_models_rx = Some(rx);
+    }
+
+    /// 对全部可用翻译服务并发测速，完成后按耗时重排优先级。
+    fn start_translation_sort(&mut self) -> bool {
+        let Some(page) = self.translation_services.as_ref() else {
+            return false;
+        };
+        if page.sorting() {
+            return false;
+        }
+        let settings = self.settings.settings();
+        let ready: Vec<_> = settings
+            .translation_service_order()
+            .into_iter()
+            .filter(|service| settings.translation_service_ready(*service))
+            .map(|service| {
+                (
+                    service,
+                    settings.translation_config(service).with_resolved_model(),
+                )
+            })
+            .collect();
+        let Some(page) = self.translation_services.as_mut() else {
+            return false;
+        };
+        if ready.is_empty() {
+            page.set_note("没有可测速的翻译服务");
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ready;
+            page.set_note("当前平台不支持自动测速");
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            page.set_sorting(true);
+            page.set_note(String::new());
+            if cfg!(test) {
+                return true;
+            }
+            let language = subtitle_translate_language(&self.settings.settings());
+            let sample = translation_probe_sample(&language).to_owned();
+            let pending = ready.len();
+            let (tx, rx) = mpsc::channel();
+            let waker = self.wake.0.clone();
+            for (service, config) in ready {
+                let tx = tx.clone();
+                let waker = waker.clone();
+                let sample = sample.clone();
+                let language = language.clone();
+                std::thread::spawn(move || {
+                    let start = std::time::Instant::now();
+                    let ok = probe_translation(&config, &sample, &language).is_ok();
+                    let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let _ = tx.send((service, if ok { elapsed.max(1) } else { 0 }));
+                    if let Some(waker) = waker {
+                        waker();
+                    }
+                });
+            }
+            self.translation_sort_pending = pending;
+            self.translation_sort_timings.clear();
+            self.translation_sort_rx = Some(rx);
+            true
+        }
+    }
+
+    /// 收集测速结果；全部返回后按耗时重排并写回设置。
+    fn poll_translation_sort(&mut self) -> bool {
+        let mut dirty = false;
+        if let Some(rx) = self.translation_sort_rx.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok((service, elapsed)) => {
+                        self.translation_sort_timings.push((service, elapsed));
+                        self.translation_sort_pending =
+                            self.translation_sort_pending.saturating_sub(1);
+                        dirty = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.translation_sort_pending = 0;
+                        dirty = true;
+                        break;
+                    }
+                }
+            }
+            if self.translation_sort_pending == 0 {
+                self.translation_sort_rx = None;
+                self.finish_translation_sort();
+                dirty = true;
+            }
+        }
+        dirty
+    }
+
+    fn finish_translation_sort(&mut self) {
+        let timings = std::mem::take(&mut self.translation_sort_timings);
+        let mut settings = self.settings.settings();
+        let applied = settings.apply_translation_probe_order(&timings);
+        self.settings.replace_settings(settings.clone());
+        if applied {
+            save_settings(settings.clone());
+        }
+        if let Some(page) = self.translation_services.as_mut() {
+            page.replace_settings(settings);
+            page.set_sorting(false);
+            page.set_note(if applied {
+                "已按测速排序"
+            } else {
+                "自动排序失败：没有服务测速成功"
+            });
+        }
     }
 
     /// 测试当前编辑页的翻译配置；配置不完整时编辑页直接显示原因。
@@ -17035,6 +17163,49 @@ mod tests {
         assert!(!state.apply_tap(pholix_ui::Tap::TranslationModel(9)));
         assert!(state.back());
         assert_eq!(state.screen, Screen::TranslationServices);
+    }
+
+    #[test]
+    fn translation_auto_sort_reorders_services_by_latency() {
+        use pholix_subtitle::translate::Service;
+        let mut state = AppState {
+            screen: Screen::TranslationServices,
+            translation_services: Some(TranslationServicesState::new(Settings::default())),
+            ..AppState::default()
+        };
+        assert!(state.start_translation_sort());
+        assert!(state.translation_services.as_ref().unwrap().sorting());
+        assert!(
+            state.translation_sort_rx.is_none(),
+            "测试环境不发起网络测速"
+        );
+        let (tx, rx) = mpsc::channel();
+        state.translation_sort_rx = Some(rx);
+        state.translation_sort_pending = 2;
+        tx.send((Service::MyMemory, 900)).unwrap();
+        tx.send((Service::GoogleGtx, 120)).unwrap();
+        assert!(state.poll_translation_sort());
+        assert!(state.translation_sort_rx.is_none());
+        assert!(!state.translation_services.as_ref().unwrap().sorting());
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .ordered_services()[0],
+            Service::GoogleGtx
+        );
+        let configs: Vec<_> = state
+            .settings
+            .settings()
+            .translation_configs()
+            .into_iter()
+            .map(|config| config.service)
+            .collect();
+        assert_eq!(configs[0], Service::GoogleGtx);
+        assert_eq!(configs[1], Service::MyMemory);
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::Settings);
     }
 
     #[test]

@@ -83,6 +83,8 @@ pub struct Settings {
     pub subtitle_translate_lang: String,
     /// 字幕翻译服务覆盖配置（TV 服务名 → 配置）；未设置的服务按 TV 默认启用规则。
     pub translation_services: std::collections::BTreeMap<String, TranslationServiceSetting>,
+    /// 字幕翻译服务优先级（TV 服务名列表）；空列表表示默认顺序。
+    pub translation_priority: Vec<String>,
 }
 
 /// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
@@ -196,14 +198,82 @@ impl Settings {
             && self.translation_config(service).validate().is_none()
     }
 
-    /// 播放页翻译按优先级使用：已配置的 AI 服务优先，其次 Google、Index、MyMemory。
+    /// 已配置的翻译服务优先级（按 TV 服务名解析，忽略未知项与重复项）。
+    #[must_use]
+    pub fn translation_priority_services(&self) -> Vec<pholix_subtitle::translate::Service> {
+        let mut services = Vec::new();
+        for name in &self.translation_priority {
+            if let Some(service) = pholix_subtitle::translate::Service::from_name(name.trim())
+                && !services.contains(&service)
+            {
+                services.push(service);
+            }
+        }
+        services
+    }
+
+    /// 翻译服务展示/调度顺序：已配置优先级在前，其余按 TV 枚举顺序。
+    #[must_use]
+    pub fn translation_service_order(&self) -> Vec<pholix_subtitle::translate::Service> {
+        let mut order = self.translation_priority_services();
+        for service in pholix_subtitle::translate::Service::ALL {
+            if !order.contains(&service) {
+                order.push(service);
+            }
+        }
+        order
+    }
+
+    /// 记录翻译服务优先级顺序。
+    pub fn set_translation_priority(&mut self, services: &[pholix_subtitle::translate::Service]) {
+        self.translation_priority = services
+            .iter()
+            .map(|service| service.name().to_owned())
+            .collect();
+    }
+
+    /// 按测速结果重排：测速成功的可用服务按耗时升序在前，其余保持当前顺序。
+    /// 没有成功测速的服务时返回 `false`（不修改优先级）。
+    pub fn apply_translation_probe_order(
+        &mut self,
+        timings: &[(pholix_subtitle::translate::Service, u64)],
+    ) -> bool {
+        let mut ranked: Vec<_> = timings
+            .iter()
+            .filter(|(service, elapsed)| *elapsed > 0 && self.translation_service_ready(*service))
+            .map(|(service, elapsed)| (*service, *elapsed))
+            .collect();
+        ranked.sort_by_key(|(_, elapsed)| *elapsed);
+        if ranked.is_empty() {
+            return false;
+        }
+        let mut order: Vec<_> = ranked.into_iter().map(|(service, _)| service).collect();
+        for service in self.translation_service_order() {
+            if !order.contains(&service) {
+                order.push(service);
+            }
+        }
+        self.set_translation_priority(&order);
+        true
+    }
+
+    /// 播放页翻译按优先级使用：已配置的优先级在前，其余按 AI 服务优先、Google、Index、MyMemory。
     #[must_use]
     pub fn translation_configs(&self) -> Vec<pholix_subtitle::translate::Config> {
+        let priority = self.translation_priority_services();
         let mut services: Vec<_> = pholix_subtitle::translate::Service::ALL
             .into_iter()
             .filter(|service| self.translation_service_ready(*service))
             .collect();
-        services.sort_by_key(|service| translation_priority(*service));
+        services.sort_by_key(|service| {
+            (
+                priority
+                    .iter()
+                    .position(|candidate| candidate == service)
+                    .unwrap_or(usize::MAX),
+                translation_priority(*service),
+            )
+        });
         services
             .into_iter()
             .map(|service| self.translation_config(service).with_resolved_model())
@@ -288,6 +358,7 @@ impl Default for Settings {
             danmaku_font_file: String::new(),
             subtitle_translate_lang: "zh-CN".to_owned(),
             translation_services: std::collections::BTreeMap::new(),
+            translation_priority: Vec::new(),
         }
     }
 }
@@ -1351,6 +1422,8 @@ pub struct TranslationServicesState {
     settings: Settings,
     cursor: ListCursor,
     action: Option<TranslationServicesAction>,
+    sorting: bool,
+    note: String,
 }
 
 impl TranslationServicesState {
@@ -1360,7 +1433,24 @@ impl TranslationServicesState {
             settings,
             cursor: ListCursor::new(pholix_subtitle::translate::Service::ALL.len()),
             action: None,
+            sorting: false,
+            note: String::new(),
         }
+    }
+
+    /// 是否正在自动测速排序。
+    pub fn set_sorting(&mut self, sorting: bool) {
+        self.sorting = sorting;
+    }
+
+    #[must_use]
+    pub const fn sorting(&self) -> bool {
+        self.sorting
+    }
+
+    /// 一次性提示（自动排序结果等）。
+    pub fn set_note(&mut self, note: impl Into<String>) {
+        self.note = note.into();
     }
 
     #[must_use]
@@ -1398,10 +1488,14 @@ impl TranslationServicesState {
         self.action.take()
     }
 
+    /// 按当前优先级排列的服务列表（列表行与选中项共用）。
+    #[must_use]
+    pub fn ordered_services(&self) -> Vec<pholix_subtitle::translate::Service> {
+        self.settings.translation_service_order()
+    }
+
     fn selected_service(&self) -> Option<pholix_subtitle::translate::Service> {
-        pholix_subtitle::translate::Service::ALL
-            .get(self.cursor.index())
-            .copied()
+        self.ordered_services().get(self.cursor.index()).copied()
     }
 
     /// 切换当前服务启用状态。
@@ -1438,15 +1532,12 @@ impl TranslationServicesState {
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
-            text("字幕翻译按此顺序尝试：已配置的 AI 服务优先，其次 Google、Index、MyMemory。")
+            text("字幕翻译按列表顺序尝试；自动排序会测速可用服务并把最快的排在前面。")
                 .key("translation-services-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        for (row, service) in pholix_subtitle::translate::Service::ALL
-            .into_iter()
-            .enumerate()
-        {
+        for (row, service) in self.ordered_services().into_iter().enumerate() {
             let status = translation_service_status(&self.settings, service);
             let label = format!("{}    {status}", translation_service_label(service));
             body = body.child(pholix_ui::tap_row(
@@ -1457,6 +1548,30 @@ impl TranslationServicesState {
                 taps,
                 pholix_ui::Tap::TranslationService(row),
             ));
+        }
+        if self.sorting {
+            body = body.child(
+                text("正在测速…")
+                    .key("translation-services-sorting")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        } else {
+            body = body.child(pholix_ui::tap_button(
+                "自动排序",
+                "translation-autosort".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::TranslationAutoSort,
+            ));
+        }
+        if !self.note.is_empty() {
+            body = body.child(
+                text(self.note.clone())
+                    .key("translation-services-note")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
         }
         body = body.child(
             text("↑↓ 选择 · ←→ 开关 · Enter 编辑 · Esc 返回")
@@ -2530,6 +2645,83 @@ mod tests {
         assert_eq!(
             settings.translation_config(Service::IndexTranslate).model(),
             "Index-Translate-35B-A3B"
+        );
+    }
+
+    #[test]
+    fn translation_priority_reorders_services_and_configs() {
+        use pholix_subtitle::translate::Service;
+        let mut settings = Settings::default();
+        assert_eq!(settings.translation_service_order()[0], Service::DeepL);
+        assert!(settings.translation_priority_services().is_empty());
+        assert!(!settings.apply_translation_probe_order(&[]));
+        assert!(!settings.apply_translation_probe_order(&[(Service::GoogleGtx, 0)]));
+        assert!(settings.apply_translation_probe_order(&[
+            (Service::MyMemory, 900),
+            (Service::GoogleGtx, 120),
+            (Service::IndexTranslate, 0),
+            (Service::DeepL, 10),
+        ]));
+        assert_eq!(
+            settings.translation_priority_services()[..2],
+            [Service::GoogleGtx, Service::MyMemory]
+        );
+        let order = settings.translation_service_order();
+        assert_eq!(order[0], Service::GoogleGtx);
+        assert_eq!(order[1], Service::MyMemory);
+        assert_eq!(order[2], Service::DeepL);
+        let configs: Vec<_> = settings
+            .translation_configs()
+            .into_iter()
+            .map(|config| config.service)
+            .collect();
+        assert_eq!(
+            configs,
+            vec![
+                Service::GoogleGtx,
+                Service::MyMemory,
+                Service::IndexTranslate
+            ]
+        );
+        settings.set_translation_priority(&[Service::MyMemory, Service::GoogleGtx]);
+        assert_eq!(
+            settings.translation_priority,
+            vec!["MYMEMORY", "GOOGLE_GTX"]
+        );
+        settings.translation_priority = vec![
+            "MYMEMORY".to_owned(),
+            "UNKNOWN".to_owned(),
+            "MYMEMORY".to_owned(),
+        ];
+        assert_eq!(
+            settings.translation_priority_services(),
+            vec![Service::MyMemory]
+        );
+    }
+
+    #[test]
+    fn translation_services_page_follows_priority_and_sorting_state() {
+        use pholix_subtitle::translate::Service;
+        let mut settings = Settings::default();
+        settings.set_translation_priority(&[Service::GoogleGtx, Service::MyMemory]);
+        let mut page = TranslationServicesState::new(settings);
+        assert_eq!(page.ordered_services()[0], Service::GoogleGtx);
+        assert_eq!(page.ordered_services()[1], Service::MyMemory);
+        assert_eq!(page.ordered_services()[2], Service::DeepL);
+        assert!(!page.sorting());
+        page.set_sorting(true);
+        assert!(page.sorting());
+        page.set_sorting(false);
+        page.set_note("已按测速排序");
+        let taps = pholix_ui::Taps::new();
+        let _ = page.view(true, &taps);
+        assert!(page.select(0));
+        assert!(page.activate());
+        assert_eq!(page.take_action(), Some(TranslationServicesAction::Changed));
+        assert!(
+            !page
+                .settings()
+                .translation_service_enabled(Service::GoogleGtx)
         );
     }
 
