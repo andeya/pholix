@@ -101,6 +101,8 @@ pub enum Action {
     Danmaku(String),
     /// 刷新当前页面的数据源。
     Refresh(Refresh),
+    /// 把字幕站密钥填进当前打开的密钥页并保存；`name` 为服务名。
+    Setting { name: String, text: String },
 }
 
 /// 页面轮询的播放状态。
@@ -450,6 +452,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 })
                 .map(|text| Action::Danmaku(text.to_owned())),
             Some("refresh") => refresh_action(request),
+            Some("setting") => setting_action(request),
             _ => None,
         };
         return match action {
@@ -457,8 +460,9 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
                 Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
             },
-            None if job
-                .is_some_and(|job| matches!(job, "push" | "search" | "danmaku" | "refresh")) =>
+            None if job.is_some_and(|job| {
+                matches!(job, "push" | "search" | "danmaku" | "refresh" | "setting")
+            }) =>
             {
                 Response::text(400, "application/json", r#"{"ok":false}"#)
             }
@@ -504,6 +508,22 @@ fn refresh_action(request: &Request) -> Option<Action> {
         _ => return None,
     };
     Some(Action::Refresh(refresh))
+}
+
+/// `/action?do=setting&name=&text=`：服务名必填，密钥文本非空且无控制字符。
+fn setting_action(request: &Request) -> Option<Action> {
+    let name = request.query.get("name").map_or("", |name| name.trim());
+    if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return None;
+    }
+    let text = request.query.get("text").map(|text| text.trim())?;
+    if text.is_empty() || text.chars().count() > 4096 || text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(Action::Setting {
+        name: name.to_owned(),
+        text: text.to_owned(),
+    })
 }
 
 /// 刷新载荷里的地址：去空白后非空、无空白/控制字符且 ≤4096 字节。
@@ -1224,6 +1244,18 @@ mod tests {
                 ],
                 Action::Refresh(Refresh::Subtitle("https://example.com/a.srt".to_owned())),
             ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "setting"),
+                    ("name", " assrt "),
+                    ("text", " token-1 "),
+                ],
+                Action::Setting {
+                    name: "assrt".to_owned(),
+                    text: "token-1".to_owned(),
+                },
+            ),
         ] {
             let response = dispatch(
                 &request("/action", &query),
@@ -1260,6 +1292,20 @@ mod tests {
                 ("do", "refresh"),
                 ("type", "home"),
                 ("siteKey", "a\nb"),
+            ],
+            vec![("k", "t"), ("do", "setting"), ("text", "token")],
+            vec![("k", "t"), ("do", "setting"), ("name", "assrt")],
+            vec![
+                ("k", "t"),
+                ("do", "setting"),
+                ("name", "assrt"),
+                ("text", "  "),
+            ],
+            vec![
+                ("k", "t"),
+                ("do", "setting"),
+                ("name", "a\nb"),
+                ("text", "tok"),
             ],
         ] {
             assert_eq!(

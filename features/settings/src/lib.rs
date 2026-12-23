@@ -680,6 +680,23 @@ impl SubtitleKeysState {
         self.saved
     }
 
+    /// 遥控端 `setting` 动作：按服务名替换密钥并立即提交保存。
+    ///
+    /// 支持 `subdl`、`opensubtitles`、`subsource`、`assrt`（忽略大小写）。
+    pub fn apply_setting(&mut self, name: &str, text: &str) -> bool {
+        let index = match name.trim().to_ascii_lowercase().as_str() {
+            "subdl" => 0,
+            "opensubtitles" => 1,
+            "subsource" => 2,
+            "assrt" => 3,
+            _ => return false,
+        };
+        self.edits[index] = TextEdit::new(text.trim());
+        self.focus = index;
+        self.saved = true;
+        true
+    }
+
     fn move_focus(&mut self, delta: isize) -> bool {
         let next = (self.focus as isize + delta).rem_euclid(self.edits.len() as isize) as usize;
         if next == self.focus {
@@ -1215,6 +1232,21 @@ mod tests {
         }
         assert!(keys.activate());
         assert!(keys.saved());
+    }
+
+    #[test]
+    fn remote_setting_replaces_the_named_key_and_submits() {
+        let settings = Settings {
+            subdl_key: "a".to_owned(),
+            assrt_token: "d".to_owned(),
+            ..Settings::default()
+        };
+        let mut keys = SubtitleKeysState::new(&settings);
+        assert!(keys.apply_setting(" ASSRT ", " token-1 "));
+        assert!(keys.saved());
+        assert_eq!(keys.values().0, "a");
+        assert_eq!(keys.values().3, "token-1");
+        assert!(!keys.apply_setting("unknown", "x"));
     }
 
     #[test]
