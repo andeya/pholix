@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 encoding_rs = "0.8"
 rsa = { version = "0.9", default-features = false, features = ["pem"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
