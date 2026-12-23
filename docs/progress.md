@@ -226,6 +226,7 @@
 | 4.4r | 遥控 WebSocket 推送 | 完成（无真机 E2E） | `pholix-server::ws` 最小 WebSocket 服务端：`Response` 增加 `upgrade` 回调（101 只写头后接管连接），`ws::accept` 校验 `Upgrade`/`Sec-WebSocket-Key` 生成 `Sec-WebSocket-Accept`，`send_text`/`send_pong`/`read_frame` 支持文本/二进制/ping/pong/close（单帧 ≤64 KiB）；`pholix-remote` 新增 `GET /remote/ws?k=<token>`，校验 token/开关后立即推送状态 JSON 并每秒推送，回 pong 与响应 close，开关关闭或断开即退出；状态 JSON 抽到 `status_json` 与 `/remote/status` 共用；遥控页优先 WebSocket 渲染，断开 2 秒重连，连接期间停止轮询并保留轮询兜底；`websocket_pushes_status_frames_and_requires_the_token`（真实 TCP 握手、RFC 示例 accept、首帧状态、403）；页面脚本 `node --check`；clippy、arch-check、wasm check 通过 |
 | 4.4s | 遥控 TV 协议 `/remote` 与 `/remote/key` | 完成（桌面单测） | 复刻 TV `Remote.java`：`GET /remote` 返回 TV 播放快照（`active/mediaKey/title/subtitle/artwork/position/duration/state/playWhenReady/repeatOne/live/canNavigate/canSeek/canSetSpeed/speed/engine/video`，无播放回 `{"active":false}`）；宿主每次起播生成 32 位十六进制 `mediaKey`（`Status.media_key`），`Status.title` 的「片名 · 剧集」拆回 `title`/`subtitle`，新增 `Status.live` 限制直播 seek/倍速/循环；`POST /remote` 表单控制（`play/pause/stop/prev/next/repeat_on/repeat_off/seek/speed`，`key` 校验 32 位十六进制且匹配当前 `mediaKey`，不匹配/无播放/直播不支持项回 409 + 当前快照，非法参数 400，同源校验 403）；`POST /remote/key` 按住状态机（`key` up/down/left/right/ok/back/menu/0-9，`action` press/down/repeat/up/cancel，`id` 1–64 位，同一时刻单键按住、重复下发、5 秒自动释放、冲突 409，返回 `accepted/holding`）；新增 `Command::{Menu,Digit}`，宿主映射 `Key::ContextMenu`/`Key::Text`；token 仍可放查询或表单，POST 正文须为表单；2 个 remote 测试 + 1 个根测试；wasm check、clippy、arch-check 通过 |
 | 4.4t | 遥控 TV 协议 `/remote/subtitle` 与 `/remote/danmaku` | 完成（桌面单测） | 复刻 TV `Remote.java` 媒体切换 POST：表单 `path` + 32 位 `key`（`mediaKey`），校验同源、路径非空/≤4096 字符/无控制字符（400 `Invalid media path`）、`key` 格式与当前播放匹配（格式非法 400，无播放/不匹配 409 + 当前快照），直播回 409 `Playback unavailable`；字幕 HTTP(S) 路径发 `Action::Refresh(Refresh::Subtitle)`、本机路径发 `Action::File`（文件名允许空格），弹幕接受 HTTP(S)/`spider://` 发 `Refresh::Danmaku`（本机弹幕文件 400）；成功回 200 + 播放快照，通道断开 503；1 个 remote 测试；wasm check、clippy、arch-check 通过 |
+| 4.4u | 网页遥控配对与多用户会话 | 完成（桌面单测 + 真实 TCP 配对） | 无 token/会话打开 `GET /` 返回 6 位配对码表单，`POST /pair`（表单 `code`）校验电视上显示的配对码（`Remote::pairing_code`），连续输错 5 次锁定 60 秒，成功后 303 跳转并下发 `pholix_remote` HttpOnly/SameSite=Strict 会话 Cookie（32 位十六进制，空闲 24 小时过期，上限 16 个按最久未使用淘汰）；所有命令/状态端点与 WebSocket 接受 token 或有效会话 Cookie；`Remote::url()` 不再携带 token，设置页状态行显示地址与配对码；内嵌页请求改为 `api()` 助手（Cookie 方式下不带 `k`），新增配对页 `PAIR_PAGE`；3 个 remote 测试（配对/锁定/会话上限、真实 TCP 配对换 Cookie、地址不含 token）；wasm check、clippy、arch-check 通过 |
 | 4.5 | 分享与深链 | 完成（无真机 E2E） | 播放页主控制行新增「分享」（`player-share`），经 Rune `Tx::share` 调起系统分享面板，分享当前 `episode_url` 与「片名 集名」标题，结果（已分享到 X / 已取消分享 / 分享失败）写状态行与日志，无地址时提示「当前没有可分享的播放地址」；`App::on_open_url` 解析 `pholix://play?url=<编码地址>&title=<编码标题>`（也接受直接打开的 http(s) 地址）并起播，非法链接写错误；`App::on_share` 取分享文本里的第一个 http(s) 地址（去尾随标点）按 subject 作标题起播，无地址/仅文件分别提示；`run()` 用 `rune::url_schemes(["pholix"])` 限定桌面深链 scheme；Android 清单加 VIEW/BROWSABLE `pholix` 与 SEND text/plain intent-filter，iOS Info.plist 加 `CFBundleURLTypes`；5 个根测试（深链解析、链接嗅探、深链起播、分享起播、分享面板往返与无地址提示）；查询串解码抽到 `pholix-core::query`（server 与 app 共用，1 个 core 测试）；wasm check、clippy、arch-check 通过 |
 
 ## M5 任务表
@@ -263,7 +264,6 @@
 ### 可推进（按建议优先级）
 
 1. 字幕：流式输出、ChatGPT 登录与 OCR。
-2. 遥控：配对码/多用户鉴权。
-3. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
-4. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-5. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/spider`）。
+2. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
+3. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
+4. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/spider`）。

@@ -12,8 +12,8 @@
 
 ## 行为清单
 
-1. `Remote::start` 在 `0.0.0.0:0` 起 HTTP 服务，返回带随机 token 的地址；token 只防误触，不代替局域网访问控制。
-2. 所有命令与状态端点都要求 token（查询 `?k=<token>` 或表单 `k=<token>`）；token 不符返回 403，开关关闭也返回 403。
+1. `Remote::start` 在 `0.0.0.0:0` 起 HTTP 服务，返回不含 token 的地址与电视上显示的 6 位配对码（`pairing_code`）；启动时生成的随机 token 仍可用于 TV 遥控协议与直接调用（`?k=<token>` 或表单 `k=<token>`）。
+2. 所有命令与状态端点要求 token 或有效配对会话 Cookie（`pholix_remote`）；两者都不符返回 403，开关关闭也返回 403。
 3. 页面按键映射：`up/down/left/right/enter/back/play/next/prev/fwd/rew`；宿主转成 `KeyEvent` 走与物理按键相同的 `on_key` 路径。
 4. 状态 JSON 字段 `title`、`artist`、`screen`、`artwork`、`url`、`hasMedia`、`playing`、`position`、`duration`、`volume`、`speed`、`subtitle`、`danmaku`、`scale`、`subtitleTrack`、`danmakuTrack`、`repeatOne`；宿主每次 `poll` 写一次快照；`artwork` 与 TV 一样下发 `/remote/artwork?key=<md5(海报地址)>`（空地址为空串），避免内嵌 data URI 随轮询反复传输；海报地址为空时页面隐藏图；轨道标签为空表示只有一条或没有。
 5. `/remote/seek?t=<毫秒>` 发送 `Command::Seek`，宿主按媒体时长夹取后 `seek`；页面进度条拖动期间不被轮询覆盖，松手才提交。`t` 缺失、负数或非数字返回 400。
@@ -37,8 +37,9 @@
 16. TV 遥控协议 `GET /remote`：返回 `{"active":false}`（无播放或未生成 `mediaKey`）或完整播放快照（`active/title/subtitle/mediaKey/artwork/position/duration/state/playWhenReady/repeatOne/live/canNavigate/canSeek/canSetSpeed/speed/engine/video`）；`mediaKey` 为每次起播生成的 32 位小写十六进制，`Status.title` 的「片名 · 剧集」拆回 `title`/`subtitle`，`state` 按播放中 3 / 暂停 2 映射，直播时 `canSeek`/`canSetSpeed` 为 false；响应 `Cache-Control: no-store`。
 17. TV 遥控协议 `POST /remote`（表单 `type` + `key`）与 `POST /remote/key`（表单 `key`/`action`/`id`）：token 可放查询或表单，POST 正文必须是 `application/x-www-form-urlencoded`（否则 400），两者都校验同源 `Origin`/`Host`。控制 `type` 仅 `play/pause/stop/prev/next/repeat_on/repeat_off/seek/speed`（未知 400）；`key` 必须是 32 位小写十六进制（格式非法 400），与当前播放 `mediaKey` 不匹配或无播放回 409 + 当前播放快照；`seek` 的 `position` 为非负毫秒（非法 400，直播/无时长 409），`speed` 为 0.1–5.0（非法 400，直播 409），直播拒绝 `repeat_on`/`repeat_off`（409）；成功下发 `Command` 后回 200 + 当前快照。按键 `key` 支持 `up/down/left/right/ok/back/menu/0-9`（映射 `Command::{Up,Down,Left,Right,Enter,Back,Menu,Digit}`，`menu` 在宿主映射 `Key::ContextMenu`，数字键映射 `Key::Text`）；`action` 缺省 `press`，仅 `press/down/repeat/up/cancel`，非 `press` 时 `id` 必须是 1–64 位字母数字/连字符（否则 400）；同一时刻只允许一个按住键（重复 down 409），`repeat` 需匹配当前键与 `id`（否则 409）并重新下发按键，`up`/`cancel` 释放，5 秒未续期自动释放；响应 `{"accepted":true,"holding":bool}`，冲突回 409 `Remote key unavailable`，所有响应 `no-store`。
 18. TV 媒体切换 `POST /remote/subtitle` 与 `POST /remote/danmaku`（表单 `path` + `key`）：同源校验、`path` 非空/≤4096 字符/无控制字符（否则 400 `Invalid media path`）、`key` 为 32 位十六进制（否则 400 `Invalid playback key`）、`key` 与当前播放 `mediaKey` 匹配且存在播放（否则 409 + 当前快照）；直播回 409 `Playback unavailable`；字幕 `path` 为 HTTP(S) 地址时发 `Action::Refresh(Refresh::Subtitle)`，其余按本机路径发 `Action::File`；弹幕只接受 HTTP(S) 或 `spider://` 地址并发 `Action::Refresh(Refresh::Danmaku)`，本机弹幕文件不支持（400）；成功回 200 + 播放快照，通道断开 503。
+19. 网页遥控配对（`POST /pair`）：无 token 且无会话 Cookie 打开 `GET /` 时返回 6 位配对码表单；`POST /pair`（表单 `code`）在开关关闭时 403 `disabled`、非表单 400；配对码按字节比较，连续输错 5 次锁定 60 秒（锁定期间 429，错误 403）；成功后 303 跳转 `/` 并下发 `pholix_remote=<32 位十六进制>; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400` 会话 Cookie。多台设备各自配对、各自持有会话（上限 16，超出淘汰最久未使用，空闲 24 小时过期）；带会话 Cookie 可访问全部命令/状态端点与 WebSocket（`/remote/ws`），页面脚本不再依赖 URL 里的 token（Cookie 方式下 `const K=""`，请求自动带 Cookie），带有效 `?k=<token>` 时页面仍内嵌 token。
 
 ## 未移植
 
-- 配对码/多用户鉴权；当前局域网内拿到完整 URL（含 token）即可操作。
 - 同源 TV 遥控页静态资源（`/remote.html` 等）；本机弹幕文件切换不支持（仅支持 URL / `spider://`）。
+- 配对会话的主动解除/逐设备管理界面（当前仅空闲过期与上限淘汰）。
