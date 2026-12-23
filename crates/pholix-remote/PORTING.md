@@ -12,7 +12,7 @@
 
 ## 行为清单
 
-1. `Remote::start` 在 `0.0.0.0:0` 起 HTTP 服务，返回不含 token 的地址与电视上显示的 6 位配对码（`pairing_code`）；启动时生成的随机 token 仍可用于 TV 遥控协议与直接调用（`?k=<token>` 或表单 `k=<token>`）。
+1. `Remote::start` 在 `0.0.0.0` 优先绑定 `9978..=9998`（与 TV `Server` 一致，便于 TV 客户端 `/device` 扫描），全部占用时回退系统分配端口，返回不含 token 的地址与电视上显示的 6 位配对码（`pairing_code`）；启动时生成的随机 token 仍可用于 TV 遥控协议与直接调用（`?k=<token>` 或表单 `k=<token>`）。`GET /device` 无需 token，返回 `{uuid,name,ip,type,time}`（`DeviceInfo` 由宿主传入，`ip` 为 `http://<LAN IP>:<port>`），供 TV 客户端发现与同步。
 2. 所有命令与状态端点要求 token 或有效配对会话 Cookie（`pholix_remote`）；两者都不符返回 403，开关关闭也返回 403。
 3. 页面按键映射：`up/down/left/right/enter/back/play/next/prev/fwd/rew`；宿主转成 `KeyEvent` 走与物理按键相同的 `on_key` 路径。
 4. 状态 JSON 字段 `title`、`artist`、`screen`、`artwork`、`url`、`hasMedia`、`playing`、`position`、`duration`、`volume`、`speed`、`subtitle`、`danmaku`、`scale`、`subtitleTrack`、`danmakuTrack`、`repeatOne`；宿主每次 `poll` 写一次快照；`artwork` 与 TV 一样下发 `/remote/artwork?key=<md5(海报地址)>`（空地址为空串），避免内嵌 data URI 随轮询反复传输；海报地址为空时页面隐藏图；轨道标签为空表示只有一条或没有。
