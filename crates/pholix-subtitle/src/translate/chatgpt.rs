@@ -9,9 +9,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{BigUint, RsaPublicKey};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
+
+use super::{Error, instruction};
+use crate::service::{Method, Request, RequestBody};
 
 const CALLBACK_PATH: &str = "/auth/callback";
 const CALLBACK_QUERY_PREFIX: &str = "/auth/callback?";
@@ -518,6 +521,180 @@ fn decode_json(part: &str) -> Option<Map<String, Value>> {
     }
 }
 
+/// ChatGPT 账号翻译接口地址（TV `ChatGptSubtitleTranslation.API`）。
+const API: &str = "https://api.openai.com/v1";
+/// 流式事件与译文的长度上限（TV `MAX_EVENT_LENGTH`）。
+pub const MAX_EVENT_LENGTH: usize = 512 * 1024;
+
+/// 模型列表请求（TV `ChatGptSubtitleTranslation.selectModel`）。
+#[must_use]
+pub fn models_request(access: &str) -> Request {
+    Request {
+        method: Method::Get,
+        url: format!("{API}/models"),
+        headers: vec![("Authorization".to_owned(), format!("Bearer {access}"))],
+        body: None,
+    }
+}
+
+/// 流式翻译请求（TV `ChatGptSubtitleTranslation.translate`）。
+///
+/// 请求官方 `/responses`：不存储、流式返回，指令来自当前目标语言。
+#[must_use]
+pub fn translate_request(access: &str, model: &str, text: &str, language: &str) -> Request {
+    let body = json!({
+        "model": model,
+        "store": false,
+        "stream": true,
+        "instructions": instruction(language),
+        "input": [{"role": "user", "content": text}],
+    });
+    Request {
+        method: Method::Post,
+        url: format!("{API}/responses"),
+        headers: vec![
+            ("Authorization".to_owned(), format!("Bearer {access}")),
+            ("Accept".to_owned(), "text/event-stream".to_owned()),
+        ],
+        body: Some(RequestBody::Json(body.to_string())),
+    }
+}
+
+/// 从模型目录里选第一个可见模型（TV `ChatGptSubtitleTranslation.readModel`）。
+///
+/// # Errors
+/// 响应不是合法模型目录，或没有 `visibility == "list"` 的非空 `slug`。
+pub fn parse_models(body: &str) -> Result<String, Error> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| super::error("Invalid ChatGPT model catalog"))?;
+    let models = value
+        .get("models")
+        .and_then(Value::as_array)
+        .ok_or_else(|| super::error("Invalid ChatGPT model catalog"))?;
+    for model in models {
+        let slug = model.get("slug").and_then(Value::as_str).unwrap_or("");
+        let visibility = model
+            .get("visibility")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if visibility == "list" && !slug.is_empty() {
+            return Ok(slug.to_owned());
+        }
+    }
+    Err(super::error("No ChatGPT model available"))
+}
+
+/// 解析流式翻译的完整 SSE 响应（TV `ChatGptSubtitleTranslation.readStream`）。
+///
+/// 累加 `response.output_text.delta` 的增量，`response.completed` 时返回全文；
+/// 失败/不完整事件与超长事件直接报错。
+///
+/// # Errors
+/// 事件非法或超长、译文为空或超长、响应未完成，以及服务端限流/额度/套餐错误。
+pub fn parse_stream(body: &str) -> Result<String, Error> {
+    let mut text = String::new();
+    let mut data = String::new();
+    for line in body.lines() {
+        if line.len() > MAX_EVENT_LENGTH {
+            return Err(super::error("ChatGPT stream event is too large"));
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            if data.len() + line.len() > MAX_EVENT_LENGTH {
+                return Err(super::error("ChatGPT stream event is too large"));
+            }
+            let value = rest.strip_prefix(' ').unwrap_or(rest);
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value);
+        } else if line.is_empty() && !data.is_empty() {
+            if append_event(&mut text, &data)? {
+                return Ok(text);
+            }
+            data.clear();
+        }
+    }
+    Err(super::error("ChatGPT stream ended before completion"))
+}
+
+fn append_event(text: &mut String, data: &str) -> Result<bool, Error> {
+    let event: Value =
+        serde_json::from_str(data).map_err(|_| super::error("Invalid ChatGPT stream event"))?;
+    let Value::Object(event) = event else {
+        return Err(super::error("Invalid ChatGPT stream event"));
+    };
+    match string_field(&event, "type") {
+        "response.output_text.delta" => {
+            let delta = string_field(&event, "delta");
+            if text.len() + delta.len() > MAX_EVENT_LENGTH {
+                return Err(super::error("ChatGPT translation is too large"));
+            }
+            text.push_str(delta);
+            Ok(false)
+        }
+        "response.completed" => {
+            if text.trim().is_empty() {
+                return Err(super::error("Empty ChatGPT translation"));
+            }
+            Ok(true)
+        }
+        "response.failed" => {
+            let code = event
+                .get("response")
+                .and_then(|response| response.get("error"))
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Err(stream_error(code))
+        }
+        "response.incomplete" => Err(super::error("Incomplete ChatGPT translation")),
+        "error" => Err(stream_error(string_field(&event, "code"))),
+        _ => Ok(false),
+    }
+}
+
+fn stream_error(code: &str) -> Error {
+    match code {
+        "subscription_sharing_usage_limit_exceeded" => super::error("ChatGPT usage limit exceeded"),
+        "rate_limit_exceeded" => Error::RateLimited,
+        "subscription_sharing_user_not_eligible"
+        | "subscription_sharing_not_enabled"
+        | "chatpass_v2_scope_not_authorized"
+        | "chatpass_v2_invalid_authorization_context" => super::error("ChatGPT plan unavailable"),
+        _ => super::error("ChatGPT stream failed"),
+    }
+}
+
+/// 非流式响应的错误映射（TV `ChatGptSubtitleTranslation.body` + `serviceError`）。
+///
+/// 先看响应体 `error.code`，再看 HTTP 状态：401 由调用方先作废访问令牌并提示未连接。
+#[must_use]
+pub fn error_for(status: u16, body: &str) -> Error {
+    let code = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    match code.as_str() {
+        "subscription_sharing_usage_limit_exceeded" => super::error("ChatGPT usage limit exceeded"),
+        "rate_limit_exceeded" => Error::RateLimited,
+        "subscription_sharing_user_not_eligible"
+        | "subscription_sharing_not_enabled"
+        | "chatpass_v2_scope_not_authorized"
+        | "chatpass_v2_invalid_authorization_context" => super::error("ChatGPT plan unavailable"),
+        _ => match status {
+            403 => super::error("ChatGPT account is not available"),
+            429 => Error::RateLimited,
+            _ => super::error(format!("ChatGPT translation HTTP {status}")),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -941,6 +1118,137 @@ PNppWv2gq7T2dblMw6YuPP4=
         assert_eq!(
             verify_id_token(&token, &jwks, "client-1", "nonce-1", now_ms),
             Err(AuthError::InvalidIdentity)
+        );
+    }
+    #[test]
+    fn builds_chatgpt_account_requests() {
+        let models = models_request("access-1");
+        assert_eq!(models.method, Method::Get);
+        assert_eq!(models.url, "https://api.openai.com/v1/models");
+        assert_eq!(
+            models.headers,
+            vec![("Authorization".to_owned(), "Bearer access-1".to_owned())]
+        );
+        assert_eq!(models.body, None);
+
+        let request = translate_request("access-2", "gpt-5-codex", "hello", "zh-CN");
+        assert_eq!(request.method, Method::Post);
+        assert_eq!(request.url, "https://api.openai.com/v1/responses");
+        assert_eq!(
+            request.headers,
+            vec![
+                ("Authorization".to_owned(), "Bearer access-2".to_owned()),
+                ("Accept".to_owned(), "text/event-stream".to_owned()),
+            ]
+        );
+        let body: Value = serde_json::from_str(&request.body.unwrap().as_text()).unwrap();
+        assert_eq!(body["model"], "gpt-5-codex");
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["instructions"], instruction("zh-CN"));
+        assert_eq!(body["input"], json!([{"role": "user", "content": "hello"}]));
+    }
+
+    #[test]
+    fn parses_chatgpt_models_and_streams() {
+        let catalog = json!({
+            "models": [
+                {"slug": "hidden", "visibility": "hidden"},
+                {"slug": "", "visibility": "list"},
+                {"slug": "gpt-5-codex", "visibility": "list"},
+                {"slug": "later", "visibility": "list"},
+            ]
+        })
+        .to_string();
+        assert_eq!(parse_models(&catalog).unwrap(), "gpt-5-codex");
+        assert_eq!(
+            parse_models(r#"{"models":[{"slug":"x","visibility":"hidden"}]}"#)
+                .unwrap_err()
+                .to_string(),
+            "No ChatGPT model available"
+        );
+        assert_eq!(
+            parse_models("not json").unwrap_err().to_string(),
+            "Invalid ChatGPT model catalog"
+        );
+
+        let stream = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"你好\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"，世界\"}\n\ndata: {\"type\":\"response.completed\"}\n\n";
+        assert_eq!(parse_stream(stream).unwrap(), "你好，世界");
+
+        let multiline = "data: {\"type\":\"response.output_text.delta\",\ndata: \"delta\":\"ok\"}\n\ndata:{\"type\":\"response.completed\"}\n\n";
+        assert_eq!(parse_stream(multiline).unwrap(), "ok");
+
+        let empty = "data: {\"type\":\"response.completed\"}\n\n";
+        assert_eq!(
+            parse_stream(empty).unwrap_err().to_string(),
+            "Empty ChatGPT translation"
+        );
+        let truncated = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
+        assert_eq!(
+            parse_stream(truncated).unwrap_err().to_string(),
+            "ChatGPT stream ended before completion"
+        );
+        let incomplete = "data: {\"type\":\"response.incomplete\"}\n\n";
+        assert_eq!(
+            parse_stream(incomplete).unwrap_err().to_string(),
+            "Incomplete ChatGPT translation"
+        );
+        let invalid = "data: not json\n\n";
+        assert_eq!(
+            parse_stream(invalid).unwrap_err().to_string(),
+            "Invalid ChatGPT stream event"
+        );
+        let failed = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}\n\n";
+        assert_eq!(
+            parse_stream(failed).unwrap_err().to_string(),
+            "ChatGPT usage limit exceeded"
+        );
+        let limited = "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n\n";
+        assert_eq!(parse_stream(limited), Err(Error::RateLimited));
+        let unavailable =
+            "data: {\"type\":\"error\",\"code\":\"chatpass_v2_scope_not_authorized\"}\n\n";
+        assert_eq!(
+            parse_stream(unavailable).unwrap_err().to_string(),
+            "ChatGPT plan unavailable"
+        );
+        let oversized = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+            "a".repeat(MAX_EVENT_LENGTH + 1)
+        );
+        assert_eq!(
+            parse_stream(&oversized).unwrap_err().to_string(),
+            "ChatGPT stream event is too large"
+        );
+        let half = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\n",
+            "a".repeat(MAX_EVENT_LENGTH / 2 + 1)
+        );
+        let too_long = format!("{half}{half}");
+        assert_eq!(
+            parse_stream(&too_long).unwrap_err().to_string(),
+            "ChatGPT translation is too large"
+        );
+
+        assert_eq!(error_for(429, "{}"), Error::RateLimited);
+        assert_eq!(
+            error_for(403, "{}").to_string(),
+            "ChatGPT account is not available"
+        );
+        assert_eq!(
+            error_for(500, "{}").to_string(),
+            "ChatGPT translation HTTP 500"
+        );
+        assert_eq!(
+            error_for(
+                400,
+                r#"{"error":{"code":"chatpass_v2_invalid_authorization_context"}}"#
+            )
+            .to_string(),
+            "ChatGPT plan unavailable"
+        );
+        assert_eq!(
+            error_for(400, r#"{"error":{"code":"rate_limit_exceeded"}}"#),
+            Error::RateLimited
         );
     }
 }
