@@ -14,6 +14,7 @@
   - 路径限制：所有路径（含符号链接解析后）必须在根目录内；删除/移动根目录返回 403；目标已存在返回 409；移入自身返回 400；TV 对回环地址放开任意路径读取，这里不开放。
 - `/download/start|status|pause|resume|cancel`（`download::DownloadManager`，对齐 TV `Fetch.java`）：仅 POST；单任务下载，冲突返回 409，状态 JSON `{id,name,path,state,total,downloaded,speed,error}` 带 `Cache-Control: no-store`；先写目标目录下 `.tv-downloads/<id>.part`（目录列表跳过），完成后改名到目标；暂停保留 `.part`，恢复用 `Range` 续传（206 追加、200 重新开始），取消删除 `.part`；`status` 可不带 `id`，其余接口 `id` 必须匹配否则 409；无任务 404，参数缺失/非法 URL/非法文件名 400；下载总超时 24 小时，走 `pholix-net` 阻塞流式客户端。
 - 静态资源兜底（`local::StaticAssets`）：`/` 默认 `index.html`，缺失回 404 HTML，拒绝 `..` 路径；宿主注入 `pholix_js::embedded_assets()`（`js/lib/catvod.js`、`net.js`、`dialog.js`、`spider.js`）。
+- `/ocr`、`/ocr/status`（`ocr::handle`，复刻 TV `Ocr.java` 的校验与错误码）：仅当对端 IP 与 `Host` 都是回环（`127.0.0.1`/`localhost`/`[::1]`，可带端口）时可用，否则 403 `loopback_required`；`/ocr/status` 仅 GET（否则 405 + `Allow: GET`）返回 `{"installed":false}`；`/ocr` 仅 POST（否则 405 + `Allow: POST`），依次校验 `Content-Type`（png/jpeg/bmp，否则 415）、`model`（缺省 latin，auto/chinese/japanese/latin，否则 400）、`Expect`（417）、`Transfer-Encoding`/缺失 `Content-Length`（411）、长度非法或 0（400）、超过 32 MiB（413）；通过后因 Rune 无 OCR 运行时返回 503 `ocr_module_missing`；所有响应 `Cache-Control: no-store`；`Request.remote` 记录对端 IP。
 - `ws`（最小 WebSocket 服务端）：`Response` 支持 `upgrade` 回调，`status == 101` 时只写响应头后把连接交给回调；`ws::accept` 校验 `Upgrade: websocket` + `Sec-WebSocket-Key`（SHA-1 + GUID，返回 400 或 101 `Sec-WebSocket-Accept`），`send_text`/`send_pong`/`read_frame` 支持文本、二进制、ping/pong、close 帧（单帧上限 64 KiB，客户端掩码解码）。
 - `url::convert`（TV `UrlUtil.convert`）：`assets://` → `{server}/...`、`proxy://` → `{server}proxy?...`、`file://` → `{server}file/...`（路径百分号编码）；其它协议或服务未启动时原样返回。宿主接入点：普通站点 `api`/`ext`、JS 插件下载地址与 `init`/`url`（缓存键仍用原地址）、解析服务 `parse.url`、直播源地址/源内 `url`/EPG 地址、封面与台标。
 
@@ -22,5 +23,5 @@
 1. 监听 `0.0.0.0`，与 TV 的局域网地址一致；没有鉴权，依赖局域网边界。
 2. 请求体仍要求 `Content-Length`，未实现分块请求体；`/upload` 受 8 MiB 正文上限约束（TV 的分块上传 `/upload/start|chunk|finish` 已另列实现）。
 3. `/file` 请求的错误码比 TV 统一 500 更精确（400/403/404/405/409/416）；目录列表与 `Local.java` 字段一致。
-4. Nano 的 `/media`、`/image`、`/action`、`/screenshot`、`/ocr`、`/spider`、`/device`、`/tvbus` 未移植（`/parse` 与分块上传已实现；`/media`、`/action` 在 `pholix-remote` 提供）；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
+4. Nano 的 `/media`、`/image`、`/action`、`/screenshot`、`/spider`、`/device`、`/tvbus` 未移植（`/parse` 与分块上传已实现；`/media`、`/action` 在 `pholix-remote` 提供）；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
 5. `/download` 只做单连接 + Range 续传，没有 TV `Download` 的失败自动重试与多连接；暂停/取消在下一个数据块到达时生效（阻塞读不能立即打断）。

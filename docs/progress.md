@@ -222,6 +222,8 @@
 | 5.3 | 分块上传（`/upload/start\|chunk\|finish`） | 完成（桌面单测） | 复刻 TV `Upload.java`：仅 POST（否则 405），id 必须 32 位十六进制，状态存 `<storage>/<id>.json`（`<data>/cache/uploads`），响应 JSON 含 `offset`/`complete`/`chunkSize`（4 MiB）与并行模式 `chunks`/`threads`（4）/`revision`（UUID 格式），带 `Cache-Control: no-store`；`start` 校验目录/文件名/大小（≤2^53-1）/sha256（64 位小写十六进制），同参数重发保留分块进度，参数变化 400，`parallel=true` 分配 revision 且允许乱序分块，否则按偏移追加到 `<id>.part`；`chunk` 校验 revision 与偏移/块大小（`offset % 4 MiB == 0`、`size == min(4 MiB, total-offset)`），并行块落盘 `<id>.part.<revision>.<index>` 且重复块内容必须一致，顺序模式偏移必须等于当前长度、失败截断回原长度；`finish` 校验整文件 sha256（并行按块拼装同步哈希，顺序流式哈希），不一致时并行换新 revision 并清旧块、顺序截断 `.part` 为 0 并回 500；`.zip` 解压到目标目录，其余原子改名覆盖；过期（7 天）暂存文件在新建上传时清理；缺省不做磁盘剩余空间预检；7 个 crate 测试（顺序/并行/校验与块冲突/哈希失败重置/续传/路径与请求校验/zip 解压）；宿主 `ensure_proxy_server` 接入路由；wasm check、clippy、arch-check 通过 |
 | 5.4 | 解析 iframe 页（`/parse`） | 完成 | 复刻 TV `Parse.java`：`/parse?jxs=...&url=...` 返回内嵌 `parse.html` 模板，按 `;` 拆分 `jxs` 为多个 `iframe`（`sandbox=allow-scripts allow-same-origin allow-forms`，`src = item + url`，空项跳过）；参数以 JSON 字符串字面量注入，引号/反斜杠/换行由 `serde_json` 转义（TV 直接拼接）；缺省参数为空串；非 GET/HEAD 回 405；宿主 `ensure_proxy_server` 接入路由；2 个 crate 测试；wasm check、clippy、arch-check 通过 |
 
+| 5.5 | OCR 路由（`/ocr`、`/ocr/status`） | 完成（无 OCR 运行时） | 复刻 TV `Ocr.java`：`Request.remote` 记录对端 IP，仅当对端与 `Host` 均为回环（`127.0.0.1`/`localhost`/`[::1]`，可带端口）可用否则 403 `loopback_required`；`/ocr/status` 仅 GET（405 + `Allow`）返回 `{"installed":false}`；`/ocr` 仅 POST，依次校验 `Content-Type`（png/jpeg/bmp，415）、`model`（latin/chinese/japanese/auto，400）、`Expect`（417）、`Transfer-Encoding`/缺失 `Content-Length`（411）、长度非法/0（400）、>32 MiB（413），通过后因 Rune 无 OCR 运行时返回 503 `ocr_module_missing`；所有响应 `no-store`，宿主 `ensure_proxy_server` 接入；2 个 crate 测试；clippy、arch-check、wasm check 通过 |
+
 ## M6 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |
@@ -245,4 +247,4 @@
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
 4. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
 5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/ocr`、`/spider`）。
+6. 其他：i18n、更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/spider`）。
