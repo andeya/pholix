@@ -1864,6 +1864,8 @@ pub struct AppState {
     list_append: bool,
     taps: pholix_ui::Taps,
     error: Option<String>,
+    /// 供网页遥控 `/log/info` 查看的最近日志；越旧越靠前，最多 [`LOG_CAPACITY`] 条。
+    logs: std::collections::VecDeque<String>,
     player_title: String,
     /// Episode name when it differs from the film title.
     player_artist: String,
@@ -2965,6 +2967,7 @@ impl AppState {
             list_append: false,
             taps: pholix_ui::Taps::new(),
             error: None,
+            logs: std::collections::VecDeque::new(),
             player_title: String::new(),
             player_artist: String::new(),
             player_episode_label: String::new(),
@@ -3254,6 +3257,7 @@ impl AppState {
         }
         let mut dirty = false;
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.push_log(format!("遥控：{command:?}"));
             if let pholix_remote::Command::Speed(percent) = command {
                 if let Some(clip) = self.media.as_ref() {
                     let rate = f32::from(percent) / 100.0;
@@ -3352,6 +3356,21 @@ impl AppState {
         dirty
     }
 
+    /// 追加一条按时间顺序的日志，超出容量丢弃最旧项。
+    fn push_log(&mut self, line: impl Into<String>) {
+        if self.logs.len() >= LOG_CAPACITY {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line.into());
+    }
+
+    /// 设置用户可见错误，同时写一条日志，供遥控页回看。
+    fn set_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.push_log(format!("错误：{message}"));
+        self.error = Some(message);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn remote_snapshot(&self) -> pholix_remote::Status {
         let (playing, position, duration) = self.media.as_ref().map_or((false, 0.0, 0.0), |clip| {
@@ -3389,6 +3408,7 @@ impl AppState {
             scale: self.settings.scale_mode(),
             subtitle_track: self.subtitle_track_label().unwrap_or_default(),
             danmaku_track: self.danmaku_track_label().unwrap_or_default(),
+            logs: self.logs.iter().cloned().collect(),
         }
     }
 
@@ -3443,7 +3463,7 @@ impl AppState {
             return false;
         };
         if let Err(error) = tx.open_url(&url) {
-            self.error = Some(format!("无法打开浏览器：{error}"));
+            self.set_error(format!("无法打开浏览器：{error}"));
         }
         true
     }
@@ -3943,7 +3963,7 @@ impl AppState {
                     return false;
                 }
                 let Some(url) = play.url.as_ref() else {
-                    self.error = Some("播放地址为空".to_owned());
+                    self.set_error("播放地址为空");
                     return true;
                 };
                 let index = usize::try_from(url.position).unwrap_or_default();
@@ -3954,7 +3974,7 @@ impl AppState {
                     .map(|value| value.v.clone())
                     .unwrap_or_default();
                 if source.is_empty() {
-                    self.error = Some("播放地址为空".to_owned());
+                    self.set_error("播放地址为空");
                     return true;
                 }
                 if needs_parse(&play, &self.config_flags) {
@@ -3972,7 +3992,7 @@ impl AppState {
                         .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
                         .cloned();
                     let Some(parse) = parse else {
-                        self.error = Some("配置里没有可用的 JSON 解析服务".to_owned());
+                        self.set_error("配置里没有可用的 JSON 解析服务");
                         return true;
                     };
                     self.pending = catalog::parse_json(
@@ -4017,7 +4037,7 @@ impl AppState {
                     self.list_append = false;
                     self.list_page = self.list_page.saturating_sub(1).max(1);
                 }
-                self.error = Some(message);
+                self.set_error(message);
                 true
             }
         }
@@ -5674,6 +5694,7 @@ impl AppState {
 
     /// 播放载荷里与当前会话有关的字段。
     fn apply_play_metadata(&mut self, play: &VodResult) {
+        self.push_log(format!("播放：{}", self.player_title));
         self.finish_playback_report();
         self.report_item = play.playback_report.clone();
         self.report_site = self.current_site.clone();
@@ -5863,7 +5884,7 @@ impl AppState {
             Err(error) => {
                 self.settings.set_cast_receive(false);
                 save_settings(self.settings.settings());
-                self.error = Some(format!("接收投屏启动失败：{error}"));
+                self.set_error(format!("接收投屏启动失败：{error}"));
                 true
             }
         }
@@ -6596,7 +6617,7 @@ impl AppState {
                 let pending = catalog::search_all(sites, keyword, self.wake.0.clone());
                 if pending.is_none() {
                     search.set_loading(false);
-                    self.error = Some("搜索不可用".to_owned());
+                    self.set_error("搜索不可用");
                     return true;
                 }
                 self.pending = pending;
@@ -7010,6 +7031,8 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
+/// 遥控日志最多保留的条数。
+const LOG_CAPACITY: usize = 200;
 const DANMAKU_TRAVEL: f32 = 1200.0;
 
 /// 播放舞台高度；弹幕层与视频共用这个高度。
@@ -9229,6 +9252,27 @@ mod tests {
         assert_eq!(state.player_artist, "新闻联播");
         assert_eq!(state.remote_snapshot().title, "CCTV1 · 新闻联播");
         assert_eq!(state.screen, Screen::Player);
+    }
+
+    #[test]
+    fn remote_logs_keep_the_newest_entries() {
+        let mut state = AppState::default();
+        for index in 0..(LOG_CAPACITY + 5) {
+            state.push_log(format!("line-{index}"));
+        }
+        let status = state.remote_snapshot();
+        assert_eq!(status.logs.len(), LOG_CAPACITY);
+        assert_eq!(status.logs.first().map(String::as_str), Some("line-5"));
+        assert_eq!(
+            status.logs.last().map(String::as_str),
+            Some(format!("line-{}", LOG_CAPACITY + 4).as_str())
+        );
+        state.set_error("测试失败");
+        assert_eq!(state.error.as_deref(), Some("测试失败"));
+        assert_eq!(
+            state.remote_snapshot().logs.last().map(String::as_str),
+            Some("错误：测试失败")
+        );
     }
 
     #[test]
