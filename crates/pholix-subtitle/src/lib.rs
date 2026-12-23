@@ -1,4 +1,4 @@
-//! 字幕解析（SRT/VTT/ASS）与当前字幕查询。
+//! 字幕解析（SRT/VTT/ASS/TTML）与当前字幕查询。
 //!
 //! 只做文本轨：输入字幕文件内容，产出按开始时间排序的 `Cue`；
 //! 播放器把 `clip.time()` 传进来取当前句。服务端搜索协议见 [`service`]。翻译与 OCR 未移植。
@@ -25,6 +25,7 @@ pub enum Format {
     Srt,
     Vtt,
     Ass,
+    Ttml,
 }
 
 impl Format {
@@ -36,6 +37,7 @@ impl Format {
             "srt" => Some(Self::Srt),
             "vtt" => Some(Self::Vtt),
             "ass" | "ssa" => Some(Self::Ass),
+            "ttml" | "dfxp" | "xml" => Some(Self::Ttml),
             _ => None,
         }
     }
@@ -50,6 +52,7 @@ pub fn parse(content: &str, format: Format) -> Result<Vec<Cue>, String> {
         Format::Srt => parse_srt(content),
         Format::Vtt => parse_vtt(content),
         Format::Ass => parse_ass(content),
+        Format::Ttml => parse_ttml(content),
     };
     cues.retain(|cue| cue.end > cue.start && !cue.text.trim().is_empty());
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -191,6 +194,120 @@ fn strip_ass_tags(text: &str) -> String {
     out
 }
 
+/// TTML/DFXP：取 `<p begin end>` 的文本，`<br/>` 换行，忽略样式与嵌套 span 的属性。
+fn parse_ttml(content: &str) -> Vec<Cue> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(content);
+    let mut cues = Vec::new();
+    let mut current: Option<(f64, Option<f64>, String)> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) | Ok(Event::Empty(start)) => {
+                let name = start.name();
+                let local = name.local_name();
+                match local.as_ref() {
+                    b"p" => {
+                        let mut begin = None;
+                        let mut end = None;
+                        let mut duration = None;
+                        for attr in start.attributes().flatten() {
+                            let value = attr.unescape_value().unwrap_or_default();
+                            match attr.key.local_name().as_ref() {
+                                b"begin" => begin = ttml_time(&value),
+                                b"end" => end = ttml_time(&value),
+                                b"dur" => duration = ttml_time(&value),
+                                _ => {}
+                            }
+                        }
+                        if let Some(start) = begin {
+                            let end = end.or_else(|| duration.map(|duration| start + duration));
+                            current = Some((start, end, String::new()));
+                        } else {
+                            current = None;
+                        }
+                    }
+                    b"br" if current.is_some() => {
+                        if let Some((_, _, text)) = &mut current {
+                            text.push('\n');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(text)) => {
+                if let Some((_, _, buffer)) = &mut current {
+                    let Ok(text) = text.unescape() else { continue };
+                    buffer.push_str(&text);
+                }
+            }
+            Ok(Event::CData(text)) => {
+                if let Some((_, _, buffer)) = &mut current {
+                    buffer.push_str(&String::from_utf8_lossy(&text));
+                }
+            }
+            Ok(Event::End(end)) if end.name().local_name().as_ref() == b"p" => {
+                if let Some((start, end_time, text)) = current.take() {
+                    let text = text
+                        .lines()
+                        .map(str::trim)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim()
+                        .to_owned();
+                    if let Some(end_time) = end_time {
+                        cues.push(Cue {
+                            start,
+                            end: end_time,
+                            text,
+                        });
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    cues
+}
+
+/// TTML 时间：`hh:mm:ss.mmm`、`mm:ss.mmm`、`s.mmm` 或 `1.5s`/`500ms`/`2m`/`1h`。
+fn ttml_time(value: &str) -> Option<f64> {
+    let value = value.trim();
+    if let Some(number) = value.strip_suffix("ms") {
+        return number
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|number| number / 1000.0);
+    }
+    for (suffix, scale) in [("h", 3600.0), ("m", 60.0), ("s", 1.0)] {
+        if let Some(number) = value.strip_suffix(suffix) {
+            return number
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(|number| number * scale);
+        }
+    }
+    let parts: Vec<&str> = value.split(':').collect();
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [minutes, seconds] => (
+            0.0,
+            minutes.parse::<f64>().ok()?,
+            seconds.parse::<f64>().ok()?,
+        ),
+        [hours, minutes, seconds] => (
+            hours.parse::<f64>().ok()?,
+            minutes.parse::<f64>().ok()?,
+            seconds.parse::<f64>().ok()?,
+        ),
+        _ => return None,
+    };
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -226,5 +343,25 @@ mod tests {
         assert_eq!(cues[0].start, 1.0);
         assert_eq!(cues[0].text, "甲\n乙");
         assert_eq!(Format::detect("a.SRT"), Some(Format::Srt));
+    }
+
+    #[test]
+    fn parses_ttml_with_breaks_and_offsets() {
+        let ttml = r#"<?xml version="1.0"?>
+<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+<p begin="00:00:01.500" end="00:00:03.000">你好<br/>world</p>
+<p begin="4s" dur="1500ms"><span>第二句</span></p>
+</div></body></tt>"#;
+        let cues = parse(ttml, Format::Ttml).unwrap();
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].start, cues[0].end), (1.5, 3.0));
+        assert_eq!(cues[0].text, "你好\nworld");
+        assert_eq!((cues[1].start, cues[1].end), (4.0, 5.5));
+        assert_eq!(cues[1].text, "第二句");
+        assert_eq!(Format::detect("a.ttml"), Some(Format::Ttml));
+        assert_eq!(Format::detect("a.dfxp"), Some(Format::Ttml));
+        assert_eq!(ttml_time("01:02:03.250"), Some(3723.25));
+        assert_eq!(ttml_time("2m"), Some(120.0));
+        assert_eq!(ttml_time("bogus"), None);
     }
 }

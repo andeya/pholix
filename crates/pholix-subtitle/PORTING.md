@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 app 的 `fetch_subtitle_bytes` 取内容） | 部分 |
 | `utils/SubtitleArchive.java` | `archive::extract`（zip 条目上限、最大 srt/ass/vtt、BOM/UTF-8/GBK 解码） | 完成（只取一条） |
-| media3 `SubtitleParser`（SRT/VTT/ASS 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `active` | 完成 |
+| media3 `SubtitleParser`（SRT/VTT/ASS/TTML 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `parse_ttml` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
 | `api/AssrtMirrorSource.java` | `service::{assrt_mirror_search_requests,parse_assrt_mirror}` | 免密镜像搜索（HTML 正则；无详情/文件列表） |
@@ -17,6 +17,7 @@
 1. SRT：`hh:mm:ss,mmm --> hh:mm:ss,mmm`，允许逗号/点作为毫秒分隔；多行文本用 `\n` 拼接。
 2. VTT：跳过 `WEBVTT` 头；时间戳可省略小时（`mm:ss.mmm`），`-->` 后的设置字段忽略。
 3. ASS/SSA：只取 `Dialogue:`，字段前 9 个按逗号切分，第 10 个字段起为文本；去掉 `{...}` 样式块，`\N`/`\n` 转换行、`\h` 转空格。
+4. TTML/DFXP：`quick-xml` 读 `<p begin end|dur>`，忽略标签命名空间前缀；`<br/>` 转 `\n`，嵌套 `<span>` 只取文本；时间支持 `hh:mm:ss.mmm`、`mm:ss.mmm`、`1.5s`、`500ms`、`2m`、`1h`（帧表达式暂不支持）。扩展名 `ttml`/`dfxp`/`xml` 归入此格式，ZIP 字幕包排序在 VTT 之后。
 4. 丢弃 `end <= start` 或文本为空的条目，结果按开始时间稳定排序。
 5. `active(cues, t)` 命中 `[start, end)` 的第一条。
 6. 播放器取播放载荷 `subs` 中第一条 http(s) 且扩展名/`format` 可识别的字幕；`V` 切换显示。本地字幕由播放页「本地字幕」调用 Rune `Tx::pick_file` 选择，`decode` 按 BOM/UTF-8/GBK 解码后以 `local:<文件名>` 轨道挂到列表末尾。

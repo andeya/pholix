@@ -1333,6 +1333,7 @@ fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Su
             pholix_subtitle::Format::Srt => "srt",
             pholix_subtitle::Format::Vtt => "vtt",
             pholix_subtitle::Format::Ass => "ass",
+            pholix_subtitle::Format::Ttml => "ttml",
         })
         .unwrap_or_default()
         .to_owned();
