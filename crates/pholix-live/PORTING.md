@@ -16,6 +16,10 @@
 - XMLTV：`epg::parse`（channel/display-name/icon/programme，`+0800`/`Z`/UTC、
   省略分秒），`epg::current_program` 按 `tvgId` 或显示名匹配正在播出的节目；
   桌面/移动端直播页后台拉取并显示节目名。
+- 频道级 EPG：`epg::parse_auto` 按 TV `Epg.objectFrom` 解析 JSON 节目单
+  （`{key,date,epg_data:[{title,start,end}]}`，短时间补 `date`，跨天结束时间加一天）
+  或回退 XMLTV；`epg::expand_date_urls` 展开 `{date}` 为昨天/今天/明天；app 打开节目单时
+  对 `channel.epg` 的 HTTP 地址懒加载并更新节目行。
 - HTTP 直播源：`PHOLIX_LIVE` 支持 `http(s)://`。
 
 - M3U：`#EXTM3U` 的 `catchup*`、`tvg-url`/`url-tvg`；`#EXTINF` 的
@@ -53,6 +57,7 @@
 | `_密码` 隐藏分组 | `parser::tests::group_underscore_is_a_password_unless_pass_is_set` |
 | 已分组不重解析 | `parser::tests::existing_groups_are_not_reparsed` |
 | 时移 token | `model::tests::catchup_*` |
+| JSON 节目单与 `{date}` 模板 | `epg::channel_epg_tests::*` |
 
 ## 验证
 
