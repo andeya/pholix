@@ -40,7 +40,7 @@ cargo clippy -p pholix-spider --all-targets -- -D warnings
 | `SiteApi.newCall` | 查询构造器注入 `extend=<site.ext>`（已有则原位覆盖）；`ext` 超过 1000 个 UTF-16 单元时 `Query.form` 为真，`fetch_response` 改用 `application/x-www-form-urlencoded` POST 发送参数 |
 | `Site.fetchExt` | `fetch_ext`（type 4 首页 `ext` 是 http 地址时抓取正文替换 `ext`，失败或空正文保留原值） |
 | `SiteApi.homeContent` | `home_query`（type 4 走 `filter=true` 与 `extend`，非 type 4 只发 `api` 本身） |
-| `SiteApi.categoryContent` | `category_query`（type 1 发 `f=<json>`，type 4 发 `ext=<base64url json>`，再追加 `extend`） |
+| `SiteApi.categoryContent` | `category_query`（type 1 发 `f=<json>`，type 4 发 `ext=<带填充 URL-safe base64 json>`（对齐 `Util.URL_SAFE`），再追加 `extend`） |
 | `SiteApi.detailContent` | `detail_query`（`ac=detail&ids=`，再追加 `extend`） |
 | `SiteApi.searchContent` | `search_query`（`wd/quick/extend`，`page != 1` 才发 `pg`；`extend` 取 `site.ext`） |
 | `SiteApi.setTypes` | `pholix_spider::set_types`（把 `result.filters` 挂到同 `type_id` 分类；站点 `categories` 非空且有命中时按其顺序过滤分类，无命中保留原列表） |
