@@ -5964,13 +5964,8 @@ impl AppState {
             Loaded::Page(page) => match self.screen {
                 Screen::Browse => {
                     if let Some(site) = self.current_site.clone() {
-                        let mut categories = page.categories;
-                        for category in &mut categories {
-                            if let Some(filters) = page.filters.get(&category.type_id) {
-                                category.filters.clone_from(filters);
-                            }
-                        }
-                        self.browse = BrowseState::with_categories(site.name.clone(), categories);
+                        self.browse =
+                            BrowseState::with_categories(site.name.clone(), page.categories);
                         true
                     } else {
                         false
@@ -17766,28 +17761,25 @@ mod tests {
     }
 
     #[test]
-    fn browse_merges_server_filters_and_sends_them() {
+    fn browse_uses_server_filters_and_sends_them() {
         use pholix_core::model::{Category, Filter, FilterValue};
-        let mut page = pholix_core::model::Result {
+        let page = pholix_core::model::Result {
             categories: vec![Category {
                 type_id: "1".to_owned(),
                 type_name: "电影".to_owned(),
+                filters: vec![Filter {
+                    key: "area".to_owned(),
+                    name: "地区".to_owned(),
+                    init: "大陆".to_owned(),
+                    value: vec![FilterValue {
+                        n: "大陆".to_owned(),
+                        v: "大陆".to_owned(),
+                    }],
+                }],
                 ..Category::default()
             }],
             ..pholix_core::model::Result::default()
         };
-        page.filters.insert(
-            "1".to_owned(),
-            vec![Filter {
-                key: "area".to_owned(),
-                name: "地区".to_owned(),
-                init: "大陆".to_owned(),
-                value: vec![FilterValue {
-                    n: "大陆".to_owned(),
-                    v: "大陆".to_owned(),
-                }],
-            }],
-        );
         let mut state = AppState {
             screen: Screen::Browse,
             current_site: Some(site("a", "甲站")),

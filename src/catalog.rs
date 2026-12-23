@@ -57,7 +57,9 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
         if pholix_spider::plain::is_spider(&site) {
             #[cfg(not(target_arch = "wasm32"))]
             {
-                return js_spider::home(&site).map(|result| Loaded::Page(Box::new(result)));
+                let mut result = js_spider::home(&site)?;
+                pholix_spider::set_types(&site, &mut result);
+                return Ok(Loaded::Page(Box::new(result)));
             }
             #[cfg(target_arch = "wasm32")]
             {
@@ -67,12 +69,13 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
             }
         }
         let mut site = request_site(site);
-        let result = with_client(|client| {
+        let mut result = with_client(|client| {
             pholix_spider::plain::fetch_ext(client, &mut site);
             let query = pholix_spider::plain::home_query(&site)?;
             let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
             pholix_spider::plain::fetch_pic(client, &site, result)
         })?;
+        pholix_spider::set_types(&site, &mut result);
         Ok(Loaded::Page(Box::new(result)))
     })
 }
@@ -1584,15 +1587,20 @@ mod tests {
     fn type3_home_prefers_non_empty_video_content() {
         const VIDEO_PLUGIN: &str = r#"
             function homeContent(filter) {
-                return { class: [{ type_id: "v", type_name: "视频分类" }], list: [{ vod_id: "1", vod_name: "首页" }] };
+                return { class: [
+                    { type_id: "v", type_name: "视频分类" },
+                    { type_id: "o", type_name: "其他分类" }
+                ], list: [{ vod_id: "1", vod_name: "首页" }] };
             }
             function homeVideoContent() { return { list: [{ vod_id: "2", vod_name: "视频" }] }; }
         "#;
         let mut site = site(serve_source(VIDEO_PLUGIN));
         site.key = "js-video-test".to_owned();
+        site.categories = vec!["视频分类".to_owned()];
         let home_page = page(home(site, None).unwrap());
         assert_eq!(home_page.list.len(), 1);
         assert_eq!(home_page.list[0].vod_name, "视频");
+        assert_eq!(home_page.categories.len(), 1);
         assert_eq!(home_page.categories[0].type_name, "视频分类");
     }
 
