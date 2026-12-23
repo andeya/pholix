@@ -445,7 +445,7 @@ pub struct SkipSegment {
 }
 
 /// DRM 参数。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Drm {
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -459,7 +459,7 @@ pub struct Drm {
 }
 
 /// 直播时移参数。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timeshift {
     #[serde(skip_serializing_if = "String::is_empty")]
