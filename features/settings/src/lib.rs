@@ -72,6 +72,49 @@ pub struct Settings {
     pub danmaku_spider_first: bool,
     /// 弹幕库搜索地址模板（TV `danmaku_api_url`）；空串使用配置里的 `danmaku`。
     pub danmaku_api_url: String,
+    /// 字幕站启用覆盖（`Service::key` → 是否启用）；未设置的站按 TV 默认：
+    /// 免密站启用，付费站配置了有效 token 才启用。
+    pub subtitle_services: std::collections::BTreeMap<String, bool>,
+}
+
+impl Settings {
+    /// 字幕站对应的 API key/token。
+    #[must_use]
+    pub fn subtitle_token(&self, service: pholix_subtitle::service::Service) -> &str {
+        use pholix_subtitle::service::Service;
+        match service {
+            Service::Subdl => &self.subdl_key,
+            Service::OpenSubtitles => &self.opensubtitles_key,
+            Service::SubSource => &self.subsource_key,
+            Service::Assrt => &self.assrt_token,
+            _ => "",
+        }
+    }
+
+    /// 字幕站是否启用：未单独设置时按 TV 默认（`isTokenValid`）。
+    #[must_use]
+    pub fn subtitle_service_enabled(&self, service: pholix_subtitle::service::Service) -> bool {
+        self.subtitle_services
+            .get(service.key())
+            .copied()
+            .unwrap_or_else(|| service.token_valid(self.subtitle_token(service)))
+    }
+
+    /// 字幕站是否可用：已启用且 token 有效（TV `Option.isReady`）。
+    #[must_use]
+    pub fn subtitle_service_ready(&self, service: pholix_subtitle::service::Service) -> bool {
+        self.subtitle_service_enabled(service) && service.token_valid(self.subtitle_token(service))
+    }
+
+    /// 记录字幕站启用开关。
+    pub fn set_subtitle_service(
+        &mut self,
+        service: pholix_subtitle::service::Service,
+        enabled: bool,
+    ) {
+        self.subtitle_services
+            .insert(service.key().to_owned(), enabled);
+    }
 }
 
 impl Default for Settings {
@@ -110,6 +153,7 @@ impl Default for Settings {
             danmaku_auto: false,
             danmaku_spider_first: false,
             danmaku_api_url: String::new(),
+            subtitle_services: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -138,10 +182,12 @@ pub enum SettingsAction {
     UserAgent,
     /// 编辑弹幕库搜索地址。
     DanmakuApiUrl,
+    /// 启用/停用各字幕站。
+    SubtitleServices,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 35;
+const ROWS: usize = 36;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -178,6 +224,11 @@ impl SettingsState {
 
     pub fn settings(&self) -> Settings {
         self.settings.clone()
+    }
+
+    /// 用外部页面的最新设置覆盖本页副本（字幕站开关页返回时同步）。
+    pub fn replace_settings(&mut self, settings: Settings) {
+        self.settings = settings;
     }
 
     /// 保存字幕站密钥；空串表示停用该站。
@@ -477,6 +528,10 @@ impl SettingsState {
                 self.action = Some(SettingsAction::DanmakuApiUrl);
                 true
             }
+            35 => {
+                self.action = Some(SettingsAction::SubtitleServices);
+                true
+            }
             _ => false,
         }
     }
@@ -643,6 +698,7 @@ impl SettingsState {
             ("自动搜索弹幕", on_off(self.settings.danmaku_auto)),
             ("插件弹幕优先", on_off(self.settings.danmaku_spider_first)),
             ("弹幕库地址", api_summary(&self.settings)),
+            ("字幕站点", subtitle_services_summary(&self.settings)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -733,6 +789,123 @@ fn key_summary(settings: &Settings) -> String {
     match key_count(settings) {
         0 => "未配置".to_owned(),
         count => format!("已配置 {count} 个"),
+    }
+}
+
+/// 可用字幕站数量（已启用且 token 有效）。
+fn subtitle_services_summary(settings: &Settings) -> String {
+    let ready = pholix_subtitle::service::Service::ALL
+        .into_iter()
+        .filter(|service| settings.subtitle_service_ready(*service))
+        .count();
+    format!(
+        "{ready}/{} 可用",
+        pholix_subtitle::service::Service::ALL.len()
+    )
+}
+
+/// 字幕站启用页：九个站点逐行开关，Enter 切换，Esc 返回。
+#[derive(Debug)]
+pub struct SubtitleServicesState {
+    settings: Settings,
+    cursor: ListCursor,
+    changed: bool,
+}
+
+impl SubtitleServicesState {
+    #[must_use]
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            cursor: ListCursor::new(pholix_subtitle::service::Service::ALL.len()),
+            changed: false,
+        }
+    }
+
+    /// 当前设置副本（含已切换的开关）。
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    /// 当前选中行的元素键。
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("subtitle-service-{index}"))
+    }
+
+    pub fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    /// 是否切换过任意站点（宿主据此落盘）。
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// 切换当前站点启用状态。
+    pub fn toggle_selected(&mut self) -> bool {
+        let Some(service) = pholix_subtitle::service::Service::ALL
+            .get(self.cursor.index())
+            .copied()
+        else {
+            return false;
+        };
+        let next = !self.settings.subtitle_service_enabled(service);
+        self.settings.set_subtitle_service(service, next);
+        self.changed = true;
+        true
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = rune::tok::theme(dark);
+        let index = self.cursor.index();
+        let mut body = col().w_full().gap(2.0).child(
+            text("字幕站可单独启停；付费站需要先填写密钥。")
+                .key("subtitle-services-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        for (row, service) in pholix_subtitle::service::Service::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let status = if !self.settings.subtitle_service_enabled(service) {
+                "已关闭"
+            } else if service.token_valid(self.settings.subtitle_token(service)) {
+                "已启用"
+            } else {
+                "需配置 Token"
+            };
+            let label = format!("{}    {status}", service.label());
+            body = body.child(pholix_ui::tap_row(
+                &label,
+                row == index,
+                format!("subtitle-service-{row}"),
+                dark,
+                taps,
+                pholix_ui::Tap::SubtitleService(row),
+            ));
+        }
+        body = body.child(
+            text("↑↓ 选择 · Enter 切换 · Esc 返回")
+                .key("subtitle-services-footer")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page("字幕站点", dark, body)
     }
 }
 
@@ -1417,5 +1590,55 @@ mod tests {
         assert!(state.move_down());
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ClearFavorites));
+    }
+    #[test]
+    fn subtitle_service_defaults_follow_tv_token_rules() {
+        use pholix_subtitle::service::Service;
+        let mut settings = Settings::default();
+        assert!(settings.subtitle_service_enabled(Service::Shooter));
+        assert!(settings.subtitle_service_ready(Service::Shooter));
+        assert!(!settings.subtitle_service_enabled(Service::Subdl));
+        assert!(!settings.subtitle_service_ready(Service::Subdl));
+        assert!(!settings.subtitle_service_enabled(Service::Assrt));
+        settings.subdl_key = "key".to_owned();
+        assert!(settings.subtitle_service_ready(Service::Subdl));
+        settings.assrt_token = "to\nken".to_owned();
+        assert!(!settings.subtitle_service_ready(Service::Assrt));
+        settings.set_subtitle_service(Service::Shooter, false);
+        assert!(!settings.subtitle_service_enabled(Service::Shooter));
+        assert!(!settings.subtitle_service_ready(Service::Shooter));
+    }
+
+    #[test]
+    fn subtitle_services_page_toggles_and_reports_changes() {
+        use pholix_subtitle::service::Service;
+        let mut page = SubtitleServicesState::new(Settings::default());
+        assert!(!page.changed());
+        assert_eq!(page.selection_key().as_deref(), Some("subtitle-service-0"));
+        assert!(page.toggle_selected());
+        assert!(page.changed());
+        assert!(!page.settings().subtitle_service_enabled(Service::Xunlei));
+        assert!(page.move_down());
+        assert!(page.select(7));
+        assert_eq!(page.selection_key().as_deref(), Some("subtitle-service-7"));
+        assert!(page.toggle_selected());
+        assert!(
+            page.settings()
+                .subtitle_service_enabled(Service::OpenSubtitles)
+        );
+        assert!(
+            !page
+                .settings()
+                .subtitle_service_ready(Service::OpenSubtitles)
+        );
+    }
+
+    #[test]
+    fn subtitle_services_row_opens_the_page() {
+        let mut state = SettingsState::new(Settings::default());
+        assert_eq!(subtitle_services_summary(&Settings::default()), "5/9 可用");
+        assert!(state.select(35));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::SubtitleServices));
     }
 }

@@ -74,6 +74,62 @@ impl Service {
                 | Self::SubSource
         )
     }
+
+    /// 全部字幕站（TV `SubtitleServiceSetting.Service` 枚举顺序）。
+    pub const ALL: [Self; 9] = [
+        Self::Xunlei,
+        Self::Shooter,
+        Self::Assrt,
+        Self::SubtitleDb,
+        Self::Gestdown,
+        Self::Subtis,
+        Self::Subdl,
+        Self::OpenSubtitles,
+        Self::SubSource,
+    ];
+
+    /// 显示名（中文名对齐 TV 中文资源）。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Xunlei => "迅雷",
+            Self::Shooter => "射手网",
+            Self::Assrt => "伪射手网",
+            Self::SubtitleDb => "SubtitleDB",
+            Self::Gestdown => "Gestdown",
+            Self::Subtis => "Subtis",
+            Self::Subdl => "SubDL",
+            Self::OpenSubtitles => "OpenSubtitles",
+            Self::SubSource => "SubSource",
+        }
+    }
+
+    /// 由配置 key 反查字幕站。
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        let key = key.trim();
+        Self::ALL
+            .into_iter()
+            .find(|service| service.key().eq_ignore_ascii_case(key))
+    }
+
+    /// 站点 token 是否可用：免密站恒真；付费站要求非空，ASSRT/OpenSubtitles/SubSource
+    /// 还要求全部为可打印 ASCII（TV `SubtitleServiceSetting.Service.isTokenValid`）。
+    #[must_use]
+    pub fn token_valid(self, token: &str) -> bool {
+        if !self.needs_token() {
+            return true;
+        }
+        let token = token.trim();
+        if token.is_empty() {
+            return false;
+        }
+        if matches!(self, Self::Assrt | Self::OpenSubtitles | Self::SubSource) {
+            token.chars().all(|ch| (' '..='~').contains(&ch))
+        } else {
+            true
+        }
+    }
 }
 
 impl fmt::Display for Service {
@@ -1739,5 +1795,32 @@ mod assrt_tests {
         let page = parse_assrt_mirror(200, body, "https://secure.assrt.net/").unwrap();
         assert!(page.items.is_empty());
         assert!(parse_assrt_mirror(503, body, "https://secure.assrt.net/").is_err());
+    }
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::Service;
+
+    #[test]
+    fn service_keys_labels_and_token_rules_follow_tv() {
+        assert_eq!(Service::ALL.len(), 9);
+        for service in Service::ALL {
+            assert_eq!(Service::from_key(service.key()), Some(service));
+            assert_eq!(
+                Service::from_key(&service.key().to_uppercase()),
+                Some(service)
+            );
+        }
+        assert_eq!(Service::from_key("unknown"), None);
+        assert_eq!(Service::Shooter.label(), "射手网");
+        assert_eq!(Service::Assrt.label(), "伪射手网");
+        assert!(Service::Xunlei.token_valid(""));
+        assert!(!Service::Subdl.token_valid("  "));
+        assert!(Service::Subdl.token_valid("key"));
+        assert!(Service::Assrt.token_valid("token-1"));
+        assert!(!Service::Assrt.token_valid("to\nken"));
+        assert!(!Service::OpenSubtitles.token_valid(""));
+        assert!(!Service::SubSource.token_valid("密钥"));
     }
 }

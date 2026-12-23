@@ -1679,6 +1679,7 @@ dependencies = [
 name = "pholix-feature-settings"
 version = "0.1.0"
 dependencies = [
+ "pholix-subtitle",
  "pholix-ui",
  "rune",
  "serde",
