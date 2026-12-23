@@ -66,9 +66,10 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
                 ));
             }
         }
-        let site = request_site(site);
-        let query = pholix_spider::plain::home_query(&site)?;
+        let mut site = request_site(site);
         let result = with_client(|client| {
+            pholix_spider::plain::fetch_ext(client, &mut site);
+            let query = pholix_spider::plain::home_query(&site)?;
             let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
             pholix_spider::plain::fetch_pic(client, &site, result)
         })?;

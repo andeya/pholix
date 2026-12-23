@@ -10,15 +10,19 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pholix_core::model::Result as VodResult;
 use pholix_core::model::Site;
 use pholix_net::http::{HttpClient, Request};
-use pholix_net::options::RequestOptions;
+use pholix_net::options::{RequestOptions, form_encode};
 
 use crate::SpiderError;
 
 /// 一次请求的 URL 与参数；参数按 TV `ArrayMap` 的顺序拼接。
+///
+/// `form` 为真时对应 TV `SiteApi.newCall` 的长 `ext` 分支：参数改为
+/// `application/x-www-form-urlencoded` POST 正文，不再拼到 URL。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub url: String,
     pub params: Vec<(String, String)>,
+    pub form: bool,
 }
 
 impl Query {
@@ -78,6 +82,37 @@ fn type4_body(json: &str) -> String {
     URL_SAFE_NO_PAD.encode(json)
 }
 
+/// TV `SiteApi.newCall`：`ext` 非空时写入 `extend` 参数，已有则原位覆盖。
+fn apply_extend(site: &Site, params: &mut Vec<(String, String)>) {
+    if site.ext.is_empty() {
+        return;
+    }
+    if let Some(entry) = params.iter_mut().find(|(key, _)| key == "extend") {
+        entry.1.clone_from(&site.ext);
+    } else {
+        params.push(("extend".to_owned(), site.ext.clone()));
+    }
+}
+
+/// TV `SiteApi.newCall`：`ext` 超过 1000 个 UTF-16 单元时改用表单 POST。
+fn long_ext(site: &Site) -> bool {
+    site.ext.encode_utf16().count() > 1000
+}
+
+/// TV `Site.fetchExt`：type 4 首页的 `ext` 是 http 地址时抓取正文替换 `ext`。
+///
+/// 抓取失败或正文为空时保留原 `ext`，与 TV `OkHttp.string` 失败返回空串一致。
+pub fn fetch_ext(client: &HttpClient, site: &mut Site) {
+    if site_type(site) != 4 || !site.ext.starts_with("http") {
+        return;
+    }
+    if let Ok(text) = client.get_text(&site.ext)
+        && !text.is_empty()
+    {
+        site.ext = text;
+    }
+}
+
 /// `homeContent` 请求。
 ///
 /// # Errors
@@ -86,17 +121,17 @@ pub fn home_query(site: &Site) -> std::result::Result<Query, SpiderError> {
     if is_spider(site) {
         return Err(SpiderError::new("spider sites are handled by a runtime"));
     }
-    let mut url = base(site)?;
     let mut params = Vec::new();
+    let mut form = false;
     if site_type(site) == 4 {
         params.push(("filter".to_owned(), "true".to_owned()));
-        if site.ext.starts_with("http") {
-            url = &site.ext;
-        }
+        apply_extend(site, &mut params);
+        form = long_ext(site);
     }
     Ok(Query {
-        url: url.to_owned(),
+        url: base(site)?.to_owned(),
         params,
+        form,
     })
 }
 
@@ -127,9 +162,11 @@ pub fn category_query(
     params.push(("ac".to_owned(), "detail".to_owned()));
     params.push(("t".to_owned(), tid.to_owned()));
     params.push(("pg".to_owned(), page.to_owned()));
+    apply_extend(site, &mut params);
     Ok(Query {
         url: base(site)?.to_owned(),
         params,
+        form: long_ext(site),
     })
 }
 
@@ -141,13 +178,20 @@ pub fn detail_query(site: &Site, id: &str) -> std::result::Result<Query, SpiderE
     if is_spider(site) {
         return Err(SpiderError::new("spider sites are handled by a runtime"));
     }
+    let mut params = detail_params(id);
+    apply_extend(site, &mut params);
     Ok(Query {
         url: base(site)?.to_owned(),
-        params: vec![
-            ("ac".to_owned(), "detail".to_owned()),
-            ("ids".to_owned(), id.to_owned()),
-        ],
+        params,
+        form: long_ext(site),
     })
+}
+
+fn detail_params(id: &str) -> Vec<(String, String)> {
+    vec![
+        ("ac".to_owned(), "detail".to_owned()),
+        ("ids".to_owned(), id.to_owned()),
+    ]
 }
 
 /// `searchContent` 请求；`page == "1"` 时不发 `pg`，与 TV 一致。
@@ -167,7 +211,7 @@ pub fn search_query(
     let mut params = vec![
         ("wd".to_owned(), keyword),
         ("quick".to_owned(), quick.to_string()),
-        ("extend".to_owned(), String::new()),
+        ("extend".to_owned(), site.ext.clone()),
     ];
     if page != "1" {
         params.push(("pg".to_owned(), page.to_owned()));
@@ -175,6 +219,7 @@ pub fn search_query(
     Ok(Query {
         url: base(site)?.to_owned(),
         params,
+        form: long_ext(site),
     })
 }
 
@@ -193,12 +238,15 @@ pub fn player_query(
     if site_type(site) != 4 {
         return Ok(None);
     }
+    let mut params = vec![
+        ("play".to_owned(), id.to_owned()),
+        ("flag".to_owned(), flag.to_owned()),
+    ];
+    apply_extend(site, &mut params);
     Ok(Some(Query {
         url: base(site)?.to_owned(),
-        params: vec![
-            ("play".to_owned(), id.to_owned()),
-            ("flag".to_owned(), flag.to_owned()),
-        ],
+        params,
+        form: long_ext(site),
     }))
 }
 
@@ -230,10 +278,22 @@ pub fn fetch_response(
     query: &Query,
     site: &Site,
 ) -> std::result::Result<pholix_net::http::HttpResponse, SpiderError> {
-    let request = Request {
-        url: query.encoded(),
-        options: options(site),
+    let mut options = options(site);
+    let url = if query.form {
+        options.method = "POST".to_owned();
+        options.body = Some(form_encode(&query.params));
+        options
+            .headers
+            .retain(|name, _| !name.eq_ignore_ascii_case("content-type"));
+        options.headers.insert(
+            "Content-Type".to_owned(),
+            "application/x-www-form-urlencoded".to_owned(),
+        );
+        query.url.clone()
+    } else {
+        query.encoded()
     };
+    let request = Request { url, options };
     client
         .execute(&request)
         .map_err(|error| SpiderError::new(error.to_string()))
@@ -323,9 +383,18 @@ pub fn fetch_pic(
         result.list.clear();
         return Ok(result);
     }
-    let query = detail_query(site, &ids)?;
+    let query = pic_query(site, &ids)?;
     result.list = fetch_result(client, &query, site)?.list;
     Ok(result)
+}
+
+/// TV `SiteApi.fetchPic` 直接走 `OkHttp.newCall`，不带 `extend`、也不因长 `ext` 转 POST。
+fn pic_query(site: &Site, ids: &str) -> std::result::Result<Query, SpiderError> {
+    Ok(Query {
+        url: base(site)?.to_owned(),
+        params: detail_params(ids),
+        form: false,
+    })
 }
 
 /// `fetch_pic` 需要补封面的 id；`None` 表示无需请求。
@@ -506,8 +575,184 @@ mod tests {
         let query = Query {
             url: "https://a/api?x=1".to_owned(),
             params: vec![("k".to_owned(), "v v".to_owned())],
+            form: false,
         };
         assert_eq!(query.encoded(), "https://a/api?x=1&k=v%20v");
+    }
+
+    #[test]
+    fn extend_param_and_long_ext_form_post() {
+        let mut plain = site(1);
+        plain.ext = "inline-ext".to_owned();
+        let q = detail_query(&plain, "42").unwrap();
+        assert_eq!(
+            q.params.last().unwrap(),
+            &("extend".to_owned(), "inline-ext".to_owned())
+        );
+        assert!(!q.form);
+
+        let q = category_query(&plain, "1", "2", &BTreeMap::new()).unwrap();
+        assert_eq!(
+            q.params.last().unwrap(),
+            &("extend".to_owned(), "inline-ext".to_owned())
+        );
+        assert_eq!(q.params[0], ("ac".to_owned(), "detail".to_owned()));
+
+        let q = search_query(&plain, "关键词", false, "2").unwrap();
+        assert_eq!(q.params[2], ("extend".to_owned(), "inline-ext".to_owned()));
+        assert_eq!(q.params[3], ("pg".to_owned(), "2".to_owned()));
+        assert_eq!(q.params.len(), 4);
+        assert!(!q.form);
+
+        let q = home_query(&plain).unwrap();
+        assert!(q.params.is_empty());
+        assert!(!q.form);
+        assert!(player_query(&plain, "f", "id").unwrap().is_none());
+
+        let mut type4 = site(4);
+        type4.ext = "inline-ext".to_owned();
+        let q = home_query(&type4).unwrap();
+        assert_eq!(q.url, "https://example.com/api.php");
+        assert_eq!(
+            q.params,
+            vec![
+                ("filter".to_owned(), "true".to_owned()),
+                ("extend".to_owned(), "inline-ext".to_owned()),
+            ]
+        );
+        let q = player_query(&type4, "线路A", "id").unwrap().unwrap();
+        assert_eq!(
+            q.params.last().unwrap(),
+            &("extend".to_owned(), "inline-ext".to_owned())
+        );
+
+        let mut long = site(1);
+        long.ext = "x".repeat(1000);
+        assert!(!detail_query(&long, "1").unwrap().form);
+        long.ext.push('x');
+        assert!(detail_query(&long, "1").unwrap().form);
+        assert!(
+            category_query(&long, "1", "2", &BTreeMap::new())
+                .unwrap()
+                .form
+        );
+        assert!(search_query(&long, "k", false, "1").unwrap().form);
+
+        let mut long4 = site(4);
+        long4.ext = long.ext.clone();
+        assert!(home_query(&long4).unwrap().form);
+        assert!(player_query(&long4, "f", "id").unwrap().unwrap().form);
+
+        let pic = pic_query(&long, "1,2").unwrap();
+        assert!(!pic.form);
+        assert!(pic.params.iter().all(|(key, _)| key != "extend"));
+    }
+
+    #[test]
+    fn fetch_ext_replaces_type4_http_ext() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut buffer = [0_u8; 2048];
+            let _ = socket.read(&mut buffer);
+            let body = b"{\"token\":\"t\"}";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body);
+        });
+        let client = HttpClient::new(&pholix_net::http::ClientConfig::default()).unwrap();
+        let mut type4 = site(4);
+        type4.ext = format!("http://{address}/ext.json");
+        fetch_ext(&client, &mut type4);
+        assert_eq!(type4.ext, "{\"token\":\"t\"}");
+
+        let mut plain = site(1);
+        plain.ext = "https://ext.example/keep".to_owned();
+        fetch_ext(&client, &mut plain);
+        assert_eq!(plain.ext, "https://ext.example/keep");
+    }
+
+    #[test]
+    fn long_ext_requests_post_a_form_body() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let header_end = loop {
+                let Ok(count) = socket.read(&mut chunk) else {
+                    return;
+                };
+                if count == 0 {
+                    return;
+                }
+                raw.extend_from_slice(&chunk[..count]);
+                if let Some(index) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break index + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + length {
+                let Ok(count) = socket.read(&mut chunk) else {
+                    return;
+                };
+                if count == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..count]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&raw).into_owned());
+            let body = b"{\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"ok\"}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes());
+            let _ = socket.write_all(body);
+        });
+
+        let client = HttpClient::new(&pholix_net::http::ClientConfig::default()).unwrap();
+        let mut long = site(1);
+        long.api = format!("http://{address}/api.php");
+        long.ext = "x".repeat(1001);
+        let query = detail_query(&long, "42").unwrap();
+        let result = fetch_result(&client, &query, &long).unwrap();
+        assert_eq!(result.list[0].vod_id, "1");
+
+        let raw = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /api.php HTTP/1.1"), "{head}");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("content-type: application/x-www-form-urlencoded"),
+            "{head}"
+        );
+        assert!(body.contains(&format!("extend={}", "x".repeat(1001))));
+        assert!(body.contains("ac=detail"));
+        assert!(body.contains("ids=42"));
     }
 
     #[test]
