@@ -11022,6 +11022,10 @@ fn ensure_proxy_server() {
     let local = data_dir
         .clone()
         .map(pholix_server::local::LocalService::new);
+    let uploads = data_dir.clone().map(|dir| {
+        let storage = dir.join("cache").join("uploads");
+        pholix_server::upload::UploadService::new(dir, storage)
+    });
     let downloads = data_dir.map(pholix_server::download::DownloadManager::new);
     let assets =
         pholix_server::local::StaticAssets::new(pholix_js::embedded_assets(), "index.html");
@@ -11030,6 +11034,11 @@ fn ensure_proxy_server() {
             if request.path == "/cache" {
                 pholix_server::cache::handle(&request, &cache)
             } else if let Some(response) = local.as_ref().and_then(|local| local.handle(&request)) {
+                response
+            } else if let Some(response) = uploads
+                .as_ref()
+                .and_then(|uploads| uploads.handle(&request))
+            {
                 response
             } else if let Some(response) = downloads
                 .as_ref()

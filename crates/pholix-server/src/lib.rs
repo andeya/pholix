@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod download;
 pub mod local;
+pub mod upload;
 pub mod url;
 
 use std::collections::BTreeMap;
