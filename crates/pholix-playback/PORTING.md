@@ -5,7 +5,10 @@
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
 | `bean/SkipSegment.java` | `skip::Segment::from_model` | 完成 |
-| `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, start_position_with_result, resume_position}` | 完成 |
+| `playback/vod/VodSkipPolicy.java` | `skip::{active, active_for, is_enabled, is_auto_skip, start_position, start_position_with_result, resume_position, fixed_ending}` | 完成 |
+| `player/PlayerManager.java`（`canSetOpening`/`canSetEnding`） | `skip::{can_set_opening, can_set_ending}` | 完成 |
+| `Constant.java`（`getOpEdLimit`） | `skip::op_ed_limit` | 完成 |
+| `ui/activity/VideoActivity.java`（`onOpening`/`onEnding`/`on*Reset`） | app `mark_opening`/`mark_ending`/`reset_opening`/`reset_ending` | 完成（播放页按钮 + `O`/`I` 键） |
 | `playback/vod/VodPlayRequest.java` | `request::Request`、`request::YouTubeQuality` | 完成（画质选择是请求身份的一部分） |
 | `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；媒体句柄与系统媒体会话留在平台层 |
 | `playback/vod/VodPlaybackMedia.java` | `metadata::MediaMetadata` | 完成（字段推导；系统通知/锁屏未接） |
@@ -23,6 +26,7 @@
 3. `contains` 为 `[start, end)`；无 `end` 时一直到达片尾。
 4. `resume_position` 复刻「片头从 0 开始且覆盖续播点则跳到片头末尾」。
 5. 播放页每 0.5s 检查命中区间，seek 到区间终点；`ending` 无终点时 seek 到总时长，交给片尾自动下一集。
+6. 手写片头/片尾：当前位置 ≤ 限制（<15 分钟视频 3 分钟、<30 分钟 6 分钟、其余 10 分钟）才能设为片头；距片尾 ≤ 限制才能设为片尾（存剩余时长）。复位写 `AUTO_SKIP`（`-1`）；手写片尾在播放中按「总时长 − 片尾」合成区间跳到片尾；单集循环从手写片头（>0）重播。
 
 ## 回退策略
 
@@ -44,6 +48,7 @@
 
 - `skip::is_auto_skip` 认同 `TIME_UNSET`（`i64::MIN`）与 `AUTO_SKIP`（`-1`）；`active_for` 只在自动模式下启用片头/片尾，片中恒启用。
 - `start_position` 在自动模式下取站点片头，手写值（含 `0`）优先；app 在 `start_player` 缓存历史值，新记录写 `TIME_UNSET`。
+- 手写片头/片尾由播放页按钮（`O`/`I` 设当前值，复位按钮写 `AUTO_SKIP`）写入历史；`fixed_ending` 把正数片尾换算成到片尾的区间，`0`/自动值不生效。
 
 ## 预取
 
@@ -66,4 +71,4 @@
 - `Result.position` 只在非解析直链路径生效；解析（`parse`）返回后的真实地址仍不带位置。
 - SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR，但宿主没有 SABR 解复用器。
 - 系统媒体会话、通知栏、锁屏、耳机按键与封面缓存：Rune `Player` 无 `MediaSession`/`MediaMetadata` API，元数据只用于应用标题、投屏与字幕搜索。
-- 片头/片尾按钮与手动跳过 UI。
+- TV 遥控器长按复位与上下键 ±1 秒微调（pholix 用独立「复位」按钮与直接设定当前值代替）。
