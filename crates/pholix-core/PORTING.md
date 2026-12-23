@@ -35,6 +35,7 @@ Android 专属成员不移植：`Parcelable`、Room 注解与 DAO、`App.gson()`
 | 播放载荷含 `playUrl`、`skips`、`subs`、`jxFrom`、`pagecount` | `playback_payload_uses_tv_aliases` |
 | `playerContent` 的字符串/数组 `url` | `player_url_accepts_string_and_pair_array` |
 | 空对象解析为 `Default`，再序列化为 `{}` | `empty_object_defaults_every_field` |
+| `data:image/<type>;base64,…` 图片解码（TV `ImgUtil.decode`，≤8 MiB，空/非图片/非 base64 拒绝） | `decodes_base64_image_data_uris`、`rejects_non_image_or_non_base64_data_uris` |
 
 ## 有意差异
 
