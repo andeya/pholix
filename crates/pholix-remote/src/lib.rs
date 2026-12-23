@@ -407,7 +407,14 @@ fn dispatch(
                 .lock()
                 .map(|status| status.artwork.clone())
                 .unwrap_or_default();
-            if artwork.is_empty() {
+            let key = request
+                .query
+                .get("key")
+                .map(String::as_str)
+                .unwrap_or_default();
+            if !is_artwork_key(key) {
+                Response::text(400, "text/plain; charset=utf-8", "invalid artwork key")
+            } else if artwork.is_empty() || key != artwork_key(&artwork) {
                 Response::text(404, "text/plain; charset=utf-8", "no artwork")
             } else {
                 match artwork_response(&artwork) {
@@ -466,7 +473,7 @@ fn dispatch(
                 json(&status.title),
                 json(&status.artist),
                 json(&status.screen),
-                json(&status.artwork),
+                json(&artwork_ref(&status.artwork)),
                 json(&status.url),
                 status.has_media,
                 status.playing,
@@ -506,7 +513,7 @@ fn media_json(status: &Mutex<Status>) -> Response {
         json(&status.url),
         json(&status.title),
         json(&status.artist),
-        json(&status.artwork)
+        json(&artwork_ref(&status.artwork))
     );
     Response::text(200, "application/json", body)
 }
@@ -823,9 +830,57 @@ fn playable_url(url: &str) -> bool {
         && (lower.starts_with("http://") || lower.starts_with("https://"))
 }
 
-/// 海报字节代理：浏览器直连图床常被 Referer/CORS 挡住，改由局域网服务取回。
-#[cfg(not(target_arch = "wasm32"))]
+/// 状态 JSON 里的海报字段：与 TV 一样下发 `/remote/artwork?key=<md5>`，
+/// 避免内嵌 data URI（可达 8 MiB）随每 2 秒轮询反复传输。
+fn artwork_ref(artwork: &str) -> String {
+    if artwork.is_empty() {
+        String::new()
+    } else {
+        format!("/remote/artwork?key={}", artwork_key(artwork))
+    }
+}
+
+/// 海报地址的小写十六进制 MD5；TV 用同一算法做 `/remote/artwork?key=`。
+fn artwork_key(artwork: &str) -> String {
+    use md5::{Digest as _, Md5};
+    let digest = Md5::digest(artwork.as_bytes());
+    let mut text = String::with_capacity(32);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// TV 校验 `key` 为 32 位小写十六进制。
+fn is_artwork_key(key: &str) -> bool {
+    key.len() == 32
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+/// 海报字节：内嵌 data URI 直接解码；远程地址由局域网服务代理取回
+/// （浏览器直连图床常被 Referer/CORS 挡住）。
 fn artwork_response(url: &str) -> Result<Response, String> {
+    if pholix_core::data_uri::is_data_uri(url.trim()) {
+        let image = pholix_core::data_uri::decode_image(url)
+            .ok_or_else(|| "invalid data uri".to_owned())?;
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("Cache-Control".to_owned(), "no-store".to_owned());
+        return Ok(Response {
+            status: 200,
+            content_type: image.mime,
+            headers,
+            body: image.bytes,
+            file: None,
+        });
+    }
+    fetch_artwork(url)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_artwork(url: &str) -> Result<Response, String> {
     const LIMIT: usize = 8 * 1024 * 1024;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
@@ -856,7 +911,7 @@ fn artwork_response(url: &str) -> Result<Response, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn artwork_response(_url: &str) -> Result<Response, String> {
+fn fetch_artwork(_url: &str) -> Result<Response, String> {
     Err("not supported".to_owned())
 }
 
@@ -1025,7 +1080,7 @@ async function poll(){try{
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
   const s=await r.json();
   meta.textContent=[s.title||s.screen,s.playing?"播放中":"暂停",fmt(s.position)+" / "+fmt(s.duration)].join(" · ");
-  if(s.artwork){const src="/remote/artwork?k="+encodeURIComponent(K)+"&u="+encodeURIComponent(s.artwork);if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
+  if(s.artwork){const src=s.artwork+"&k="+encodeURIComponent(K);if(art.getAttribute("src")!==src){art.src=src}art.hidden=false}else{art.hidden=true;art.removeAttribute("src")}
   bar.style.width=(s.duration>0?Math.min(100,s.position/s.duration*100):0)+"%";
   const total=Math.max(1,Math.floor(s.duration||0));
   if(!dragging){if(seek.max!==String(total))seek.max=String(total);seek.value=String(Math.min(total,Math.max(0,Math.floor(s.position||0))));}
@@ -1089,13 +1144,15 @@ mod tests {
                 .unwrap();
         });
         let (tx, _rx) = std::sync::mpsc::channel();
+        let artwork = format!("http://{addr}/poster.png");
+        let key = artwork_key(&artwork);
         let status = Mutex::new(Status {
-            artwork: format!("http://{addr}/poster.png"),
+            artwork,
             ..Status::default()
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
-            &request("/remote/artwork", &[("k", "t")]),
+            &request("/remote/artwork", &[("k", "t"), ("key", &key)]),
             "t",
             &enabled,
             &tx,
@@ -1108,13 +1165,110 @@ mod tests {
 
         status.lock().unwrap().artwork.clear();
         let response = handle(
-            &request("/remote/artwork", &[("k", "t")]),
+            &request("/remote/artwork", &[("k", "t"), ("key", &key)]),
             "t",
             &enabled,
             &tx,
             &status,
         );
         assert_eq!(response.status, 404);
+    }
+
+    #[test]
+    fn inline_data_uri_artwork_is_served_and_status_hides_the_payload() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let artwork = "data:image/png;base64,YWJj";
+        let key = artwork_key(artwork);
+        assert_eq!(artwork_key("abc"), "900150983cd24fb0d6963f7d28e17f72");
+        let status = Mutex::new(Status {
+            artwork: artwork.to_owned(),
+            has_media: true,
+            ..Status::default()
+        });
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/artwork", &[("k", "t"), ("key", &key)]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "image/png");
+        assert_eq!(response.body, b"abc");
+        assert_eq!(
+            response.headers.get("Cache-Control").map(String::as_str),
+            Some("no-store")
+        );
+
+        let bad_key = "0".repeat(32);
+        assert_eq!(
+            handle(
+                &request("/remote/artwork", &[("k", "t"), ("key", &bad_key)]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            404
+        );
+        assert_eq!(
+            handle(
+                &request("/remote/artwork", &[("k", "t"), ("key", "bad")]),
+                "t",
+                &enabled,
+                &tx,
+                &status
+            )
+            .status,
+            400
+        );
+
+        let expected = format!(r#""artwork":"/remote/artwork?key={key}""#);
+        let status_body = String::from_utf8(
+            handle(
+                &request("/remote/status", &[("k", "t")]),
+                "t",
+                &enabled,
+                &tx,
+                &status,
+            )
+            .body,
+        )
+        .unwrap();
+        assert!(status_body.contains(&expected), "{status_body}");
+        assert!(!status_body.contains("base64"));
+        let media_body = String::from_utf8(
+            handle(
+                &request("/media", &[("k", "t")]),
+                "t",
+                &enabled,
+                &tx,
+                &status,
+            )
+            .body,
+        )
+        .unwrap();
+        assert!(media_body.contains(&expected), "{media_body}");
+        assert!(!media_body.contains("base64"));
+
+        let broken = "data:image/png;base64,@@@";
+        let broken_key = artwork_key(broken);
+        status.lock().unwrap().artwork = broken.to_owned();
+        let response = handle(
+            &request("/remote/artwork", &[("k", "t"), ("key", &broken_key)]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 502);
+        assert!(
+            String::from_utf8(response.body)
+                .unwrap()
+                .contains("invalid data uri")
+        );
     }
 
     #[test]
@@ -1245,10 +1399,9 @@ mod tests {
         );
         assert_eq!(response.status, 200);
         let body = String::from_utf8(response.body).unwrap();
-        assert_eq!(
-            body,
-            r#"{"title":"片名 \"A\"\n","artist":"第1集","screen":"Player","artwork":"https://img/p.jpg","url":"https://example.com/1.m3u8","hasMedia":true,"playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":"","repeatOne":true}"#
-        );
+        let expected = r#"{"title":"片名 \"A\"\n","artist":"第1集","screen":"Player","artwork":"ARTWORK","url":"https://example.com/1.m3u8","hasMedia":true,"playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":"","repeatOne":true}"#
+            .replace("ARTWORK", &artwork_ref("https://img/p.jpg"));
+        assert_eq!(body, expected);
     }
 
     #[test]
@@ -1628,10 +1781,9 @@ mod tests {
             &status,
         );
         assert_eq!(response.status, 200);
-        assert_eq!(
-            String::from_utf8(response.body).unwrap(),
-            r#"{"state":"playing","speed":1.25,"duration":120,"position":30.5,"url":"https://example.com/2.m3u8","title":"片名","artist":"第2集","artwork":"https://img/2.jpg"}"#
-        );
+        let expected = r#"{"state":"playing","speed":1.25,"duration":120,"position":30.5,"url":"https://example.com/2.m3u8","title":"片名","artist":"第2集","artwork":"ARTWORK"}"#
+            .replace("ARTWORK", &artwork_ref("https://img/2.jpg"));
+        assert_eq!(String::from_utf8(response.body).unwrap(), expected);
         assert_eq!(
             handle(
                 &request("/media", &[("k", "x")]),

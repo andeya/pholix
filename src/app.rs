@@ -1075,22 +1075,7 @@ fn cover_spec(value: &str) -> Option<(String, std::collections::BTreeMap<String,
 
 /// 内嵌图片：`data:image/png;base64,…`；超过 8 MiB 或不是 base64 时忽略。
 fn decode_data_uri(value: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    let (meta, body) = value.trim().strip_prefix("data:")?.split_once(',')?;
-    if !meta
-        .split(';')
-        .any(|part| part.eq_ignore_ascii_case("base64"))
-    {
-        return None;
-    }
-    let body: String = body
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body)
-        .ok()?;
-    (bytes.len() <= 8 * 1024 * 1024).then_some(bytes)
+    pholix_core::data_uri::decode_image(value).map(|image| image.bytes)
 }
 
 fn cover_headers(value: &str) -> std::collections::BTreeMap<String, String> {
