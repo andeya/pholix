@@ -126,6 +126,17 @@ pub struct Token {
     pub expiry_ms: u64,
 }
 
+/// 令牌响应里的 ID token（TV `ChatGptAccount.completeSignIn` 的 `id_token` 字段）。
+///
+/// # Errors
+/// 响应不是 JSON 对象（[`AuthError::InvalidResponse`]）；字段缺失返回空串，由
+/// [`verify_id_token`] 判为无效。
+pub fn id_token(body: &str) -> Result<String, AuthError> {
+    let value: Value = serde_json::from_str(body).map_err(|_| AuthError::InvalidResponse)?;
+    let object = value.as_object().ok_or(AuthError::InvalidResponse)?;
+    Ok(string_field(object, "id_token").to_owned())
+}
+
 /// 令牌响应解析结果：授权成功或缺少套餐权限。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenGrant {
@@ -1296,6 +1307,12 @@ PNppWv2gq7T2dblMw6YuPP4=
                 "{field}"
             );
         }
+        assert_eq!(
+            id_token(r#"{"id_token":"id-1","access_token":"a"}"#).unwrap(),
+            "id-1"
+        );
+        assert_eq!(id_token(r#"{"access_token":"a"}"#).unwrap(), "");
+        assert_eq!(id_token("[]"), Err(AuthError::InvalidResponse));
         assert_eq!(
             parse_token_response("not json", "identity-1", 0),
             Err(AuthError::InvalidResponse)

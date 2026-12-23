@@ -23,9 +23,9 @@ use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
-    Settings, SettingsAction, SettingsState, SubtitleKeysState, SubtitleServicesState,
-    TextSettingKind, TextSettingState, TranslationServiceEditState, TranslationServicesAction,
-    TranslationServicesState,
+    ChatGptAccountAction, ChatGptAccountState, Settings, SettingsAction, SettingsState,
+    SubtitleKeysState, SubtitleServicesState, TextSettingKind, TextSettingState,
+    TranslationServiceEditState, TranslationServicesAction, TranslationServicesState,
 };
 use rune::tok::{self, type_};
 use rune::{
@@ -311,6 +311,7 @@ enum Screen {
     SubtitleServices,
     TranslationServices,
     TranslationServiceEdit,
+    ChatGptAccount,
     Cast,
     Dialog,
     Web,
@@ -2862,6 +2863,14 @@ pub struct AppState {
     subtitle_services: Option<SubtitleServicesState>,
     translation_services: Option<TranslationServicesState>,
     translation_edit: Option<TranslationServiceEditState>,
+    /// ChatGPT 账号状态（原生落 `<data>/chatgpt-account.json`，Web 落 localStorage）。
+    chatgpt_account: pholix_subtitle::translate::chatgpt::AccountState,
+    chatgpt_page: Option<ChatGptAccountState>,
+    chatgpt_rx: Option<Receiver<ChatGptEvent>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    chatgpt_cancel: Option<Arc<AtomicBool>>,
+    /// 需要交给 `Tx::open_url` 打开的外部地址（账号页「管理用量」）。
+    pending_external_url: Option<String>,
     translation_models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     /// 正在拉取的模型目录所属服务与缓存指纹。
     translation_models_source: Option<(pholix_subtitle::translate::Service, String)>,
@@ -4468,6 +4477,12 @@ impl AppState {
             subtitle_services: None,
             translation_services: None,
             translation_edit: None,
+            chatgpt_account: load_chatgpt_account(),
+            chatgpt_page: None,
+            chatgpt_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            chatgpt_cancel: None,
+            pending_external_url: None,
             translation_models_rx: None,
             translation_models_source: None,
             translation_models_cache: Vec::new(),
@@ -5481,6 +5496,11 @@ impl AppState {
                 self.translation_probe_rx = None;
                 self.screen = Screen::TranslationServices;
             }
+            Screen::ChatGptAccount => {
+                self.cancel_chatgpt_sign_in();
+                self.chatgpt_page = None;
+                self.screen = Screen::TranslationServices;
+            }
             Screen::TranslationServices => {
                 self.translation_services = None;
                 self.translation_sort_rx = None;
@@ -5739,6 +5759,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_translation_probe();
     dirty |= state.poll_translation_sort();
     dirty |= state.poll_translation_edit();
+    dirty |= state.poll_chatgpt(tx);
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
@@ -6328,6 +6349,392 @@ fn save_settings(settings: Settings) {
     }
 }
 
+/// ChatGPT 账号存储键（Web）。
+#[cfg(target_arch = "wasm32")]
+const WEB_CHATGPT_KEY: &str = "pholix.chatgpt";
+
+/// ChatGPT 账号线程事件。
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+enum ChatGptEvent {
+    /// 打开浏览器完成授权。
+    Url(String),
+    /// 登录结束：带回最新账号状态与结果。
+    Done {
+        account: pholix_subtitle::translate::chatgpt::AccountState,
+        result: Result<(), String>,
+    },
+    /// 退出登录后吊销刷新令牌的结果。
+    Revoked(bool),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn chatgpt_account_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    catalog::data_dir().map(|dir| dir.join("chatgpt-account.json"))
+}
+
+/// 读取保存的 ChatGPT 账号；缺失或损坏时新建并落盘固定 host_id。
+fn load_chatgpt_account() -> pholix_subtitle::translate::chatgpt::AccountState {
+    use pholix_subtitle::translate::chatgpt::AccountState;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = chatgpt_account_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Some(state) = AccountState::from_json(&text)
+    {
+        return state;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_storage()
+        && let Ok(Some(text)) = storage.get_item(WEB_CHATGPT_KEY)
+        && let Some(state) = AccountState::from_json(&text)
+    {
+        return state;
+    }
+    let state = AccountState::new(&format!("urn:uuid:{}", new_chatgpt_host_id()));
+    save_chatgpt_account(&state);
+    state
+}
+
+fn save_chatgpt_account(state: &pholix_subtitle::translate::chatgpt::AccountState) {
+    let text = state.to_json();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = chatgpt_account_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, &text).is_ok() {
+            let _ = std::fs::rename(&temp, path);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_storage() {
+        let _ = storage.set_item(WEB_CHATGPT_KEY, &text);
+    }
+}
+
+/// 当前账号显示名；未登录返回 `None`。
+fn chatgpt_active_label(
+    state: &pholix_subtitle::translate::chatgpt::AccountState,
+) -> Option<String> {
+    let (client_id, _) = state.active()?;
+    state
+        .profiles()
+        .into_iter()
+        .find(|profile| profile.client_id == client_id)
+        .map(|profile| profile.label)
+        .or_else(|| Some(client_id.to_owned()))
+}
+
+/// 已保存账号列表（`client_id`、显示名）。
+fn chatgpt_profile_pairs(
+    state: &pholix_subtitle::translate::chatgpt::AccountState,
+) -> Vec<(String, String)> {
+    state
+        .profiles()
+        .into_iter()
+        .map(|profile| (profile.client_id, profile.label))
+        .collect()
+}
+
+/// 随机字节（OS 随机种子的 `RandomState` 哈希链）。
+fn random_bytes(len: usize) -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut out = Vec::with_capacity(len);
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    while out.len() < len {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(seed);
+        hasher.write_u32(std::process::id());
+        seed = hasher.finish();
+        out.extend_from_slice(&seed.to_be_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// base64url（无填充）随机串（PKCE 验证码 / OAuth state、nonce）。
+#[cfg(not(target_arch = "wasm32"))]
+fn random_token(len: usize) -> String {
+    use base64::Engine as _;
+
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(len))
+}
+
+/// ChatGPT 账号的 host_id（`urn:uuid:` + 随机 UUID v4）。
+fn new_chatgpt_host_id() -> String {
+    let mut bytes = random_bytes(16);
+    if let Some(first) = bytes.first_mut() {
+        *first = (*first & 0x0f) | 0x40;
+    }
+    if let Some(sixth) = bytes.get_mut(6) {
+        *sixth = (*sixth & 0x3f) | 0x80;
+    }
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// 启动 ChatGPT 登录线程：本地回调监听 → 浏览器授权 → 换令牌 → 校验 ID token。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_chatgpt_sign_in(
+    account: pholix_subtitle::translate::chatgpt::AccountState,
+    client_id: Option<String>,
+    consent: bool,
+    tx: mpsc::Sender<ChatGptEvent>,
+) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        let (account, result) =
+            run_chatgpt_sign_in(&account, client_id.as_deref(), consent, &tx, &flag);
+        let _ = tx.send(ChatGptEvent::Done { account, result });
+    });
+    cancel
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_chatgpt_sign_in(
+    account: &pholix_subtitle::translate::chatgpt::AccountState,
+    client_id: Option<&str>,
+    consent: bool,
+    tx: &mpsc::Sender<ChatGptEvent>,
+    cancel: &AtomicBool,
+) -> (
+    pholix_subtitle::translate::chatgpt::AccountState,
+    Result<(), String>,
+) {
+    use pholix_subtitle::translate::chatgpt;
+
+    let unchanged = || account.clone();
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(error) => return (unchanged(), Err(format!("登录监听失败：{error}"))),
+    };
+    let port = match listener.local_addr() {
+        Ok(address) => address.port(),
+        Err(error) => return (unchanged(), Err(format!("登录监听失败：{error}"))),
+    };
+    let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
+    let state = random_token(32);
+    let nonce = random_token(32);
+    let verifier = random_token(32);
+    let url = chatgpt::authorize_url(
+        &account.host_id,
+        client_id,
+        consent,
+        &redirect_uri,
+        &state,
+        &nonce,
+        &verifier,
+    );
+    let _ = tx.send(ChatGptEvent::Url(url));
+    let code = match wait_for_callback(&listener, &redirect_uri, &state, client_id, cancel) {
+        Ok(code) => code,
+        Err(message) => return (unchanged(), Err(message)),
+    };
+    let client = match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+    {
+        Ok(client) => client,
+        Err(error) => return (unchanged(), Err(error.to_string())),
+    };
+    let form = chatgpt::code_form(&code.client_id, &code.code, &verifier, &redirect_uri);
+    let (status, token_body) = match chatgpt_http(
+        &client,
+        &chatgpt::oauth_url("token"),
+        Some((&form, "application/x-www-form-urlencoded")),
+    ) {
+        Ok(response) => response,
+        Err(message) => return (unchanged(), Err(message)),
+    };
+    if !(200..300).contains(&status) {
+        return (
+            unchanged(),
+            Err(chatgpt::AuthError::OAuth {
+                status,
+                code: chatgpt::oauth_error_code(&token_body),
+            }
+            .to_string()),
+        );
+    }
+    let (keys_status, jwks) = match chatgpt_http(&client, &chatgpt::jwks_url(), None) {
+        Ok(response) => response,
+        Err(message) => return (unchanged(), Err(message)),
+    };
+    if !(200..300).contains(&keys_status) {
+        return (
+            unchanged(),
+            Err(format!("无法获取 ChatGPT 公钥（HTTP {keys_status}）")),
+        );
+    }
+    let id_token = match chatgpt::id_token(&token_body) {
+        Ok(id_token) => id_token,
+        Err(error) => return (unchanged(), Err(error.to_string())),
+    };
+    let now_ms = u64::try_from(now_millis()).unwrap_or(0);
+    let identity = match chatgpt::verify_id_token(&id_token, &jwks, &code.client_id, &nonce, now_ms)
+    {
+        Ok(identity) => identity,
+        Err(error) => return (unchanged(), Err(error.to_string())),
+    };
+    let grant = match chatgpt::parse_token_response(&token_body, &id_token, now_ms) {
+        Ok(grant) => grant,
+        Err(error) => return (unchanged(), Err(error.to_string())),
+    };
+    let (token, result) = match grant {
+        chatgpt::TokenGrant::Granted(token) => (Some(token), Ok(())),
+        chatgpt::TokenGrant::PermissionMissing => {
+            (None, Err("该账号没有 ChatGPT 翻译权限".to_owned()))
+        }
+    };
+    let mut next = account.clone();
+    if let Err(error) = next.complete_sign_in(&code.client_id, &identity, token) {
+        return (unchanged(), Err(error.to_string()));
+    }
+    (next, result)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_callback(
+    listener: &std::net::TcpListener,
+    redirect_uri: &str,
+    expected_state: &str,
+    client_id: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<pholix_subtitle::translate::chatgpt::CallbackCode, String> {
+    use pholix_subtitle::translate::chatgpt::{self, CallbackError};
+
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消登录".to_owned());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("登录超时，请重试".to_owned());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let line = read_callback_line(&mut stream);
+                let outcome = line.map(|line| {
+                    chatgpt::parse_callback(&line, redirect_uri, expected_state, client_id)
+                });
+                match outcome {
+                    Some(Ok(Some(code))) => {
+                        respond_callback(&mut stream, true);
+                        return Ok(code);
+                    }
+                    Some(Ok(None)) => respond_callback(&mut stream, false),
+                    Some(Err(CallbackError::Denied)) => {
+                        respond_callback(&mut stream, false);
+                        return Err("已拒绝授权".to_owned());
+                    }
+                    Some(Err(CallbackError::Invalid)) => {
+                        respond_callback(&mut stream, false);
+                        return Err("授权回调无效".to_owned());
+                    }
+                    None => respond_callback(&mut stream, false),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => return Err(format!("登录监听失败：{error}")),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_callback_line(stream: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::{BufRead, Read};
+
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(2500)));
+    let mut reader = std::io::BufReader::new((&mut *stream).take(16384));
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    Some(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn respond_callback(stream: &mut std::net::TcpStream, accepted: bool) {
+    use std::io::Write;
+
+    let body = if accepted {
+        "Continue in the app. You can close this page."
+    } else {
+        "This sign-in request was not accepted. Return to the app."
+    };
+    let status = if accepted {
+        "200 OK"
+    } else {
+        "400 Bad Request"
+    };
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn chatgpt_http(
+    client: &pholix_net::http::HttpClient,
+    url: &str,
+    form: Option<(&str, &str)>,
+) -> Result<(u16, String), String> {
+    let mut options = pholix_net::options::RequestOptions {
+        method: if form.is_some() { "POST" } else { "GET" }.to_owned(),
+        timeout_ms: 15_000,
+        redirect: false,
+        ..pholix_net::options::RequestOptions::default()
+    };
+    if let Some((body, content_type)) = form {
+        options
+            .headers
+            .insert("content-type".to_owned(), content_type.to_owned());
+        options.body = Some(body.to_owned());
+    }
+    let response = client
+        .execute(&pholix_net::http::Request {
+            url: url.to_owned(),
+            options,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((response.status, response.text()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn revoke_chatgpt_token(client_id: &str, refresh: &str) -> bool {
+    let Ok(client) = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+    else {
+        return false;
+    };
+    let form = pholix_subtitle::translate::chatgpt::revoke_form(client_id, refresh);
+    let url = pholix_subtitle::translate::chatgpt::oauth_url("revoke");
+    matches!(
+        chatgpt_http(
+            &client,
+            &url,
+            Some((&form, "application/x-www-form-urlencoded")),
+        ),
+        Ok((200, _))
+    )
+}
+
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
 fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {
     let mut sources = Vec::new();
@@ -6527,6 +6934,7 @@ impl AppState {
                 .translation_edit
                 .as_mut()
                 .is_some_and(TranslationServiceEditState::activate),
+            Screen::ChatGptAccount => self.activate_chatgpt_account(),
             Screen::Cast => self.cast_selected(),
             Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
@@ -6735,6 +7143,36 @@ impl AppState {
             }
             (Screen::TranslationServices, pholix_ui::Tap::TranslationMoveDown) => {
                 self.move_translation_service(1)
+            }
+            (Screen::ChatGptAccount, pholix_ui::Tap::ChatGptProfile(index)) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(|page| page.sign_in_profile(index))
+                    && self.handle_chatgpt_action()
+            }
+            (Screen::ChatGptAccount, pholix_ui::Tap::ChatGptSignIn) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::sign_in_new)
+                    && self.handle_chatgpt_action()
+            }
+            (Screen::ChatGptAccount, pholix_ui::Tap::ChatGptCancel) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::cancel)
+                    && self.handle_chatgpt_action()
+            }
+            (Screen::ChatGptAccount, pholix_ui::Tap::ChatGptSignOut) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::sign_out)
+                    && self.handle_chatgpt_action()
+            }
+            (Screen::ChatGptAccount, pholix_ui::Tap::ChatGptUsage) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::open_usage)
+                    && self.handle_chatgpt_action()
             }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
@@ -9822,6 +10260,10 @@ impl AppState {
                 self.open_translation_edit(service);
                 true
             }
+            TranslationServicesAction::ChatGpt => {
+                self.open_chatgpt_account();
+                true
+            }
         }
     }
 
@@ -9838,6 +10280,258 @@ impl AppState {
             self.start_translation_models(config);
         }
         self.screen = Screen::TranslationServiceEdit;
+    }
+
+    /// 打开 ChatGPT 账号页。
+    fn open_chatgpt_account(&mut self) {
+        let mut page = ChatGptAccountState::new();
+        page.set_account(
+            chatgpt_active_label(&self.chatgpt_account),
+            chatgpt_profile_pairs(&self.chatgpt_account),
+        );
+        self.chatgpt_page = Some(page);
+        self.screen = Screen::ChatGptAccount;
+    }
+
+    /// 把账号状态同步到账号页与翻译服务列表页。
+    fn sync_chatgpt_views(&mut self) {
+        let active = chatgpt_active_label(&self.chatgpt_account);
+        let profiles = chatgpt_profile_pairs(&self.chatgpt_account);
+        if let Some(page) = self.chatgpt_page.as_mut() {
+            page.set_account(active.clone(), profiles);
+        }
+        if let Some(page) = self.translation_services.as_mut() {
+            page.set_chatgpt_account(active);
+        }
+    }
+
+    /// Enter：账号页按状态触发登录/取消/退出。
+    fn activate_chatgpt_account(&mut self) -> bool {
+        let Some(page) = self.chatgpt_page.as_mut() else {
+            return false;
+        };
+        let triggered = if page.signing_in() {
+            page.cancel()
+        } else if page.active().is_some() {
+            page.sign_out()
+        } else {
+            page.sign_in_new()
+        };
+        triggered && self.handle_chatgpt_action()
+    }
+
+    /// 消费账号页动作：登录、取消、退出或打开用量页面。
+    fn handle_chatgpt_action(&mut self) -> bool {
+        let Some(action) = self
+            .chatgpt_page
+            .as_mut()
+            .and_then(ChatGptAccountState::take_action)
+        else {
+            return false;
+        };
+        match action {
+            ChatGptAccountAction::SignIn(client_id) => self.start_chatgpt_sign_in(client_id),
+            ChatGptAccountAction::Cancel => self.cancel_chatgpt_sign_in(),
+            ChatGptAccountAction::SignOut => self.start_chatgpt_sign_out(),
+            ChatGptAccountAction::Usage => {
+                self.pending_external_url =
+                    Some(pholix_subtitle::translate::chatgpt::USAGE_URL.to_owned());
+                true
+            }
+        }
+    }
+
+    /// 开始 ChatGPT 登录：原生端起本地回调监听并在浏览器打开授权页。
+    fn start_chatgpt_sign_in(&mut self, client_id: Option<String>) -> bool {
+        if self.chatgpt_page.is_none()
+            || self
+                .chatgpt_page
+                .as_ref()
+                .is_some_and(|page| page.signing_in() || page.signing_out())
+        {
+            return false;
+        }
+        let consent = match self.chatgpt_account.begin(client_id.as_deref()) {
+            Ok(consent) => consent,
+            Err(error) => {
+                if let Some(page) = self.chatgpt_page.as_mut() {
+                    page.set_note(error.to_string());
+                }
+                return true;
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (client_id, consent);
+            if let Some(page) = self.chatgpt_page.as_mut() {
+                page.set_note("当前平台不支持 ChatGPT 账号登录".to_owned());
+            }
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if cfg!(test) {
+                if let Some(page) = self.chatgpt_page.as_mut() {
+                    page.set_note("测试环境跳过登录".to_owned());
+                }
+                return true;
+            }
+            if let Some(page) = self.chatgpt_page.as_mut() {
+                page.set_signing_in(true);
+                page.set_note("已打开浏览器，请完成授权…".to_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            self.chatgpt_rx = Some(rx);
+            self.chatgpt_cancel = Some(spawn_chatgpt_sign_in(
+                self.chatgpt_account.clone(),
+                client_id,
+                consent,
+                tx,
+            ));
+            true
+        }
+    }
+
+    /// 取消正在进行的登录。
+    fn cancel_chatgpt_sign_in(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(cancel) = self.chatgpt_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.chatgpt_rx = None;
+        if let Some(page) = self.chatgpt_page.as_mut() {
+            page.set_signing_in(false);
+            page.set_note("已取消登录".to_owned());
+        }
+        true
+    }
+
+    /// 退出当前账号：本地立即清除令牌，原生端后台吊销刷新令牌。
+    fn start_chatgpt_sign_out(&mut self) -> bool {
+        let Some((client_id, _)) = self.chatgpt_account.active() else {
+            return false;
+        };
+        let client_id = client_id.to_owned();
+        let refresh = match self.chatgpt_account.sign_out(&client_id) {
+            Ok(refresh) => refresh,
+            Err(error) => {
+                if let Some(page) = self.chatgpt_page.as_mut() {
+                    page.set_note(error.to_string());
+                }
+                return true;
+            }
+        };
+        save_chatgpt_account(&self.chatgpt_account);
+        self.sync_chatgpt_views();
+        if self
+            .chatgpt_page
+            .as_ref()
+            .is_some_and(|page| page.signing_in() || page.signing_out())
+        {
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (client_id, refresh);
+            if let Some(page) = self.chatgpt_page.as_mut() {
+                page.set_note("已退出登录".to_owned());
+            }
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if cfg!(test) {
+                if let Some(page) = self.chatgpt_page.as_mut() {
+                    page.set_note("已退出登录".to_owned());
+                }
+                return true;
+            }
+            if let Some(page) = self.chatgpt_page.as_mut() {
+                page.set_signing_out(true);
+                page.set_note("正在退出登录…".to_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            self.chatgpt_rx = Some(rx);
+            std::thread::spawn(move || {
+                let revoked = revoke_chatgpt_token(&client_id, &refresh);
+                let _ = tx.send(ChatGptEvent::Revoked(revoked));
+            });
+            true
+        }
+    }
+
+    /// 处理 ChatGPT 账号线程事件：打开浏览器、登录结果与退出吊销结果。
+    fn poll_chatgpt(&mut self, tx: &mut Tx) -> bool {
+        let mut dirty = false;
+        if let Some(url) = self.pending_external_url.take() {
+            if let Err(error) = tx.open_url(&url)
+                && let Some(page) = self.chatgpt_page.as_mut()
+            {
+                page.set_note(format!("无法打开浏览器：{error}"));
+            }
+            dirty = true;
+        }
+        loop {
+            let next = self.chatgpt_rx.as_ref().map(Receiver::try_recv);
+            let Some(next) = next else {
+                break;
+            };
+            match next {
+                Ok(ChatGptEvent::Url(url)) => {
+                    if let Err(error) = tx.open_url(&url) {
+                        self.cancel_chatgpt_sign_in();
+                        if let Some(page) = self.chatgpt_page.as_mut() {
+                            page.set_note(format!("无法打开浏览器：{error}"));
+                        }
+                    }
+                    dirty = true;
+                }
+                Ok(ChatGptEvent::Done { account, result }) => {
+                    self.chatgpt_rx = None;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.chatgpt_cancel = None;
+                    }
+                    self.chatgpt_account = account;
+                    save_chatgpt_account(&self.chatgpt_account);
+                    self.sync_chatgpt_views();
+                    let label = chatgpt_active_label(&self.chatgpt_account);
+                    if let Some(page) = self.chatgpt_page.as_mut() {
+                        page.set_signing_in(false);
+                        page.set_note(match result {
+                            Ok(()) => format!(
+                                "已登录 ChatGPT 账号：{}",
+                                label.unwrap_or_else(|| "ChatGPT".to_owned())
+                            ),
+                            Err(message) => message,
+                        });
+                    }
+                    dirty = true;
+                }
+                Ok(ChatGptEvent::Revoked(revoked)) => {
+                    self.chatgpt_rx = None;
+                    if let Some(page) = self.chatgpt_page.as_mut() {
+                        page.set_signing_out(false);
+                        page.set_note(
+                            if revoked {
+                                "已退出登录"
+                            } else {
+                                "已退出登录（未能吊销令牌）"
+                            }
+                            .to_owned(),
+                        );
+                    }
+                    dirty = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.chatgpt_rx = None;
+                    dirty = true;
+                    break;
+                }
+            }
+        }
+        dirty
     }
 
     /// 取模型目录快照：先查内存缓存（按指纹），再查原生磁盘（按服务最近一次成功结果）。
@@ -10263,6 +10957,7 @@ impl AppState {
             SettingsAction::TranslationServices => {
                 self.translation_services =
                     Some(TranslationServicesState::new(self.settings.settings()));
+                self.sync_chatgpt_views();
                 self.screen = Screen::TranslationServices;
             }
             SettingsAction::ConfigUrl => {
@@ -11192,6 +11887,10 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
             || status_page(dark, "翻译服务", "", "translation-edit-empty"),
             |edit| edit.view(dark, &state.taps),
+        ),
+        Screen::ChatGptAccount => state.chatgpt_page.as_ref().map_or_else(
+            || status_page(dark, "ChatGPT 账号", "", "chatgpt-account-empty"),
+            |page| page.view(dark, &state.taps),
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
@@ -12344,6 +13043,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(TranslationServicesState::move_down),
             Screen::TranslationServiceEdit => false,
+            Screen::ChatGptAccount => false,
             Screen::DanmakuSearch => state
                 .danmaku_search_page
                 .as_mut()
@@ -12400,6 +13100,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .as_mut()
                 .is_some_and(TranslationServicesState::move_up),
             Screen::TranslationServiceEdit => false,
+            Screen::ChatGptAccount => false,
             Screen::DanmakuSearch => state
                 .danmaku_search_page
                 .as_mut()
@@ -18217,5 +18918,103 @@ mod tests {
         let error = translate_cues(&state.subtitles, "zh-CN", &[], &TranslationTask::default())
             .unwrap_err();
         assert_eq!(error, "请先在设置页配置并启用翻译服务");
+    }
+    #[test]
+    fn chatgpt_account_page_opens_and_signs_out() {
+        use pholix_subtitle::translate::Service;
+        use pholix_subtitle::translate::chatgpt::{AccountState, Identity, Token};
+
+        let mut state = AppState::default();
+        assert!(state.settings.select(41));
+        assert!(state.settings.activate());
+        assert!(state.handle_settings_action());
+        assert_eq!(state.screen, Screen::TranslationServices);
+        let index = state
+            .translation_services
+            .as_ref()
+            .unwrap()
+            .ordered_services()
+            .iter()
+            .position(|service| *service == Service::ChatGpt)
+            .unwrap();
+        assert!(state.translation_services.as_mut().unwrap().select(index));
+        assert!(
+            state
+                .translation_services
+                .as_mut()
+                .unwrap()
+                .toggle_selected()
+        );
+        state.sync_translation_services_settings();
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .service_status(Service::ChatGpt),
+            "未登录"
+        );
+        assert!(state.activate());
+        assert_eq!(state.screen, Screen::ChatGptAccount);
+
+        // Enter on an empty account page starts sign-in; tests skip the network.
+        assert!(state.activate());
+        assert!(!state.chatgpt_page.as_ref().unwrap().signing_in());
+        assert_eq!(state.chatgpt_page.as_ref().unwrap().active(), None);
+
+        // An active account shows its label and enables the status in the list.
+        let identity = Identity {
+            subject: "user-1".to_owned(),
+            email: "user@example.com".to_owned(),
+        };
+        let token = Token {
+            access: "access-1".to_owned(),
+            refresh: "refresh-1".to_owned(),
+            identity: "id-token".to_owned(),
+            expiry_ms: 100,
+        };
+        state.chatgpt_account = AccountState::new("urn:uuid:host");
+        state
+            .chatgpt_account
+            .complete_sign_in("cid-1", &identity, Some(token))
+            .unwrap();
+        state.sync_chatgpt_views();
+        assert_eq!(
+            state.chatgpt_page.as_ref().unwrap().active(),
+            Some("user@example.com")
+        );
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .service_status(Service::ChatGpt),
+            "可用"
+        );
+
+        assert!(state.apply_tap(pholix_ui::Tap::ChatGptUsage));
+        assert_eq!(
+            state.pending_external_url.as_deref(),
+            Some(pholix_subtitle::translate::chatgpt::USAGE_URL)
+        );
+        assert!(state.apply_tap(pholix_ui::Tap::ChatGptSignOut));
+        assert_eq!(state.chatgpt_page.as_ref().unwrap().active(), None);
+        assert!(state.chatgpt_account.active().is_none());
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .service_status(Service::ChatGpt),
+            "未登录"
+        );
+
+        // Cancelling a pending sign-in clears the flag and notes it.
+        state.chatgpt_page.as_mut().unwrap().set_signing_in(true);
+        assert!(state.apply_tap(pholix_ui::Tap::ChatGptCancel));
+        assert!(!state.chatgpt_page.as_ref().unwrap().signing_in());
+        assert!(state.chatgpt_rx.is_none());
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::TranslationServices);
     }
 }
