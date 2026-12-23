@@ -8,3 +8,4 @@ pub mod dialog;
 pub mod model;
 pub mod query;
 pub mod trans;
+pub mod update;
