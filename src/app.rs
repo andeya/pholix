@@ -10177,7 +10177,11 @@ fn ensure_proxy_server() {
     let cache = Arc::new(pholix_server::cache::CacheStore::open(
         catalog::data_dir().map(|dir| dir.join("cache.json")),
     ));
-    let local = catalog::data_dir().map(pholix_server::local::LocalService::new);
+    let data_dir = catalog::data_dir();
+    let local = data_dir
+        .clone()
+        .map(pholix_server::local::LocalService::new);
+    let downloads = data_dir.map(pholix_server::download::DownloadManager::new);
     let assets =
         pholix_server::local::StaticAssets::new(pholix_js::embedded_assets(), "index.html");
     let handler = Arc::new(
@@ -10185,6 +10189,11 @@ fn ensure_proxy_server() {
             if request.path == "/cache" {
                 pholix_server::cache::handle(&request, &cache)
             } else if let Some(response) = local.as_ref().and_then(|local| local.handle(&request)) {
+                response
+            } else if let Some(response) = downloads
+                .as_ref()
+                .and_then(|downloads| downloads.handle(&request))
+            {
                 response
             } else if request.path == "/proxy" {
                 catalog::handle_proxy(&request)
