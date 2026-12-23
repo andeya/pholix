@@ -11040,6 +11040,8 @@ fn ensure_proxy_server() {
                 .and_then(|uploads| uploads.handle(&request))
             {
                 response
+            } else if let Some(response) = pholix_server::parse::handle(&request) {
+                response
             } else if let Some(response) = downloads
                 .as_ref()
                 .and_then(|downloads| downloads.handle(&request))
