@@ -30,6 +30,21 @@ pub fn parse(live: &mut Live, text: &str) {
     apply(live);
 }
 
+/// TV `LiveParser.start`：直播源地址返回 JSON 分组数组时按 `Group.arrayFrom` 解析，否则走 M3U/TXT。
+pub fn parse_source(live: &mut Live, text: &str) {
+    if !live.groups.is_empty() {
+        return;
+    }
+    if text.trim_start().starts_with('[')
+        && let Ok(groups) = serde_json::from_str::<Vec<Group>>(text)
+    {
+        live.groups = groups;
+        apply(live);
+        return;
+    }
+    parse(live, text);
+}
+
 /// TV `apply`：补编号并按顺序编号，再把直播源的默认请求头与模板继承到频道。
 fn apply(live: &mut Live) {
     let defaults = Live {
@@ -442,6 +457,34 @@ mod tests {
             "#genre#\nA,http://a\n#EXTVLCOPT:http-user-agent=Foo\nB,http://b\n",
         );
         assert_eq!(live.groups[0].channel[1].ua, "Foo");
+    }
+
+    #[test]
+    fn source_accepts_json_group_arrays() {
+        let mut live = Live {
+            ua: "LiveUA".to_owned(),
+            ..Live::default()
+        };
+        parse_source(
+            &mut live,
+            r#"[
+                {"name":"央视","channel":[
+                    {"name":"CCTV1","urls":["http://a","http://b"]},
+                    {"name":"CCTV2","urls":["http://c"],"tvgId":"c2"}
+                ]},
+                {"name":"卫视","pass":"1234","channel":[{"name":"湖南","urls":["http://d"]}]}
+            ]"#,
+        );
+        assert_eq!(live.groups.len(), 2);
+        assert_eq!(live.groups[0].name, "央视");
+        assert_eq!(live.groups[0].channel.len(), 2);
+        assert_eq!(live.groups[0].channel[0].urls, ["http://a", "http://b"]);
+        assert_eq!(live.groups[0].channel[0].number, "001");
+        assert_eq!(live.groups[0].channel[0].ua, "LiveUA");
+        assert_eq!(live.groups[0].channel[1].number, "002");
+        assert_eq!(live.groups[0].channel[1].tvg_id, "c2");
+        assert!(live.groups[1].is_hidden());
+        assert_eq!(live.groups[1].channel[0].number, "003");
     }
 
     #[test]
