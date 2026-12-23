@@ -34,13 +34,13 @@
 14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
 15. 字幕站启用偏好：设置页「字幕站点」按 `Service::ORDERED` 列出 9 个站点（射手网/伪射手网/迅雷/Gestdown/Subtis/SubtitleDB/OpenSubtitles/SubDL/SubSource，对齐 TV `getOptions` 排序：中文名在前、免密站在前、同类按显示名），逐行切换并落 `settings.json` 的 `subtitle_services`；未单独设置时按 TV 默认（免密站启用，付费站配置有效 token 才启用）；ASSRT/OpenSubtitles/SubSource 的 token 必须是可打印 ASCII（TV `isTokenValid`），SubDL 只需非空。搜索前按启用状态过滤，付费站还需有效 token；全部关闭时返回「请先设置并启用字幕服务。」；ASSRT 无 token 时保留 pholix 的免密镜像搜索。
 16. OpenSubtitles 懒解析（TV `resolveOpenSubtitles` 按需换链接）：搜索只拿 `file_id`（`Item.url` 为空），宿主 `sub_from_item` 映射为 `opensubtitles:<file_id>` 占位地址（`open_subtitles_placeholder`/`open_subtitles_file_id`），`track_format` 把占位轨视为 srt；选中该轨时才调 `/download` 换真实链接并取正文，解析出的链接缓存到 `AppState.resolved_subtitles`（同一部影片内切回来不再消耗下载配额，换片/直播时清空）；429 统一报「HTTP 429 请求过于频繁或超出配额」；拉取失败把错误写进状态行（`SubtitlePayload::Failed`）。
-17. 公共字幕翻译 API（TV `PublicSubtitleTranslationApi`）：`translate::request`/`parse` 支持 MyMemory（`langpair=autodetect|<语言>`，单句 ≤500 UTF-8 字节）与 Google gtx（`client=gtx&sl=auto&tl=<语言>&dt=t&q=`）；MyMemory `responseStatus==429` 或 `quotaFinished=true` 映射 `Error::RateLimited`，状态码非 200/字段非法报错；Google 拼接首个结果数组中的非空译文，非字符串报错；目标语言为空或含控制字符拒绝。播放页接入与其余服务（DeepL/OpenAI/Gemini/Claude 等）待移植。
+17. 字幕翻译服务（TV `SubtitleTranslationSetting`/`SubtitleTranslationApi`/`PublicSubtitleTranslationApi`/`NumberedSubtitleTranslations`）：`translate` 提供 `Service`（DeepL/Gemini/OpenAI/ChatGPT/Claude/DeepSeek/Doubao/Cloudflare/IndexTranslate/MyMemory/Google gtx/Custom）与 `Config`（按 `:fx` 选 DeepL 免费/专业端点、Cloudflare 32 位账号替换占位符、去路径尾斜杠、Gemini `models/` 前缀、默认模型、`validate` 返回 Endpoint/Key/Model）；`request_for`/`request_for_with_previous`/`parse_for` 覆盖公共 MyMemory/Google gtx、DeepL（`DeepL-Auth-Key`、`target_lang` 映射）、Gemini（官方 `/v1/interactions`、`gemini-3.8-flash` 低思考、自定义端点）、Claude（`x-api-key` + `anthropic-version: 2026-10-21`）、OpenAI（官方 Responses、自定义 Chat Completions）、DeepSeek/Doubao/IndexTranslate Responses、Cloudflare chat completions（gemma/qwen 关闭思考）、Custom `/v1/translate` 分段协议；`subtitle_batch_request`/`parse_numbered` 编号批量与 `deep_l_request`/`parse_deep_l` 批量；播放页「翻译字幕」逐句先 Google gtx 后 MyMemory；服务配置 UI/模型探测与播放页选择其他服务待接入。
 
 ## 未移植
 
 - ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
 - 字幕站排序按固定中文显示名拼音序与英文 ASCII 序，不用 Android `Collator`，英文系统语言下不随 TV 变成纯英文名排序；OpenSubtitles 只用 API Key（TV 亦无登录 JWT 刷新流程），不做跨进程配额持久化。
 - TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
-- 字幕翻译的播放页接入与其他服务（`SubtitleTranslation*`、`SubtitleTranslationServices`、AI 转写 `Speech*`/`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）；公共 MyMemory/Google gtx 请求/解析见第 17 条。
+- 字幕翻译的服务配置 UI/模型探测、ChatGPT 账号登录、流式输出与 AI 转写（`Speech*`/`GeminiAudioTranscription` 等）、OCR（`BitmapSubtitleOcr`）；请求/解析见第 17 条。
 - 导出字幕（`SubtitleExport`）对齐：TV 把原始字幕文件复制到 Downloads/MediaStore；pholix 把当前已解析的 `Cue` 列表经 `format_srt` 重新序列化为 SRT，通过 Rune 保存对话框（`Tx::pick_save_file`）写出，默认文件名为片名（去路径/保留字符）+ `.srt`；Android 等无路径对话框平台会提示无法打开保存对话框。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。
