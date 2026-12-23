@@ -71,7 +71,6 @@
 
 ## 未移植
 
-- `Result.position` 只在非解析直链路径生效；解析（`parse`）返回后的真实地址仍不带位置。
 - SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR，但宿主没有 SABR 解复用器。
 - 系统媒体会话、通知栏、锁屏、耳机按键与封面缓存：Rune `Player` 无 `MediaSession`/`MediaMetadata` API，元数据只用于应用标题、投屏与字幕搜索。
 - TV 遥控器长按复位与上下键 ±1 秒微调（pholix 用独立「复位」按钮与直接设定当前值代替）。

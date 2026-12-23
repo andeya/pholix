@@ -118,6 +118,7 @@
 | 3.6 | 播放控制增强 | 完成 | 倍速 `[`/`]`（0.25–4x，跨集保持）、`M` 静音、PgUp/PgDn 上下集，播放状态显示倍速与静音；15 个根测试 |
 | 3.6a | 历史页 | 完成 | 首页 `H` 打开最近 60 条，Enter 起播（type 4 重新取 `playerContent`），Esc 回首页；11 个根测试 |
 | 2.3 | 跨站搜索 | 完成 | 首页 `S` 打开搜索页（`pholix-feature-search`）；Enter 并发搜索所有 `searchable != 0` 的普通站点，结果按站点顺序聚合；选中后拉详情进详情页；13 个根测试 + 3 个搜索测试 |
+| 2.3c | 搜索词按站点语言转换 | 完成 | 复刻 TV `Trans.convert`：`pholix_core::trans::for_lang` 空语言转简体、`zh-tw`/`zh-hk`/`zh-mo`/`zh-hant` 转繁体、`zh-cn`/`zh-sg`/`zh-hans` 转简体、其它原样；`plain::search_query` 用站点 `lang` 转换 `wd`；1 个 core 测试 + 1 个 spider 测试 |
 | 2.4 | 收藏 | 完成 | 详情页 `F` 收藏/取消，写入 `Keep`（type 0）；首页 `F` 打开收藏列表，Enter 重新拉详情；15 个根测试 + 6 个 store 测试 |
 | 2.5 | XMLTV / HTTP 直播源 | 完成（每分钟刷新） | `pholix-live::epg` 解析 channel/display-name/icon/programme，按 `tvgId` 或显示名找当前节目；直播页后台拉 EPG 并在频道行显示节目名；`PHOLIX_LIVE` 支持 http(s) URL；13 个 live 测试；直播页停留时每 60s 重算“正在播”，跨零点自动换节目名 |
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
@@ -127,6 +128,7 @@
 | 2.5h | 启动进入直播 | 完成（无真机 E2E） | 复刻 TV `LiveSetting.isBoot` 与 `Live.boot`：设置页第 30 行「启动进入直播」（默认关，落 `settings.json`）；启动构造状态后若该开关为真或当前直播源 `boot=true` 且直播源可用，直接调用 `open_live` 进入直播页；1 个根测试 + settings 行测试；wasm check、clippy、arch-check 通过 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
+| 3.4c | 解析路径保留播放载荷位置与跳过段 | 完成 | `Loaded::Play` 走 `parse=1` 分支时先应用 `apply_play_metadata`（位置、跳过段、弹幕源、字幕与标题），`Loaded::Parsed` 不再清空 `skip_segments`；解析后的起播沿用载荷 `position`；扩展 `parse_flag_dispatches_to_the_json_service` 断言 |
 | 3.6e | 画中画 | 完成（平台受限） | 播放页「画中画」按钮与 `P` 键调用 Rune `Player::request/exit_picture_in_picture`，状态经 `is_picture_in_picture` 切换文案；`can_enter_picture_in_picture` 为假的平台（Windows/Linux/Android/headless）不渲染按钮，键按下只提示「当前平台不支持画中画」；矩阵同步 | 
 | 3.6d | 播放页首屏控件 | 完成 | 视频区改为 300pt 黑底（不再用白底原生表面占满 420pt），「⏮ 上一集 / ⏸ 暂停 / 下一集 ⏭」合并为一排 36pt 紧凑按钮，默认 960×600 首屏可见；新增 `player` 场景与 `player_controls_sit_inside_the_first_viewport` Runtime 断言（控件可定位且 y<600）。Rune `Player` 是真实媒体组件，但 Rune 不提供播放器 UI 组件，控制层需自建 |
 | 3.6e | 播放进度条与媒体键 | 完成 | 播放页新增 `player-scrub`：`mm:ss ━━━●━━━ mm:ss` 文本进度（直播显示 `LIVE`），拖动按横向位置 `seek_fast` 预览、松手精确 seek，取消回到原时间；手势监听从页面根节点移到 `player-stage`，进度条拖动不再触发画面手势；键盘/蓝牙媒体键 `PlayPause`/`Play`/`Pause`/`Stop`/`Next`/`Previous`/`FastForward`/`Rewind` 映射到暂停、归零与 ±10s；2 个纯函数测试 + 首屏可定位断言；headless 媒体后端在本机 macOS 12 不可用，布局由 Runtime 断言覆盖 |
