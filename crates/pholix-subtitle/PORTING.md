@@ -5,7 +5,7 @@
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
 | `player/subtitle/SubtitleFileContent.java` | `Format::detect` + `parse`（由 app 的 `fetch_subtitle_bytes` 取内容） | 部分 |
-| `utils/SubtitleArchive.java` | `archive::extract`（zip 条目上限、最大 srt/ass/vtt、BOM/UTF-8/GBK 解码） | 完成（只取一条） |
+| `utils/SubtitleArchive.java` | `archive::{extract, extract_all}`（zip 条目上限、全量解压并按格式/大小排序、BOM/UTF-8/GBK 解码） | 完成 |
 | media3 `SubtitleParser`（SRT/VTT/ASS/TTML 文本） | `parse_srt` / `parse_vtt` / `parse_ass` / `parse_ttml` / `active` | 完成 |
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
@@ -27,14 +27,14 @@
 10. `SubtitleDB` 的 `next_offset = offset + rows`，仅当 `total > offset + rows` 时非 0；404 视为空页。
 11. `Gestdown` 要求剧集且片名 ≥3 字符；同名剧集有歧义时返回 `None`，带 `(年份)` 的名字作为二次匹配。
 12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像；任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」，SubtitleDB 有下一页时提示 `N`。
-13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract` 优先最大 `.srt`，其次 `.ass`、`.vtt`，`__MACOSX/` 忽略；解压上限 256 项 / 128 MiB。
+13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract_all` 解压全部文本轨并按格式（SRT→ASS→VTT→TTML）、同格式大小降序、文件名排序，`__MACOSX/` 与空文本忽略；解压上限 256 项 / 128 MiB。宿主把压缩包轨就地展开成多条本地字幕轨（`local:<url>#<序号>`，`format` 记格式），选中第一条并提示「压缩包字幕 N 条 · C 切换」，单条时提示「已载入字幕 <名字>」；没有可解析条目时保留压缩包轨并提示「压缩包内没有可用字幕」。
 14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
 
 ## 未移植
 
 - ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
 - 用户启用/排序偏好、OpenSubtitles 限流与 token 刷新。
-- zip 包内多条字幕的列表选择；当前只取最大一条文本轨。
+- TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
 - 播放器内嵌字幕轨（非文本文件）依赖 Rune 媒体后端，尚无接口。
