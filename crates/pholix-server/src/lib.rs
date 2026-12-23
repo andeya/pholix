@@ -2,6 +2,8 @@
 //!
 //! 只监听回环地址；请求解析与响应写回都在独立线程完成，业务处理由调用方注入。
 
+pub mod cache;
+
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};

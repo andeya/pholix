@@ -8291,9 +8291,16 @@ fn ensure_proxy_server() {
     if SERVER.get().is_some() || !pholix_js::proxy_local_base().is_empty() {
         return;
     }
+    let cache = Arc::new(pholix_server::cache::CacheStore::open(
+        catalog::data_dir().map(|dir| dir.join("cache.json")),
+    ));
     let handler = Arc::new(
-        |request: pholix_server::Request| -> pholix_server::Response {
-            catalog::handle_proxy(&request)
+        move |request: pholix_server::Request| -> pholix_server::Response {
+            if request.path == "/cache" {
+                pholix_server::cache::handle(&request, &cache)
+            } else {
+                catalog::handle_proxy(&request)
+            }
         },
     );
     if let Ok(server) = pholix_server::serve_on(("0.0.0.0", 0), handler) {

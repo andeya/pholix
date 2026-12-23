@@ -383,6 +383,33 @@ mod js_spider {
     }
 }
 
+/// 应用数据目录：`PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录。
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "android",
+        target_os = "ios"
+    )
+))]
+pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("PHOLIX_DATA_DIR")
+        && !path.trim().is_empty()
+    {
+        return Some(std::path::PathBuf::from(path));
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return Some(std::path::PathBuf::from(home).join(".local/share/pholix"));
+    }
+    Some(std::path::PathBuf::from(
+        "/data/user/0/dev.pholix.app/files",
+    ))
+}
+
 /// type 3 站点：下载 JS 插件源码，按站点复用实例（`local` 持久化在应用数据目录）。
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -418,20 +445,6 @@ mod js_spider {
         SOURCES.get_or_init(|| Mutex::new(BTreeMap::new()))
     }
 
-    fn storage_dir() -> Option<PathBuf> {
-        if let Ok(path) = std::env::var("PHOLIX_DATA_DIR")
-            && !path.trim().is_empty()
-        {
-            return Some(PathBuf::from(path));
-        }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return Some(PathBuf::from(home).join(".local/share/pholix"));
-        }
-        Some(PathBuf::from("/data/user/0/dev.pholix.app/files"))
-    }
-
     fn site_key(site: &Site) -> String {
         if site.key.is_empty() {
             site.api.clone()
@@ -464,7 +477,7 @@ mod js_spider {
 
     /// 插件安装根目录：`<data>/spider/`。
     pub(super) fn plugin_root() -> Option<PathBuf> {
-        storage_dir().map(|dir| dir.join("spider"))
+        super::data_dir().map(|dir| dir.join("spider"))
     }
 
     fn plugin_dir(root: &Path, api: &str) -> PathBuf {
@@ -597,7 +610,7 @@ mod js_spider {
             &source,
             JsSpiderOptions {
                 site_key: key.clone(),
-                local_dir: storage_dir(),
+                local_dir: super::data_dir(),
                 init: Some(site.ext.clone()),
                 url: site.api.clone(),
                 timeout: pholix_js::spider::DEFAULT_TIMEOUT,
