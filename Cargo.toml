@@ -65,7 +65,7 @@ rune = { workspace = true, features = ["metal-backend"] }
 rune = { workspace = true, features = ["web-browser", "web-video"] }
 wasm-bindgen = "0.2"
 console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["Location", "Storage", "Url", "UrlSearchParams", "Window"] }
+web-sys = { version = "0.3", features = ["Location", "Performance", "Storage", "Url", "UrlSearchParams", "Window"] }
 
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
