@@ -3,5 +3,6 @@
 pub mod browse;
 pub mod config;
 pub mod detail;
+pub mod dialog;
 pub mod model;
 pub mod trans;
