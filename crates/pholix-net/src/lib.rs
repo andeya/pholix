@@ -18,3 +18,7 @@ pub mod options;
 pub mod socket;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ws;
+
+/// 默认移动端 UA；封面请求、插件 `getUserAgent` 共用同一串。
+pub const DEFAULT_USER_AGENT: &str =
+    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Safari/537.36";

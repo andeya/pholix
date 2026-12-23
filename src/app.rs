@@ -1013,8 +1013,7 @@ fn fetch_cover_bytes(
 ) -> Result<Vec<u8>, String> {
     const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
     let config = pholix_net::http::ClientConfig {
-        user_agent: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Safari/537.36"
-            .to_owned(),
+        user_agent: pholix_net::DEFAULT_USER_AGENT.to_owned(),
         ..pholix_net::http::ClientConfig::default()
     };
     let client = pholix_net::http::HttpClient::new(&config)
