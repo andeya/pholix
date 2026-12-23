@@ -1775,6 +1775,7 @@ dependencies = [
 name = "pholix-playback"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "pholix-core",
  "pholix-store",
  "url",
