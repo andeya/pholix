@@ -642,7 +642,6 @@ impl JsEngine {
                         local: (operation, key, value) => __pholix_local(String(operation), String(key), value == null ? "" : String(value)),
                         getCookie: (url, id) => __pholix_get_cookie(String(url), id ?? null),
                         setCookie: (url, cookie, id) => __pholix_set_cookie(String(url), String(cookie), id ?? null),
-                        getUserAgent: () => "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
                         getUserAgent: () => __pholix_user_agent(),
                         sleep: (millis) => {
                             const ms = Math.min(60000, Math.floor(Math.max(0, Number(millis) || 0)));
