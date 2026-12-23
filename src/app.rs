@@ -6271,6 +6271,16 @@ impl AppState {
             }
             pholix_remote::Action::Danmaku(payload) => self.inject_danmaku(&payload),
             pholix_remote::Action::Refresh(refresh) => self.apply_refresh(refresh),
+            pholix_remote::Action::Setting { name, text } => {
+                let Some(keys) = self.keys.as_mut() else {
+                    return false;
+                };
+                if !keys.apply_setting(&name, &text) {
+                    return false;
+                }
+                self.push_log(format!("遥控：设置字幕密钥 {name}"));
+                true
+            }
         }
     }
 
@@ -11606,6 +11616,27 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn remote_setting_fills_the_open_subtitle_keys_page() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(!state.apply_remote_action(pholix_remote::Action::Setting {
+            name: "assrt".to_owned(),
+            text: "tok".to_owned(),
+        }));
+        state.keys = Some(SubtitleKeysState::new(&state.settings.settings()));
+        assert!(state.apply_remote_action(pholix_remote::Action::Setting {
+            name: "ASSRT".to_owned(),
+            text: " tok-1 ".to_owned(),
+        }));
+        let keys = state.keys.as_ref().unwrap();
+        assert!(keys.saved());
+        assert_eq!(keys.values().3, "tok-1");
+        assert!(!state.apply_remote_action(pholix_remote::Action::Setting {
+            name: "unknown".to_owned(),
+            text: "x".to_owned(),
+        }));
     }
 
     #[test]
