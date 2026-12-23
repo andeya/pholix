@@ -34,11 +34,11 @@
 
 ## JSON 字段兼容（2026-12-23）
 
-- `KeepRecord`/`TrackRecord`/`ConfigRecord`/`DeviceRecord` 的 `kind` 在 JSON 中序列化为 TV 的 `type`（`#[serde(rename = "type", alias = "kind")]`），读取同时接受旧的 `kind`；`LiveRecord.boot`/`pass` 改为布尔值以匹配 TV `Live` Bean 的 `boot`/`pass`。此前备份 JSON 写 `kind`/整数，TV 恢复时会丢失收藏/站点类型或反序列化失败。
+- `KeepRecord`/`TrackRecord`/`ConfigRecord`/`DeviceRecord` 的 `kind` 在 JSON 中序列化为 TV 的 `type`（`#[serde(rename = "type")]`）；`LiveRecord.boot`/`pass` 为布尔值以匹配 TV `Live` Bean。项目处于开发早期，不做旧 pholix JSON 的兼容读取。
 - 新增 `Database::sync_history`/`sync_keeps`：局域网同步按主键 upsert（历史只保留 `createTime` 不早于本地的记录，`cid` 统一写 0），`force` 先清空对应表。
 - `HistoryRecord` 的 `position`/`duration`/`opening`/`ending` 与 TV `History` 一样是毫秒；此前 pholix 把 `position`/`duration` 存成秒，与 TV 备份/同步 JSON 互导会错位。旧 pholix 库中的秒值不做自动迁移。
 - 新增 `Database::histories_named(cid, name)`：按 `createTime DESC` 查同配置同片名的历史，供保存前合并（TV `HistoryDao.findByName`）。
-- `HistoryRecord::default()` 对齐 TV `History` 构造函数：`speed = 1.0`、`scale = -1`（未设置）；`Database::open` 对已有库执行幂等迁移，把 `speed <= 0 && scale = 0` 的旧历史行标为 `scale = -1`。
+- `HistoryRecord::default()` 对齐 TV `History` 构造函数：`speed = 1.0`、`scale = -1`（未设置）；不做旧版本数据迁移。
 
 ## 备份文件（`backup_file`）
 
