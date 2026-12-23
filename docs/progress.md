@@ -211,6 +211,7 @@
 | 5.1 | `/cache` 持久键值 | 完成（桌面/Android/iOS 构建） | `pholix_server::cache::CacheStore`：`<data>/cache.json`，`do=get\|set\|del`、`rule`/`key`/`value`，规则 ≤64、键 ≤256、值 ≤1 MiB，临时文件替换；宿主 `/proxy` 服务路由 `/cache`；2 个 crate 测试（落盘重开、路由参数校验）；缺鉴权与 `/action` 等其余路由 |
 | 5.2 | `/download` 后台下载任务 | 完成（桌面单测） | 复刻 TV `Fetch.java`：`pholix-server::download::DownloadManager` 提供 `/download/start|status|pause|resume|cancel`（仅 POST）；单任务下载，`start` 冲突 409，状态 JSON `{id,name,path,state,total,downloaded,speed,error}` + `no-store`，临时文件 `.tv-downloads/<id>.part` 完成后改名，暂停保留、恢复用 `Range`（206 追加/200 重下）、取消删除，`status` 可不带 id 其余必须匹配；参数/URL/文件名校验 400、目录不存在 404、无任务 404、HTTP 非 200/206 或网络错误进入 `failed` 带 `error`；宿主 `ensure_proxy_server` 路由 `/download/*`；3 个 crate 测试（完整下载与状态字段、暂停续传与取消、校验与失败）；wasm check、clippy、arch-check 通过 |
 | 5.3 | 分块上传（`/upload/start\|chunk\|finish`） | 完成（桌面单测） | 复刻 TV `Upload.java`：仅 POST（否则 405），id 必须 32 位十六进制，状态存 `<storage>/<id>.json`（`<data>/cache/uploads`），响应 JSON 含 `offset`/`complete`/`chunkSize`（4 MiB）与并行模式 `chunks`/`threads`（4）/`revision`（UUID 格式），带 `Cache-Control: no-store`；`start` 校验目录/文件名/大小（≤2^53-1）/sha256（64 位小写十六进制），同参数重发保留分块进度，参数变化 400，`parallel=true` 分配 revision 且允许乱序分块，否则按偏移追加到 `<id>.part`；`chunk` 校验 revision 与偏移/块大小（`offset % 4 MiB == 0`、`size == min(4 MiB, total-offset)`），并行块落盘 `<id>.part.<revision>.<index>` 且重复块内容必须一致，顺序模式偏移必须等于当前长度、失败截断回原长度；`finish` 校验整文件 sha256（并行按块拼装同步哈希，顺序流式哈希），不一致时并行换新 revision 并清旧块、顺序截断 `.part` 为 0 并回 500；`.zip` 解压到目标目录，其余原子改名覆盖；过期（7 天）暂存文件在新建上传时清理；缺省不做磁盘剩余空间预检；7 个 crate 测试（顺序/并行/校验与块冲突/哈希失败重置/续传/路径与请求校验/zip 解压）；宿主 `ensure_proxy_server` 接入路由；wasm check、clippy、arch-check 通过 |
+| 5.4 | 解析 iframe 页（`/parse`） | 完成 | 复刻 TV `Parse.java`：`/parse?jxs=...&url=...` 返回内嵌 `parse.html` 模板，按 `;` 拆分 `jxs` 为多个 `iframe`（`sandbox=allow-scripts allow-same-origin allow-forms`，`src = item + url`，空项跳过）；参数以 JSON 字符串字面量注入，引号/反斜杠/换行由 `serde_json` 转义（TV 直接拼接）；缺省参数为空串；非 GET/HEAD 回 405；宿主 `ensure_proxy_server` 接入路由；2 个 crate 测试；wasm check、clippy、arch-check 通过 |
 
 ## M6 任务表
 
@@ -234,4 +235,4 @@
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
 4. JS 插件：按插件配额。
 5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/media`、`/image`、`/action`、`/parse`、`/screenshot`、`/ocr`、`/spider`）。
+6. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/media`、`/image`、`/action`、`/screenshot`、`/ocr`、`/spider`）。
