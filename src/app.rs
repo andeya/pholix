@@ -8322,10 +8322,10 @@ impl AppState {
         }
         let keyword = self.player_title.trim().to_owned();
         if keyword.is_empty() {
-            self.subtitle_note = "没有片名，无法搜索字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("subtitle.err_no_title").to_owned();
             return;
         }
-        self.subtitle_note = "正在搜索在线字幕…".to_owned();
+        self.subtitle_note = pholix_ui::t!("subtitle.searching").to_owned();
         self.subtitle_more = None;
         self.search_subtitles_async(subtitle_query(&keyword, &self.player_episode_label));
     }
@@ -8336,13 +8336,13 @@ impl AppState {
             return;
         }
         let Some(cursor) = self.subtitle_more.take() else {
-            self.subtitle_note = "没有更多在线字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("subtitle.no_more_online").to_owned();
             return;
         };
         let offset = match &cursor {
             SubtitleCursor::SubtitleDb(_, offset) | SubtitleCursor::Assrt(_, offset) => *offset,
         };
-        self.subtitle_note = format!("正在加载更多字幕（offset {offset}）…");
+        self.subtitle_note = pholix_ui::tf!("subtitle.loading_more", ("offset", &offset));
         self.search_more_subtitles_async(cursor);
     }
 
@@ -8463,24 +8463,24 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn translate_subtitles(&mut self) {
         if self.subtitles.is_empty() {
-            self.subtitle_note = "当前没有可翻译的字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.err_nothing_to_translate").to_owned();
             return;
         }
         let settings = self.settings.settings();
         let backends = translation_backends(&settings, &self.chatgpt_account);
         if backends.is_empty() {
-            self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.err_services_disabled").to_owned();
             return;
         }
         if self.translation_task.is_some() {
-            self.subtitle_note = "正在翻译字幕…".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.in_progress").to_owned();
             return;
         }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
         if let Some(translated) = self.cached_translation(&cues, &language, &backends) {
             self.apply_translated_subtitle(&language, translated);
-            self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
+            self.subtitle_note = pholix_ui::tf!("translate.done_cached", ("language", &language));
             return;
         }
         let task = Arc::new(TranslationTask::default());
@@ -8503,7 +8503,9 @@ impl AppState {
                         chatgpt,
                     }
                 }
-                Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
+                Err(message) => {
+                    SubtitlePayload::Failed(pholix_ui::tf!("translate.failed", ("error", &message)))
+                }
             };
             let _ = tx.send(payload);
             if let Some(waker) = waker {
@@ -8511,30 +8513,30 @@ impl AppState {
             }
         });
         self.subtitle_pending = Some(rx);
-        self.subtitle_note = "正在翻译字幕…".to_owned();
+        self.subtitle_note = pholix_ui::t!("translate.in_progress").to_owned();
     }
 
     #[cfg(target_arch = "wasm32")]
     fn translate_subtitles(&mut self) {
         if self.subtitles.is_empty() {
-            self.subtitle_note = "当前没有可翻译的字幕".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.err_nothing_to_translate").to_owned();
             return;
         }
         let settings = self.settings.settings();
         let backends = translation_backends(&settings, &self.chatgpt_account);
         if backends.is_empty() {
-            self.subtitle_note = "请先在设置页配置并启用翻译服务".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.err_services_disabled").to_owned();
             return;
         }
         if self.translation_task.is_some() {
-            self.subtitle_note = "正在翻译字幕…".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.in_progress").to_owned();
             return;
         }
         let cues = self.subtitles.clone();
         let language = subtitle_translate_language(&settings);
         if let Some(translated) = self.cached_translation(&cues, &language, &backends) {
             self.apply_translated_subtitle(&language, translated);
-            self.subtitle_note = format!("已翻译字幕（{language}，缓存）");
+            self.subtitle_note = pholix_ui::tf!("translate.done_cached", ("language", &language));
             return;
         }
         let task = Arc::new(TranslationTask::default());
@@ -8553,7 +8555,9 @@ impl AppState {
                     chatgpt,
                 }
             }
-            Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
+            Err(message) => {
+                SubtitlePayload::Failed(pholix_ui::tf!("translate.failed", ("error", &message)))
+            }
         };
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(payload);
@@ -8579,7 +8583,8 @@ impl AppState {
             return false;
         }
         self.translation_progress_shown = (done, total);
-        self.subtitle_note = format!("正在翻译字幕…（{done}/{total}）");
+        self.subtitle_note =
+            pholix_ui::tf!("translate.progress", ("done", &done), ("total", &total));
         true
     }
 
@@ -8776,10 +8781,10 @@ impl AppState {
         if cues.is_empty() {
             self.cancel_translation_task();
             self.subtitle_pending = None;
-            self.subtitle_note = "翻译结果为空".to_owned();
+            self.subtitle_note = pholix_ui::t!("translate.err_empty").to_owned();
             return true;
         }
-        let name = format!("翻译（{target}）");
+        let name = pholix_ui::tf!("translate.track_name", ("target", &target));
         let url = format!("local:translate-{target}.srt");
         self.sub_tracks.retain(|sub| sub.url != url);
         self.sub_tracks.push(pholix_core::model::Sub {
@@ -8795,7 +8800,7 @@ impl AppState {
         self.subtitle_pending = None;
         self.subtitle_on = true;
         self.subtitle_delay = 0.0;
-        self.subtitle_note = format!("已翻译字幕（{target}）");
+        self.subtitle_note = pholix_ui::tf!("translate.done", ("target", &target));
         self.persist_play_prefs();
         true
     }
@@ -9296,21 +9301,21 @@ impl AppState {
         let keyword = keyword.trim();
         if keyword.is_empty() {
             if let Some(page) = self.danmaku_search_page.as_mut() {
-                page.set_note("请输入关键词");
+                page.set_note(pholix_ui::t!("danmaku_search.keyword_required"));
             }
             return true;
         }
         let api_url = self.effective_danmaku_api();
         if api_url.is_empty() {
             if let Some(page) = self.danmaku_search_page.as_mut() {
-                page.set_note("请先设置弹幕库地址");
+                page.set_note(pholix_ui::t!("danmaku_search.err_no_api"));
             }
             return self.open_danmaku_api_setting();
         }
         let (name, episode) = danmaku_search_terms(keyword, episode.trim());
         let Some(rx) = catalog::search_danmaku(api_url, name, episode, self.wake.0.clone()) else {
             if let Some(page) = self.danmaku_search_page.as_mut() {
-                page.set_note("无法发起搜索");
+                page.set_note(pholix_ui::t!("danmaku_search.err_start"));
             }
             return true;
         };
@@ -9326,7 +9331,7 @@ impl AppState {
         let url = item.url.trim();
         if url.is_empty() || !is_danmaku_source(url) {
             if let Some(page) = self.danmaku_search_page.as_mut() {
-                page.set_note("不支持的弹幕源");
+                page.set_note(pholix_ui::t!("danmaku_search.err_unsupported"));
             }
             return true;
         }
@@ -9514,12 +9519,15 @@ impl AppState {
             return false;
         }
         if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
-            self.subtitle_note = "当前位置不能设为片头".to_owned();
+            self.subtitle_note = pholix_ui::t!("player.err_opening_position").to_owned();
             return false;
         }
         self.skip_opening = position_ms;
         self.persist_skip_values();
-        let note = format!("片头已设为 {}", clock(position_ms as f64 / 1000.0));
+        let note = pholix_ui::tf!(
+            "player.opening_set",
+            ("time", &clock(position_ms as f64 / 1000.0))
+        );
         self.push_log(note.clone());
         self.subtitle_note = note;
         true
@@ -9544,13 +9552,16 @@ impl AppState {
             return false;
         }
         if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
-            self.subtitle_note = "当前位置不能设为片尾".to_owned();
+            self.subtitle_note = pholix_ui::t!("player.err_ending_position").to_owned();
             return false;
         }
         let ending = duration_ms - position_ms;
         self.skip_ending = ending;
         self.persist_skip_values();
-        let note = format!("片尾已设为 {}", clock(ending as f64 / 1000.0));
+        let note = pholix_ui::tf!(
+            "player.ending_set",
+            ("time", &clock(ending as f64 / 1000.0))
+        );
         self.push_log(note.clone());
         self.subtitle_note = note;
         true
@@ -9563,8 +9574,8 @@ impl AppState {
         }
         self.skip_opening = pholix_playback::skip::AUTO_SKIP;
         self.persist_skip_values();
-        self.push_log("片头已恢复自动".to_owned());
-        self.subtitle_note = "片头已恢复自动".to_owned();
+        self.push_log(pholix_ui::t!("player.opening_reset_done").to_owned());
+        self.subtitle_note = pholix_ui::t!("player.opening_reset_done").to_owned();
         true
     }
 
@@ -9575,8 +9586,8 @@ impl AppState {
         }
         self.skip_ending = pholix_playback::skip::AUTO_SKIP;
         self.persist_skip_values();
-        self.push_log("片尾已恢复自动".to_owned());
-        self.subtitle_note = "片尾已恢复自动".to_owned();
+        self.push_log(pholix_ui::t!("player.ending_reset_done").to_owned());
+        self.subtitle_note = pholix_ui::t!("player.ending_reset_done").to_owned();
         true
     }
 
@@ -9613,9 +9624,9 @@ impl AppState {
         let rev = self.rev_sort;
         self.persist_history(|record| record.rev_sort = rev);
         self.subtitle_note = if rev {
-            "选集已倒序"
+            pholix_ui::t!("player.episodes_sorted_desc")
         } else {
-            "选集已正序"
+            pholix_ui::t!("player.episodes_sorted_asc")
         }
         .to_owned();
         true
@@ -9633,9 +9644,9 @@ impl AppState {
         let rev = self.rev_play;
         self.persist_history(|record| record.rev_play = rev);
         self.subtitle_note = if rev {
-            "已切换倒序播放"
+            pholix_ui::t!("player.play_desc_on")
         } else {
-            "已切换正序播放"
+            pholix_ui::t!("player.play_asc_on")
         }
         .to_owned();
         true
@@ -9679,7 +9690,8 @@ impl AppState {
         if !self.start_channel(channel) {
             return false;
         }
-        self.subtitle_note = format!("线路 {}/{}", line + 1, len);
+        self.subtitle_note =
+            pholix_ui::tf!("player.live_line", ("index", &(line + 1)), ("total", &len));
         true
     }
 
@@ -9702,7 +9714,8 @@ impl AppState {
         if !self.start_channel(channel) {
             return false;
         }
-        self.subtitle_note = format!("线路 {}/{}", line + 1, len);
+        self.subtitle_note =
+            pholix_ui::tf!("player.live_line", ("index", &(line + 1)), ("total", &len));
         true
     }
 
@@ -15561,11 +15574,19 @@ mod tests {
         assert!(state.history_db.load("site@@@100@@@0").unwrap().rev_sort);
         assert!(state.toggle_rev_play());
         assert!(state.rev_play);
-        assert!(state.subtitle_note.contains("倒序播放"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(pholix_ui::t!("player.play_desc_on"))
+        );
         assert!(state.history_db.load("site@@@100@@@0").unwrap().rev_play);
         assert!(state.toggle_rev_play());
         assert!(!state.rev_play);
-        assert!(state.subtitle_note.contains("正序播放"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(pholix_ui::t!("player.play_asc_on"))
+        );
     }
 
     #[test]
@@ -16294,7 +16315,11 @@ mod tests {
         };
         assert!(state.set_opening(30_000, 600_000));
         assert_eq!(state.skip_opening, 30_000);
-        assert!(state.subtitle_note.contains("片头已设为 00:30"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(&pholix_ui::tf!("player.opening_set", ("time", &"00:30")))
+        );
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.opening, 30_000);
 
@@ -16304,7 +16329,11 @@ mod tests {
         assert_eq!(record.ending, 60_000);
 
         assert!(!state.set_opening(0, 600_000));
-        assert!(state.subtitle_note.contains("不能设为片头"));
+        assert!(
+            state
+                .subtitle_note
+                .contains(pholix_ui::t!("player.err_opening_position"))
+        );
         assert!(
             !state.set_opening(400_000, 600_000),
             "10 分钟视频只能设 3 分钟内"
@@ -16576,7 +16605,11 @@ mod tests {
         assert_eq!(state.live_line, 0);
         assert!(state.cycle_live_line(true));
         assert_eq!(state.live_line, 1);
-        assert!(state.subtitle_note.contains("线路 2/2"));
+        assert!(state.subtitle_note.contains(&pholix_ui::tf!(
+            "player.live_line",
+            ("index", &2),
+            ("total", &2)
+        )));
         assert!(state.cycle_live_line(true), "线路循环回第一条");
         assert_eq!(state.live_line, 0);
 
@@ -16741,7 +16774,11 @@ mod tests {
         assert!(state.play_channel());
         assert!(state.next_live_line());
         assert_eq!(state.live_line, 1);
-        assert!(state.subtitle_note.contains("线路 2/2"));
+        assert!(state.subtitle_note.contains(&pholix_ui::tf!(
+            "player.live_line",
+            ("index", &2),
+            ("total", &2)
+        )));
         assert!(!state.next_live_line(), "最后一条线路不再循环");
     }
 
@@ -17890,7 +17927,10 @@ mod tests {
         assert!(state.subtitle_on);
         assert!((state.subtitle_delay).abs() < f64::EPSILON);
         assert_eq!(state.subtitles[0].text, "你好");
-        assert_eq!(state.subtitle_note, "已翻译字幕（zh-CN）");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::tf!("translate.done", ("target", &"zh-CN"))
+        );
         assert!(state.subtitle_pending.is_none());
     }
 
@@ -17963,11 +18003,17 @@ mod tests {
         state.translation_task = Some(Arc::clone(&task));
         task.report(1, 3);
         assert!(state.poll_translation_progress());
-        assert_eq!(state.subtitle_note, "正在翻译字幕…（1/3）");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::tf!("translate.progress", ("done", &1), ("total", &3))
+        );
         assert!(!state.poll_translation_progress(), "相同进度不重复刷新");
         task.report(3, 3);
         assert!(state.poll_translation_progress());
-        assert_eq!(state.subtitle_note, "正在翻译字幕…（3/3）");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::tf!("translate.progress", ("done", &3), ("total", &3))
+        );
         state.cancel_translation_task();
         assert!(task.cancelled());
         assert!(state.translation_task.is_none());
@@ -17982,7 +18028,10 @@ mod tests {
     fn translate_subtitles_without_subtitles_explains_and_defaults_language() {
         let mut state = AppState::with_home(HomeState::new(Vec::new()));
         state.translate_subtitles();
-        assert_eq!(state.subtitle_note, "当前没有可翻译的字幕");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::t!("translate.err_nothing_to_translate")
+        );
         let mut settings = Settings::default();
         assert_eq!(subtitle_translate_language(&settings), "zh-CN");
         settings.subtitle_translate_lang = "  ".to_owned();
@@ -19078,7 +19127,10 @@ mod tests {
         assert!(state.apply_refresh(pholix_remote::Refresh::Danmaku(
             "https://example.com/not-a-danmaku".to_owned()
         )));
-        assert_eq!(state.error.as_deref(), Some("不支持的弹幕源"));
+        assert_eq!(
+            state.error.as_deref(),
+            Some(pholix_ui::t!("danmaku_search.err_unsupported"))
+        );
         state.error = None;
         assert!(state.apply_refresh(pholix_remote::Refresh::Subtitle(
             "https://example.com/a.bin".to_owned()
@@ -19418,7 +19470,10 @@ mod tests {
         state.translate_subtitles();
         assert!(state.subtitle_pending.is_none(), "命中缓存不再发请求");
         assert_eq!(state.subtitles[0].text, "你好");
-        assert_eq!(state.subtitle_note, "已翻译字幕（zh-CN，缓存）");
+        assert_eq!(
+            state.subtitle_note,
+            pholix_ui::tf!("translate.done_cached", ("language", &"zh-CN"))
+        );
         assert_eq!(state.sub_tracks[0].url, "local:translate-zh-CN.srt");
 
         let other_language = translation_cache_key(config, "en", &cues);
