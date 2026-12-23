@@ -123,6 +123,7 @@
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
 | 2.6a | 列表分页 | 完成 | 列表页 `PageDown` 追加下一页并保留光标；标题显示 `当前页/总页数`（`pagecount` 未知时不显示，追加空页即视为结束）；列表底部「加载下一页」可点（`Tap::ListMore`），最后一页自动隐藏；19 个根测试 + 4 个 list 测试 |
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
+| 2.5g | 直播切台跨组、线路切换与失败换线 | 完成（无真机 E2E） | 复刻 TV `LiveSetting` 与 `LivePlaybackController`：新增设置「直播跨分组（默认开）/直播失败换线（默认开）/直播上下台反转（默认关）」；`LiveState::step_channel` 组内移动、边界按跨组开关跨到相邻非空分组（跳过隐藏组）或组内环绕；播放页 `←`/`→` 在直播时切当前频道线路（循环并显示「线路 N/M」），`step_episode` 按反转设置取反；直播播放失败按换线设置切下一条线路（到最后一条停止）；换台/收藏起播重置到第一条线路；2 个根测试 + 1 个 live 测试 + 1 个 settings 测试；wasm check、clippy、arch-check 通过 |
 | 2.7 | 直播收藏 | 完成 | 直播页 `F` 收藏/取消频道（`Keep` type 1，key 为频道名），列表 ★ 标记；收藏页按「点播/直播」分组，直播项 Enter 直接起播；17 个根测试 + 4 个 live 测试 |
 | 3.4a | JSON 解析服务（JX type 1） | 完成 | 配置 `parses` 载入 `AppState`；`parse=1` 时按 `jxFrom` 选服务，GET `<parse.url><webUrl>`，取 `url`/`data.url` 与 `header`；12 个根测试 |
 | 3.6e | 画中画 | 完成（平台受限） | 播放页「画中画」按钮与 `P` 键调用 Rune `Player::request/exit_picture_in_picture`，状态经 `is_picture_in_picture` 切换文案；`can_enter_picture_in_picture` 为假的平台（Windows/Linux/Android/headless）不渲染按钮，键按下只提示「当前平台不支持画中画」；矩阵同步 | 
