@@ -1,11 +1,13 @@
-//! 本地 HTTP 服务：为插件 `proxyUrl` 提供 `/proxy` 通道。
+//! 本地 HTTP 服务：为插件 `proxyUrl` 提供 `/proxy` 通道，并承载 `/cache`、`/file` 与静态资源。
 //!
-//! 只监听回环地址；请求解析与响应写回都在独立线程完成，业务处理由调用方注入。
+//! 请求解析与响应写回都在独立线程完成，业务处理由调用方注入。
 
 pub mod cache;
+pub mod local;
+pub mod url;
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 
@@ -22,24 +24,67 @@ pub struct Request {
     pub body: Vec<u8>,
 }
 
-/// 响应；正文已完整读入内存。
+/// 文件响应正文：写响应头后从 `path` 的 `offset` 起流式发送 `length` 字节。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBody {
+    pub path: std::path::PathBuf,
+    pub offset: u64,
+    pub length: u64,
+}
+
+/// 响应；小正文读入内存，文件用 `file` 流式写回。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    pub file: Option<FileBody>,
 }
 
 impl Response {
     #[must_use]
     pub fn text(status: u16, content_type: &str, body: impl Into<String>) -> Self {
+        Self::bytes(status, content_type, body.into().into_bytes())
+    }
+
+    #[must_use]
+    pub fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
         Self {
             status,
             content_type: content_type.to_owned(),
             headers: BTreeMap::new(),
-            body: body.into().into_bytes(),
+            body,
+            file: None,
         }
+    }
+
+    /// 流式文件响应；`length` 为本次发送的字节数。
+    #[must_use]
+    pub fn file(
+        status: u16,
+        content_type: &str,
+        path: std::path::PathBuf,
+        offset: u64,
+        length: u64,
+    ) -> Self {
+        Self {
+            status,
+            content_type: content_type.to_owned(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+            file: Some(FileBody {
+                path,
+                offset,
+                length,
+            }),
+        }
+    }
+
+    fn content_length(&self) -> usize {
+        self.file
+            .as_ref()
+            .map_or(self.body.len(), |file| file.length as usize)
     }
 }
 
@@ -105,8 +150,9 @@ fn handle(mut stream: TcpStream, handler: &(dyn Fn(Request) -> Response + Send +
     let Ok(Some(request)) = read_request(&mut stream) else {
         return;
     };
+    let head_only = request.method.eq_ignore_ascii_case("HEAD");
     let response = handler(request);
-    let _ = write_response(&mut stream, &response);
+    let _ = write_response(&mut stream, &response, head_only);
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
@@ -188,7 +234,7 @@ fn parse_query(query: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -217,13 +263,17 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn write_response(stream: &mut TcpStream, response: &Response) -> Result<(), String> {
+fn write_response(
+    stream: &mut TcpStream,
+    response: &Response,
+    head_only: bool,
+) -> Result<(), String> {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
         reason(response.status),
         response.content_type,
-        response.body.len()
+        response.content_length()
     );
     for (name, value) in &response.headers {
         if matches!(
@@ -242,7 +292,20 @@ fn write_response(stream: &mut TcpStream, response: &Response) -> Result<(), Str
     head.push_str("\r\n");
     stream
         .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(&response.body))
+        .map_err(|error| error.to_string())?;
+    if head_only {
+        return Ok(());
+    }
+    if let Some(file) = &response.file {
+        let mut handle = std::fs::File::open(&file.path).map_err(|error| error.to_string())?;
+        handle
+            .seek(SeekFrom::Start(file.offset))
+            .map_err(|error| error.to_string())?;
+        std::io::copy(&mut handle.take(file.length), stream).map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    stream
+        .write_all(&response.body)
         .map_err(|error| error.to_string())
 }
 
@@ -251,6 +314,7 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        206 => "Partial Content",
         301 => "Moved Permanently",
         302 => "Found",
         304 => "Not Modified",
@@ -260,6 +324,8 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
+        416 => "Range Not Satisfiable",
         413 => "Payload Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
@@ -336,6 +402,25 @@ mod tests {
             "POST /proxy HTTP/1.1\r\nContent-Length: 4\r\n\r\nbody",
         );
         assert!(response.ends_with("\r\n\r\nbody"), "{response}");
+    }
+
+    #[test]
+    fn streams_file_bodies_and_skips_them_for_head() {
+        let path =
+            std::env::temp_dir().join(format!("pholix-server-stream-{}.txt", std::process::id()));
+        std::fs::write(&path, b"abcdef").unwrap();
+        let file_path = path.clone();
+        let server = serve(Arc::new(move |_: Request| {
+            Response::file(200, "text/plain", file_path.clone(), 2, 3)
+        }))
+        .unwrap();
+        let get = exchange(server.addr(), "GET /file/x HTTP/1.1\r\n\r\n");
+        assert!(get.contains("Content-Length: 3\r\n"), "{get}");
+        assert!(get.ends_with("\r\n\r\ncde"), "{get}");
+        let head = exchange(server.addr(), "HEAD /file/x HTTP/1.1\r\n\r\n");
+        assert!(head.contains("Content-Length: 3\r\n"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

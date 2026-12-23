@@ -9,6 +9,25 @@ use rune::Waker;
 
 use pholix_core::model::{Danmaku, Result as VodResult, Site, Vod};
 
+/// 复刻 TV `UrlUtil.convert`：把配置里的 `assets://`/`proxy://`/`file://` 改写到本机服务。
+pub(crate) fn convert_url(url: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pholix_server::url::convert(url, pholix_js::proxy_local_base())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        url.to_owned()
+    }
+}
+
+/// 普通站点请求前改写 `api`/`ext`；JS 站点保留原地址做缓存键，只在下载与初始化时改写。
+fn request_site(mut site: Site) -> Site {
+    site.api = convert_url(&site.api);
+    site.ext = convert_url(&site.ext);
+    site
+}
+
 /// 后台任务结果。
 #[derive(Debug)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -47,6 +66,7 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
                 ));
             }
         }
+        let site = request_site(site);
         let query = pholix_spider::plain::home_query(&site)?;
         let result = with_client(|client| {
             let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
@@ -78,6 +98,7 @@ pub fn category(
                 ));
             }
         }
+        let site = request_site(site);
         let query = pholix_spider::plain::category_query(&site, &tid, &page, &extend)?;
         let result =
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
@@ -100,6 +121,7 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
                 ));
             }
         } else {
+            let site = request_site(site);
             let query = pholix_spider::plain::detail_query(&site, &id)?;
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?
         };
@@ -144,6 +166,7 @@ pub fn search_all(
                         let result = if pholix_spider::plain::is_spider(&site) {
                             js_spider::search(&site, &keyword).ok()?
                         } else {
+                            let site = request_site(site.clone());
                             let query =
                                 pholix_spider::plain::search_query(&site, &keyword, false, "1")
                                     .ok()?;
@@ -185,6 +208,7 @@ pub fn search_all(
             if pholix_spider::plain::is_spider(&site) {
                 continue;
             }
+            let site = request_site(site);
             let Some(query) = pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()
             else {
                 continue;
@@ -214,7 +238,7 @@ pub fn parse_json(
     wake: Option<Waker>,
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        let request_url = format!("{}{}", parse.url, web_url);
+        let request_url = format!("{}{}", convert_url(&parse.url), web_url);
         let mut options = pholix_net::options::RequestOptions::default();
         for (name, value) in &headers {
             options.headers.insert(name.clone(), value.clone());
@@ -288,6 +312,7 @@ pub fn player(
                 ));
             }
         }
+        let site = request_site(site);
         let query = pholix_spider::plain::player_query(&site, &flag, &id)?
             .ok_or_else(|| pholix_spider::SpiderError::new("站点不需要 playerContent"))?;
         let result =
@@ -719,9 +744,10 @@ mod js_spider {
         if let Some(cached) = disk.as_ref().filter(|cached| cached.fresh) {
             return Ok(cached.source.clone());
         }
+        let fetch_api = super::convert_url(&site.api);
         let source = match super::with_client(|client| {
             client
-                .get_text(&site.api)
+                .get_text(&fetch_api)
                 .map_err(|error| SpiderError::new(error.to_string()))
         }) {
             Ok(source) => {
@@ -757,8 +783,8 @@ mod js_spider {
             JsSpiderOptions {
                 site_key: key.clone(),
                 local_dir: super::data_dir(),
-                init: Some(site.ext.clone()),
-                url: site.api.clone(),
+                init: Some(super::convert_url(&site.ext)),
+                url: super::convert_url(&site.api),
                 timeout: pholix_js::spider::DEFAULT_TIMEOUT,
             },
         )
@@ -1247,6 +1273,7 @@ pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response
             content_type: response.content_type,
             headers: response.headers,
             body: response.body,
+            file: None,
         },
         Err(error) => pholix_server::Response::text(502, "text/plain", error),
     };

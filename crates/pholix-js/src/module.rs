@@ -32,6 +32,15 @@ const ASSETS: &[(&str, &str)] = &[
     ),
 ];
 
+/// 内嵌的 TV `js/lib` 资产：去掉 `assets://` 的路径（如 `js/lib/catvod.js`）与源码。
+///
+/// 本地 HTTP 服务的静态资源路由用它响应 `assets://` 改写后的请求。
+pub fn embedded_assets() -> impl Iterator<Item = (&'static str, &'static str)> {
+    ASSETS
+        .iter()
+        .map(|(path, source)| (path.strip_prefix("assets://").unwrap_or(path), *source))
+}
+
 const HOST_SOURCE: &str = "export default globalThis.__pholix_host;\n";
 
 /// 模块源码表；`spider` 预先登记插件源码，避免模板再次下载插件。
