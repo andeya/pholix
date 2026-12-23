@@ -17,6 +17,8 @@
 | `player/subtitle/SubtitleTranslationApi.java`（`retryDelayMillis`/`geminiKeyRejected`） | `translate::retry::{retry_delay_millis, gemini_key_rejected}` | 完成（Gemini `RetryInfo.retryDelay`、`API_KEY_INVALID`） |
 | `player/subtitle/PublicSubtitleTranslationApi.java`（`isGoogleChallenge`） | `translate::retry::is_google_challenge` | 完成（3xx 且 Location 指向 `www.google.com/sorry/`） |
 | `player/subtitle/SubtitleTranslationServices.java`（`isRateLimited`） | `translate::retry::is_rate_limited` | 完成（429、DeepL 456、Google 挑战页） |
+| `player/subtitle/AudioTranslationRateLimit.java` | `translate::retry::AudioRateLimit` | 完成（默认 2s/短 3s 重试、30s→300s 指数退避、5 分钟重置） |
+| `player/TranslationFailureStreak.java` | `translate::retry::FailureStreak` | 完成（连续 3 次失败触发切换） |
 
 ## 行为清单
 
@@ -45,6 +47,8 @@
 19. ChatGPT 账号登录协议（TV `ChatGptSignIn`/`ChatGptIdentity`/`ChatGptAccount`）：`translate::chatgpt` 提供 `challenge`（PKCE S256）、`authorize_url`（`/api/accounts/authorize`，动态客户端 `dynamic_agent_client` 带 `agent_name_hint`、重连带 `prompt=consent`，scope 含 `resource.invoke` 与 `chatgpt.tokens.use.direct`）、`parse_callback`（解析本地回调请求行：非回调/`state` 不符忽略，`error` 为拒绝，缺码/客户端冲突/空 `client_id` 参数/`dynamic_agent_client` 为非法）、`code_form`/`refresh_form`/`revoke_form`/`token_form`/`oauth_url`/`jwks_url`、`parse_token_response`（`scope` 无套餐权限返回 `PermissionMissing`，`token_type` 非 Bearer、`expires_in` 不在 1..=86400 或字段缺失报非法凭据）、`oauth_error_code` 与 `is_invalid_refresh`（6 个刷新失效码）、`verify_id_token`（RS256 + JWKS `kid`/`kty=RSA`/`use=sig` 验签，校验 `iss`/`aud`/`azp`/`nonce`/`exp`/`iat`/`nbf`/`sub`，邮箱为空回退 `name`）；账号翻译（TV `ChatGptSubtitleTranslation`）提供 `models_request`（`GET /models` + Bearer）、`translate_request`（`POST /responses`，`store=false`、`stream=true`、`Accept: text/event-stream`、指令取当前目标语言）、`parse_models`（首个 `visibility == "list"` 的非空 `slug`）、`parse_stream`（SSE `data:` 多行事件累加 `response.output_text.delta`，`response.completed` 返回全文，失败/不完整/非法/超长与额度、限流、套餐错误映射）、`error_for`（先看 `error.code` 再看 HTTP 401/403/429）；账号状态（TV `ChatGptAccount.State`/`Registration`/`Profile`）由 `AccountState` 承载：`from_json`/`to_json` 读写 `hostId`/`activeId`/`registrations`（空值省略、保持插入顺序），`profiles` 按 TV 规则生成显示名（空邮箱显示 ChatGPT，同邮箱重复追加客户端 ID 末 8 位），`begin`/`complete_sign_in`/`active_token`/`refreshed`/`sign_in_required`/`expire_access_token`/`sign_out` 复刻激活账号、同意页、换号拒绝、刷新失效与退出登录的状态迁移；9 个 crate 测试（含 RFC 7636 向量与自签 JWT）。
 
 20. 翻译限流与重试延迟（TV `TranslationRetryAfter`/`SubtitleTranslationServices`/`SubtitleTranslationApi`/`PublicSubtitleTranslationApi`）：`translate::retry::delay_millis` 解析 `Retry-After`（数字秒按毫秒饱和换算并钳到 -1；HTTP-date 支持 RFC 1123/RFC 850/asctime，按当前墙钟算剩余毫秒不小于 0）；`retry_delay_millis` 仅对 Gemini 解析 `error.details[].retryDelay`（`PT` 时长，支持 H/M/S 与小数秒、向上取整毫秒、多值取最大，负值/非法返回 -1，只读正文前 16 KiB）；`gemini_key_rejected` 识别 400 `API_KEY_INVALID`；`is_google_challenge` 识别 3xx 且 Location 解析到 `www.google.com/sorry/`；`is_rate_limited` 覆盖 429、DeepL 456 与 Google 挑战页；`RetryAfter` 内存表按 endpoint 记录/合并/过期清理截止时间；app 翻译请求改读响应头与状态，命中限流分类统一报限流错误。
+
+21. 音轨翻译限流与失败计数（TV `AudioTranslationRateLimit`/`TranslationFailureStreak`）：`translate::retry::AudioRateLimit` 按 scope 记录限流截止（负延迟按默认 2 秒，`SHORT_AUDIO_RETRY_MS=3s`，同 scope 取较晚截止、过期清理），`defer_recovery` 以 30 秒起步、每次翻倍至 300 秒并在上次恢复满 5 分钟后重置，返回 `max(恢复等待, 剩余限流)`；`can_recover` 要求恢复窗口已到且无剩余限流；`FailureStreak` 复刻 3 次连续失败上限与 `will_reach_limit`。
 
 ## 字幕偏移
 
