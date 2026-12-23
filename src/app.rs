@@ -603,6 +603,7 @@ struct EpgState {
     rows: Vec<EpgRow>,
     cursor: pholix_ui::ListCursor,
     now_ms: i64,
+    pending: Option<std::sync::mpsc::Receiver<Vec<pholix_live::epg::Program>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,6 +644,7 @@ impl EpgState {
             rows,
             cursor,
             now_ms,
+            pending: None,
         };
         if let Some(index) = state
             .rows
@@ -658,6 +660,35 @@ impl EpgState {
         self.cursor
             .selected()
             .and_then(|index| self.rows.get(index))
+    }
+
+    /// 频道级 EPG 到达后替换节目行；优先保留原选中节目，否则选中当前正在播的节目。
+    fn apply_programs(&mut self, programs: Vec<pholix_live::epg::Program>) {
+        self.now_ms = now_millis();
+        let previous = self.selected().map(|row| (row.start_ms, row.title.clone()));
+        self.rows = programs
+            .into_iter()
+            .map(|program| EpgRow {
+                title: program.title,
+                start_ms: program.start_ms,
+                end_ms: program.end_ms,
+            })
+            .collect();
+        self.cursor.reset(self.rows.len());
+        let target = previous
+            .and_then(|(start, title)| {
+                self.rows
+                    .iter()
+                    .position(|row| row.start_ms == start && row.title == title)
+            })
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| row.start_ms <= self.now_ms && self.now_ms < row.end_ms)
+            });
+        if let Some(index) = target {
+            let _ = self.cursor.select(index);
+        }
     }
 
     fn move_down(&mut self) -> bool {
@@ -5717,6 +5748,27 @@ impl AppState {
     }
 
     /// 收下 Depot 子配置结果；返回状态是否变化。
+    /// 频道级 EPG 后台下载结果：更新已打开的节目单行。
+    fn poll_epg_state(&mut self) -> bool {
+        let Some(epg) = self.epg_state.as_mut() else {
+            return false;
+        };
+        let Some(rx) = epg.pending.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(programs) => {
+                epg.apply_programs(programs);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                epg.pending = Some(rx);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        }
+    }
+
     fn poll_depot(&mut self) -> bool {
         let Some(depot) = self.depot.as_mut() else {
             return false;
@@ -6185,6 +6237,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         state.pick_external_font(slot, tx);
     }
     dirty |= state.poll_remote(tx);
+    dirty |= state.poll_epg_state();
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
     dirty |= state.poll_translation_models();
@@ -7358,6 +7411,81 @@ fn parse_epg_urls(source: &str, xml_only: bool) -> Vec<String> {
         .map(catalog::convert_url)
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
         .collect()
+}
+
+/// 频道级 EPG 地址：支持 `{date}` 模板（昨天/今天/明天），只保留 HTTP(S)。
+fn channel_epg_urls(source: &str) -> Vec<String> {
+    pholix_live::epg::expand_date_urls(source)
+        .into_iter()
+        .map(|url| catalog::convert_url(url.trim()))
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .collect()
+}
+
+/// 下载并匹配频道级 EPG；JSON 节目单没有频道 id 时直接取唯一频道。
+#[cfg(not(target_arch = "wasm32"))]
+fn load_channel_epg(
+    urls: Vec<String>,
+    tvg_id: String,
+    tvg_name: String,
+    name: String,
+) -> Receiver<Vec<pholix_live::epg::Program>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let offset = pholix_live::epg::local_offset_minutes();
+        let mut programs = Vec::new();
+        for url in urls {
+            if let Some(text) = catalog::fetch_text(&url)
+                && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
+            {
+                let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
+                    .or_else(|| {
+                        (channels.len() == 1
+                            && channels[0].id.is_empty()
+                            && channels[0].display_names.is_empty())
+                        .then(|| &channels[0])
+                    });
+                if let Some(channel) = matched {
+                    programs.extend(channel.programs.iter().cloned());
+                }
+            }
+        }
+        programs.sort_by_key(|program| program.start_ms);
+        let _ = tx.send(programs);
+    });
+    rx
+}
+
+/// 浏览器单线程：就地下载并解析频道级 EPG。
+#[cfg(target_arch = "wasm32")]
+fn load_channel_epg(
+    urls: Vec<String>,
+    tvg_id: String,
+    tvg_name: String,
+    name: String,
+) -> Receiver<Vec<pholix_live::epg::Program>> {
+    let offset = pholix_live::epg::local_offset_minutes();
+    let mut programs = Vec::new();
+    for url in urls {
+        if let Some(text) = catalog::fetch_text(&url)
+            && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
+        {
+            let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
+                .or_else(|| {
+                    (channels.len() == 1
+                        && channels[0].id.is_empty()
+                        && channels[0].display_names.is_empty())
+                    .then(|| &channels[0])
+                });
+            if let Some(channel) = matched {
+                programs.extend(channel.programs.iter().cloned());
+            }
+        }
+    }
+    programs.sort_by_key(|program| program.start_ms);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(programs);
+    rx
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -12282,13 +12410,30 @@ impl AppState {
             channel.catchup.clone().unwrap_or_default(),
             live.live().catchup.clone().unwrap_or_default(),
         );
-        let epg = pholix_live::epg::find_channel(
-            &self.epg,
-            &channel.tvg_id,
-            &channel.tvg_name,
-            &channel.name,
-        );
-        self.epg_state = Some(EpgState::new(channel, catchup, epg, now_millis()));
+        let has_override = channel.epg.starts_with("http");
+        let epg = if has_override {
+            None
+        } else {
+            pholix_live::epg::find_channel(
+                &self.epg,
+                &channel.tvg_id,
+                &channel.tvg_name,
+                &channel.name,
+            )
+        };
+        let mut state = EpgState::new(channel.clone(), catchup, epg, now_millis());
+        if has_override {
+            let urls = channel_epg_urls(&channel.epg);
+            if !urls.is_empty() {
+                state.pending = Some(load_channel_epg(
+                    urls,
+                    channel.tvg_id.clone(),
+                    channel.tvg_name.clone(),
+                    channel.name.clone(),
+                ));
+            }
+        }
+        self.epg_state = Some(state);
         self.screen = Screen::Epg;
         true
     }
@@ -16215,6 +16360,83 @@ mod tests {
         assert!(past.ends_with(&(epg.programs[0].start_ms / 1000).to_string()));
         let current = state.catchup_url(&state.rows[1]).unwrap();
         assert!(current.ends_with(&(epg.programs[1].start_ms / 1000).to_string()));
+    }
+
+    #[test]
+    fn channel_epg_programs_replace_rows_and_keep_selection() {
+        use pholix_live::epg::Program;
+        use pholix_live::model::Channel;
+        let now = now_millis();
+        let channel = Channel {
+            name: "CCTV1".to_owned(),
+            epg: "http://epg.example/{id}.xml".to_owned(),
+            ..Channel::default()
+        };
+        let mut state = EpgState::new(channel, None, None, now);
+        assert!(state.rows.is_empty());
+        let programs = vec![
+            Program {
+                title: "早间新闻".to_owned(),
+                start_ms: now - 7_200_000,
+                end_ms: now - 3_600_000,
+            },
+            Program {
+                title: "直播中".to_owned(),
+                start_ms: now - 60_000,
+                end_ms: now + 60_000,
+            },
+        ];
+        state.apply_programs(programs.clone());
+        assert_eq!(
+            state.selected().map(|row| row.title.as_str()),
+            Some("直播中")
+        );
+        assert!(state.select(0));
+        state.apply_programs(programs);
+        assert_eq!(
+            state.selected().map(|row| row.title.as_str()),
+            Some("早间新闻")
+        );
+    }
+
+    #[test]
+    fn open_epg_loads_a_channel_override_url_instead_of_live_epg() {
+        use pholix_live::model::{Channel, Group, Live};
+        let now = now_millis();
+        let mut state = AppState {
+            live: Some(LiveState::new(Live {
+                groups: vec![Group {
+                    name: "央视".to_owned(),
+                    channel: vec![Channel {
+                        name: "CCTV1".to_owned(),
+                        urls: vec!["https://example.com/live.m3u8".to_owned()],
+                        epg: "http://127.0.0.1:9/guide.xml".to_owned(),
+                        ..Channel::default()
+                    }],
+                    ..Group::default()
+                }],
+                ..Live::default()
+            })),
+            epg: vec![pholix_live::epg::EpgChannel {
+                id: String::new(),
+                display_names: vec!["CCTV1".to_owned()],
+                programs: vec![pholix_live::epg::Program {
+                    title: "直播源 EPG".to_owned(),
+                    start_ms: now - 60_000,
+                    end_ms: now + 60_000,
+                }],
+                ..pholix_live::epg::EpgChannel::default()
+            }],
+            ..AppState::default()
+        };
+        assert!(state.open_epg());
+        let epg = state.epg_state.as_ref().unwrap();
+        assert!(epg.rows.is_empty());
+        assert!(epg.pending.is_some());
+        let urls = channel_epg_urls("http://epg.example/{date}/guide.xml");
+        assert_eq!(urls.len(), 3);
+        assert!(urls.iter().all(|url| !url.contains("{date}")));
+        assert!(channel_epg_urls("file:///tmp/guide.xml").is_empty());
     }
 
     #[test]
