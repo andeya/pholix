@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod download;
 pub mod local;
+pub mod ocr;
 pub mod parse;
 pub mod upload;
 pub mod url;
@@ -26,6 +27,8 @@ pub struct Request {
     pub query: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    /// 对端地址；单元测试可留空。
+    pub remote: Option<std::net::IpAddr>,
 }
 
 /// 文件响应正文：写响应头后从 `path` 的 `offset` 起流式发送 `length` 字节。
@@ -242,6 +245,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
         query: pholix_core::query::parse_query(query),
         headers,
         body,
+        remote: stream.peer_addr().ok().map(|addr| addr.ip()),
     }))
 }
 

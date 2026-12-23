@@ -159,6 +159,7 @@ mod tests {
                 .collect(),
             headers: Default::default(),
             body: Vec::new(),
+            remote: None,
         }
     }
 

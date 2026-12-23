@@ -716,6 +716,7 @@ mod tests {
                 query: BTreeMap::new(),
                 headers: BTreeMap::new(),
                 body: body.into_bytes(),
+                remote: None,
             })
             .unwrap()
     }
@@ -877,6 +878,7 @@ mod tests {
             query: BTreeMap::new(),
             headers: BTreeMap::new(),
             body: Vec::new(),
+            remote: None,
         };
         assert_eq!(manager.handle(&get).unwrap().status, 405);
         assert_eq!(post(&manager, "/download/status", &[]).status, 404);
