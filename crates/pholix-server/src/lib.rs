@@ -8,6 +8,7 @@ pub mod image;
 pub mod local;
 pub mod ocr;
 pub mod parse;
+pub mod spider;
 pub mod upload;
 pub mod url;
 pub mod ws;

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use pholix_spider::{Spider, SpiderError};
 
-use crate::{JsEngine, JsError};
+use crate::{CancelToken, JsEngine, JsError};
 
 /// 单次插件调用的默认上限。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -48,6 +48,7 @@ enum Job {
     Call {
         name: String,
         args: String,
+        timeout: Option<Duration>,
         reply: Sender<Result<String, JsError>>,
     },
     StartDanmaku {
@@ -103,6 +104,7 @@ pub struct JsSpider {
     sender: Sender<Job>,
     worker: Option<std::thread::JoinHandle<()>>,
     site_key: String,
+    cancel: CancelToken,
 }
 
 impl JsSpider {
@@ -120,10 +122,11 @@ impl JsSpider {
             .spawn(move || run(source, options, jobs, ready_tx))
             .map_err(|error| JsError::new(format!("启动 JS 工作线程失败：{error}")))?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(cancel)) => Ok(Self {
                 sender,
                 worker: Some(worker),
                 site_key,
+                cancel,
             }),
             Ok(Err(error)) => {
                 let _ = worker.join();
@@ -167,12 +170,29 @@ impl JsSpider {
         })
     }
 
-    fn call(&self, name: &str, args: String) -> Result<String, SpiderError> {
+    /// 取消正在执行的调用；被取消的实例需重建。
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+
+    /// 直接调用插件导出的任意方法（调试接口用）：`args` 是 JSON 数组，
+    /// `timeout` 可覆盖本次调用上限；返回结果的 JSON 文本。
+    ///
+    /// # Errors
+    /// 工作线程退出、插件未定义该方法、参数非法、超时或已被取消。
+    pub fn invoke(
+        &self,
+        name: &str,
+        args: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String, SpiderError> {
         let (reply, answer) = mpsc::channel();
         self.sender
             .send(Job::Call {
                 name: name.to_owned(),
-                args,
+                args: args.to_owned(),
+                timeout,
                 reply,
             })
             .map_err(|_| SpiderError::new("JS 工作线程已退出"))?;
@@ -180,6 +200,10 @@ impl JsSpider {
             .recv()
             .map_err(|_| SpiderError::new("JS 工作线程未返回结果"))?
             .map_err(|error| SpiderError::new(error.to_string()))
+    }
+
+    fn call(&self, name: &str, args: String) -> Result<String, SpiderError> {
+        self.invoke(name, &args, None)
     }
 }
 
@@ -204,7 +228,7 @@ fn run(
     source: String,
     options: JsSpiderOptions,
     jobs: Receiver<Job>,
-    ready: mpsc::SyncSender<Result<(), JsError>>,
+    ready: mpsc::SyncSender<Result<CancelToken, JsError>>,
 ) {
     let engine = match open_engine(&options).and_then(|engine| {
         engine.set_timeout(Some(options.timeout));
@@ -234,33 +258,45 @@ fn run(
             return;
         }
     };
-    if ready.send(Ok(())).is_err() {
+    let cancel = engine.cancel_token();
+    if ready.send(Ok(cancel)).is_err() {
         return;
     }
     let mut poisoned = false;
     for job in jobs {
         match job {
-            Job::Call { name, args, reply } => {
+            Job::Call {
+                name,
+                args,
+                timeout,
+                reply,
+            } => {
                 if poisoned {
                     let _ = reply.send(Err(JsError::new(
                         "JS 插件已因超时中止，需重建实例".to_owned(),
                     )));
                     continue;
                 }
-                engine.set_timeout(Some(options.timeout));
+                let timeout = timeout.unwrap_or(options.timeout);
+                engine.set_timeout(Some(timeout));
                 let result = engine.call_json(&name, &args);
+                let cancelled = engine.cancelled();
                 let timed_out = engine.timed_out();
                 engine.set_timeout(None);
-                let result = match (timed_out, result) {
-                    (true, Err(_)) => {
+                let result = match (cancelled, timed_out, result) {
+                    (true, _, Err(_)) => {
+                        poisoned = true;
+                        Err(JsError::new(format!("JS 插件 {name} 已取消，需重建实例")))
+                    }
+                    (_, true, Err(_)) => {
                         poisoned = true;
                         Err(JsError::new(format!(
                             "JS 插件 {} 超时（{}s）",
                             name,
-                            options.timeout.as_secs()
+                            timeout.as_secs()
                         )))
                     }
-                    (_, result) => result,
+                    (_, _, result) => result,
                 };
                 let _ = reply.send(result);
             }
@@ -275,17 +311,24 @@ fn run(
                 engine.set_timeout(Some(options.timeout));
                 let result =
                     engine.call_json("startDanmaku", &serde_json::json!([id, token]).to_string());
+                let cancelled = engine.cancelled();
                 let timed_out = engine.timed_out();
                 engine.set_timeout(None);
-                let result = match (timed_out, result) {
-                    (true, Err(error)) => {
+                let result = match (cancelled, timed_out, result) {
+                    (true, _, Err(error)) => {
+                        poisoned = true;
+                        Err(JsError::new(format!(
+                            "JS 插件 startDanmaku 已取消：{error}"
+                        )))
+                    }
+                    (_, true, Err(error)) => {
                         poisoned = true;
                         Err(JsError::new(format!(
                             "JS 插件 startDanmaku 超时（{}s）：{error}",
                             options.timeout.as_secs()
                         )))
                     }
-                    (_, result) => result,
+                    (_, _, result) => result,
                 };
                 if result.is_err() {
                     engine.remove_danmaku(token);
@@ -583,6 +626,48 @@ mod timeout_tests {
         assert!(error.to_string().contains("超时"), "{error}");
         let error = spider.search_content("片名", false, "1").unwrap_err();
         assert!(error.to_string().contains("需重建实例"), "{error}");
+    }
+
+    #[test]
+    fn cancels_a_running_call_and_poisons_the_instance() {
+        let spider = JsSpider::spawn(
+            "function homeContent() { while (true) {} }",
+            JsSpiderOptions {
+                timeout: Duration::from_secs(30),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        let token = spider.cancel_token();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            token.cancel();
+        });
+        let started = Instant::now();
+        let error = spider.invoke("homeContent", "[false]", None).unwrap_err();
+        canceller.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
+        assert!(error.to_string().contains("已取消"), "{error}");
+        let error = spider.invoke("homeContent", "[false]", None).unwrap_err();
+        assert!(error.to_string().contains("需重建实例"), "{error}");
+    }
+
+    #[test]
+    fn per_call_timeout_overrides_the_instance_timeout() {
+        let spider = JsSpider::spawn(
+            "function homeContent() { while (true) {} }",
+            JsSpiderOptions {
+                timeout: Duration::from_secs(30),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        let started = Instant::now();
+        let error = spider
+            .invoke("homeContent", "[false]", Some(Duration::from_millis(120)))
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5), "{error}");
+        assert!(error.to_string().contains("超时"), "{error}");
     }
 
     #[test]

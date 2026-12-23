@@ -2909,6 +2909,10 @@ pub struct AppState {
     web_rx: Receiver<String>,
     #[cfg(not(target_arch = "wasm32"))]
     web_tx: mpsc::Sender<String>,
+    /// `/spider-api /play` 推给播放器的地址。
+    spider_rx: Receiver<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    spider_tx: mpsc::Sender<String>,
     dialog: Option<DialogState>,
     dialog_queue: std::collections::VecDeque<DialogRequest>,
     dialog_rx: Receiver<DialogRequest>,
@@ -4348,6 +4352,10 @@ impl AppState {
         let (web_tx, web_rx) = mpsc::channel();
         #[cfg(target_arch = "wasm32")]
         let (_, web_rx) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (spider_tx, spider_rx) = mpsc::channel();
+        #[cfg(target_arch = "wasm32")]
+        let (_, spider_rx) = mpsc::channel();
         let (report_tx, report_rx) = mpsc::channel();
         let (live_sources, live_source) = load_live(&prefs.config_url).unwrap_or_default();
         let mut state = Self {
@@ -4499,6 +4507,9 @@ impl AppState {
             web_rx,
             #[cfg(not(target_arch = "wasm32"))]
             web_tx,
+            spider_rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            spider_tx,
             dialog: None,
             dialog_queue: std::collections::VecDeque::new(),
             dialog_rx,
@@ -4986,6 +4997,17 @@ impl AppState {
             }
             self.web = Some(WebState { url });
             self.screen = Screen::Web;
+            dirty = true;
+        }
+        dirty
+    }
+
+    /// 收下 `/spider-api /play` 的播放地址并起播。
+    fn poll_spider_play(&mut self) -> bool {
+        let mut dirty = false;
+        while let Ok(url) = self.spider_rx.try_recv() {
+            self.push_log(format!("插件调试：播放 {url}"));
+            self.play_external(&url, "插件调试");
             dirty = true;
         }
         dirty
@@ -5720,6 +5742,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
+    dirty |= state.poll_spider_play();
     dirty |= state.poll_dialog();
     dirty |= state.poll_source_fallback();
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
@@ -12585,7 +12608,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 fn setup(state: &mut AppState, waker: Waker) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ensure_proxy_server();
+        ensure_proxy_server(state.spider_tx.clone());
         install_dialog_handler(state.dialog_tx.clone(), waker.clone());
         install_web_handler(state.web_tx.clone(), waker.clone());
     }
@@ -12677,9 +12700,83 @@ fn remote_token() -> String {
     format!("{nanos:x}{:x}", std::process::id())
 }
 
+/// `/spider-api` 调试接口的宿主：读取 JS 插件源码并创建 `JsSpider`。
+#[cfg(not(target_arch = "wasm32"))]
+struct SpiderDebugHost {
+    play: mpsc::Sender<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct SpiderDebugInstance {
+    spider: pholix_js::spider::JsSpider,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl pholix_server::spider::SpiderInstance for SpiderDebugInstance {
+    fn invoke(
+        &mut self,
+        method: &str,
+        args: &str,
+        timeout: std::time::Duration,
+    ) -> Result<String, String> {
+        self.spider
+            .invoke(method, args, Some(timeout))
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl pholix_server::spider::SpiderHost for SpiderDebugHost {
+    fn root(&self) -> String {
+        catalog::data_dir().map_or_else(String::new, |dir| dir.display().to_string())
+    }
+
+    fn load(
+        &self,
+        api: &str,
+        ext: &str,
+        timeout: std::time::Duration,
+    ) -> Result<pholix_server::spider::LoadedSpider, String> {
+        let source = spider_debug_source(api)?;
+        let url = catalog::convert_url(api);
+        let spider = pholix_js::spider::JsSpider::spawn(
+            &source,
+            pholix_js::spider::JsSpiderOptions {
+                site_key: String::new(),
+                local_dir: catalog::data_dir(),
+                init: Some(catalog::convert_url(ext)),
+                url,
+                timeout,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let cancel = spider.cancel_token();
+        Ok(pholix_server::spider::LoadedSpider::new(
+            Box::new(SpiderDebugInstance { spider }),
+            pholix_server::spider::SpiderCancel::new(move || cancel.cancel()),
+        ))
+    }
+
+    fn play(&self, url: &str) -> bool {
+        self.play.send(url.to_owned()).is_ok()
+    }
+}
+
+/// 调试插件源码：`file://` 或绝对路径读本机文件，其余按 HTTP(S) 下载。
+#[cfg(not(target_arch = "wasm32"))]
+fn spider_debug_source(api: &str) -> Result<String, String> {
+    let path = api
+        .strip_prefix("file://")
+        .or_else(|| api.starts_with('/').then_some(api));
+    if let Some(path) = path {
+        return std::fs::read_to_string(path).map_err(|error| format!("读取插件源码失败：{error}"));
+    }
+    catalog::fetch_text(&catalog::convert_url(api)).ok_or_else(|| "下载插件源码失败".to_owned())
+}
+
 /// 启动 `/proxy` 服务并把基址交给 JS 宿主；进程内只启动一次。
 #[cfg(not(target_arch = "wasm32"))]
-fn ensure_proxy_server() {
+fn ensure_proxy_server(spider_play: mpsc::Sender<String>) {
     use std::sync::{Arc, OnceLock};
 
     static SERVER: OnceLock<pholix_server::Server> = OnceLock::new();
@@ -12699,6 +12796,9 @@ fn ensure_proxy_server() {
         pholix_server::upload::UploadService::new(dir, storage)
     });
     let downloads = data_dir.map(pholix_server::download::DownloadManager::new);
+    let spider_host: Arc<dyn pholix_server::spider::SpiderHost> =
+        Arc::new(SpiderDebugHost { play: spider_play });
+    let spider = Arc::new(pholix_server::spider::SpiderTestService::new(spider_host));
     let assets =
         pholix_server::local::StaticAssets::new(pholix_js::embedded_assets(), "index.html");
     let handler = Arc::new(
@@ -12725,6 +12825,8 @@ fn ensure_proxy_server() {
                 response
             } else if request.path == "/proxy" {
                 catalog::handle_proxy(&request)
+            } else if let Some(response) = spider.handle(&request) {
+                response
             } else {
                 assets.serve(&request)
             }
@@ -15991,6 +16093,26 @@ mod tests {
         );
         assert_eq!(sniff_play_url("没有链接"), None);
         assert_eq!(sniff_play_url("https://"), None);
+    }
+
+    #[test]
+    fn spider_debug_play_urls_reach_the_player() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state
+            .spider_tx
+            .send("https://cdn.test/spider.m3u8".to_owned())
+            .unwrap();
+        assert!(state.poll_spider_play());
+        assert_eq!(state.screen, Screen::Player);
+        assert_eq!(state.player_title, "插件调试");
+        assert!(state.media.is_some());
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|line| line.contains("插件调试：播放"))
+        );
+        assert!(!state.poll_spider_play());
     }
 
     #[test]
