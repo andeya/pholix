@@ -1911,6 +1911,8 @@ pub struct AppState {
     /// 起播地址：没有插件弹幕源时按它识别平台。
     danmaku_fallback: String,
     danmaku_pending: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
+    /// 插件直播弹幕：持续到达的小批次，时间按当前播放进度填充。
+    danmaku_stream: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
     skip_segments: Vec<pholix_playback::skip::Segment>,
     /// 历史里的片头/片尾手写值；`TIME_UNSET` 表示自动。
@@ -3000,6 +3002,7 @@ impl AppState {
             danmaku_index: 0,
             danmaku_fallback: String::new(),
             danmaku_pending: None,
+            danmaku_stream: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
             skip_opening: pholix_playback::skip::TIME_UNSET,
@@ -4168,6 +4171,38 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => state.danmaku_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
+        }
+    }
+    if let Some(rx) = state.danmaku_stream.take() {
+        let now = state.media.as_ref().map_or(0.0, Player::time);
+        let mut incoming = Vec::new();
+        let mut closed = false;
+        loop {
+            match rx.try_recv() {
+                Ok(entries) => incoming.extend(entries),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        if !closed {
+            state.danmaku_stream = Some(rx);
+        }
+        if !incoming.is_empty() {
+            for entry in &mut incoming {
+                entry.time = now;
+            }
+            state.danmaku.append(&mut incoming);
+            state.danmaku.retain(|entry| entry.time >= now - 120.0);
+            if state.danmaku.len() > 2000 {
+                let drop = state.danmaku.len() - 2000;
+                state.danmaku.drain(..drop);
+            }
+            state.danmaku_lanes =
+                danmaku_lane_plan(&state.danmaku, f64::from(state.settings.danmaku_seconds()));
+            dirty = true;
         }
     }
     if let Some(rx) = &state.pending {
@@ -5711,7 +5746,7 @@ impl AppState {
             .danmaku
             .iter()
             .map(|item| item.url.clone())
-            .filter(|url| pholix_danmaku::Source::for_url(url).is_some())
+            .filter(|url| is_danmaku_source(url))
             .collect();
         self.danmaku_index = 0;
         self.result_position_ms = play.position.unwrap_or(0).max(0);
@@ -5723,12 +5758,18 @@ impl AppState {
         self.danmaku.clear();
         self.danmaku_lanes.clear();
         self.danmaku_pending = None;
+        self.danmaku_stream = None;
         self.danmaku_fallback = source.to_owned();
         let target = self
             .danmaku_tracks
             .get(self.danmaku_index)
             .cloned()
             .unwrap_or_else(|| danmaku_target(&self.danmaku_sources, source).to_owned());
+        #[cfg(not(target_arch = "wasm32"))]
+        if target.starts_with("spider://") {
+            self.danmaku_stream = catalog::live_danmaku(&target, self.wake.0.clone());
+            return;
+        }
         self.danmaku_pending = catalog::danmaku(target, self.wake.0.clone());
     }
 
@@ -7042,11 +7083,15 @@ const PLAYER_STAGE_HEIGHT: f32 = 300.0;
 
 /// 滚动弹幕的横坐标；`age` 为已出现的秒数。
 /// 优先第一条能识别的插件弹幕源；都不识别时用播放地址。
+fn is_danmaku_source(url: &str) -> bool {
+    url.starts_with("spider://") || pholix_danmaku::Source::for_url(url).is_some()
+}
+
 fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a str {
     sources
         .iter()
         .map(|item| item.url.as_str())
-        .find(|url| pholix_danmaku::Source::for_url(url).is_some())
+        .find(|url| is_danmaku_source(url))
         .unwrap_or(source)
 }
 
@@ -10381,6 +10426,18 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(state.sub_tracks.len(), 2);
         assert_eq!(state.sub_tracks[1].name, "新字幕");
+    }
+
+    #[test]
+    fn danmaku_target_accepts_spider_sources() {
+        let sources = vec![Danmaku {
+            url: "spider://demo/42".to_owned(),
+            ..Danmaku::default()
+        }];
+        assert_eq!(
+            danmaku_target(&sources, "https://v.qq.com/x"),
+            "spider://demo/42"
+        );
     }
 
     #[test]

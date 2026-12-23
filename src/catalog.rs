@@ -547,6 +547,17 @@ mod js_spider {
     pub fn action(site: &Site, action: &str) -> Result<String, SpiderError> {
         run(site, |spider| spider.action(action))
     }
+
+    pub fn danmaku(
+        site: &Site,
+        id: &str,
+    ) -> Result<pholix_js::spider::DanmakuSubscription, SpiderError> {
+        let spider = instance(site)?;
+        let guard = spider
+            .lock()
+            .map_err(|_| SpiderError::new("JS 实例已损坏"))?;
+        guard.danmaku(id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -618,6 +629,131 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
         }
         Some(rx)
     }
+}
+
+/// `spider://<siteKey>/<id>`：站点 key 与 id（百分号解码）。
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_live_source(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("spider://")?;
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let (key, id) = rest.split_once('/')?;
+    if key.is_empty() || id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some((percent_decode(key), percent_decode(id)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 插件弹幕条目转成内部条目；字段校验对齐 TV `LiveDanmaku`。
+#[cfg(not(target_arch = "wasm32"))]
+fn live_danmaku_entry(item: &serde_json::Value) -> Option<pholix_danmaku::Entry> {
+    let object = item.as_object()?;
+    if object.contains_key("state") {
+        return None;
+    }
+    let text = object.get("text")?.as_str()?;
+    if text.trim().is_empty() || text.chars().count() > 4096 {
+        return None;
+    }
+    let mode = match object.get("type").and_then(serde_json::Value::as_u64) {
+        None => 1,
+        Some(1) => 1,
+        Some(4) => 4,
+        Some(5) => 5,
+        Some(6) => 1,
+        Some(_) => return None,
+    };
+    let size = match object.get("size").and_then(serde_json::Value::as_f64) {
+        None => 25.0,
+        Some(size) if (0.0..=96.0).contains(&size) => size as f32,
+        Some(_) => return None,
+    };
+    let color = object
+        .get("color")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(0x00ff_ffff, |color| (color & 0x00ff_ffff) as u32);
+    Some(pholix_danmaku::Entry {
+        time: 0.0,
+        mode,
+        size,
+        color,
+        text: text.to_owned(),
+    })
+}
+
+/// 订阅插件直播弹幕；每个条目单独回传，时间由调用方按播放进度填充。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn live_danmaku(
+    url: &str,
+    wake: Option<Waker>,
+) -> Option<Receiver<Vec<pholix_danmaku::Entry>>> {
+    let (key, id) = parse_live_source(url)?;
+    let site = sites()
+        .lock()
+        .ok()?
+        .iter()
+        .find(|site| site.key == key || site.api == key)
+        .cloned()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-live-danmaku".to_owned())
+        .spawn(move || {
+            let Ok(subscription) = js_spider::danmaku(&site, &id) else {
+                return;
+            };
+            loop {
+                let item = match subscription
+                    .receiver()
+                    .recv_timeout(std::time::Duration::from_secs(1))
+                {
+                    Ok(item) => item,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let Some(entry) = live_danmaku_entry(&item) else {
+                    continue;
+                };
+                if tx.send(vec![entry]).is_err() {
+                    break;
+                }
+                if let Some(wake) = &wake {
+                    wake();
+                }
+            }
+        })
+        .ok()?;
+    Some(rx)
 }
 
 /// 通用 GET 文本。
@@ -1037,6 +1173,57 @@ mod tests {
             missing.headers.get("X-TV-Proxy-Error").map(String::as_str),
             Some("1")
         );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn parses_spider_live_sources() {
+        assert_eq!(
+            parse_live_source("spider://demo/a%20b"),
+            Some(("demo".to_owned(), "a b".to_owned()))
+        );
+        assert_eq!(
+            parse_live_source("spider://demo/42"),
+            Some(("demo".to_owned(), "42".to_owned()))
+        );
+        for bad in [
+            "spider://demo",
+            "spider:///42",
+            "spider://demo/",
+            "spider://demo/a/b",
+            "spider://demo/42?x=1",
+            "spider://demo/42#x",
+            "https://demo/42",
+        ] {
+            assert!(parse_live_source(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn validates_live_danmaku_items() {
+        let item = live_danmaku_entry(&serde_json::json!({"text":"hi"})).unwrap();
+        assert_eq!((item.mode, item.size, item.color), (1, 25.0, 0x00ff_ffff));
+        let item = live_danmaku_entry(&serde_json::json!({
+            "text":"hi", "type":4, "size":32, "color":0x11223344
+        }))
+        .unwrap();
+        assert_eq!((item.mode, item.size, item.color), (4, 32.0, 0x0022_3344));
+        assert_eq!(
+            live_danmaku_entry(&serde_json::json!({"text":"hi", "type":6}))
+                .unwrap()
+                .mode,
+            1
+        );
+        for bad in [
+            serde_json::json!({"text":""}),
+            serde_json::json!({"state":"ready"}),
+            serde_json::json!({"text":"hi", "type":2}),
+            serde_json::json!({"text":"hi", "size":97}),
+            serde_json::json!({"text":"hi".repeat(4097)}),
+        ] {
+            assert!(live_danmaku_entry(&bad).is_none());
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
