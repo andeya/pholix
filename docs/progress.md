@@ -161,6 +161,7 @@
 | 3.7aa | 外部弹幕字体 | 完成 | 设置页新增「弹幕字体」「恢复默认弹幕字体」两行，与字幕字体共用选择/清洗/落盘/启动重注册流程（`danmaku_font_file`）；弹幕 `TextStyle` 经 `DanmakuView.family` 指向注册字体族，未设置时回退内置字体；1 个 settings 测试 + 1 个根测试（注册落盘与重置）并更新弹幕样式断言；wasm check、clippy、arch-check 通过 |
 | 3.7z | 外部字幕字体 | 完成 | 设置页新增「字幕字体」「恢复默认字体」两行；「字幕字体」经 Rune `Tx::pick_file`（ttf/otf/ttc/otc，≤32 MiB）读取字体，`Tx::add_font` 注册到 Rune 字体集合并取首个族名，字幕 `TextStyle` 用 `Family::intern` 指向该族；字体字节复制到 `<data>/fonts/<清洗文件名>`（主名 ≤48 字符），文件名存 `settings.json` 的 `subtitle_font_file`，启动时在 `poll` 读回重新注册；「恢复默认字体」清空设置并回退内置字体；1 个 settings 测试 + 4 个根测试（文件名清洗、目录读取、注册落盘与重置、非字体文件拒绝）；wasm check、clippy、arch-check 通过 |
 | 3.7ab | 公共字幕翻译 API | 完成（纯请求/解析） | 复刻 TV `PublicSubtitleTranslationApi`：`pholix-subtitle::translate` 支持 MyMemory（`langpair=autodetect|<语言>`，单句 ≤500 UTF-8 字节）与 Google gtx（`client=gtx&sl=auto&tl=<语言>&dt=t&q=`）的请求构造与响应解析；MyMemory 429/`quotaFinished` 映射 `Error::RateLimited`，非 200/字段非法报错；Google 拼接非空译文、非字符串报错；目标语言为空或含控制字符拒绝；2 个 crate 测试；播放页接入与其余翻译服务待后续；clippy、arch-check、wasm check 通过 |
+| 3.7ac | 播放页字幕翻译 | 完成 | 设置页第 41 行「字幕翻译语言」循环 简体中文/English/日本語/한국어（`Settings.subtitle_translate_lang`，默认 `zh-CN`，落 `settings.json`）；播放页字幕行新增「翻译字幕」（`player-subtitle-translate`），点击后用 `pholix-subtitle::translate` 逐条翻译当前字幕（空文本保留，Google gtx 失败回退 MyMemory，单条失败中止并写状态行），译文作为 `local:translate-<语言>.srt` 本地轨追加并选中，保留其它本地轨，开启字幕并清零延迟，状态显示「已翻译字幕（语言）」；1 个 settings 测试 + 3 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7y | 导出字幕 | 完成（保存对话框） | `pholix-subtitle::format_srt` 把 `Cue` 序列化为 SRT（序号、`hh:mm:ss,mmm`、空文本跳过、负/非有限时间归 0、毫秒四舍五入、条目间空行）；播放页字幕行新增「导出字幕」（`player-subtitle-export`），经 Rune `Tx::pick_save_file` 选保存位置，默认文件名由 `player_title` 清洗路径/保留/控制字符后加 `.srt`（空则 `subtitle`），成功写「已导出字幕 <名字>」到状态行与日志、失败/无字幕写原因；Android 等无路径对话框平台提示无法打开保存对话框；2 个 crate 测试 + 3 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7g | 本地字幕文件 | 完成（文件选择器） | 播放页新增「本地字幕 / 字幕 −0.5s / 字幕 +0.5s」一行；`Tx::pick_file` 弹系统选择器（srt/vtt/ass/ssa，Rune 在桌面/Android/iOS/Web 都实现），`pholix-subtitle::decode` 按 BOM/UTF-8/GBK 解码，上限 8 MiB；解析结果挂为 `local:<文件名>` 轨道并立即启用，`C` 可在本地/在线轨间切换，轨道标签计入本地字幕；测试覆盖 GBK 解码、扩展名/大小拒绝与切轨复用缓存 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，当前句叠在视频画面底部（`player-subtitle-layer`），`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
@@ -248,7 +249,7 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：翻译接入播放页（公共 API 已备）、其他翻译服务与 OCR。
+1. 字幕：其他翻译服务与 OCR。
 2. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
 3. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
 4. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
