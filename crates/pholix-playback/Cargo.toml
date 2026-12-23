@@ -12,3 +12,4 @@ workspace = true
 pholix-core = { path = "../pholix-core" }
 pholix-store = { path = "../pholix-store" }
 url = "2"
+base64 = "0.22"
