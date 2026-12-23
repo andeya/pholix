@@ -143,6 +143,140 @@ pub fn parse(xml: &str, default_offset_minutes: i32) -> Option<Vec<EpgChannel>> 
     Some(channels)
 }
 
+/// 解析频道级 EPG 文本：JSON 节目对象或 XMLTV。
+///
+/// TV `Epg.objectFrom`：能解析成 JSON 对象时按 JSON 处理，否则回退 XMLTV。
+#[must_use]
+pub fn parse_auto(text: &str, default_offset_minutes: i32) -> Option<Vec<EpgChannel>> {
+    if text.trim_start().starts_with('{') {
+        parse_json(text, default_offset_minutes)
+    } else {
+        parse(text, default_offset_minutes)
+    }
+}
+
+/// 展开 `{date}` 模板为昨天、今天、明天三条地址（TV `LiveApi.loadDatedEpg`）。
+#[must_use]
+pub fn expand_date_urls(source: &str) -> Vec<String> {
+    expand_date_urls_on(source, chrono::Local::now().date_naive())
+}
+
+fn expand_date_urls_on(source: &str, today: chrono::NaiveDate) -> Vec<String> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Vec::new();
+    }
+    if !source.contains("{date}") {
+        return vec![source.to_owned()];
+    }
+    (-1..=1)
+        .map(|offset| {
+            let date = (today + chrono::Duration::days(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            source.replace("{date}", &date)
+        })
+        .collect()
+}
+
+/// JSON 节目单：`{ key, date, epg_data: [{ title, start, end }] }`。
+fn parse_json(text: &str, default_offset_minutes: i32) -> Option<Vec<EpgChannel>> {
+    let offset = FixedOffset::east_opt(default_offset_minutes.checked_mul(60)?)?;
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object()?;
+    let date = object
+        .get("date")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let items = object.get("epg_data")?.as_array()?;
+    let mut programs = Vec::new();
+    for item in items {
+        let title = item
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let start_raw = item
+            .get("start")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let end_raw = item
+            .get("end")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let Some(start_ms) = parse_json_time(start_raw, date, offset) else {
+            continue;
+        };
+        let Some(mut end_ms) = parse_json_time(end_raw, date, offset) else {
+            continue;
+        };
+        if end_ms < start_ms && end_raw.len() < 16 {
+            end_ms += 86_400_000;
+        }
+        if end_ms > start_ms {
+            programs.push(Program {
+                title,
+                start_ms,
+                end_ms,
+            });
+        }
+    }
+    programs.sort_by_key(|program| program.start_ms);
+    let key = object
+        .get("key")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let display_names = if key.is_empty() {
+        Vec::new()
+    } else {
+        vec![key.clone()]
+    };
+    Some(vec![EpgChannel {
+        id: key,
+        display_names,
+        icon: String::new(),
+        programs,
+    }])
+}
+
+fn parse_json_time(source: &str, date: &str, offset: FixedOffset) -> Option<i64> {
+    if source.is_empty() {
+        return None;
+    }
+    let naive = if let Some(clock) = source.strip_prefix("24:") {
+        let base = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+        let mut value = base.and_hms_opt(0, 0, 0)?;
+        if clock == "00" || clock == "00:00" || clock == "00:00:00" {
+            value += chrono::Duration::days(1);
+        } else {
+            return None;
+        }
+        value
+    } else if source.len() >= 19 {
+        NaiveDateTime::parse_from_str(source, "%Y-%m-%d %H:%M:%S").ok()?
+    } else if source.len() == 16 {
+        NaiveDateTime::parse_from_str(source, "%Y-%m-%d %H:%M").ok()?
+    } else {
+        if date.is_empty() {
+            return None;
+        }
+        let combined = format!("{date}{source}");
+        if combined.len() > 16 {
+            NaiveDateTime::parse_from_str(&combined, "%Y-%m-%d%H:%M:%S").ok()?
+        } else {
+            NaiveDateTime::parse_from_str(&combined, "%Y-%m-%d%H:%M").ok()?
+        }
+    };
+    offset
+        .from_local_datetime(&naive)
+        .single()
+        .map(|value| value.timestamp_millis())
+}
+
 /// 当前系统时区相对 UTC 的分钟数；给没有时区后缀的 XMLTV 时间用。
 #[must_use]
 pub fn local_offset_minutes() -> i32 {
@@ -327,5 +461,64 @@ mod tests {
         let channels = parse(xml, 480).unwrap();
         assert_eq!(channels[0].programs.len(), 1);
         assert!(parse("<rss><channel/></rss>", 480).is_none());
+    }
+}
+
+#[cfg(test)]
+mod channel_epg_tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn parse_auto_reads_json_epg_days_with_short_times() {
+        let json = r#"{
+            "key": "c1",
+            "date": "2026-12-24",
+            "epg_data": [
+                {"title": "晚间新闻", "start": "19:00", "end": "19:30"},
+                {"title": "跨天节目", "start": "23:30", "end": "00:30"},
+                {"title": "坏数据", "start": "", "end": ""}
+            ]
+        }"#;
+        let channels = parse_auto(json, 480).unwrap();
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].id, "c1");
+        assert_eq!(channels[0].programs.len(), 2);
+        assert_eq!(channels[0].programs[0].title, "晚间新闻");
+        assert_eq!(
+            channels[0].programs[0].end_ms - channels[0].programs[0].start_ms,
+            1_800_000
+        );
+        assert_eq!(
+            channels[0].programs[1].end_ms - channels[0].programs[1].start_ms,
+            3_600_000
+        );
+    }
+
+    #[test]
+    fn parse_auto_falls_back_to_xmltv() {
+        let xml = "<tv><channel id=\"c1\"><display-name>C1</display-name></channel><programme channel=\"c1\" start=\"20261224190000 +0800\" stop=\"20261224200000 +0800\"><title>新闻</title></programme></tv>";
+        let channels = parse_auto(xml, 480).unwrap();
+        assert_eq!(channels[0].programs[0].title, "新闻");
+    }
+
+    #[test]
+    fn date_templates_expand_to_yesterday_today_tomorrow() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let urls = expand_date_urls_on("http://epg.example/{date}/guide.xml", today);
+        assert_eq!(
+            urls,
+            [
+                "http://epg.example/2026-12-23/guide.xml",
+                "http://epg.example/2026-12-24/guide.xml",
+                "http://epg.example/2026-12-25/guide.xml"
+            ]
+        );
+        assert_eq!(
+            expand_date_urls_on(" http://epg.example/guide.xml ", today),
+            ["http://epg.example/guide.xml"]
+        );
+        assert!(expand_date_urls_on("  ", today).is_empty());
     }
 }
