@@ -241,6 +241,10 @@ pub enum Tap {
     PlayerEnding,
     /// 片尾恢复自动。
     PlayerEndingReset,
+    /// 选集倒序/正序切换。
+    PlayerRevSort,
+    /// 倒序播放/正序播放切换。
+    PlayerRevPlay,
     /// 投屏页的设备行。
     Cast(usize),
     /// 投屏控制：音量 -10。
