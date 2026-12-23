@@ -161,6 +161,7 @@
 | 3.7g | 本地字幕文件 | 完成（文件选择器） | 播放页新增「本地字幕 / 字幕 −0.5s / 字幕 +0.5s」一行；`Tx::pick_file` 弹系统选择器（srt/vtt/ass/ssa，Rune 在桌面/Android/iOS/Web 都实现），`pholix-subtitle::decode` 按 BOM/UTF-8/GBK 解码，上限 8 MiB；解析结果挂为 `local:<文件名>` 轨道并立即启用，`C` 可在本地/在线轨间切换，轨道标签计入本地字幕；测试覆盖 GBK 解码、扩展名/大小拒绝与切轨复用缓存 |
 | 3.7b | 字幕（SRT/VTT/ASS） | 完成（无翻译/OCR） | `pholix-subtitle`：三种文本轨解析、`active(time)`；播放页拉取播放载荷 `subs` 的第一条可识别字幕，当前句叠在视频画面底部（`player-subtitle-layer`），`V` 切换；`C` 在多条受支持字幕轨间切换，状态行显示轨名；`archive::extract` 解压 zip 字幕，优先最大 `.srt`、忽略 `__MACOSX/`，解压上限 256 项/128 MiB，文本按 BOM/UTF-8/GBK 解码；播放页选中 zip 轨时下载整包取一条；播放页 `Z`/`X` 按 0.5s 调整字幕延迟（±30s，状态行显示，起播归零）；3 个 archive 测试 + 3 个 crate 测试 + 61 个根测试 |
 | 3.7t | zip 字幕包多条选择 | 完成 | `pholix_subtitle::archive::extract_all` 解压包内全部文本轨并按格式（SRT→ASS→VTT→TTML）、同格式大小降序、文件名排序（`extract` 仍取第一条），`__MACOSX/` 与空文本跳过；播放页选中 zip 轨下载后由 `apply_archive_subtitles` 就地展开为多条本地字幕轨（`local:<url>#<序号>` + `format`），自动选中第一条并提示「压缩包字幕 N 条 · C 切换」，单条直接载入，包内无可解析条目时保留压缩包轨并提示；`C` 在展开后的轨道间切换复用缓存；1 个 crate 测试 + 2 个根测试；wasm check、clippy、arch-check 通过 |
+| 3.7u | 字幕站启用偏好 | 完成 | 复刻 TV `SubtitleServiceSetting`：`Service::{ALL,label,from_key,token_valid}`（免密站恒真；付费站要求非空，ASSRT/OpenSubtitles/SubSource 要求可打印 ASCII），`Settings.subtitle_services` 保存每站开关，未设置时按 TV 默认（免密站启用、付费站有有效 token 才启用）；设置页新增第 36 行「字幕站点」（摘要「N/9 可用」）进入 `SubtitleServicesState` 列表，逐行 Enter/点击切换并立即落盘，状态显示已启用/已关闭/需配置 Token；`subtitle_searches` 按启用状态与 token 过滤，全部关闭返回「请先设置并启用字幕服务。」；1 个 crate 测试 + 3 个 settings 测试 + 1 个根测试；wasm check、clippy、arch-check 通过 |
 | 3.7j | TTML/DFXP 字幕 | 完成 | `pholix-subtitle::Format::Ttml`：`quick-xml` 解析 `<p begin/end/dur>`、`<br/>` 换行、嵌套 span 取文本；时间支持时钟式与 `s`/`ms`/`m`/`h` 偏移；`ttml`/`dfxp`/`xml` 扩展名识别，ZIP 包排序在 VTT 后；播放页字幕轨格式名 `ttml`；1 个解析/边界测试 |
 | 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |
 | 3.7b | 插件弹幕源选择 | 完成 | `danmaku_target` 在插件下发的多条弹幕源中取第一条可识别平台（未知地址不再遮住后续可识别项），全部未知时回落到播放地址；`danmaku_target_skips_unrecognized_plugin_sources` |
@@ -222,7 +223,7 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：字幕导出/外部字体；OpenSubtitles 限流与 token 刷新；用户启用/排序偏好；字幕翻译/OCR。
+1. 字幕：字幕导出/外部字体；OpenSubtitles 限流与 token 刷新；字幕站排序偏好（当前固定顺序）；字幕翻译/OCR。
 2. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
 4. JS 插件：回调式 `onDialogAction`、按插件配额；`pholix-danmaku` 播放页内弹幕搜索对话框。

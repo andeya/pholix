@@ -10,7 +10,8 @@
 | `api/SubtitleQuery.java` | `service::Query` | 完成 |
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
 | `api/AssrtMirrorSource.java` | `service::{assrt_mirror_search_requests,parse_assrt_mirror}` | 免密镜像搜索（HTML 正则；无详情/文件列表） |
-| `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（并发搜索 + SubtitleDB 分页；无多站偏好） |
+| `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（并发搜索 + SubtitleDB 分页；按启用开关过滤站点） |
+| `setting/SubtitleServiceSetting.java` | `service::Service::{ALL,label,from_key,token_valid}` + `Settings::subtitle_service_*` + 设置页「字幕站点」 | 完成（启用开关；搜索顺序固定为 pholix 站点顺序） |
 
 ## 行为清单
 
@@ -29,11 +30,12 @@
 12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像；任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」，SubtitleDB 有下一页时提示 `N`。
 13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract_all` 解压全部文本轨并按格式（SRT→ASS→VTT→TTML）、同格式大小降序、文件名排序，`__MACOSX/` 与空文本忽略；解压上限 256 项 / 128 MiB。宿主把压缩包轨就地展开成多条本地字幕轨（`local:<url>#<序号>`，`format` 记格式），选中第一条并提示「压缩包字幕 N 条 · C 切换」，单条时提示「已载入字幕 <名字>」；没有可解析条目时保留压缩包轨并提示「压缩包内没有可用字幕」。
 14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
+15. 字幕站启用偏好：设置页「字幕站点」列出 9 个站点（迅雷/射手网/伪射手网/SubtitleDB/Gestdown/Subtis/SubDL/OpenSubtitles/SubSource），逐行切换并落 `settings.json` 的 `subtitle_services`；未单独设置时按 TV 默认（免密站启用，付费站配置有效 token 才启用）；ASSRT/OpenSubtitles/SubSource 的 token 必须是可打印 ASCII（TV `isTokenValid`），SubDL 只需非空。搜索前按启用状态过滤，付费站还需有效 token；全部关闭时返回「请先设置并启用字幕服务。」；ASSRT 无 token 时保留 pholix 的免密镜像搜索。
 
 ## 未移植
 
 - ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
-- 用户启用/排序偏好、OpenSubtitles 限流与 token 刷新。
+- 字幕站排序偏好（沿用 pholix 固定顺序，未复刻 TV 按中文名/是否需 token/显示名的排序）；OpenSubtitles 限流与 token 刷新。
 - TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
