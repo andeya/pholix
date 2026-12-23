@@ -147,6 +147,40 @@ pub fn start_position_with_result(
     start_position(segments, opening_ms, resume_ms).max(result_ms)
 }
 
+/// TV `Constant.getOpEdLimit`：片头/片尾手写值距两端的最大时长。
+#[must_use]
+pub fn op_ed_limit(duration_ms: i64) -> i64 {
+    if duration_ms < 15 * 60_000 {
+        3 * 60_000
+    } else if duration_ms < 30 * 60_000 {
+        6 * 60_000
+    } else {
+        10 * 60_000
+    }
+}
+
+/// TV `PlayerManager.canSetOpening`：当前位置能否设为片头。
+#[must_use]
+pub fn can_set_opening(position_ms: i64, duration_ms: i64) -> bool {
+    position_ms > 0 && duration_ms > 0 && position_ms <= op_ed_limit(duration_ms)
+}
+
+/// TV `PlayerManager.canSetEnding`：距片尾的剩余时长能否设为片尾。
+#[must_use]
+pub fn can_set_ending(position_ms: i64, duration_ms: i64) -> bool {
+    position_ms > 0 && duration_ms > 0 && duration_ms - position_ms <= op_ed_limit(duration_ms)
+}
+
+/// 手写片尾换算成从 `duration - ending` 到片尾的区间；`0` 或自动值返回 `None`。
+#[must_use]
+pub fn fixed_ending(ending_ms: i64, duration_ms: i64) -> Option<Segment> {
+    (ending_ms > 0 && ending_ms < duration_ms).then(|| Segment {
+        kind: Kind::Ending,
+        start: duration_ms - ending_ms,
+        end: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -234,6 +268,39 @@ mod tests {
         );
         assert_eq!(active_for(&segments, 30_000, 15_000, AUTO_SKIP), None);
         assert_eq!(active_for(&segments, -1, AUTO_SKIP, AUTO_SKIP), None);
+    }
+
+    #[test]
+    fn manual_op_ed_bounds_follow_tv_limits() {
+        assert_eq!(op_ed_limit(14 * 60_000), 3 * 60_000);
+        assert_eq!(op_ed_limit(15 * 60_000), 6 * 60_000);
+        assert_eq!(op_ed_limit(29 * 60_000), 6 * 60_000);
+        assert_eq!(op_ed_limit(30 * 60_000), 10 * 60_000);
+        assert!(can_set_opening(1_000, 600_000));
+        assert!(can_set_opening(180_000, 600_000));
+        assert!(!can_set_opening(180_001, 600_000));
+        assert!(!can_set_opening(0, 600_000));
+        assert!(!can_set_opening(1_000, 0));
+        assert!(can_set_ending(500_000, 600_000));
+        assert!(can_set_ending(420_000, 600_000));
+        assert!(!can_set_ending(419_999, 600_000));
+        assert!(!can_set_ending(0, 600_000));
+        assert!(!can_set_ending(500_000, 0));
+    }
+
+    #[test]
+    fn fixed_ending_marks_the_tail_only_when_manual() {
+        let segment = fixed_ending(90_000, 600_000).unwrap();
+        assert_eq!(segment.kind, Kind::Ending);
+        assert_eq!(segment.start, 510_000);
+        assert_eq!(segment.end, None);
+        assert!(!segment.contains(509_999));
+        assert!(segment.contains(510_000));
+        assert!(segment.contains(600_000));
+        assert!(fixed_ending(0, 600_000).is_none());
+        assert!(fixed_ending(AUTO_SKIP, 600_000).is_none());
+        assert!(fixed_ending(600_000, 600_000).is_none());
+        assert!(fixed_ending(90_000, 0).is_none());
     }
 
     #[test]

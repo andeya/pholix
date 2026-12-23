@@ -4460,13 +4460,20 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         })
     {
         let mut time = time;
-        if let Some(segment) = pholix_playback::skip::active_for(
+        let duration_ms = (duration.unwrap_or_default() * 1000.0) as i64;
+        let position_ms = (time * 1000.0) as i64;
+        let segment = pholix_playback::skip::active_for(
             &state.skip_segments,
-            (time * 1000.0) as i64,
+            position_ms,
             state.skip_opening,
             state.skip_ending,
-        ) {
-            let target = segment.end_or((duration.unwrap_or_default() * 1000.0) as i64);
+        )
+        .or_else(|| {
+            pholix_playback::skip::fixed_ending(state.skip_ending, duration_ms)
+                .filter(|segment| segment.contains(position_ms))
+        });
+        if let Some(segment) = segment {
+            let target = segment.end_or(duration_ms);
             let target = target.max(0) as f64 / 1000.0;
             if target > time
                 && let Some(clip) = state.media.as_ref()
@@ -4483,7 +4490,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         if ended {
             if state.repeat_one {
                 if let Some(clip) = state.media.as_ref() {
-                    clip.seek(0.0);
+                    let restart = if state.skip_opening > 0 {
+                        state.skip_opening as f64 / 1000.0
+                    } else {
+                        0.0
+                    };
+                    clip.seek(restart);
                     clip.play();
                 }
                 dirty = true;
@@ -5023,6 +5035,10 @@ impl AppState {
                 self.adjust_subtitle_delay(0.5);
                 true
             }
+            (Screen::Player, pholix_ui::Tap::PlayerOpening) => self.mark_opening(),
+            (Screen::Player, pholix_ui::Tap::PlayerOpeningReset) => self.reset_opening(),
+            (Screen::Player, pholix_ui::Tap::PlayerEnding) => self.mark_ending(),
+            (Screen::Player, pholix_ui::Tap::PlayerEndingReset) => self.reset_ending(),
             (Screen::Player, pholix_ui::Tap::PlayerPip) => self.toggle_picture_in_picture(),
             (Screen::Player, pholix_ui::Tap::PlayerMute) => {
                 self.media.as_ref().is_some_and(|clip| {
@@ -6241,6 +6257,120 @@ impl AppState {
         record.position = position;
         record.duration = duration;
         self.history_db.save(&record);
+    }
+
+    /// 手写片头/片尾是否可写：只在点播播放页且有历史键时。
+    fn can_edit_skip(&self) -> bool {
+        self.screen == Screen::Player && !self.player_from_live && !self.history_key.is_empty()
+    }
+
+    /// 把当前片头/片尾写回历史；无痕模式只改内存。
+    fn persist_skip_values(&mut self) {
+        if !self.can_edit_skip() || self.settings.settings().incognito {
+            return;
+        }
+        let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
+        if record.key.is_empty() {
+            record.opening = pholix_playback::skip::TIME_UNSET;
+            record.ending = pholix_playback::skip::TIME_UNSET;
+            if let Some(detail) = self.detail.as_ref() {
+                let vod = detail.vod();
+                record.vod_pic = Some(vod.vod_pic.clone());
+                record.vod_name = Some(vod.vod_name.clone());
+                record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
+                record.vod_remarks = Some(vod.vod_remarks.clone());
+                record.episode_url = Some(self.episode_url.clone());
+            }
+        }
+        record.key.clone_from(&self.history_key);
+        record.opening = self.skip_opening;
+        record.ending = self.skip_ending;
+        self.history_db.save(&record);
+    }
+
+    /// 把当前播放位置设为片头（TV `onOpening`）。
+    fn mark_opening(&mut self) -> bool {
+        let Some((position, duration)) = self.media.as_ref().map(|clip| {
+            (
+                (clip.time() * 1000.0) as i64,
+                (clip.duration().unwrap_or_default() * 1000.0) as i64,
+            )
+        }) else {
+            return false;
+        };
+        self.set_opening(position, duration)
+    }
+
+    /// 校验并写入片头手写值；超出 TV 限制时提示并拒绝。
+    fn set_opening(&mut self, position_ms: i64, duration_ms: i64) -> bool {
+        if !self.can_edit_skip() {
+            return false;
+        }
+        if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
+            self.subtitle_note = "当前位置不能设为片头".to_owned();
+            return false;
+        }
+        self.skip_opening = position_ms;
+        self.persist_skip_values();
+        let note = format!("片头已设为 {}", clock(position_ms as f64 / 1000.0));
+        self.push_log(note.clone());
+        self.subtitle_note = note;
+        true
+    }
+
+    /// 把当前播放位置到片尾的时长设为片尾（TV `onEnding`）。
+    fn mark_ending(&mut self) -> bool {
+        let Some((position, duration)) = self.media.as_ref().map(|clip| {
+            (
+                (clip.time() * 1000.0) as i64,
+                (clip.duration().unwrap_or_default() * 1000.0) as i64,
+            )
+        }) else {
+            return false;
+        };
+        self.set_ending(position, duration)
+    }
+
+    /// 校验并写入片尾手写值（存距片尾的毫秒数）。
+    fn set_ending(&mut self, position_ms: i64, duration_ms: i64) -> bool {
+        if !self.can_edit_skip() {
+            return false;
+        }
+        if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
+            self.subtitle_note = "当前位置不能设为片尾".to_owned();
+            return false;
+        }
+        let ending = duration_ms - position_ms;
+        self.skip_ending = ending;
+        self.persist_skip_values();
+        let note = format!("片尾已设为 {}", clock(ending as f64 / 1000.0));
+        self.push_log(note.clone());
+        self.subtitle_note = note;
+        true
+    }
+
+    /// 片头恢复自动跳过（TV `onOpeningReset`）。
+    fn reset_opening(&mut self) -> bool {
+        if !self.can_edit_skip() {
+            return false;
+        }
+        self.skip_opening = pholix_playback::skip::AUTO_SKIP;
+        self.persist_skip_values();
+        self.push_log("片头已恢复自动".to_owned());
+        self.subtitle_note = "片头已恢复自动".to_owned();
+        true
+    }
+
+    /// 片尾恢复自动跳过（TV `onEndingReset`）。
+    fn reset_ending(&mut self) -> bool {
+        if !self.can_edit_skip() {
+            return false;
+        }
+        self.skip_ending = pholix_playback::skip::AUTO_SKIP;
+        self.persist_skip_values();
+        self.push_log("片尾已恢复自动".to_owned());
+        self.subtitle_note = "片尾已恢复自动".to_owned();
+        true
     }
 
     /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
@@ -8318,6 +8448,15 @@ fn scale_name(mode: u8) -> &'static str {
     }
 }
 
+/// 播放页片头/片尾按钮文案：手写值显示时长，自动模式显示「自动」。
+fn skip_label(prefix: &str, value_ms: i64) -> String {
+    if value_ms > 0 {
+        format!("{prefix} {}", clock(value_ms as f64 / 1000.0))
+    } else {
+        format!("{prefix}自动")
+    }
+}
+
 /// TV `scale` 三种模式到 Rune 画面适配的映射。
 fn player_fit(mode: u8) -> SurfaceFit {
     match mode {
@@ -8630,6 +8769,40 @@ fn player_view(state: &AppState, dark: bool) -> El {
         )
         .child(
             row()
+                .key("player-skip-controls")
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    &skip_label("片头", state.skip_opening),
+                    "player-opening".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerOpening,
+                ))
+                .child(pholix_ui::tap_button(
+                    "片头复位",
+                    "player-opening-reset".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerOpeningReset,
+                ))
+                .child(pholix_ui::tap_button(
+                    &skip_label("片尾", state.skip_ending),
+                    "player-ending".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerEnding,
+                ))
+                .child(pholix_ui::tap_button(
+                    "片尾复位",
+                    "player-ending-reset".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerEndingReset,
+                )),
+        )
+        .child(
+            row()
                 .key("player-frame-controls")
                 .w_full()
                 .gap(8.0)
@@ -8681,7 +8854,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         body = body.child(controls);
     }
     body = body.child(
-        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · O/I 片头片尾 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
             .key("player-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
@@ -9069,6 +9242,12 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Player => {
             state.open_picker(PickerKind::Flag)
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("o") && state.screen == Screen::Player => {
+            state.mark_opening()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("i") && state.screen == Screen::Player => {
+            state.mark_ending()
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
             state.open_live()
@@ -10715,6 +10894,76 @@ mod tests {
     }
 
     #[test]
+    fn manual_opening_and_ending_persist_to_history() {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Player,
+            history_db: LocalDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            ..AppState::default()
+        };
+        assert!(state.set_opening(30_000, 600_000));
+        assert_eq!(state.skip_opening, 30_000);
+        assert!(state.subtitle_note.contains("片头已设为 00:30"));
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.opening, 30_000);
+
+        assert!(state.set_ending(540_000, 600_000));
+        assert_eq!(state.skip_ending, 60_000);
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.ending, 60_000);
+
+        assert!(!state.set_opening(0, 600_000));
+        assert!(state.subtitle_note.contains("不能设为片头"));
+        assert!(
+            !state.set_opening(400_000, 600_000),
+            "10 分钟视频只能设 3 分钟内"
+        );
+        assert!(!state.set_ending(100_000, 600_000), "距片尾超过 3 分钟");
+        assert_eq!(state.skip_opening, 30_000);
+        assert_eq!(state.skip_ending, 60_000);
+
+        assert!(state.reset_opening());
+        assert_eq!(state.skip_opening, pholix_playback::skip::AUTO_SKIP);
+        assert!(state.reset_ending());
+        assert_eq!(state.skip_ending, pholix_playback::skip::AUTO_SKIP);
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.opening, pholix_playback::skip::AUTO_SKIP);
+        assert_eq!(record.ending, pholix_playback::skip::AUTO_SKIP);
+
+        state.screen = Screen::Home;
+        assert!(!state.set_opening(30_000, 600_000));
+        assert!(!state.reset_opening());
+        assert!(!state.mark_opening());
+    }
+
+    #[test]
+    fn manual_skip_values_stay_in_memory_when_incognito() {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Player,
+            history_db: LocalDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            settings: SettingsState::new(Settings {
+                incognito: true,
+                ..Settings::default()
+            }),
+            ..AppState::default()
+        };
+        assert!(state.set_opening(30_000, 600_000));
+        assert_eq!(state.skip_opening, 30_000);
+        assert!(state.history_db.load("site@@@100@@@0").is_none());
+    }
+
+    #[test]
+    fn skip_label_shows_auto_or_clock() {
+        assert_eq!(skip_label("片头", -1), "片头自动");
+        assert_eq!(skip_label("片尾", 0), "片尾自动");
+        assert_eq!(skip_label("片头", 90_000), "片头 01:30");
+        assert_eq!(skip_label("片尾", 3_725_000), "片尾 1:02:05");
+    }
+
+    #[test]
     fn player_content_starts_the_selected_url() {
         use pholix_core::model::{FilterValue, Result as VodResult, Url as PlayUrl};
         let mut state = AppState {
@@ -10971,6 +11220,11 @@ mod tests {
             "player-local-subtitle",
             "player-subtitle-earlier",
             "player-subtitle-later",
+            "player-skip-controls",
+            "player-opening",
+            "player-opening-reset",
+            "player-ending",
+            "player-ending-reset",
             "player-danmaku-toggle",
             "player-scale-toggle",
             "player-slower",
