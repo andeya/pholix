@@ -200,6 +200,27 @@ pub struct Status {
     pub live: bool,
 }
 
+/// 局域网扫描 `/device` 返回的本机信息（TV `bean/Device`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// 稳定标识；TV 端用于设备去重与别名。
+    pub uuid: String,
+    pub name: String,
+    /// TV `Product.getDeviceType`：0 电视/大屏、1 手机。
+    pub kind: u8,
+}
+
+impl DeviceInfo {
+    #[must_use]
+    pub fn new(uuid: impl Into<String>, name: impl Into<String>, kind: u8) -> Self {
+        Self {
+            uuid: uuid.into(),
+            name: name.into(),
+            kind,
+        }
+    }
+}
+
 /// 遥控服务句柄。
 #[derive(Debug)]
 pub struct Remote {
@@ -417,18 +438,21 @@ pub fn start(
     commands: Sender<Command>,
     actions: Sender<Action>,
     status: Arc<Mutex<Status>>,
+    device: DeviceInfo,
 ) -> Result<Remote, String> {
     let enabled = Arc::new(AtomicBool::new(true));
     let screenshot_busy = Arc::new(AtomicBool::new(false));
     let keys = Arc::new(Mutex::new(KeyState::default()));
     let pairing = Arc::new(Pairing::random());
     let pairing_code = pairing.code().to_owned();
+    let device_json = Arc::new(std::sync::OnceLock::<String>::new());
     let handler = {
         let token = token.clone();
         let enabled = Arc::clone(&enabled);
         let screenshot_busy = Arc::clone(&screenshot_busy);
         let keys = Arc::clone(&keys);
         let pairing = Arc::clone(&pairing);
+        let device_json = Arc::clone(&device_json);
         Arc::new(move |request: Request| -> Response {
             if request.method == "GET" && request.path == "/remote/ws" {
                 return websocket(request, &token, &enabled, &status, Some(&pairing));
@@ -443,18 +467,44 @@ pub fn start(
                 &screenshot_busy,
                 &keys,
                 Some(&pairing),
+                device_json.get().map(String::as_str),
             )
         })
     };
-    let server = pholix_server::serve_on(("0.0.0.0", 0), handler)?;
+    // 与 TV 一致优先 9978..=9998，便于 TV 客户端扫描；全被占用时退回系统分配端口。
+    let server = bind_remote(handler)?;
     let ip = lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    let url = format!("http://{ip}:{}/", server.addr().port());
+    let port = server.addr().port();
+    let _ = device_json.set(device_payload(&device, &format!("http://{ip}:{port}")));
+    let url = format!("http://{ip}:{port}/");
     Ok(Remote {
         server,
         url,
         enabled,
         pairing_code,
     })
+}
+
+fn bind_remote(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Result<Server, String> {
+    for port in 9978..=9998 {
+        if let Ok(server) = pholix_server::serve_on(("0.0.0.0", port), Arc::clone(&handler)) {
+            return Ok(server);
+        }
+    }
+    pholix_server::serve_on(("0.0.0.0", 0), handler)
+}
+
+fn device_payload(device: &DeviceInfo, address: &str) -> String {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
+    format!(
+        r#"{{"uuid":{},"name":{},"ip":{},"type":{},"time":{time}}}"#,
+        json(&device.uuid),
+        json(&device.name),
+        json(address),
+        device.kind
+    )
 }
 
 /// 测试用的无载荷入口：只有控制类请求能发命令，动作请求会被丢弃。
@@ -496,6 +546,7 @@ fn dispatch(
         screenshot_busy,
         keys,
         None,
+        None,
     )
 }
 
@@ -510,7 +561,17 @@ fn dispatch_with(
     screenshot_busy: &AtomicBool,
     keys: &Mutex<KeyState>,
     pairing: Option<&Pairing>,
+    device: Option<&str>,
 ) -> Response {
+    if request.path == "/device" {
+        return match (request.method.as_str(), device) {
+            ("GET" | "HEAD", Some(device)) => {
+                Response::text(200, "application/json", device.to_owned())
+            }
+            ("GET" | "HEAD", None) => Response::text(404, "text/plain; charset=utf-8", "not found"),
+            _ => Response::text(405, "text/plain; charset=utf-8", "method not allowed"),
+        };
+    }
     if request.path == "/" && request.method == "GET" {
         if let Some(pairing) = pairing {
             if request.query.get("k").map(String::as_str) == Some(token) {
@@ -2486,7 +2547,14 @@ mod tests {
             title: "片名".to_owned(),
             ..Status::default()
         }));
-        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
+        let remote = start(
+            "tok".to_owned(),
+            tx,
+            actions,
+            status,
+            DeviceInfo::new("uuid-1", "Pholix", 0),
+        )
+        .unwrap();
         let addr = remote.addr();
         let get = |path: &str| {
             use std::io::{Read, Write};
@@ -2502,6 +2570,10 @@ mod tests {
         };
         let page = get("/?k=tok");
         assert!(page.contains("Pholix 遥控"));
+        let device = get("/device");
+        assert!(device.contains(r#""uuid":"uuid-1""#), "{device}");
+        assert!(device.contains(r#""name":"Pholix""#), "{device}");
+        assert!(device.contains(r#""ip":"http://"#), "{device}");
         assert!(page.contains(r#"<img id="art" alt="" hidden>"#));
         assert!(page.contains(r#"<input id="seek" type="range""#));
         assert!(page.contains(r#"<input id="volume" type="range""#));
@@ -2535,7 +2607,14 @@ mod tests {
             title: "片名".to_owned(),
             ..Status::default()
         }));
-        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
+        let remote = start(
+            "tok".to_owned(),
+            tx,
+            actions,
+            status,
+            DeviceInfo::new("uuid-1", "Pholix", 0),
+        )
+        .unwrap();
         let addr = remote.addr();
         let send = |request: &str| {
             let mut stream = std::net::TcpStream::connect(addr).unwrap();
@@ -2576,7 +2655,14 @@ mod tests {
             playing: true,
             ..Status::default()
         }));
-        let remote = start("tok".to_owned(), tx, actions, status).unwrap();
+        let remote = start(
+            "tok".to_owned(),
+            tx,
+            actions,
+            status,
+            DeviceInfo::new("uuid-1", "Pholix", 0),
+        )
+        .unwrap();
         let addr = remote.addr();
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
         stream
@@ -2642,6 +2728,7 @@ mod tests {
                 &busy,
                 &keys,
                 Some(&pairing),
+                None,
             )
         };
 
@@ -2726,11 +2813,31 @@ mod tests {
     }
 
     #[test]
+    fn device_json_reports_scan_fields() {
+        let body = device_payload(
+            &DeviceInfo::new("u\"1", "客厅", 1),
+            "http://192.168.1.5:9978",
+        );
+        assert!(body.contains(r#""uuid":"u\"1""#), "{body}");
+        assert!(body.contains(r#""name":"客厅""#), "{body}");
+        assert!(body.contains(r#""ip":"http://192.168.1.5:9978""#), "{body}");
+        assert!(body.contains(r#""type":1"#), "{body}");
+        assert!(body.contains(r#""time":"#), "{body}");
+    }
+
+    #[test]
     fn remote_url_omits_the_token_and_exposes_the_pairing_code() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let (actions, _action_rx) = std::sync::mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
-        let remote = start("secret".to_owned(), tx, actions, status).unwrap();
+        let remote = start(
+            "secret".to_owned(),
+            tx,
+            actions,
+            status,
+            DeviceInfo::new("uuid-1", "Pholix", 0),
+        )
+        .unwrap();
         assert!(!remote.url().contains("secret"));
         assert!(remote.url().ends_with('/'));
         assert_eq!(remote.pairing_code().len(), 6);

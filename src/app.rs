@@ -5112,8 +5112,19 @@ impl AppState {
         if enabled && self.remote.is_none() {
             let (tx, rx) = mpsc::channel();
             let (actions, action_rx) = mpsc::channel();
-            match pholix_remote::start(remote_token(), tx, actions, Arc::clone(&self.remote_status))
-            {
+            let uuid = self.ensure_device_uuid();
+            let device = pholix_remote::DeviceInfo::new(
+                uuid,
+                "Pholix",
+                u8::from(cfg!(any(target_os = "android", target_os = "ios"))),
+            );
+            match pholix_remote::start(
+                remote_token(),
+                tx,
+                actions,
+                Arc::clone(&self.remote_status),
+                device,
+            ) {
                 Ok(remote) => {
                     self.settings.set_note(pholix_ui::tf!(
                         "remote.started",
@@ -9894,6 +9905,19 @@ impl AppState {
         save_settings(self.settings.settings());
     }
 
+    /// 本机稳定设备标识；DLNA UDN 与 `/device` 扫描共用，首次生成后落盘。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ensure_device_uuid(&mut self) -> String {
+        if self.settings.dlna_uuid().is_empty() {
+            let uuid = new_renderer_uuid();
+            self.settings.set_dlna_uuid(uuid.clone());
+            save_settings(self.settings.settings());
+            uuid
+        } else {
+            self.settings.dlna_uuid().to_owned()
+        }
+    }
+
     /// 按偏好起停 DLNA 接收端；启动失败时把开关回写为关闭。
     #[cfg(not(target_arch = "wasm32"))]
     fn sync_cast_receive(&mut self) -> bool {
@@ -9907,14 +9931,7 @@ impl AppState {
         let renderer = Arc::new(Mutex::new(pholix_dlna::renderer::Renderer::default()));
         let ip = pholix_dlna::host::local_ipv4();
         let bind = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
-        let uuid = if self.settings.dlna_uuid().is_empty() {
-            let uuid = new_renderer_uuid();
-            self.settings.set_dlna_uuid(uuid.clone());
-            save_settings(self.settings.settings());
-            uuid
-        } else {
-            self.settings.dlna_uuid().to_owned()
-        };
+        let uuid = self.ensure_device_uuid();
         match pholix_dlna::host::start(Arc::clone(&renderer), "Pholix", &uuid, ip, bind) {
             Ok(host) => {
                 self.error = None;
@@ -15810,7 +15827,7 @@ mod tests {
         assert_eq!(
             remote_depot(" https://a.example/config "),
             Some(Depot {
-                name: "远程配置".to_owned(),
+                name: pholix_ui::t!("config.remote_name").to_owned(),
                 url: "https://a.example/config".to_owned(),
             })
         );
