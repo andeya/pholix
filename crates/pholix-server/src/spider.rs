@@ -162,12 +162,10 @@ impl SpiderTestService {
             session.close();
             return Ok(json_response(200, &json!({})));
         }
-        if method == "GET"
-            && matches!(
-                request.path.as_str(),
-                "/spider-api/files" | "/spider-api/versions"
-            )
-        {
+        if method == "GET" && request.path == format!("{API}/files") {
+            return self.files(request);
+        }
+        if method == "GET" && request.path == format!("{API}/versions") {
             return Err(Failure::unsupported(
                 "Source files are not available on this platform",
                 "source_files_unavailable",
@@ -177,6 +175,70 @@ impl SpiderTestService {
             return Ok(json_response(405, &json!({"error": "POST required"})));
         }
         self.execute(&session, request)
+    }
+
+    /// 列出源码目录（TV `SpiderTest.list`）：只返回目录与 `.js` 文件，目录在前、名称忽略大小写排序。
+    fn files(&self, request: &Request) -> Result<Response, Failure> {
+        let open_error =
+            || Failure::Internal("Cannot open folder. Check file permission.".to_owned());
+        let root = std::fs::canonicalize(self.host.root()).map_err(|_| open_error())?;
+        let requested = request
+            .query
+            .get("path")
+            .map_or_else(|| root.clone(), std::path::PathBuf::from);
+        let dir = std::fs::canonicalize(requested).map_err(|_| open_error())?;
+        if !dir.starts_with(&root) {
+            return Err(Failure::Forbidden(
+                "Choose a file in shared storage".to_owned(),
+            ));
+        }
+        if !dir.is_dir() {
+            return Err(open_error());
+        }
+        let read = std::fs::read_dir(&dir).map_err(|_| open_error())?;
+        let mut entries = Vec::new();
+        for entry in read.flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let directory = metadata.is_dir();
+            if directory || name.ends_with(".js") {
+                entries.push((name, entry.path(), directory));
+            }
+        }
+        entries.sort_by(|left, right| {
+            right
+                .2
+                .cmp(&left.2)
+                .then_with(|| left.0.to_lowercase().cmp(&right.0.to_lowercase()))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .map(|(name, path, directory)| {
+                json!({
+                    "name": name,
+                    "path": path.to_string_lossy(),
+                    "directory": directory,
+                })
+            })
+            .collect();
+        let parent = if dir == root {
+            Value::Null
+        } else {
+            dir.parent().map_or(Value::Null, |parent| {
+                Value::String(parent.to_string_lossy().into_owned())
+            })
+        };
+        Ok(json_response(
+            200,
+            &json!({
+                "path": dir.to_string_lossy(),
+                "parent": parent,
+                "entries": entries,
+            }),
+        ))
     }
 
     fn create(&self) -> Result<Arc<Session>, Failure> {
@@ -885,15 +947,21 @@ mod tests {
         play: Mutex<Vec<String>>,
         cancel: Arc<AtomicBool>,
         dropped: Arc<AtomicBool>,
+        root: String,
     }
 
     impl FakeHost {
         fn new(mode: &str) -> Arc<Self> {
+            Self::with_root(mode, "/tmp/spider")
+        }
+
+        fn with_root(mode: &str, root: &str) -> Arc<Self> {
             Arc::new(Self {
                 mode: Mutex::new(mode.to_owned()),
                 play: Mutex::new(Vec::new()),
                 cancel: Arc::new(AtomicBool::new(false)),
                 dropped: Arc::new(AtomicBool::new(false)),
+                root: root.to_owned(),
             })
         }
 
@@ -904,7 +972,7 @@ mod tests {
 
     impl SpiderHost for FakeHost {
         fn root(&self) -> String {
-            "/tmp/spider".to_owned()
+            self.root.clone()
         }
 
         fn load(&self, _api: &str, _ext: &str, _timeout: Duration) -> Result<LoadedSpider, String> {
@@ -1424,8 +1492,21 @@ mod tests {
         let files = service
             .handle(&request("GET", "/spider-api/files", Some(&session), None))
             .unwrap();
-        assert_eq!(files.status, 501);
-        assert_eq!(body_json(&files)["code"], "source_files_unavailable");
+        assert_eq!(files.status, 500);
+        assert_eq!(
+            body_json(&files)["error"],
+            "Cannot open folder. Check file permission."
+        );
+        let versions = service
+            .handle(&request(
+                "GET",
+                "/spider-api/versions",
+                Some(&session),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(versions.status, 501);
+        assert_eq!(body_json(&versions)["code"], "source_files_unavailable");
 
         let unknown = service
             .handle(&request(
@@ -1470,5 +1551,87 @@ mod tests {
         assert!(service
             .handle(&request("GET", "/other", None, None))
             .is_none());
+    }
+    #[test]
+    fn lists_source_files_under_the_root() {
+        let root = std::env::temp_dir().join(format!("pholix-spider-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.js"), "// a").unwrap();
+        std::fs::write(root.join("C.js"), "// c").unwrap();
+        std::fs::write(root.join("b.py"), "print(1)").unwrap();
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        let host = FakeHost::with_root("echo", &root.to_string_lossy());
+        let service = SpiderTestService::new(host);
+        let session = create(&service);
+        let canonical = std::fs::canonicalize(&root).unwrap();
+
+        let listed = service
+            .handle(&request("GET", "/spider-api/files", Some(&session), None))
+            .unwrap();
+        assert_eq!(listed.status, 200);
+        let body = body_json(&listed);
+        assert_eq!(body["path"], canonical.to_string_lossy().as_ref());
+        assert!(body["parent"].is_null());
+        let entries = body["entries"].as_array().unwrap();
+        let names: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["sub", "a.js", "C.js"]);
+        assert_eq!(entries[0]["directory"], true);
+        assert_eq!(entries[1]["directory"], false);
+        assert_eq!(
+            entries[1]["path"],
+            canonical.join("a.js").to_string_lossy().as_ref()
+        );
+
+        let mut query = request("GET", "/spider-api/files", Some(&session), None);
+        query.query.insert(
+            "path".to_owned(),
+            canonical.join("sub").to_string_lossy().into_owned(),
+        );
+        let sub = service.handle(&query).unwrap();
+        assert_eq!(sub.status, 200);
+        let body = body_json(&sub);
+        assert_eq!(
+            body["path"],
+            canonical.join("sub").to_string_lossy().as_ref()
+        );
+        assert_eq!(body["parent"], canonical.to_string_lossy().as_ref());
+        assert!(body["entries"].as_array().unwrap().is_empty());
+
+        let mut outside = request("GET", "/spider-api/files", Some(&session), None);
+        outside.query.insert(
+            "path".to_owned(),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        );
+        let rejected = service.handle(&outside).unwrap();
+        assert_eq!(rejected.status, 403);
+        assert_eq!(
+            body_json(&rejected)["error"],
+            "Choose a file in shared storage"
+        );
+
+        let mut file = request("GET", "/spider-api/files", Some(&session), None);
+        file.query.insert(
+            "path".to_owned(),
+            canonical.join("a.js").to_string_lossy().into_owned(),
+        );
+        let not_dir = service.handle(&file).unwrap();
+        assert_eq!(not_dir.status, 500);
+        assert_eq!(
+            body_json(&not_dir)["error"],
+            "Cannot open folder. Check file permission."
+        );
+
+        let mut missing = request("GET", "/spider-api/files", Some(&session), None);
+        missing.query.insert(
+            "path".to_owned(),
+            canonical.join("nope").to_string_lossy().into_owned(),
+        );
+        assert_eq!(service.handle(&missing).unwrap().status, 500);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
