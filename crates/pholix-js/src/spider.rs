@@ -50,7 +50,50 @@ enum Job {
         args: String,
         reply: Sender<Result<String, JsError>>,
     },
+    StartDanmaku {
+        id: String,
+        sender: Sender<serde_json::Value>,
+        reply: Sender<Result<u64, JsError>>,
+    },
+    StopDanmaku {
+        token: u64,
+    },
     Stop,
+}
+
+/// 一条插件弹幕订阅；`Drop` 时通知插件停止。
+pub struct DanmakuSubscription {
+    receiver: Receiver<serde_json::Value>,
+    sender: Sender<Job>,
+    token: u64,
+}
+
+impl DanmakuSubscription {
+    /// 插件通过 `host.emitDanmaku(token, item)` 投递的条目。
+    #[must_use]
+    pub fn receiver(&self) -> &Receiver<serde_json::Value> {
+        &self.receiver
+    }
+
+    /// 订阅 token；调试日志用。
+    #[must_use]
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
+    /// 主动停止订阅并等待插件释放回调；重复调用无副作用。
+    pub fn close(&mut self) {
+        if self.token != 0 {
+            let _ = self.sender.send(Job::StopDanmaku { token: self.token });
+            self.token = 0;
+        }
+    }
+}
+
+impl Drop for DanmakuSubscription {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 /// 在独立线程里持有一个 `JsEngine` 的插件实例。
@@ -97,6 +140,31 @@ impl JsSpider {
     #[must_use]
     pub fn site_key(&self) -> &str {
         &self.site_key
+    }
+
+    /// 订阅插件弹幕：调用插件 `startDanmaku(id, token)`，之后宿主侧 `recv` 收条目。
+    ///
+    /// # Errors
+    /// 工作线程退出、插件未实现 `startDanmaku` 或调用失败。
+    pub fn danmaku(&self, id: &str) -> Result<DanmakuSubscription, SpiderError> {
+        let (sender, receiver) = mpsc::channel();
+        let (reply, answer) = mpsc::channel();
+        self.sender
+            .send(Job::StartDanmaku {
+                id: id.to_owned(),
+                sender,
+                reply,
+            })
+            .map_err(|_| SpiderError::new("JS 工作线程已退出"))?;
+        let token = answer
+            .recv()
+            .map_err(|_| SpiderError::new("JS 工作线程未返回结果"))?
+            .map_err(|error| SpiderError::new(error.to_string()))?;
+        Ok(DanmakuSubscription {
+            receiver,
+            sender: self.sender.clone(),
+            token,
+        })
     }
 
     fn call(&self, name: &str, args: String) -> Result<String, SpiderError> {
@@ -195,6 +263,42 @@ fn run(
                     (_, result) => result,
                 };
                 let _ = reply.send(result);
+            }
+            Job::StartDanmaku { id, sender, reply } => {
+                if poisoned {
+                    let _ = reply.send(Err(JsError::new(
+                        "JS 插件已因超时中止，需重建实例".to_owned(),
+                    )));
+                    continue;
+                }
+                let token = engine.add_danmaku(sender);
+                engine.set_timeout(Some(options.timeout));
+                let result =
+                    engine.call_json("startDanmaku", &serde_json::json!([id, token]).to_string());
+                let timed_out = engine.timed_out();
+                engine.set_timeout(None);
+                let result = match (timed_out, result) {
+                    (true, Err(error)) => {
+                        poisoned = true;
+                        Err(JsError::new(format!(
+                            "JS 插件 startDanmaku 超时（{}s）：{error}",
+                            options.timeout.as_secs()
+                        )))
+                    }
+                    (_, result) => result,
+                };
+                if result.is_err() {
+                    engine.remove_danmaku(token);
+                }
+                let _ = reply.send(result.map(|_| token));
+            }
+            Job::StopDanmaku { token } => {
+                if engine.remove_danmaku(token) && !poisoned {
+                    engine.set_timeout(Some(options.timeout));
+                    let _ =
+                        engine.call_json("stopDanmaku", &serde_json::json!([token]).to_string());
+                    engine.set_timeout(None);
+                }
             }
             Job::Stop => break,
         }
@@ -377,6 +481,24 @@ mod tests {
             .category_content("tid", "2", true, &BTreeMap::new())
             .unwrap();
         assert_eq!(category, r#"{"list":[{"vod_id":"tid","vod_name":"2"}]}"#);
+    }
+
+    #[test]
+    fn danmaku_subscription_forwards_emitted_items() {
+        let source = r#"
+            function startDanmaku(id, token) {
+                __pholix_host.emitDanmaku(token, { text: id });
+            }
+            function stopDanmaku(token) {}
+        "#;
+        let spider = JsSpider::spawn(source, JsSpiderOptions::default()).unwrap();
+        let mut subscription = spider.danmaku("42").unwrap();
+        let item = subscription
+            .receiver()
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(item["text"], "42");
+        subscription.close();
     }
 
     #[test]
