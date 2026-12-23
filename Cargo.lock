@@ -1761,6 +1761,12 @@ version = "0.1.0"
 [[package]]
 name = "pholix-platform"
 version = "0.1.0"
+dependencies = [
+ "pholix-core",
+ "pholix-net",
+ "rune-notify",
+ "serde_json",
+]
 
 [[package]]
 name = "pholix-playback"
@@ -2596,6 +2602,19 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
 dependencies = [
  "rune-alloc",
+]
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=12d3a1cf84400808fc11e4a1e84951d82df16f8c#12d3a1cf84400808fc11e4a1e84951d82df16f8c"
+dependencies = [
+ "js-sys",
+ "rune-core",
+ "rune-dbus",
+ "rune-objc",
+ "rune-win32",
+ "wasm-bindgen",
 ]
 
 [[package]]

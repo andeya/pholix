@@ -71,6 +71,7 @@ web-sys = { version = "0.3", features = ["Location", "Performance", "Storage", "
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
 rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "json", "media", "png", "jpeg", "webp", "retained-paint", "partial-damage", "layer-effects"] }
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
