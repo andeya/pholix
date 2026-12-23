@@ -4,7 +4,7 @@
 
 | TV 文件 | Rust | 状态 |
 | --- | --- | --- |
-| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote`（GET 播放快照 + POST 控制）、`/remote/key`（GET 页面按键 + POST TV 按住状态机）、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/subtitle`、`/remote/danmaku`、`/remote/repeat`、`/remote/scale`、`/remote/subtitle-track`、`/remote/danmaku-track`、`/remote/status` | 部分（TV 控制/按键协议、进度、音量、倍速、字幕/弹幕/单集循环开关、画面比例、字幕轨/弹幕源切换、播放状态与海报；TV `/remote/subtitle`、`/remote/danmaku` POST 未移植） |
+| `server/process/Remote.java`（`/remote`、`/remote/key`、`/remote/info`） | `start` + `handle` 的 `/`、`/remote`（GET 播放快照 + POST 控制）、`/remote/key`（GET 页面按键 + POST TV 按住状态机）、`/remote/seek`、`/remote/volume`、`/remote/speed`、`/remote/subtitle`、`/remote/danmaku`、`/remote/repeat`、`/remote/scale`、`/remote/subtitle-track`、`/remote/danmaku-track`、`/remote/status` | 完成（TV 控制/按键/字幕弹幕媒体协议、进度、音量、倍速、字幕/弹幕/单集循环开关、画面比例、字幕轨/弹幕源切换、播放状态与海报） |
 | `assets/remote.html` + `js/remote.js` | 内嵌 `PAGE`（移动端按钮、2s 轮询、发送弹幕、「更多操作」面板：搜索/推送/刷新/字幕站密钥/本机字幕） | 简化重写 |
 | `server/process/Remote.java` 的 `/remote/artwork`、`/log/info` | `/remote/artwork`、`/log/info` + 页面 `<img>`/日志区 | 完成（海报按 md5 key 校验；data URI 直接解码，远程地址由局域网服务代理字节） |
 | `server/process/Media.java` | `/media` | 完成（token 保护；无播放器回 `{}`） |
@@ -36,8 +36,9 @@
 15. `GET /remote/ws?k=<token>` 升级为 WebSocket（`pholix-server::ws`）：token/开关校验失败仍 403；升级成功后立即推送一帧状态 JSON（与 `/remote/status` 同字段），随后每秒推送一次，期间读取客户端 ping（回 pong）与 close 帧，开关关闭或连接断开即结束；页面优先用 WebSocket 渲染状态，断开后 2 秒重连，连接期间停止 2 秒轮询并保留轮询兜底。
 16. TV 遥控协议 `GET /remote`：返回 `{"active":false}`（无播放或未生成 `mediaKey`）或完整播放快照（`active/title/subtitle/mediaKey/artwork/position/duration/state/playWhenReady/repeatOne/live/canNavigate/canSeek/canSetSpeed/speed/engine/video`）；`mediaKey` 为每次起播生成的 32 位小写十六进制，`Status.title` 的「片名 · 剧集」拆回 `title`/`subtitle`，`state` 按播放中 3 / 暂停 2 映射，直播时 `canSeek`/`canSetSpeed` 为 false；响应 `Cache-Control: no-store`。
 17. TV 遥控协议 `POST /remote`（表单 `type` + `key`）与 `POST /remote/key`（表单 `key`/`action`/`id`）：token 可放查询或表单，POST 正文必须是 `application/x-www-form-urlencoded`（否则 400），两者都校验同源 `Origin`/`Host`。控制 `type` 仅 `play/pause/stop/prev/next/repeat_on/repeat_off/seek/speed`（未知 400）；`key` 必须是 32 位小写十六进制（格式非法 400），与当前播放 `mediaKey` 不匹配或无播放回 409 + 当前播放快照；`seek` 的 `position` 为非负毫秒（非法 400，直播/无时长 409），`speed` 为 0.1–5.0（非法 400，直播 409），直播拒绝 `repeat_on`/`repeat_off`（409）；成功下发 `Command` 后回 200 + 当前快照。按键 `key` 支持 `up/down/left/right/ok/back/menu/0-9`（映射 `Command::{Up,Down,Left,Right,Enter,Back,Menu,Digit}`，`menu` 在宿主映射 `Key::ContextMenu`，数字键映射 `Key::Text`）；`action` 缺省 `press`，仅 `press/down/repeat/up/cancel`，非 `press` 时 `id` 必须是 1–64 位字母数字/连字符（否则 400）；同一时刻只允许一个按住键（重复 down 409），`repeat` 需匹配当前键与 `id`（否则 409）并重新下发按键，`up`/`cancel` 释放，5 秒未续期自动释放；响应 `{"accepted":true,"holding":bool}`，冲突回 409 `Remote key unavailable`，所有响应 `no-store`。
+18. TV 媒体切换 `POST /remote/subtitle` 与 `POST /remote/danmaku`（表单 `path` + `key`）：同源校验、`path` 非空/≤4096 字符/无控制字符（否则 400 `Invalid media path`）、`key` 为 32 位十六进制（否则 400 `Invalid playback key`）、`key` 与当前播放 `mediaKey` 匹配且存在播放（否则 409 + 当前快照）；直播回 409 `Playback unavailable`；字幕 `path` 为 HTTP(S) 地址时发 `Action::Refresh(Refresh::Subtitle)`，其余按本机路径发 `Action::File`；弹幕只接受 HTTP(S) 或 `spider://` 地址并发 `Action::Refresh(Refresh::Danmaku)`，本机弹幕文件不支持（400）；成功回 200 + 播放快照，通道断开 503。
 
 ## 未移植
 
 - 配对码/多用户鉴权；当前局域网内拿到完整 URL（含 token）即可操作。
-- TV 遥控的 `POST /remote/subtitle`、`POST /remote/danmaku`（按本机/URL 路径切换字幕与弹幕）以及同源 TV 遥控页静态资源；当前仅实现 `/remote` 控制与 `/remote/key` 按键协议。
+- 同源 TV 遥控页静态资源（`/remote.html` 等）；本机弹幕文件切换不支持（仅支持 URL / `spider://`）。
