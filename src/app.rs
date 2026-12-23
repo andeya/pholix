@@ -6281,6 +6281,53 @@ impl AppState {
                 self.push_log(format!("遥控：设置字幕密钥 {name}"));
                 true
             }
+            pholix_remote::Action::File(path) => self.apply_remote_file(&path),
+        }
+    }
+
+    /// 遥控端请求打开本机文件：只接受字幕扩展名并直接挂到当前播放页；APK 安装不在本平台能力内。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_remote_file(&mut self, path: &str) -> bool {
+        if path.to_ascii_lowercase().ends_with(".apk") {
+            self.set_error("当前平台不支持安装 APK");
+            return true;
+        }
+        if pholix_subtitle::Format::detect(path).is_none() {
+            self.set_error("遥控文件仅支持字幕");
+            return true;
+        }
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("remote")
+            .to_owned();
+        let bytes = match std::fs::metadata(path).and_then(|meta| {
+            if meta.len() > MAX_LOCAL_SUBTITLE_BYTES as u64 {
+                Err(std::io::Error::other("字幕文件超过 8 MiB"))
+            } else {
+                std::fs::read(path)
+            }
+        }) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.subtitle_note = format!("读取字幕失败：{error}");
+                self.push_log(format!("遥控：读取字幕失败 {error}"));
+                return true;
+            }
+        };
+        match local_subtitle(&name, &bytes) {
+            Ok(cues) => {
+                self.push_log(format!("遥控：载入字幕 {name}"));
+                self.apply_local_subtitle(name, cues);
+                true
+            }
+            Err(error) => {
+                self.subtitle_note = error;
+                true
+            }
         }
     }
 
@@ -11616,6 +11663,28 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn remote_file_loads_a_local_subtitle_on_the_player_screen() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        let path =
+            std::env::temp_dir().join(format!("pholix-remote-sub-{}.srt", std::process::id()));
+        std::fs::write(&path, "1\n00:00:01,000 --> 00:00:03,000\n遥控字幕\n").unwrap();
+        let text = path.to_string_lossy().into_owned();
+        assert!(!state.apply_remote_file(&text));
+        state.screen = Screen::Player;
+        assert!(state.apply_remote_file(&text));
+        assert_eq!(state.subtitles.len(), 1);
+        assert!(state.subtitle_on);
+        assert!(state.subtitle_note.contains("已载入本地字幕"));
+        let _ = std::fs::remove_file(&path);
+
+        assert!(state.apply_remote_file("/tmp/app.apk"));
+        assert_eq!(state.error.as_deref(), Some("当前平台不支持安装 APK"));
+        state.error = None;
+        assert!(state.apply_remote_file("/tmp/notes.txt"));
+        assert_eq!(state.error.as_deref(), Some("遥控文件仅支持字幕"));
     }
 
     #[test]

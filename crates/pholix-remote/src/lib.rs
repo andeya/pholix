@@ -103,6 +103,8 @@ pub enum Action {
     Refresh(Refresh),
     /// 把字幕站密钥填进当前打开的密钥页并保存；`name` 为服务名。
     Setting { name: String, text: String },
+    /// 让宿主打开本机文件：字幕文件直接载入播放页，其它类型按平台能力处理。
+    File(String),
 }
 
 /// 页面轮询的播放状态。
@@ -453,6 +455,16 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 .map(|text| Action::Danmaku(text.to_owned())),
             Some("refresh") => refresh_action(request),
             Some("setting") => setting_action(request),
+            Some("file") => request
+                .query
+                .get("path")
+                .map(|path| path.trim())
+                .filter(|path| {
+                    !path.is_empty()
+                        && path.chars().count() <= 4096
+                        && !path.chars().any(char::is_control)
+                })
+                .map(|path| Action::File(path.to_owned())),
             _ => None,
         };
         return match action {
@@ -461,7 +473,10 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                 Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
             },
             None if job.is_some_and(|job| {
-                matches!(job, "push" | "search" | "danmaku" | "refresh" | "setting")
+                matches!(
+                    job,
+                    "push" | "search" | "danmaku" | "refresh" | "setting" | "file"
+                )
             }) =>
             {
                 Response::text(400, "application/json", r#"{"ok":false}"#)
@@ -1256,6 +1271,14 @@ mod tests {
                     text: "token-1".to_owned(),
                 },
             ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "file"),
+                    ("path", " /sdcard/My Movie.srt "),
+                ],
+                Action::File("/sdcard/My Movie.srt".to_owned()),
+            ),
         ] {
             let response = dispatch(
                 &request("/action", &query),
@@ -1307,6 +1330,9 @@ mod tests {
                 ("name", "a\nb"),
                 ("text", "tok"),
             ],
+            vec![("k", "t"), ("do", "file")],
+            vec![("k", "t"), ("do", "file"), ("path", "  ")],
+            vec![("k", "t"), ("do", "file"), ("path", "a\nb.srt")],
         ] {
             assert_eq!(
                 dispatch(
