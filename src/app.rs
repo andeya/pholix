@@ -1718,6 +1718,20 @@ impl LocalDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn sync_history(&self, records: &[pholix_store::model::HistoryRecord], force: bool) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.sync_history(records, force);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_keeps(&self, records: &[pholix_store::model::KeepRecord], force: bool) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.sync_keeps(records, force);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, record: &pholix_store::model::HistoryRecord) {
         if let Some(database) = &self.0 {
             let _ = database.save_history(record);
@@ -6367,6 +6381,60 @@ impl AppState {
             }
             pholix_remote::Action::File(path) => self.apply_remote_file(&path),
             pholix_remote::Action::Cast { history, device } => self.apply_cast(&history, &device),
+            pholix_remote::Action::Sync {
+                kind,
+                force,
+                targets,
+            } => self.apply_sync(kind, force, &targets),
+        }
+    }
+
+    /// 接收局域网同步：解析 TV History/Keep JSON 数组并按主键合并进本地库。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_sync(&mut self, kind: pholix_remote::SyncKind, force: bool, targets: &str) -> bool {
+        match kind {
+            pholix_remote::SyncKind::History => {
+                match serde_json::from_str::<Vec<pholix_store::model::HistoryRecord>>(targets) {
+                    Ok(records) => {
+                        let count = records
+                            .iter()
+                            .filter(|record| !record.key.is_empty())
+                            .count();
+                        self.history_db.sync_history(&records, force);
+                        self.history_state = None;
+                        self.push_log(format!(
+                            "同步：接收历史 {count} 条{}",
+                            if force { "（覆盖）" } else { "" }
+                        ));
+                        true
+                    }
+                    Err(_) => {
+                        self.set_error("同步历史数据无效");
+                        true
+                    }
+                }
+            }
+            pholix_remote::SyncKind::Keep => {
+                match serde_json::from_str::<Vec<pholix_store::model::KeepRecord>>(targets) {
+                    Ok(records) => {
+                        let count = records
+                            .iter()
+                            .filter(|record| !record.key.is_empty())
+                            .count();
+                        self.history_db.sync_keeps(&records, force);
+                        self.favorites_state = None;
+                        self.push_log(format!(
+                            "同步：接收收藏 {count} 条{}",
+                            if force { "（覆盖）" } else { "" }
+                        ));
+                        true
+                    }
+                    Err(_) => {
+                        self.set_error("同步收藏数据无效");
+                        true
+                    }
+                }
+            }
         }
     }
 
@@ -11790,6 +11858,35 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn sync_action_accepts_empty_targets_and_reports_invalid_json() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(state.apply_remote_action(pholix_remote::Action::Sync {
+            kind: pholix_remote::SyncKind::History,
+            force: false,
+            targets: "[]".to_owned(),
+        }));
+        assert!(
+            state
+                .logs
+                .back()
+                .is_some_and(|line| line.contains("接收历史 0 条"))
+        );
+        assert!(state.apply_remote_action(pholix_remote::Action::Sync {
+            kind: pholix_remote::SyncKind::History,
+            force: false,
+            targets: "{}".to_owned(),
+        }));
+        assert_eq!(state.error.as_deref(), Some("同步历史数据无效"));
+        state.error = None;
+        assert!(state.apply_remote_action(pholix_remote::Action::Sync {
+            kind: pholix_remote::SyncKind::Keep,
+            force: false,
+            targets: "bad".to_owned(),
+        }));
+        assert_eq!(state.error.as_deref(), Some("同步收藏数据无效"));
     }
 
     #[test]

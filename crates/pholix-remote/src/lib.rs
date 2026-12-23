@@ -90,6 +90,13 @@ pub enum Refresh {
     Subtitle(String),
 }
 
+/// `/action?do=sync` 同步的数据类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncKind {
+    History,
+    Keep,
+}
+
 /// 带载荷的 `/action` 请求；与按键分开，避免把字符串塞进 `Copy` 的 `Command`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -107,6 +114,12 @@ pub enum Action {
     File(String),
     /// 接收局域网投屏：`history` 为 TV History JSON，`device` 为发送方 Device JSON。
     Cast { history: String, device: String },
+    /// 接收局域网同步：`targets` 为 TV History/Keep JSON 数组，`force` 覆盖本地数据。
+    Sync {
+        kind: SyncKind,
+        force: bool,
+        targets: String,
+    },
 }
 
 /// 页面轮询的播放状态。
@@ -450,6 +463,9 @@ fn media_json(status: &Mutex<Status>) -> Response {
 /// `/action?do=control&type=…`：只支持播放控制；其余动作明确回 501。
 fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action>) -> Response {
     let job = request.query.get("do").map(String::as_str);
+    if job == Some("sync") {
+        return sync_action(request, actions);
+    }
     if job != Some("control") {
         let action = match job {
             Some("push") => request
@@ -545,6 +561,41 @@ fn refresh_action(request: &Request) -> Option<Action> {
         _ => return None,
     };
     Some(Action::Refresh(refresh))
+}
+
+/// `/action?do=sync&type=<history|keep>&mode=<0|1|2>&force=true&targets=…`。
+///
+/// 只实现接收（mode 0/1）；mode 2 发送回 501。成功回 `OK`，兼容 TV 发送端对响应正文的校验。
+fn sync_action(request: &Request, actions: &Sender<Action>) -> Response {
+    let kind = match request.query.get("type").map(String::as_str) {
+        Some("history") => SyncKind::History,
+        Some("keep") => SyncKind::Keep,
+        _ => return Response::text(400, "text/plain; charset=utf-8", "invalid sync"),
+    };
+    let mode = request.query.get("mode").map_or("0", String::as_str);
+    if mode == "2" {
+        return Response::text(501, "text/plain; charset=utf-8", "unsupported");
+    }
+    if !matches!(mode, "0" | "1") {
+        return Response::text(400, "text/plain; charset=utf-8", "invalid sync");
+    }
+    let force = request.query.get("force").map(String::as_str) == Some("true");
+    let targets = request
+        .query
+        .get("targets")
+        .map(|targets| targets.trim())
+        .filter(|targets| !targets.is_empty() && targets.len() <= 4 * 1024 * 1024);
+    let Some(targets) = targets else {
+        return Response::text(400, "text/plain; charset=utf-8", "invalid sync");
+    };
+    match actions.send(Action::Sync {
+        kind,
+        force,
+        targets: targets.to_owned(),
+    }) {
+        Ok(()) => Response::text(200, "text/plain; charset=utf-8", "OK"),
+        Err(_) => Response::text(503, "text/plain; charset=utf-8", "busy"),
+    }
 }
 
 /// `/action?do=cast&history=&device=&config=`：`history` 必填（≤256 KiB），`device` ≤16 KiB，`config` 只校验大小（≤2 MiB）。
@@ -1467,6 +1518,89 @@ mod tests {
     }
 
     #[test]
+    fn sync_action_receives_history_and_keep_but_rejects_send_only() {
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        for (kind, expected) in [("history", SyncKind::History), ("keep", SyncKind::Keep)] {
+            let response = dispatch(
+                &request(
+                    "/action",
+                    &[
+                        ("k", "t"),
+                        ("do", "sync"),
+                        ("type", kind),
+                        ("force", "true"),
+                        ("targets", "[{\"key\":\"a\"}]"),
+                    ],
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+            );
+            assert_eq!(response.status, 200);
+            assert_eq!(response.body, b"OK");
+            assert_eq!(
+                action_rx.try_recv().unwrap(),
+                Action::Sync {
+                    kind: expected,
+                    force: true,
+                    targets: "[{\"key\":\"a\"}]".to_owned(),
+                }
+            );
+        }
+        for query in [
+            vec![("k", "t"), ("do", "sync"), ("targets", "[]")],
+            vec![("k", "t"), ("do", "sync"), ("type", "history")],
+            vec![
+                ("k", "t"),
+                ("do", "sync"),
+                ("type", "history"),
+                ("mode", "9"),
+                ("targets", "[]"),
+            ],
+        ] {
+            assert_eq!(
+                dispatch(
+                    &request("/action", &query),
+                    "t",
+                    &enabled,
+                    &commands,
+                    &actions,
+                    &status
+                )
+                .status,
+                400,
+                "{query:?}"
+            );
+        }
+        assert_eq!(
+            dispatch(
+                &request(
+                    "/action",
+                    &[
+                        ("k", "t"),
+                        ("do", "sync"),
+                        ("type", "history"),
+                        ("mode", "2"),
+                        ("targets", "[]")
+                    ],
+                ),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status
+            )
+            .status,
+            501
+        );
+    }
+
+    #[test]
     fn post_action_reads_form_fields_and_still_requires_the_token() {
         let (commands, _command_rx) = std::sync::mpsc::channel();
         let (actions, action_rx) = std::sync::mpsc::channel();
@@ -1526,7 +1660,7 @@ mod tests {
             assert_eq!(response.status, 200, "action {kind}");
             assert_eq!(rx.try_recv().unwrap(), expected);
         }
-        for (do_name, kind, status_code) in [("sync", "", 501), ("control", "", 400)] {
+        for (do_name, kind, status_code) in [("unknown", "", 501), ("control", "", 400)] {
             assert_eq!(
                 handle(
                     &request("/action", &[("k", "t"), ("do", do_name), ("type", kind)]),
