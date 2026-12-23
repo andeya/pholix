@@ -20,6 +20,7 @@
 | `player/effect/video/VideoEffectProfile.java` | `effect::{VideoEffectProfile, VideoAdjustment}` | 完成（纯参数；Media3 `VideoAdjustment` 换成同字段结构） |
 | `utils/SourceUrl.java` | `SourceUrl` | 完成（不含 `TorrentUrl.fromLegacy`） |
 | `utils/TorrentUrl.java` | `TorrentUrl` | 完成（不含旧版路径嗅探） |
+| `newpipe/.../sabr/{SabrSession,UmpReader,PoTokenState}.java` + `proto/youtube/video/sabr.proto` | `sabr::{SabrSession, Response, Segment, SabrError, CancelToken, ...}` | 完成（纯协议；未录制） |
 
 ## 行为清单
 
@@ -79,8 +80,18 @@
 - 已尝试的 `站点键 + 影片 id` 记入集合，避免同一候选重复请求；用户手动选集/换线路会取消在途搜索或详情请求。
 - 换源会接续播放位置：失败前位置 ≥3 秒才续播，并在新源总时长前 5 秒封顶，避免一开播就触发片尾；位置经 `result_position_ms` 交给统一起播逻辑，与新源历史/片头跳过取较大值。
 
+## SABR（YouTube）
+
+1. UMP 分帧：type/size 使用变长整数（首字节高 1 的个数决定后续 0..4 字节）；控制部分 >256 KiB、总响应 >64 MiB 或负数大小报 `Invalid UMP part size`；MEDIA(21) 先读 1 字节 part id 再读 `size-1` 字节，其它部分读完整 payload 交给控制消息。
+2. 控制消息：20 `MediaHeader`（必填 id 在 0..255，video_id 不匹配或重复 id 报错）、22 `MediaEnd`（payload 恰好 1 字节且对应 part 非空；itag 取 `itag` 否则 `format.itag`；只保留 audio/video itag；非初始化时 `sequence >= 1`；`compression == 0` 且带 `length` 时必须等于实际字节数）、35 `NextRequest`、43 `Redirect`、44/46 播放错误、58 `Protection`；未知类型忽略。`Protection == 3` 时立即停止读取。
+3. 请求构造：`Playback` 固定带 `position_ms`/`preferred_height`/`state=1`/`speed=1`/`audio_budget=1`/`video_budget=1`，`initialized` 时再加 `width`/`height` 与 `selected`（audio、video）；`Request` 带 `config`、audio/video `Format`（`last_modified`、非空 `xtags`）与 `Context`（`Client` id/version、PoToken、continuation）。protobuf 按字段号升序编码，解码按 proto2 校验必填字段并跳过未知字段。
+4. PoToken：有 provider 时初始铸造一次；provider 失败、空 token 或超过 4096 字节都视为无 token；铸造次数达 3 次后耗尽；`Protection >= 2` 且未耗尽时清空缓存并安排重新铸造；返回给调用方的是副本。
+5. 验证状态机：`Protection == 2` 且未安排铸造时，无节目的响应累计 pending（3 次后 `request`/`read` 报等待验证）；`Protection == 3` 置为必须验证，无节目响应时立即报需要验证；有节目响应时先返回，`advance` 在非 pending 或有节目时清零 pending 并保存 continuation。
+6. 取消：`CancelToken` 替代 TV 的线程中断检查，在请求前、铸造前后检查并返回 `SABR request cancelled`。
+7. rust-anything：该 unit 为 `ready`，但 TV 侧 NewPipe 整树依赖 Android/Protobuf 生成代码，按 `AGENTS.md` §6.2 不录制；以 9 个 Rust characterization 测试替代。
+
 ## 未移植
 
-- SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR，但宿主没有 SABR 解复用器。
+- SABR/YouTube 播放引擎：`YouTubeQuality` 已随请求保存并在 videoId 不匹配时回退 SABR；`pholix-playback::sabr` 已移植 SABR 协议（UMP 分帧、请求构造、PoToken 与验证状态机），但宿主仍没有 YouTube 提取（Innertube/NewPipe）与 SABR 解复用器。
 - 系统媒体会话、通知栏、锁屏、耳机按键与封面缓存：Rune `Player` 无 `MediaSession`/`MediaMetadata` API，元数据只用于应用标题、投屏与字幕搜索。
 - TV 遥控器长按复位与上下键 ±1 秒微调（pholix 用独立「复位」按钮与直接设定当前值代替）。
