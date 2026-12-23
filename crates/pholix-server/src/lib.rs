@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod download;
+pub mod image;
 pub mod local;
 pub mod ocr;
 pub mod parse;

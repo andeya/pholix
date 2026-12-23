@@ -11376,6 +11376,7 @@ fn ensure_proxy_server() {
     let cache = Arc::new(pholix_server::cache::CacheStore::open(
         catalog::data_dir().map(|dir| dir.join("cache.json")),
     ));
+    let images = Arc::new(pholix_server::image::ImageCache::new());
     let data_dir = catalog::data_dir();
     let local = data_dir
         .clone()
@@ -11399,6 +11400,8 @@ fn ensure_proxy_server() {
             {
                 response
             } else if let Some(response) = pholix_server::parse::handle(&request) {
+                response
+            } else if let Some(response) = pholix_server::image::handle(&request, &images) {
                 response
             } else if let Some(response) = pholix_server::ocr::handle(&request) {
                 response
