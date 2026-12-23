@@ -233,6 +233,14 @@ pub enum Tap {
     PlayerEpisodes,
     /// 播放页的「线路」。
     PlayerLines,
+    /// 把当前位置设为片头。
+    PlayerOpening,
+    /// 片头恢复自动。
+    PlayerOpeningReset,
+    /// 把当前位置设为片尾。
+    PlayerEnding,
+    /// 片尾恢复自动。
+    PlayerEndingReset,
     /// 投屏页的设备行。
     Cast(usize),
     /// 投屏控制：音量 -10。
