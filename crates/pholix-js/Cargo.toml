@@ -23,6 +23,7 @@ rsa = "0.9"
 scraper = "0.20"
 regex = "1"
 sha1 = "0.10"
+pholix-core = { path = "../pholix-core" }
 pholix-net = { path = "../pholix-net" }
 pholix-spider = { path = "../pholix-spider" }
 serde_json = { version = "1", features = ["preserve_order"] }

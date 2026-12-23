@@ -20,9 +20,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 mod crypto;
 mod html;
 mod module;
-mod trans;
 mod url;
 use md5::{Digest as _, Md5};
+use pholix_core::trans;
 use rquickjs::{Context, Function, Module, Runtime, Value};
 use sha2::Sha256;
 
