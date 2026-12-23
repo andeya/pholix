@@ -31,10 +31,10 @@ pub fn releases_url(repo: &str) -> Result<String, String> {
     ))
 }
 
-/// Android 更新包资产名：`pholix-<abi>.apk`（ABI 里的 `-` 换成 `_`，如 `arm64_v8a`）。
+/// Android 更新包资产名：`pholix-app-<abi>.apk`（与 `rune-pkg` 产物同名，如 `pholix-app-arm64-v8a.apk`）。
 #[must_use]
 pub fn apk_asset_name(abi: &str) -> String {
-    format!("pholix-{}.apk", abi.replace('-', "_"))
+    format!("pholix-app-{abi}.apk")
 }
 
 /// 解析 GitHub releases 响应，选出比 `current_version` 新的正式版并带出说明与发布页。
@@ -278,14 +278,14 @@ mod tests {
 
     const RELEASES: &str = r##"[
         {"tag_name":"v1.0.0","draft":false,"prerelease":false,"html_url":"https://example.com/old",
-         "body":"old","assets":[{"name":"pholix-arm64_v8a.apk","state":"uploaded","size":10,"browser_download_url":"https://example.com/old.apk"}]},
+         "body":"old","assets":[{"name":"pholix-app-arm64-v8a.apk","state":"uploaded","size":10,"browser_download_url":"https://example.com/old.apk"}]},
         {"tag_name":"v1.2.0","draft":false,"prerelease":false,"html_url":"https://example.com/new",
-         "body":"# 電視版 1.2.0\n* 修复播放\n# 手機版 1.2.0\n* 手机修复","assets":[{"name":"pholix-arm64_v8a.apk","state":"uploaded","size":20,"browser_download_url":"https://example.com/new.apk","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
+         "body":"# 電視版 1.2.0\n* 修复播放\n# 手機版 1.2.0\n* 手机修复","assets":[{"name":"pholix-app-arm64-v8a.apk","state":"uploaded","size":20,"browser_download_url":"https://example.com/new.apk","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
     ]"##;
 
     #[test]
     fn parse_release_picks_newer_build_with_notes_and_page() {
-        let info = parse_release(RELEASES, "1.0.0", "pholix-arm64_v8a.apk", true)
+        let info = parse_release(RELEASES, "1.0.0", "pholix-app-arm64-v8a.apk", true)
             .unwrap()
             .unwrap();
         assert_eq!(info.package.version, "1.2.0");
@@ -294,11 +294,11 @@ mod tests {
         assert_eq!(info.notes, "• 修复播放");
         assert_eq!(info.page_url, "https://example.com/new");
         assert!(
-            parse_release(RELEASES, "1.2.0", "pholix-arm64_v8a.apk", true)
+            parse_release(RELEASES, "1.2.0", "pholix-app-arm64-v8a.apk", true)
                 .unwrap()
                 .is_none()
         );
-        assert!(parse_release("not json", "1.0.0", "pholix-arm64_v8a.apk", true).is_err());
+        assert!(parse_release("not json", "1.0.0", "pholix-app-arm64-v8a.apk", true).is_err());
     }
 
     #[test]
@@ -309,8 +309,8 @@ mod tests {
         );
         assert!(releases_url(" ").is_err());
         assert!(releases_url("owner/name extra").is_err());
-        assert_eq!(apk_asset_name("arm64-v8a"), "pholix-arm64_v8a.apk");
-        assert_eq!(apk_asset_name("armeabi-v7a"), "pholix-armeabi_v7a.apk");
+        assert_eq!(apk_asset_name("arm64-v8a"), "pholix-app-arm64-v8a.apk");
+        assert_eq!(apk_asset_name("armeabi-v7a"), "pholix-app-armeabi-v7a.apk");
     }
 
     #[test]

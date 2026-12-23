@@ -27,6 +27,7 @@ use pholix_feature_settings::{
     SubtitleKeysState, SubtitleServicesState, TextSettingKind, TextSettingState,
     TranslationServiceEditState, TranslationServicesAction, TranslationServicesState,
 };
+use pholix_platform::update::{InstallAction, ReleaseInfo};
 use rune::tok::{self, type_};
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
@@ -320,6 +321,44 @@ enum Screen {
     Picker,
     /// 播放页的弹幕库手动搜索；媒体继续播放。
     DanmakuSearch,
+    /// 软件更新页。
+    Update,
+}
+
+/// 更新流程阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum UpdateStage {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+/// 更新线程发回的事件。
+#[derive(Debug)]
+enum UpdateEvent {
+    Checked(Result<Option<ReleaseInfo>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Progress(u64, u64),
+    Downloaded(Result<std::path::PathBuf, String>),
+}
+
+/// 应用内更新状态。
+#[derive(Debug, Default)]
+struct UpdateState {
+    stage: UpdateStage,
+    release: Option<ReleaseInfo>,
+    rx: Option<Receiver<UpdateEvent>>,
+    cancel: Option<Arc<AtomicBool>>,
+    progress: (u64, u64),
+    path: Option<std::path::PathBuf>,
+    note: String,
+    manual: bool,
+    dismissed: bool,
 }
 
 /// 播放历史列表。
@@ -3220,6 +3259,10 @@ pub struct AppState {
     dialog_rx: Receiver<DialogRequest>,
     #[cfg(not(target_arch = "wasm32"))]
     dialog_tx: mpsc::Sender<DialogRequest>,
+    /// 应用内更新状态。
+    update: UpdateState,
+    /// 从哪个页面进入更新页。
+    update_back: Screen,
 }
 
 /// 投屏候选设备。
@@ -4879,9 +4922,15 @@ impl AppState {
             dialog_rx,
             #[cfg(not(target_arch = "wasm32"))]
             dialog_tx,
+            update: UpdateState::default(),
+            update_back: Screen::Home,
         };
         state.sync_remote();
         state.apply_boot_live();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !cfg!(test) && state.settings.settings().update {
+            state.check_update(false);
+        }
         state
     }
 
@@ -5890,6 +5939,7 @@ impl AppState {
                 self.danmaku_manual = None;
                 self.screen = Screen::Player;
             }
+            Screen::Update => return self.close_update(),
         }
         true
     }
@@ -6075,6 +6125,10 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     for tap in taps {
         if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
             dirty |= state.open_external_web(tx);
+        } else if state.screen == Screen::Update && matches!(tap, pholix_ui::Tap::UpdateConfirm) {
+            dirty |= state.update_confirm(tx);
+        } else if state.screen == Screen::Update && matches!(tap, pholix_ui::Tap::UpdateCancel) {
+            dirty |= state.update_cancel();
         } else if state.screen == Screen::Dialog && matches!(tap, pholix_ui::Tap::DialogCopy) {
             if let Some(dialog) = state.dialog.as_mut() {
                 dialog.copy_message(tx);
@@ -6116,6 +6170,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_translation_sort();
     dirty |= state.poll_translation_edit();
     dirty |= state.poll_chatgpt(tx);
+    dirty |= state.poll_update();
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
@@ -7314,6 +7369,7 @@ impl AppState {
                 .danmaku_search_page
                 .as_mut()
                 .is_some_and(DanmakuSearchState::submit),
+            Screen::Update => false,
         }
     }
 
@@ -11399,6 +11455,336 @@ impl AppState {
         true
     }
 
+    /// 检查软件更新；`manual` 为真时立刻进入更新页展示检查结果。
+    fn check_update(&mut self, manual: bool) -> bool {
+        if matches!(
+            self.update.stage,
+            UpdateStage::Checking | UpdateStage::Downloading
+        ) {
+            return false;
+        }
+        self.update.manual = manual;
+        self.update.dismissed = false;
+        self.update.stage = UpdateStage::Checking;
+        self.update.release = None;
+        self.update.path = None;
+        self.update.cancel = None;
+        self.update.progress = (0, 0);
+        self.update.note.clear();
+        if manual {
+            self.update_back = self.screen;
+            self.screen = Screen::Update;
+        }
+        let repo = update_repo();
+        let asset = update_asset();
+        let version = env!("CARGO_PKG_VERSION").to_owned();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = mpsc::channel();
+            self.update.rx = Some(rx);
+            let wake = self.wake.0.clone();
+            std::thread::spawn(move || {
+                let result =
+                    pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            pholix_platform::update::check_releases(
+                                &client, &repo, &version, &asset, true,
+                            )
+                        });
+                let _ = tx.send(UpdateEvent::Checked(result));
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+            true
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let result =
+                pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+                    .map_err(|error| error.to_string())
+                    .and_then(|client| {
+                        pholix_platform::update::check_releases(
+                            &client, &repo, &version, &asset, true,
+                        )
+                    });
+            self.apply_update_event(UpdateEvent::Checked(result))
+        }
+    }
+
+    /// 应用更新线程事件；返回状态是否变化。
+    fn apply_update_event(&mut self, event: UpdateEvent) -> bool {
+        match event {
+            UpdateEvent::Checked(Ok(Some(release))) => {
+                self.update.release = Some(release);
+                self.update.stage = UpdateStage::Available;
+                self.update.note.clear();
+                if !self.update.dismissed && self.screen != Screen::Update {
+                    self.update_back = self.screen;
+                    self.screen = Screen::Update;
+                }
+                true
+            }
+            UpdateEvent::Checked(Ok(None)) => {
+                self.update.stage = UpdateStage::UpToDate;
+                if self.update.manual {
+                    if self.screen != Screen::Update {
+                        self.update_back = self.screen;
+                        self.screen = Screen::Update;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            UpdateEvent::Checked(Err(error)) => {
+                self.update.stage = UpdateStage::Failed;
+                self.update.note = pholix_ui::tf!("update.check_failed", ("error", &error));
+                if self.update.manual {
+                    if self.screen != Screen::Update {
+                        self.update_back = self.screen;
+                        self.screen = Screen::Update;
+                    }
+                } else {
+                    self.push_log(self.update.note.clone());
+                }
+                true
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            UpdateEvent::Progress(done, total) => {
+                if self.update.stage != UpdateStage::Downloading {
+                    return false;
+                }
+                self.update.progress = (done, total);
+                true
+            }
+            UpdateEvent::Downloaded(Ok(path)) => {
+                self.update.path = Some(path);
+                self.update.stage = UpdateStage::Ready;
+                self.update.cancel = None;
+                if let Some(release) = self.update.release.as_ref() {
+                    self.update.progress = (release.package.size, release.package.size);
+                    if pholix_platform::update::notifications_available() {
+                        pholix_platform::update::notify_update(
+                            pholix_ui::t!("update.notify_title"),
+                            &pholix_ui::tf!(
+                                "update.notify_body",
+                                ("version", &release.package.version)
+                            ),
+                        );
+                    }
+                }
+                true
+            }
+            UpdateEvent::Downloaded(Err(error)) => {
+                self.update.stage = UpdateStage::Failed;
+                self.update.cancel = None;
+                self.update.note = pholix_ui::tf!("update.download_failed", ("error", &error));
+                true
+            }
+        }
+    }
+
+    /// 收下更新线程事件；返回状态是否变化。
+    fn poll_update(&mut self) -> bool {
+        let Some(rx) = self.update.rx.take() else {
+            return false;
+        };
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(event) => events.push(event),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if !disconnected {
+            self.update.rx = Some(rx);
+        }
+        let mut dirty = false;
+        for event in events {
+            dirty |= self.apply_update_event(event);
+        }
+        if disconnected
+            && matches!(
+                self.update.stage,
+                UpdateStage::Checking | UpdateStage::Downloading
+            )
+        {
+            let error = pholix_ui::t!("update.thread_exited").to_owned();
+            let event = if self.update.stage == UpdateStage::Downloading {
+                UpdateEvent::Downloaded(Err(error))
+            } else {
+                UpdateEvent::Checked(Err(error))
+            };
+            dirty |= self.apply_update_event(event);
+        }
+        dirty
+    }
+
+    /// 启动更新包下载（原生端）；Web 直接打开发布页。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_update_download(&mut self) -> bool {
+        let Some(release) = self.update.release.clone() else {
+            return false;
+        };
+        if self.update.stage == UpdateStage::Downloading {
+            return false;
+        }
+        self.update.stage = UpdateStage::Downloading;
+        self.update.progress = (0, 0);
+        self.update.path = None;
+        self.update.note.clear();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update.cancel = Some(Arc::clone(&cancel));
+        let (tx, rx) = mpsc::channel();
+        self.update.rx = Some(rx);
+        let wake = self.wake.0.clone();
+        let dir = update_dir();
+        std::thread::spawn(move || {
+            let result =
+                pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+                    .map_err(|error| error.to_string())
+                    .and_then(|client| {
+                        let progress = tx.clone();
+                        pholix_platform::update::download_package(
+                            &client,
+                            &release.package,
+                            &dir,
+                            |done, total| {
+                                let _ = progress.send(UpdateEvent::Progress(done, total));
+                            },
+                            &cancel,
+                        )
+                    });
+            let _ = tx.send(UpdateEvent::Downloaded(result));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        true
+    }
+
+    /// 更新页主按钮：下载、安装或重试。
+    fn update_confirm(&mut self, tx: &mut Tx) -> bool {
+        match self.update.stage {
+            UpdateStage::Available => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.start_update_download()
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(release) = self.update.release.as_ref() else {
+                        return false;
+                    };
+                    let url = if release.page_url.is_empty() {
+                        release.package.url.clone()
+                    } else {
+                        release.page_url.clone()
+                    };
+                    match tx.open_url(&url) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            self.update.stage = UpdateStage::Failed;
+                            self.update.note = pholix_ui::tf!(
+                                "app.open_browser_failed",
+                                ("error", &format!("{error}"))
+                            );
+                            true
+                        }
+                    }
+                }
+            }
+            UpdateStage::Ready => {
+                let page = self
+                    .update
+                    .release
+                    .as_ref()
+                    .map_or_else(String::new, |release| release.page_url.clone());
+                let download = self
+                    .update
+                    .release
+                    .as_ref()
+                    .map_or_else(String::new, |release| release.package.url.clone());
+                let action =
+                    pholix_platform::update::install_action(self.update.path.as_deref(), &page);
+                let url = match &action {
+                    InstallAction::OpenUrl(url) if !url.is_empty() => url.clone(),
+                    _ => {
+                        if page.is_empty() {
+                            download
+                        } else {
+                            page.clone()
+                        }
+                    }
+                };
+                let result = match action {
+                    InstallAction::OpenPath(path) => {
+                        tx.open_path(&path).map_err(|error| format!("{error}"))
+                    }
+                    InstallAction::OpenUrl(_) => {
+                        tx.open_url(&url).map_err(|error| format!("{error}"))
+                    }
+                };
+                if let Err(error) = result {
+                    if let Err(url_error) = tx.open_url(&url) {
+                        self.update.note = pholix_ui::tf!(
+                            "app.open_browser_failed",
+                            ("error", &format!("{url_error}"))
+                        );
+                    } else {
+                        self.update.note =
+                            pholix_ui::tf!("app.open_link_failed", ("error", &error));
+                    }
+                }
+                true
+            }
+            UpdateStage::Failed => self.check_update(self.update.manual),
+            _ => false,
+        }
+    }
+
+    /// 取消下载或关闭更新页。
+    fn update_cancel(&mut self) -> bool {
+        if self.update.stage == UpdateStage::Downloading {
+            if let Some(cancel) = self.update.cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.update.rx = None;
+            self.update.stage = UpdateStage::Available;
+            self.update.note = pholix_ui::t!("update.cancelled").to_owned();
+            true
+        } else {
+            self.close_update()
+        }
+    }
+
+    /// 关闭更新页并回到进入前的页面；检查中关闭则不再自动弹回。
+    fn close_update(&mut self) -> bool {
+        if self.screen != Screen::Update {
+            return false;
+        }
+        if self.update.stage == UpdateStage::Checking {
+            self.update.dismissed = true;
+            self.update.manual = false;
+        }
+        if self.update.stage == UpdateStage::Downloading {
+            if let Some(cancel) = self.update.cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.update.rx = None;
+            self.update.stage = UpdateStage::Available;
+        }
+        self.screen = self.update_back;
+        true
+    }
+
     fn handle_settings_action(&mut self) -> bool {
         let Some(action) = self.settings.take_action() else {
             return false;
@@ -11484,6 +11870,9 @@ impl AppState {
                 self.cast.status.clear();
                 self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
                 self.start_cast_poll();
+            }
+            SettingsAction::CheckUpdate => {
+                self.check_update(true);
             }
         }
         true
@@ -12449,6 +12838,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             |dialog| dialog.view(dark, &state.taps),
         ),
         Screen::Player => return player_view(state, dark),
+        Screen::Update => return update_view(state, dark),
         Screen::DanmakuSearch => {
             if let Some(edit) = &state.text_edit {
                 edit.view(dark)
@@ -12957,6 +13347,162 @@ fn player_fit(mode: u8) -> SurfaceFit {
         2 => SurfaceFit::Fill,
         _ => SurfaceFit::Fit,
     }
+}
+
+/// 默认更新仓库（GitHub `owner/name`）；可用 `PHOLIX_UPDATE_REPO` 覆盖。
+const DEFAULT_UPDATE_REPO: &str = "andeya/pholix";
+
+/// 当前更新仓库。
+fn update_repo() -> String {
+    std::env::var("PHOLIX_UPDATE_REPO")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_UPDATE_REPO.to_owned())
+}
+
+/// 当前平台对应的更新资产名；可用 `PHOLIX_UPDATE_ASSET` 覆盖。
+fn update_asset() -> String {
+    if let Ok(asset) = std::env::var("PHOLIX_UPDATE_ASSET") {
+        let asset = asset.trim();
+        if !asset.is_empty() {
+            return asset.to_owned();
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        return pholix_platform::update::apk_asset_name(android_abi());
+    }
+    #[cfg(target_os = "ios")]
+    {
+        return "Pholix-ios.zip".to_owned();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return "Pholix-macos.zip".to_owned();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return "Pholix-windows.zip".to_owned();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return "Pholix-linux.tar.gz".to_owned();
+    }
+    #[allow(unreachable_code)]
+    "Pholix-web.zip".to_owned()
+}
+
+/// Android ABI 名（与 `rune-pkg` 产物一致）。
+#[cfg(target_os = "android")]
+fn android_abi() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64-v8a",
+        "arm" => "armeabi-v7a",
+        "x86_64" => "x86_64",
+        "x86" => "x86",
+        _ => "arm64-v8a",
+    }
+}
+
+/// 更新包缓存目录。
+#[cfg(not(target_arch = "wasm32"))]
+fn update_dir() -> std::path::PathBuf {
+    catalog::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("updates")
+}
+
+/// 更新页：版本说明、进度/结果与操作按钮。
+fn update_view(state: &AppState, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let update = &state.update;
+    let title = match (&update.release, update.stage) {
+        (
+            Some(release),
+            UpdateStage::Available
+            | UpdateStage::Downloading
+            | UpdateStage::Ready
+            | UpdateStage::Failed,
+        ) => pholix_ui::tf!("update.new_version", ("version", &release.package.version)),
+        _ => pholix_ui::t!("update.title").to_owned(),
+    };
+    let mut body = col().w_full().gap(8.0);
+    if let Some(release) = &update.release {
+        let notes = if release.notes.is_empty() {
+            pholix_ui::t!("update.note_empty").to_owned()
+        } else {
+            release.notes.clone()
+        };
+        body = body.child(
+            text(notes)
+                .key("update-notes")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    let status = match update.stage {
+        UpdateStage::Idle => String::new(),
+        UpdateStage::Checking => pholix_ui::t!("update.checking").to_owned(),
+        UpdateStage::UpToDate => pholix_ui::t!("update.up_to_date").to_owned(),
+        UpdateStage::Available => pholix_ui::t!("update.available").to_owned(),
+        UpdateStage::Downloading => {
+            let percent = update
+                .progress
+                .0
+                .saturating_mul(100)
+                .checked_div(update.progress.1)
+                .unwrap_or(0);
+            pholix_ui::tf!("update.downloading", ("percent", &percent))
+        }
+        UpdateStage::Ready => pholix_ui::t!("update.ready").to_owned(),
+        UpdateStage::Failed => pholix_ui::t!("update.failed").to_owned(),
+    };
+    if !status.is_empty() {
+        body = body.child(
+            text(status)
+                .key("update-status")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    }
+    if !update.note.is_empty() {
+        body = body.child(
+            text(update.note.clone())
+                .key("update-note")
+                .font(type_::LABEL)
+                .color(t.indicator),
+        );
+    }
+    let mut buttons = row().w_full().gap(8.0);
+    let confirm = match update.stage {
+        UpdateStage::Available => Some(pholix_ui::t!("update.confirm")),
+        UpdateStage::Ready => Some(pholix_ui::t!("update.install")),
+        UpdateStage::Failed => Some(pholix_ui::t!("update.retry")),
+        _ => None,
+    };
+    if let Some(label) = confirm {
+        buttons = buttons.child(pholix_ui::tap_button(
+            label,
+            "update-confirm".to_owned(),
+            dark,
+            &state.taps,
+            pholix_ui::Tap::UpdateConfirm,
+        ));
+    }
+    let cancel = if update.stage == UpdateStage::Downloading {
+        pholix_ui::t!("update.cancel_download")
+    } else {
+        pholix_ui::t!("update.cancel")
+    };
+    buttons = buttons.child(pholix_ui::tap_button(
+        cancel,
+        "update-cancel".to_owned(),
+        dark,
+        &state.taps,
+        pholix_ui::Tap::UpdateCancel,
+    ));
+    body = body.child(buttons);
+    pholix_ui::page(&title, dark, body)
 }
 
 fn player_view(state: &AppState, dark: bool) -> El {
@@ -13529,7 +14075,14 @@ fn translation_reorder_delta(event: &KeyEvent) -> Option<isize> {
     }
 }
 
-fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
+fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if state.screen == Screen::Update {
+        match event.key {
+            Key::Enter => return state.update_confirm(tx),
+            Key::Escape => return state.close_update(),
+            _ => {}
+        }
+    }
     if state.screen == Screen::Home && state.depot.is_some() {
         match event.key {
             Key::Down => return state.depot.as_mut().is_some_and(DepotState::move_down),
@@ -13651,6 +14204,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(DanmakuSearchState::move_down),
             Screen::Cast => state.cast.move_down(),
             Screen::Web => false,
+            Screen::Update => false,
             Screen::Keys => false,
             Screen::Dialog => state
                 .dialog
@@ -13708,6 +14262,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .is_some_and(DanmakuSearchState::move_up),
             Screen::Cast => state.cast.move_up(),
             Screen::Web => false,
+            Screen::Update => false,
             Screen::Keys => false,
             Screen::Dialog => state
                 .dialog
@@ -19967,5 +20522,113 @@ mod tests {
         settings.set_translation_enabled(Service::ChatGpt, true);
         account.sign_in_required("cid-1", false);
         assert_eq!(translation_backends(&settings, &account).len(), 3);
+    }
+
+    fn sample_release() -> ReleaseInfo {
+        ReleaseInfo {
+            package: pholix_core::update::UpdatePackage::new(
+                "1.2.0",
+                "https://example.com/pholix-app-arm64-v8a.apk",
+                3,
+                "",
+            )
+            .unwrap(),
+            notes: "• 修复播放".to_owned(),
+            page_url: "https://example.com/release".to_owned(),
+        }
+    }
+
+    #[test]
+    fn update_check_result_opens_page_and_install_opens_downloaded_package() {
+        let mut state = AppState {
+            screen: Screen::Settings,
+            ..AppState::default()
+        };
+        assert!(state.apply_update_event(UpdateEvent::Checked(Ok(Some(sample_release())))));
+        assert_eq!(state.screen, Screen::Update);
+        assert_eq!(state.update.stage, UpdateStage::Available);
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("update-notes").is_some(), "更新说明应渲染");
+        assert!(
+            rt.find("update-confirm").is_some(),
+            "可用更新应显示更新按钮"
+        );
+        assert!(rt.find("update-cancel").is_some(), "更新页应显示稍后按钮");
+        let path = std::env::temp_dir().join("pholix-update-ready.apk");
+        assert!(
+            rt.state
+                .apply_update_event(UpdateEvent::Downloaded(Ok(path.clone())))
+        );
+        assert_eq!(rt.state.update.stage, UpdateStage::Ready);
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            state.update_confirm(tx);
+        });
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        assert!(
+            rt.take_path_requests()
+                .iter()
+                .any(|request| request.path == path),
+            "桌面端应请求打开已下载的更新包"
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        assert!(
+            rt.take_url_requests()
+                .iter()
+                .any(|url| url == "https://example.com/release"),
+            "移动端/Web 应打开发布页"
+        );
+        assert!(rt.state.update_cancel());
+        assert_eq!(rt.state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn update_manual_check_reports_up_to_date_and_failure_then_retries() {
+        let mut state = AppState {
+            screen: Screen::Update,
+            update: UpdateState {
+                manual: true,
+                stage: UpdateStage::Checking,
+                ..UpdateState::default()
+            },
+            update_back: Screen::Settings,
+            ..AppState::default()
+        };
+        assert!(state.apply_update_event(UpdateEvent::Checked(Ok(None))));
+        assert_eq!(state.update.stage, UpdateStage::UpToDate);
+        assert_eq!(state.screen, Screen::Update);
+        assert!(state.apply_update_event(UpdateEvent::Checked(Err("boom".to_owned()))));
+        assert_eq!(state.update.stage, UpdateStage::Failed);
+        assert_eq!(
+            state.update.note,
+            pholix_ui::tf!("update.check_failed", ("error", &"boom"))
+        );
+        assert!(state.close_update());
+        assert_eq!(state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn update_progress_and_cancel_update_page_state() {
+        let mut state = AppState {
+            screen: Screen::Update,
+            update: UpdateState {
+                stage: UpdateStage::Downloading,
+                release: Some(sample_release()),
+                progress: (0, 0),
+                ..UpdateState::default()
+            },
+            update_back: Screen::Settings,
+            ..AppState::default()
+        };
+        assert!(state.apply_update_event(UpdateEvent::Progress(1, 4)));
+        assert_eq!(state.update.progress, (1, 4));
+        assert!(state.update_cancel());
+        assert_eq!(state.update.stage, UpdateStage::Available);
+        assert_eq!(state.update.note, pholix_ui::t!("update.cancelled"));
+        assert_eq!(state.screen, Screen::Update);
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("update-confirm").is_some());
+        assert!(rt.find("update-cancel").is_some());
     }
 }
