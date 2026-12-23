@@ -9,6 +9,7 @@ pub mod local;
 pub mod ocr;
 pub mod parse;
 pub mod spider;
+pub mod spider_source;
 pub mod upload;
 pub mod url;
 pub mod ws;
