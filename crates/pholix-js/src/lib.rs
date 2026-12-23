@@ -148,6 +148,11 @@ impl JsEngine {
                     answer.unwrap_or_else(|| "null".to_owned())
                 })?;
                 ctx.globals().set("__pholix_dialog", dialog)?;
+                let user_agent = Function::new(ctx.clone(), || {
+                    user_agent_handler()
+                        .map_or_else(|| pholix_net::DEFAULT_USER_AGENT.to_owned(), |handler| handler())
+                })?;
+                ctx.globals().set("__pholix_user_agent", user_agent)?;
                 let open_web = Function::new(ctx.clone(), move |options: String| -> bool {
                     web_handler().is_some_and(|handler| handler(&options))
                 })?;
@@ -638,6 +643,7 @@ impl JsEngine {
                         getCookie: (url, id) => __pholix_get_cookie(String(url), id ?? null),
                         setCookie: (url, cookie, id) => __pholix_set_cookie(String(url), String(cookie), id ?? null),
                         getUserAgent: () => "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
+                        getUserAgent: () => __pholix_user_agent(),
                         sleep: (millis) => {
                             const ms = Math.min(60000, Math.floor(Math.max(0, Number(millis) || 0)));
                             if (socketCallbacks.size === 0) {
@@ -882,6 +888,27 @@ pub fn set_dialog_handler(handler: Option<Arc<DialogHandler>>) {
 
 fn dialog_handler() -> Option<Arc<DialogHandler>> {
     DIALOG_HANDLER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// CatVod `host.getUserAgent` 的宿主实现：返回当前 WebView/网络层 UA。
+pub type UserAgentHandler = dyn Fn() -> String + Send + Sync;
+
+static USER_AGENT_HANDLER: std::sync::RwLock<Option<Arc<UserAgentHandler>>> =
+    std::sync::RwLock::new(None);
+
+/// 安装（或清除）UA 处理器；未安装时回退 [`pholix_net::DEFAULT_USER_AGENT`]。
+pub fn set_user_agent_handler(handler: Option<Arc<UserAgentHandler>>) {
+    let mut slot = USER_AGENT_HANDLER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = handler;
+}
+
+fn user_agent_handler() -> Option<Arc<UserAgentHandler>> {
+    USER_AGENT_HANDLER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
@@ -1998,6 +2025,23 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("req "))
         );
+    }
+
+    #[test]
+    fn user_agent_uses_the_installed_handler_or_the_network_default() {
+        set_user_agent_handler(None);
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine.eval_json("__pholix_host.getUserAgent()").unwrap(),
+            format!("{:?}", pholix_net::DEFAULT_USER_AGENT)
+        );
+        set_user_agent_handler(Some(Arc::new(|| "UA-Test/1.0".to_owned())));
+        let engine = JsEngine::new().unwrap();
+        assert_eq!(
+            engine.eval_json("__pholix_host.getUserAgent()").unwrap(),
+            r#""UA-Test/1.0""#
+        );
+        set_user_agent_handler(None);
     }
 
     #[test]
