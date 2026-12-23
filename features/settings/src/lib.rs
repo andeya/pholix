@@ -54,6 +54,8 @@ pub struct Settings {
     pub config_url: String,
     /// DLNA 渲染器 UDN；空串表示首次启动时生成。
     pub dlna_uuid: String,
+    /// 自定义 User-Agent；空串使用内置移动端 UA。
+    pub user_agent: String,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
+            user_agent: String::new(),
         }
     }
 }
@@ -107,10 +110,12 @@ pub enum SettingsAction {
     ConfigUrl,
     /// 查看 type 3 JS 插件与缓存。
     Plugins,
+    /// 编辑自定义 User-Agent。
+    UserAgent,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 26;
+const ROWS: usize = 27;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -294,6 +299,16 @@ impl SettingsState {
         self.settings.config_url = url;
     }
 
+    /// 自定义 UA；空白表示使用内置移动端 UA。
+    #[must_use]
+    pub fn user_agent(&self) -> &str {
+        self.settings.user_agent.trim()
+    }
+
+    pub fn set_user_agent(&mut self, user_agent: String) {
+        self.settings.user_agent = user_agent;
+    }
+
     pub fn move_down(&mut self) -> bool {
         self.cursor.move_next()
     }
@@ -386,6 +401,10 @@ impl SettingsState {
             24 => self.cycle_theme(1),
             25 => {
                 self.action = Some(SettingsAction::Plugins);
+                true
+            }
+            26 => {
+                self.action = Some(SettingsAction::UserAgent);
                 true
             }
             _ => false,
@@ -543,6 +562,7 @@ impl SettingsState {
             ("底部弹幕", on_off(self.settings.danmaku_show_bottom)),
             ("主题", theme_label(self.theme()).to_owned()),
             ("插件管理", String::new()),
+            ("自定义 UA", ua_summary(&self.settings)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -593,6 +613,15 @@ fn config_summary(settings: &Settings) -> String {
         .next()
         .unwrap_or(url);
     format!("已配置 {host}")
+}
+
+/// 自定义 UA 摘要：只显示是否覆盖，避免长 UA 撑开设置页。
+fn ua_summary(settings: &Settings) -> String {
+    if settings.user_agent.trim().is_empty() {
+        "默认".to_owned()
+    } else {
+        "已自定义".to_owned()
+    }
 }
 
 /// 已配置的付费字幕站数量。
@@ -719,23 +748,46 @@ impl SubtitleKeysState {
     }
 }
 
-/// 配置地址编辑页：单行输入，Enter 保存。
+/// 单行文本设置页的类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextSettingKind {
+    ConfigUrl,
+    UserAgent,
+}
+
+/// 单行文本设置页：Enter 保存，Esc 返回由宿主处理。
 #[derive(Debug)]
-pub struct ConfigUrlState {
+pub struct TextSettingState {
+    kind: TextSettingKind,
     edit: TextEdit,
     saved: bool,
 }
 
-impl ConfigUrlState {
+impl TextSettingState {
     #[must_use]
-    pub fn new(url: &str) -> Self {
+    pub fn config_url(url: &str) -> Self {
+        Self::new(TextSettingKind::ConfigUrl, url)
+    }
+
+    #[must_use]
+    pub fn user_agent(value: &str) -> Self {
+        Self::new(TextSettingKind::UserAgent, value)
+    }
+
+    fn new(kind: TextSettingKind, value: &str) -> Self {
         Self {
-            edit: TextEdit::new(url.trim()),
+            kind,
+            edit: TextEdit::new(value.trim()),
             saved: false,
         }
     }
 
-    /// 用户已按 Enter 提交；宿主读取 `value` 后丢弃本页。
+    #[must_use]
+    pub const fn kind(&self) -> TextSettingKind {
+        self.kind
+    }
+
+    /// 去掉首尾空白后的当前输入。
     #[must_use]
     pub fn value(&self) -> String {
         self.edit.text.trim().to_owned()
@@ -746,21 +798,39 @@ impl ConfigUrlState {
         self.saved
     }
 
+    fn copy(&self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self.kind {
+            TextSettingKind::ConfigUrl => (
+                "配置地址",
+                "config",
+                "http(s) 地址或本地文件；留空恢复按 PHOLIX_CONFIG 与默认路径查找。",
+                "Enter 保存并重载 · Esc 返回",
+            ),
+            TextSettingKind::UserAgent => (
+                "自定义 UA",
+                "ua",
+                "空串使用内置移动端 UA；修改后封面、插件请求与 getUserAgent 立即生效。",
+                "Enter 保存 · Esc 返回",
+            ),
+        }
+    }
+
     #[must_use]
     pub fn view(&self, dark: bool) -> El {
         let t = rune::tok::theme(dark);
+        let (title, key, help, footer) = self.copy();
         let body = col()
             .w_full()
             .gap(8.0)
             .child(
-                text("http(s) 地址或本地文件；留空恢复按 PHOLIX_CONFIG 与默认路径查找。")
-                    .key("config-help")
+                text(help)
+                    .key(format!("{key}-help"))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
             .child(
                 text_input(&self.edit, type_::BODY.lh(24.0))
-                    .key("config-field")
+                    .key(format!("{key}-field"))
                     .w_full()
                     .color(t.text)
                     .on_edit(|state: &mut Self| &mut state.edit)
@@ -773,12 +843,12 @@ impl ConfigUrlState {
                     }),
             )
             .child(
-                text("Enter 保存并重载 · Esc 返回")
-                    .key("config-footer")
+                text(footer)
+                    .key(format!("{key}-footer"))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
-        pholix_ui::page("配置地址", dark, body)
+        pholix_ui::page(title, dark, body)
     }
 }
 
@@ -849,6 +919,20 @@ mod tests {
         assert!(state.select(25));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Plugins));
+    }
+
+    #[test]
+    fn user_agent_row_opens_editor_and_summarizes_override() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(26));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::UserAgent));
+        state.set_user_agent("Custom/1.0".to_owned());
+        assert_eq!(state.user_agent(), "Custom/1.0");
+        assert_eq!(ua_summary(&state.settings()), "已自定义");
+        state.set_user_agent("  ".to_owned());
+        assert_eq!(state.user_agent(), "");
+        assert_eq!(ua_summary(&state.settings()), "默认");
     }
 
     #[test]
@@ -974,9 +1058,13 @@ mod tests {
         assert_eq!(config_summary(&state.settings()), "");
         state.set_config_url("https://example.com/config.json".to_owned());
         assert_eq!(config_summary(&state.settings()), "已配置 example.com");
-        let editor = ConfigUrlState::new("  https://example.com/a.json ");
+        let editor = TextSettingState::config_url("  https://example.com/a.json ");
+        assert_eq!(editor.kind(), TextSettingKind::ConfigUrl);
         assert_eq!(editor.value(), "https://example.com/a.json");
         assert!(!editor.saved());
+        let ua = TextSettingState::user_agent("  Custom/1.0 ");
+        assert_eq!(ua.kind(), TextSettingKind::UserAgent);
+        assert_eq!(ua.value(), "Custom/1.0");
     }
 
     #[test]

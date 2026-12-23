@@ -21,7 +21,7 @@ use pholix_feature_live::LiveState;
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
-    ConfigUrlState, Settings, SettingsAction, SettingsState, SubtitleKeysState,
+    Settings, SettingsAction, SettingsState, SubtitleKeysState, TextSettingKind, TextSettingState,
 };
 use rune::tok::{self, type_};
 use rune::{
@@ -1014,7 +1014,7 @@ fn fetch_cover_bytes(
 ) -> Result<Vec<u8>, String> {
     const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
     let config = pholix_net::http::ClientConfig {
-        user_agent: pholix_net::DEFAULT_USER_AGENT.to_owned(),
+        user_agent: pholix_net::user_agent(),
         ..pholix_net::http::ClientConfig::default()
     };
     let client = pholix_net::http::HttpClient::new(&config)
@@ -1965,7 +1965,8 @@ pub struct AppState {
     /// 设置页进入的插件管理覆盖页；有值时设置页渲染它。
     plugins: Option<PluginsState>,
     keys: Option<SubtitleKeysState>,
-    config_edit: Option<ConfigUrlState>,
+    /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
+    text_edit: Option<TextSettingState>,
     history_key: String,
     episode_url: String,
     history_at: f64,
@@ -2963,6 +2964,7 @@ fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
+        apply_user_agent(&prefs.user_agent);
         #[cfg(not(target_arch = "wasm32"))]
         let (dialog_tx, dialog_rx) = mpsc::channel();
         #[cfg(target_arch = "wasm32")]
@@ -3059,7 +3061,7 @@ impl AppState {
             settings: SettingsState::new(prefs),
             plugins: None,
             keys: None,
-            config_edit: None,
+            text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
             history_at: 0.0,
@@ -3914,7 +3916,7 @@ impl AppState {
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
             return true;
         }
-        if self.screen == Screen::Settings && self.config_edit.take().is_some() {
+        if self.screen == Screen::Settings && self.text_edit.take().is_some() {
             return true;
         }
         self.error = None;
@@ -4149,7 +4151,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
-    dirty |= state.poll_config_edit();
+    dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
     dirty |= state.poll_web();
     dirty |= state.poll_dialog();
@@ -6412,14 +6414,14 @@ impl AppState {
 
     fn open_settings(&mut self) -> bool {
         self.screen = Screen::Settings;
-        self.config_edit = None;
+        self.text_edit = None;
         true
     }
 
     /// 重新读取配置并切到对应入口；清掉旧站点状态。
     fn reload_config(&mut self) -> bool {
         self.depot = None;
-        self.config_edit = None;
+        self.text_edit = None;
         let config_url = self.settings.settings().config_url;
         match load_config_preferring(&config_url) {
             ConfigDocument::Vod(config) => {
@@ -6438,7 +6440,7 @@ impl AppState {
     /// 配置地址页按 Enter 保存：写偏好并立即重载配置。
     /// 汇总 type 3 站点与磁盘缓存，打开插件管理页。
     fn open_plugins(&mut self) {
-        self.config_edit = None;
+        self.text_edit = None;
         let entries: Vec<PluginEntry> = self
             .home
             .sites()
@@ -6483,18 +6485,34 @@ impl AppState {
         true
     }
 
-    fn poll_config_edit(&mut self) -> bool {
-        let Some(config) = self.config_edit.as_ref() else {
+    fn poll_text_edit(&mut self) -> bool {
+        let Some(edit) = self.text_edit.as_ref() else {
             return false;
         };
-        if !config.saved() {
+        if !edit.saved() {
             return false;
         }
-        let url = config.value();
-        self.config_edit = None;
-        self.settings.set_config_url(url);
-        save_settings(self.settings.settings());
-        self.reload_config()
+        let kind = edit.kind();
+        let value = edit.value();
+        self.text_edit = None;
+        match kind {
+            TextSettingKind::ConfigUrl => {
+                self.settings.set_config_url(value);
+                save_settings(self.settings.settings());
+                self.reload_config()
+            }
+            TextSettingKind::UserAgent => {
+                self.settings.set_user_agent(value.clone());
+                save_settings(self.settings.settings());
+                apply_user_agent(&value);
+                self.settings.set_note(if value.is_empty() {
+                    "已恢复默认 UA"
+                } else {
+                    "UA 已保存"
+                });
+                true
+            }
+        }
     }
 
     /// 执行设置页动作；返回状态是否变化。
@@ -6539,10 +6557,15 @@ impl AppState {
                 self.screen = Screen::Keys;
             }
             SettingsAction::ConfigUrl => {
-                self.config_edit = Some(ConfigUrlState::new(&self.settings.settings().config_url));
+                self.text_edit = Some(TextSettingState::config_url(
+                    &self.settings.settings().config_url,
+                ));
             }
             SettingsAction::Plugins => {
                 self.open_plugins();
+            }
+            SettingsAction::UserAgent => {
+                self.text_edit = Some(TextSettingState::user_agent(self.settings.user_agent()));
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -7352,9 +7375,9 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             if let Some(plugins) = &state.plugins {
                 plugins.view(dark, &state.taps)
             } else {
-                state.config_edit.as_ref().map_or_else(
+                state.text_edit.as_ref().map_or_else(
                     || state.settings.view(dark, &state.taps),
-                    |config| config.view(dark),
+                    |edit| edit.view(dark),
                 )
             }
         }
@@ -8570,6 +8593,18 @@ fn setup(state: &mut AppState, waker: Waker) {
     state.wake = Wake(Some(waker));
 }
 
+/// 应用自定义 UA：原生客户端与插件 `getUserAgent` 同步；Web 只能记录（浏览器禁止改 UA 头）。
+fn apply_user_agent(value: &str) {
+    pholix_net::set_user_agent(value);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            pholix_js::set_user_agent_handler(Some(Arc::new(pholix_net::user_agent)));
+        });
+    }
+}
+
 /// 把插件线程的 `host.dialog` 接到 UI：请求进队列，线程阻塞等待用户结果。
 #[cfg(not(target_arch = "wasm32"))]
 fn install_dialog_handler(tx: mpsc::Sender<DialogRequest>, waker: Waker) {
@@ -8787,6 +8822,12 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("keys", |s: &mut AppState| {
                 s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
                 s.screen = Screen::Keys;
+            }),
+            ("ua", |s: &mut AppState| {
+                s.open_settings();
+                s.settings.select(26);
+                s.settings.activate();
+                s.handle_settings_action();
             }),
             ("plugins", |s: &mut AppState| {
                 s.home = HomeState::new(vec![Site {
@@ -11253,6 +11294,14 @@ mod tests {
         assert_eq!(fallback_episode_indices(&flags, "高清"), Some((2, 0)));
         assert_eq!(fallback_episode_indices(&flags, ""), Some((1, 0)));
         assert_eq!(fallback_episode_indices(&flags[..1], ""), None);
+    }
+
+    #[test]
+    fn user_agent_override_is_applied_and_reset() {
+        apply_user_agent("  Test/9  ");
+        assert_eq!(pholix_net::user_agent(), "Test/9");
+        apply_user_agent("   ");
+        assert_eq!(pholix_net::user_agent(), pholix_net::DEFAULT_USER_AGENT);
     }
 
     #[test]

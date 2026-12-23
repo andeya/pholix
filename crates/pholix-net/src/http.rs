@@ -447,9 +447,12 @@ fn builder(
     if let Some(proxy) = proxy {
         builder = builder.proxy(proxy);
     }
-    if !config.user_agent.trim().is_empty() {
-        builder = builder.user_agent(config.user_agent.trim());
-    }
+    let user_agent = if config.user_agent.trim().is_empty() {
+        crate::user_agent()
+    } else {
+        config.user_agent.trim().to_owned()
+    };
+    builder = builder.user_agent(user_agent);
     if !config.hosts.is_empty() || config.doh.is_some() {
         builder = builder.dns_resolver(std::sync::Arc::new(HostResolver::new(
             config.hosts.clone(),
