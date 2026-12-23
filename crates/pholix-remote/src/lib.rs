@@ -678,6 +678,11 @@ button:active{background:#333}
 #send select,#send input{min-width:0;min-height:48px;border:0;border-radius:12px;background:#262626;color:#eee;font-size:16px;padding:0 10px}
 #send input{flex:1}
 #send button{min-height:48px;padding:0 16px;font-size:16px}
+#more{grid-column:span 3;background:#1b1b1b;border-radius:12px;padding:10px 12px}
+#more summary{cursor:pointer;color:#ccc;font-size:15px}
+#more form{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#more select,#more input{flex:1 1 120px;min-width:0;min-height:44px;border:0;border-radius:12px;background:#262626;color:#eee;font-size:15px;padding:0 10px}
+#more button{flex:none;min-height:44px;padding:0 14px;font-size:15px}
 #logs{margin:0 16px 16px;padding:10px;background:#1b1b1b;border-radius:10px;max-height:240px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#bbb;white-space:pre-wrap;word-break:break-all}
 #logs[hidden]{display:none}
 </style></head>
@@ -711,6 +716,14 @@ button:active{background:#333}
 <input id="dm_text" type="text" maxlength="100" placeholder="发送弹幕" aria-label="弹幕内容">
 <button type="submit">发送</button>
 </form>
+<details id="more">
+<summary>更多操作</summary>
+<form id="search-form" onsubmit="sendSearch(event)"><input id="search_word" type="text" maxlength="100" placeholder="搜索片名" aria-label="搜索关键词"><button type="submit">搜索</button></form>
+<form id="push-form" onsubmit="sendPush(event)"><input id="push_url" type="url" placeholder="https://... 推送播放" aria-label="推送地址"><button type="submit">推送</button></form>
+<form id="refresh-form" onsubmit="sendRefresh(event)"><select id="refresh_type" aria-label="刷新目标"><option value="home">首页</option><option value="category">分类</option><option value="detail">详情</option><option value="player">播放</option><option value="live">直播</option></select><button type="submit">刷新</button></form>
+<form id="key-form" onsubmit="sendSetting(event)"><select id="key_name" aria-label="字幕站"><option value="subdl">SubDL</option><option value="opensubtitles">OpenSubtitles</option><option value="subsource">SubSource</option><option value="assrt">ASSRT</option></select><input id="key_text" type="text" maxlength="4096" placeholder="字幕站密钥" aria-label="密钥"><button type="submit">保存</button></form>
+<form id="file-form" onsubmit="sendFile(event)"><input id="file_path" type="text" maxlength="4096" placeholder="本机字幕路径" aria-label="字幕路径"><button type="submit">载入</button></form>
+</details>
 </main>
 <pre id="logs" hidden aria-label="日志"></pre>
 <script>
@@ -735,15 +748,20 @@ function toggle(what){
   else q="on="+(last[what]?0:1);
   fetch("/remote/"+what+"?k="+encodeURIComponent(K)+"&"+q,{cache:"no-store"}).then(poll)
 }
+async function act(params){params.k=K;const r=await fetch("/action?"+new URLSearchParams(params),{cache:"no-store"});return r.ok}
 async function sendDanmaku(e){
   e.preventDefault();
   const input=document.getElementById("dm_text"),text=input.value.trim();
   if(!text)return;
   const mode=document.getElementById("dm_mode").value,size=document.getElementById("dm_size").value;
   const payload="[0.0,"+mode+","+size+",16777215]"+text;
-  const r=await fetch("/action?k="+encodeURIComponent(K)+"&do=danmaku&text="+encodeURIComponent(payload),{cache:"no-store"});
-  if(r.ok){input.value="";pollLogs()}
+  if(await act({do:"danmaku",text:payload})){input.value="";pollLogs()}
 }
+async function sendSearch(e){e.preventDefault();const i=document.getElementById("search_word"),word=i.value.trim();if(word&&await act({do:"search",word}))i.value=""}
+async function sendPush(e){e.preventDefault();const i=document.getElementById("push_url"),url=i.value.trim();if(url&&await act({do:"push",url}))i.value=""}
+async function sendRefresh(e){e.preventDefault();const type=document.getElementById("refresh_type").value;if(await act({do:"refresh",type}))pollLogs()}
+async function sendSetting(e){e.preventDefault();const name=document.getElementById("key_name").value,i=document.getElementById("key_text"),text=i.value.trim();if(text&&await act({do:"setting",name,text})){i.value="";pollLogs()}}
+async function sendFile(e){e.preventDefault();const i=document.getElementById("file_path"),path=i.value.trim();if(path&&await act({do:"file",path})){i.value="";pollLogs()}}
 async function poll(){try{
   const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
@@ -1090,6 +1108,22 @@ mod tests {
                 400,
                 "{path}={value} 必须拒绝"
             );
+        }
+    }
+
+    #[test]
+    fn page_exposes_the_action_forms() {
+        let html = String::from_utf8(page("tok").body).unwrap();
+        for needle in [
+            "id=\"search_word\"",
+            "id=\"push_url\"",
+            "id=\"refresh_type\"",
+            "id=\"key_name\"",
+            "id=\"file_path\"",
+            "do:\"refresh\"",
+            "do:\"setting\"",
+        ] {
+            assert!(html.contains(needle), "{needle}");
         }
     }
 
