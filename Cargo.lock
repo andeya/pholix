@@ -1789,6 +1789,7 @@ dependencies = [
  "chrono",
  "pholix-net",
  "serde_json",
+ "sha2",
  "zip",
 ]
 

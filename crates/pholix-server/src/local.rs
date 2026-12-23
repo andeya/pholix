@@ -205,7 +205,7 @@ impl LocalService {
             for (name, data) in files {
                 validate_name(&name)?;
                 if name.to_ascii_lowercase().ends_with(".zip") {
-                    extract_zip(&directory, &data)?;
+                    extract_zip(&directory, std::io::Cursor::new(&data))?;
                 } else {
                     write_atomically(&directory.join(&name), &data)
                         .map_err(|_| internal("Unable to store upload"))?;
@@ -586,13 +586,13 @@ fn write_atomically(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-struct Part {
-    name: String,
-    filename: Option<String>,
-    data: Vec<u8>,
+pub(crate) struct Part {
+    pub(crate) name: String,
+    pub(crate) filename: Option<String>,
+    pub(crate) data: Vec<u8>,
 }
 
-fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Vec<Part>, Response> {
+pub(crate) fn parse_multipart(content_type: &str, body: &[u8]) -> Result<Vec<Part>, Response> {
     let boundary =
         boundary_of(content_type).ok_or_else(|| bad_request("Missing multipart boundary"))?;
     let delimiter = format!("--{boundary}");
@@ -678,9 +678,12 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .map(|index| index + from)
 }
 
-fn extract_zip(directory: &Path, bytes: &[u8]) -> Result<(), Response> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|_| bad_request("Unable to extract archive"))?;
+pub(crate) fn extract_zip<R: std::io::Read + std::io::Seek>(
+    directory: &Path,
+    reader: R,
+) -> Result<(), Response> {
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|_| bad_request("Unable to extract archive"))?;
     if archive.len() > ZIP_ENTRY_LIMIT {
         return Err(bad_request("Archive too large"));
     }
