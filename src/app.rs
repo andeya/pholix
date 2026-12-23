@@ -4187,7 +4187,13 @@ impl AppState {
             }
         }
         for action in actions {
-            dirty |= self.apply_remote_action(action);
+            match action {
+                pholix_remote::Action::Screenshot(request) => {
+                    self.capture_screenshot(tx, request);
+                    dirty = true;
+                }
+                other => dirty |= self.apply_remote_action(other),
+            }
         }
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.push_log(format!("遥控：{command:?}"));
@@ -8108,10 +8114,30 @@ impl AppState {
         false
     }
 
+    /// 网页遥控截图：请求下一帧并回传 PNG 字节。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_screenshot(&mut self, tx: &mut Tx, request: pholix_remote::ScreenshotRequest) {
+        tx.capture_frame(move |state: &mut Self, result, _tx: &mut Tx| match result {
+            Ok(pixels) => match pixels.to_png() {
+                Some(png) => request.reply(Ok(png)),
+                None => {
+                    state.push_log("遥控截图编码失败".to_owned());
+                    request.reply(Err("截图编码失败".to_owned()));
+                }
+            },
+            Err(error) => {
+                state.push_log(format!("遥控截图失败：{error}"));
+                request.reply(Err(error.to_string()));
+            }
+        });
+    }
+
     /// 遥控端发起的带载荷动作：直接起播或带关键词进搜索页。
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_remote_action(&mut self, action: pholix_remote::Action) -> bool {
         match action {
+            // 截图需要 `Tx::capture_frame`，在 `poll_remote` 里先行分派。
+            pholix_remote::Action::Screenshot(_) => false,
             pholix_remote::Action::Push(url) => {
                 self.push_log(format!("遥控：推送 {url}"));
                 self.play_external(&url, "推送播放");
@@ -14555,6 +14581,33 @@ mod tests {
         assert_eq!(subtitle_export_stem(".."), "subtitle");
         assert_eq!(subtitle_export_stem("a\nb"), "ab");
         assert_eq!(subtitle_export_stem(""), "subtitle");
+    }
+
+    #[test]
+    fn remote_screenshot_forwards_capture_failures() {
+        let state = AppState::default();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            state.capture_screenshot(tx, pholix_remote::ScreenshotRequest::new(reply_tx));
+        });
+        let captures = rt.core_mut().take_frame_captures();
+        assert_eq!(captures.len(), 1, "应排队一帧截图");
+        rt.core_mut()
+            .answer_frame_capture(captures[0].id, Err(rune::CaptureError::WindowClosed));
+        rt.frame(0.1);
+        assert_eq!(
+            reply_rx.try_recv().unwrap(),
+            Err("window closed before frame capture completed".to_owned())
+        );
+        assert!(
+            rt.state
+                .logs
+                .iter()
+                .any(|line| line.contains("遥控截图失败"))
+        );
     }
 
     #[test]

@@ -4,8 +4,9 @@
 
 use std::net::{IpAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pholix_server::{Request, Response, Server};
 
@@ -97,6 +98,32 @@ pub enum SyncKind {
     Keep,
 }
 
+/// `/remote/screenshot` 的截图请求：宿主采集一帧并回传 PNG 字节或失败原因。
+#[derive(Debug, Clone)]
+pub struct ScreenshotRequest {
+    reply: Sender<Result<Vec<u8>, String>>,
+}
+
+impl ScreenshotRequest {
+    #[must_use]
+    pub fn new(reply: Sender<Result<Vec<u8>, String>>) -> Self {
+        Self { reply }
+    }
+
+    /// 回传 PNG 字节或失败原因；调用方已超时或断开时忽略。
+    pub fn reply(self, result: Result<Vec<u8>, String>) {
+        let _ = self.reply.send(result);
+    }
+}
+
+impl PartialEq for ScreenshotRequest {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
+}
+
+impl Eq for ScreenshotRequest {}
+
 /// 带载荷的 `/action` 请求；与按键分开，避免把字符串塞进 `Copy` 的 `Command`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -126,6 +153,8 @@ pub enum Action {
         force: bool,
         device: String,
     },
+    /// 网页遥控截图（`POST /remote/screenshot`）；宿主采集一帧后经 `ScreenshotRequest::reply` 回传。
+    Screenshot(ScreenshotRequest),
 }
 
 /// 页面轮询的播放状态。
@@ -199,11 +228,21 @@ pub fn start(
     status: Arc<Mutex<Status>>,
 ) -> Result<Remote, String> {
     let enabled = Arc::new(AtomicBool::new(true));
+    let screenshot_busy = Arc::new(AtomicBool::new(false));
     let handler = {
         let token = token.clone();
         let enabled = Arc::clone(&enabled);
+        let screenshot_busy = Arc::clone(&screenshot_busy);
         Arc::new(move |request: Request| -> Response {
-            dispatch(&request, &token, &enabled, &commands, &actions, &status)
+            dispatch(
+                &request,
+                &token,
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &screenshot_busy,
+            )
         })
     };
     let server = pholix_server::serve_on(("0.0.0.0", 0), handler)?;
@@ -226,9 +265,11 @@ fn handle(
     status: &Mutex<Status>,
 ) -> Response {
     let (actions, _rx) = std::sync::mpsc::channel();
-    dispatch(request, token, enabled, commands, &actions, status)
+    let busy = AtomicBool::new(false);
+    dispatch(request, token, enabled, commands, &actions, status, &busy)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     request: &Request,
     token: &str,
@@ -236,6 +277,7 @@ fn dispatch(
     commands: &Sender<Command>,
     actions: &Sender<Action>,
     status: &Mutex<Status>,
+    screenshot_busy: &AtomicBool,
 ) -> Response {
     if request.path == "/" && request.method == "GET" {
         return page(&request.query.get("k").cloned().unwrap_or_default());
@@ -264,6 +306,9 @@ fn dispatch(
     }
     if !enabled.load(Ordering::Relaxed) {
         return Response::text(403, "text/plain; charset=utf-8", "disabled");
+    }
+    if request.path == "/remote/screenshot" {
+        return screenshot(request, actions, screenshot_busy);
     }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/remote/key") => match request
@@ -464,6 +509,90 @@ fn media_json(status: &Mutex<Status>) -> Response {
         json(&status.artwork)
     );
     Response::text(200, "application/json", body)
+}
+
+/// 截图等待宿主回传的上限（TV `Screenshot.java` 为 3 秒）。
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// `POST /remote/screenshot`：校验同源与 JSON 类型，向宿主请求一帧 PNG。
+///
+/// 同一时间只允许一个截图请求，并发请求回 503；超时或宿主断开也回 503。
+fn screenshot(request: &Request, actions: &Sender<Action>, busy: &AtomicBool) -> Response {
+    if request.method != "POST" {
+        let mut response = Response::text(405, "text/plain; charset=utf-8", "POST required");
+        response
+            .headers
+            .insert("Allow".to_owned(), "POST".to_owned());
+        response
+            .headers
+            .insert("Cache-Control".to_owned(), "no-store".to_owned());
+        return response;
+    }
+    if !same_origin(request) {
+        return screenshot_error(403, "Same origin required");
+    }
+    let json = request.headers.get("content-type").is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+    });
+    if !json {
+        return screenshot_error(415, "application/json required");
+    }
+    if busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return screenshot_error(503, "Screenshot capture busy");
+    }
+    let (reply, answer) = std::sync::mpsc::channel();
+    let result = match actions.send(Action::Screenshot(ScreenshotRequest::new(reply))) {
+        Ok(()) => answer.recv_timeout(SCREENSHOT_TIMEOUT),
+        Err(_) => Err(RecvTimeoutError::Disconnected),
+    };
+    busy.store(false, Ordering::Release);
+    match result {
+        Ok(Ok(png)) => {
+            let mut response = Response::bytes(200, "image/png", png);
+            response
+                .headers
+                .insert("Cache-Control".to_owned(), "no-store".to_owned());
+            response
+        }
+        Ok(Err(_)) => screenshot_error(500, "Screenshot capture failed"),
+        Err(RecvTimeoutError::Timeout) => screenshot_error(503, "Screenshot capture timed out"),
+        Err(RecvTimeoutError::Disconnected) => {
+            screenshot_error(503, "Screenshot capture unavailable")
+        }
+    }
+}
+
+/// 截图错误响应：纯文本 + `Cache-Control: no-store`。
+fn screenshot_error(status: u16, text: &str) -> Response {
+    let mut response = Response::text(status, "text/plain; charset=utf-8", text);
+    response
+        .headers
+        .insert("Cache-Control".to_owned(), "no-store".to_owned());
+    response
+}
+
+/// 同源校验：`Origin` 缺省视为同源；有则要求 `http://<Host>`（默认端口 80 归一）。
+fn same_origin(request: &Request) -> bool {
+    let Some(origin) = request.headers.get("origin") else {
+        return true;
+    };
+    let Some(host) = request.headers.get("host") else {
+        return false;
+    };
+    let Some(authority) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let origin = authority.trim_end_matches('/');
+    let origin = origin.strip_suffix(":80").unwrap_or(origin);
+    let host = host.trim();
+    let host = host.strip_suffix(":80").unwrap_or(host);
+    origin.eq_ignore_ascii_case(host)
 }
 
 /// `/action?do=control&type=…`：只支持播放控制；其余动作明确回 501。
@@ -802,6 +931,8 @@ button:active{background:#333}
 #more select,#more input{flex:1 1 120px;min-width:0;min-height:44px;border:0;border-radius:12px;background:#262626;color:#eee;font-size:15px;padding:0 10px}
 #more button{flex:none;min-height:44px;padding:0 14px;font-size:15px}
 #logs{margin:0 16px 16px;padding:10px;background:#1b1b1b;border-radius:10px;max-height:240px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#bbb;white-space:pre-wrap;word-break:break-all}
+#shot{grid-column:span 3;width:100%;border-radius:10px;background:#1b1b1b}
+#shot[hidden]{display:none}
 #logs[hidden]{display:none}
 </style></head>
 <body>
@@ -828,6 +959,7 @@ button:active{background:#333}
 <button id="subtitles" onclick="track('subtitle')">字幕轨</button>
 <button id="danmakus" onclick="track('danmaku')">弹幕源</button>
 <button id="repeat" onclick="toggle('repeat')">循环：关</button>
+<button onclick="shot()">截图</button>
 <form id="send" onsubmit="sendDanmaku(event)">
 <select id="dm_mode" aria-label="弹幕模式"><option value="1">滚动</option><option value="5">顶部</option><option value="4">底部</option><option value="6">反向</option></select>
 <select id="dm_size" aria-label="弹幕大小"><option value="18">小</option><option value="25" selected>中</option><option value="36">大</option></select>
@@ -843,6 +975,7 @@ button:active{background:#333}
 <form id="file-form" onsubmit="sendFile(event)"><input id="file_path" type="text" maxlength="4096" placeholder="本机字幕路径" aria-label="字幕路径"><button type="submit">载入</button></form>
 </details>
 </main>
+<img id="shot" alt="截图" hidden>
 <pre id="logs" hidden aria-label="日志"></pre>
 <script>
 const K="__TOKEN__";
@@ -880,6 +1013,13 @@ async function sendPush(e){e.preventDefault();const i=document.getElementById("p
 async function sendRefresh(e){e.preventDefault();const type=document.getElementById("refresh_type").value;if(await act({do:"refresh",type}))pollLogs()}
 async function sendSetting(e){e.preventDefault();const name=document.getElementById("key_name").value,i=document.getElementById("key_text"),text=i.value.trim();if(text&&await act({do:"setting",name,text})){i.value="";pollLogs()}}
 async function sendFile(e){e.preventDefault();const i=document.getElementById("file_path"),path=i.value.trim();if(path&&await act({do:"file",path})){i.value="";pollLogs()}}
+async function shot(){
+  const r=await fetch("/remote/screenshot?k="+encodeURIComponent(K),{method:"POST",headers:{"Content-Type":"application/json"},body:"{}",cache:"no-store"});
+  if(!r.ok){meta.textContent="截图失败："+(await r.text());return}
+  const img=document.getElementById("shot"),blob=await r.blob();
+  if(img.dataset.url)URL.revokeObjectURL(img.dataset.url);
+  const url=URL.createObjectURL(blob);img.dataset.url=url;img.src=url;img.hidden=false;
+}
 async function poll(){try{
   const r=await fetch("/remote/status?k="+encodeURIComponent(K),{cache:"no-store"});
   if(!r.ok){meta.textContent=r.status===403?"遥控已关闭":"连接失败";return}
@@ -1240,9 +1380,162 @@ mod tests {
             "id=\"file_path\"",
             "do:\"refresh\"",
             "do:\"setting\"",
+            "remote/screenshot",
+            "id=\"shot\"",
         ] {
             assert!(html.contains(needle), "{needle}");
         }
+    }
+
+    fn screenshot_request() -> Request {
+        let mut request = request("/remote/screenshot", &[("k", "t")]);
+        request.method = "POST".to_owned();
+        request
+            .headers
+            .insert("content-type".to_owned(), "application/json".to_owned());
+        request
+            .headers
+            .insert("host".to_owned(), "192.168.1.5:8080".to_owned());
+        request
+            .headers
+            .insert("origin".to_owned(), "http://192.168.1.5:8080".to_owned());
+        request
+    }
+
+    #[test]
+    fn screenshot_endpoint_requires_post_json_and_same_origin() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/screenshot", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 405);
+        assert_eq!(
+            response.headers.get("Allow").map(String::as_str),
+            Some("POST")
+        );
+
+        let mut request = screenshot_request();
+        request.headers.remove("content-type");
+        assert_eq!(handle(&request, "t", &enabled, &tx, &status).status, 415);
+
+        let mut request = screenshot_request();
+        request
+            .headers
+            .insert("origin".to_owned(), "http://evil.test:8080".to_owned());
+        assert_eq!(handle(&request, "t", &enabled, &tx, &status).status, 403);
+
+        let mut request = screenshot_request();
+        request
+            .headers
+            .insert("origin".to_owned(), "https://192.168.1.5:8080".to_owned());
+        assert_eq!(handle(&request, "t", &enabled, &tx, &status).status, 403);
+
+        let mut request = screenshot_request();
+        request.headers.remove("origin");
+        assert!(same_origin(&request), "缺少 Origin 视为同源");
+
+        let mut request = screenshot_request();
+        request.query.clear();
+        assert_eq!(handle(&request, "t", &enabled, &tx, &status).status, 403);
+    }
+
+    #[test]
+    fn screenshot_endpoint_returns_png_and_rejects_concurrent_requests() {
+        let png = b"\x89PNG\r\n\x1a\nfake".to_vec();
+        let request = screenshot_request();
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let busy = Arc::new(AtomicBool::new(false));
+        let host_png = png.clone();
+        let host = std::thread::spawn(move || {
+            let action = action_rx.recv().unwrap();
+            match action {
+                Action::Screenshot(request) => request.reply(Ok(host_png)),
+                other => panic!("expected screenshot, got {other:?}"),
+            }
+        });
+        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        assert_eq!(response.status, 200);
+        assert_eq!(response.content_type, "image/png");
+        assert_eq!(
+            response.headers.get("Cache-Control").map(String::as_str),
+            Some("no-store")
+        );
+        assert_eq!(&response.body[..8], b"\x89PNG\r\n\x1a\n");
+        host.join().unwrap();
+        assert!(!busy.load(Ordering::Acquire), "请求结束后释放占用");
+
+        // 第一个请求挂起时，第二个并发请求回 503。
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let busy = Arc::new(AtomicBool::new(false));
+        let busy_first = Arc::clone(&busy);
+        let request_first = request.clone();
+        let first = std::thread::spawn(move || {
+            let (commands, _command_rx) = std::sync::mpsc::channel();
+            let status = Mutex::new(Status::default());
+            let enabled = AtomicBool::new(true);
+            dispatch(
+                &request_first,
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy_first,
+            )
+        });
+        let action = action_rx.recv().unwrap();
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (other_actions, _other_action_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let response = dispatch(
+            &request,
+            "t",
+            &enabled,
+            &commands,
+            &other_actions,
+            &status,
+            &busy,
+        );
+        assert_eq!(response.status, 503);
+        assert_eq!(response.body, b"Screenshot capture busy");
+        match action {
+            Action::Screenshot(request) => request.reply(Ok(png)),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(first.join().unwrap().status, 200);
+
+        // 宿主回失败 → 500。
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let host = std::thread::spawn(move || {
+            if let Action::Screenshot(request) = action_rx.recv().unwrap() {
+                request.reply(Err("boom".to_owned()));
+            }
+        });
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
+        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        assert_eq!(response.status, 500);
+        assert_eq!(response.body, b"Screenshot capture failed");
+        host.join().unwrap();
+
+        // 宿主断开 → 503。
+        let (actions, action_rx) = std::sync::mpsc::channel::<Action>();
+        drop(action_rx);
+        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
+        assert_eq!(response.status, 503);
+        assert_eq!(response.body, b"Screenshot capture unavailable");
     }
 
     #[test]
@@ -1358,6 +1651,7 @@ mod tests {
         let (actions, action_rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
         for (query, expected) in [
             (
                 vec![
@@ -1470,6 +1764,7 @@ mod tests {
                 &commands,
                 &actions,
                 &status,
+                &busy,
             );
             assert_eq!(response.status, 200);
             assert_eq!(action_rx.try_recv().unwrap(), expected);
@@ -1531,7 +1826,8 @@ mod tests {
                     &enabled,
                     &commands,
                     &actions,
-                    &status
+                    &status,
+                    &busy
                 )
                 .status,
                 400,
@@ -1551,7 +1847,8 @@ mod tests {
                 &enabled,
                 &commands,
                 &actions,
-                &status
+                &status,
+                &busy
             )
             .status,
             503
@@ -1564,6 +1861,7 @@ mod tests {
         let (actions, action_rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
         for (kind, expected) in [("history", SyncKind::History), ("keep", SyncKind::Keep)] {
             let response = dispatch(
                 &request(
@@ -1581,6 +1879,7 @@ mod tests {
                 &commands,
                 &actions,
                 &status,
+                &busy,
             );
             assert_eq!(response.status, 200);
             assert_eq!(response.body, b"OK");
@@ -1611,7 +1910,8 @@ mod tests {
                     &enabled,
                     &commands,
                     &actions,
-                    &status
+                    &status,
+                    &busy
                 )
                 .status,
                 400,
@@ -1635,6 +1935,7 @@ mod tests {
             &commands,
             &actions,
             &status,
+            &busy,
         );
         assert_eq!(response.status, 200);
         assert_eq!(
@@ -1667,7 +1968,8 @@ mod tests {
                     &enabled,
                     &commands,
                     &actions,
-                    &status
+                    &status,
+                    &busy
                 )
                 .status,
                 400,
@@ -1693,6 +1995,7 @@ mod tests {
             &commands,
             &actions,
             &status,
+            &busy,
         );
         assert_eq!(response.status, 200);
         assert_eq!(
@@ -1719,6 +2022,7 @@ mod tests {
         let (actions, action_rx) = std::sync::mpsc::channel();
         let status = Mutex::new(Status::default());
         let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
         let mut request = request("/action", &[]);
         request.method = "POST".to_owned();
         request.headers.insert(
@@ -1726,7 +2030,7 @@ mod tests {
             "application/x-www-form-urlencoded; charset=UTF-8".to_owned(),
         );
         request.body = b"k=t&do=search&word=%E6%B5%8B%E8%AF%95".to_vec();
-        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status);
+        let response = dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy);
         assert_eq!(response.status, 200);
         assert_eq!(
             action_rx.try_recv().unwrap(),
@@ -1735,7 +2039,7 @@ mod tests {
 
         request.body = b"do=search&word=x".to_vec();
         assert_eq!(
-            dispatch(&request, "t", &enabled, &commands, &actions, &status).status,
+            dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy).status,
             403
         );
         request.body = b"k=t&do=search&word=x".to_vec();
@@ -1743,7 +2047,7 @@ mod tests {
             .headers
             .insert("content-type".to_owned(), "application/json".to_owned());
         assert_eq!(
-            dispatch(&request, "t", &enabled, &commands, &actions, &status).status,
+            dispatch(&request, "t", &enabled, &commands, &actions, &status, &busy).status,
             400
         );
     }
