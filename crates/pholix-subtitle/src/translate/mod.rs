@@ -714,6 +714,65 @@ pub fn parse_numbered(body: &str, count: usize) -> Result<Vec<String>, Error> {
         .collect()
 }
 
+const DEEPL_BATCH_SIZE: usize = 16;
+const DEEPL_MAX_BODY_BYTES: usize = 128 * 1024;
+const NUMBERED_BATCH_SIZE: usize = 8;
+
+/// 是否使用编号批量协议（TV `SubtitleTranslationServices.usesNumberedBatches`）。
+#[must_use]
+pub fn uses_numbered_batches(config: &Config) -> bool {
+    config.service == Service::Gemini
+        || (config.service == Service::OpenAi
+            && config.url().is_some_and(|url| is_official_openai(&url)))
+}
+
+/// 单批翻译的条数上限（TV `batchSize`）：DeepL/Custom 16，编号批量 8，其余逐条。
+#[must_use]
+pub fn batch_size(config: &Config) -> usize {
+    match config.service {
+        Service::DeepL | Service::Custom => DEEPL_BATCH_SIZE,
+        _ if uses_numbered_batches(config) => NUMBERED_BATCH_SIZE,
+        _ => 1,
+    }
+}
+
+/// 构造下一批 DeepL 请求（TV `translateDeepLBatch` 的单批部分）：最多 16 条，
+/// 正文超过 128 KiB 时折半缩批；单条仍超限报错。返回请求与本次覆盖的条数。
+///
+/// # Errors
+/// 配置非法、批次为空或单条字幕超过请求大小上限。
+pub fn deep_l_batch_request(
+    config: &Config,
+    texts: &[String],
+    language: &str,
+) -> Result<(Request, usize), Error> {
+    if texts.is_empty() {
+        return Err(error("Empty translation batch"));
+    }
+    let mut end = texts.len().min(DEEPL_BATCH_SIZE);
+    loop {
+        let request = deep_l_request(config, &texts[..end], language, "")?;
+        let size = request.body.as_ref().map_or(0, |body| body.as_text().len());
+        if size <= DEEPL_MAX_BODY_BYTES {
+            return Ok((request, end));
+        }
+        if end == 1 {
+            return Err(error("DeepL subtitle exceeds the request size limit"));
+        }
+        end /= 2;
+    }
+}
+
+/// 解析自定义翻译批量响应（TV `CustomSubtitleTranslation.readTranslations`）。
+///
+/// # Errors
+/// JSON 非法、条数不符、ID 重复/越界或译文为空。
+pub fn parse_custom(body: &str, count: usize) -> Result<Vec<String>, Error> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| error("Invalid custom translation"))?;
+    parse_custom_value(&value, count)
+}
+
 fn post_json(url: &Url, body: &Value, headers: Vec<(String, String)>) -> Request {
     Request {
         method: Method::Post,
@@ -1200,6 +1259,58 @@ mod tests {
         assert!(request(Service::MyMemory, &"x".repeat(501), "zh-CN").is_err());
         assert!(request(Service::GoogleGtx, "hello", "").is_err());
         assert!(request(Service::GoogleGtx, "hello", "zh\nCN").is_err());
+    }
+
+    #[test]
+    fn schedules_batches_and_parses_custom_responses_like_tv() {
+        let deepl = Config::new(Service::DeepL, "", "key", "");
+        assert_eq!(batch_size(&deepl), 16);
+        assert!(!uses_numbered_batches(&deepl));
+        let custom = Config::new(Service::Custom, "https://example.com", "", "");
+        assert_eq!(batch_size(&custom), 16);
+        let gemini = Config::new(Service::Gemini, "", "key", "");
+        assert_eq!(batch_size(&gemini), 8);
+        assert!(uses_numbered_batches(&gemini));
+        let openai = Config::new(Service::OpenAi, "", "key", "");
+        assert_eq!(batch_size(&openai), 8);
+        assert!(uses_numbered_batches(&openai));
+        let openai_custom = Config::new(Service::OpenAi, "https://example.com/v1", "", "");
+        assert_eq!(batch_size(&openai_custom), 1);
+        assert!(!uses_numbered_batches(&openai_custom));
+        let claude = Config::new(Service::Claude, "", "key", "");
+        assert_eq!(batch_size(&claude), 1);
+
+        let texts: Vec<String> = (1..=20).map(|index| format!("line {index}")).collect();
+        let (request, count) = deep_l_batch_request(&deepl, &texts, "zh-CN").unwrap();
+        assert_eq!(count, 16);
+        let body = request.body.unwrap().as_text();
+        assert!(body.contains("line 16"));
+        assert!(!body.contains("line 17"));
+        let (_, count) = deep_l_batch_request(&deepl, &texts[16..], "zh-CN").unwrap();
+        assert_eq!(count, 4);
+
+        let huge = vec!["x".repeat(70 * 1024), "y".repeat(70 * 1024)];
+        let (_, count) = deep_l_batch_request(&deepl, &huge, "zh-CN").unwrap();
+        assert_eq!(count, 1, "正文超 128 KiB 时折半缩批");
+        let too_big = vec!["x".repeat(200 * 1024)];
+        assert_eq!(
+            deep_l_batch_request(&deepl, &too_big, "zh-CN")
+                .unwrap_err()
+                .to_string(),
+            "DeepL subtitle exceeds the request size limit"
+        );
+        assert!(deep_l_batch_request(&deepl, &[], "zh-CN").is_err());
+
+        assert_eq!(
+            parse_custom(
+                r#"{"segments":[{"id":"2","text":"世界"},{"id":"1","text":"你好"}]}"#,
+                2
+            )
+            .unwrap(),
+            vec!["你好".to_owned(), "世界".to_owned()]
+        );
+        assert!(parse_custom(r#"{"segments":[{"id":"1","text":"你好"}]}"#, 2).is_err());
+        assert!(parse_custom("[]", 1).is_err());
     }
 
     #[test]

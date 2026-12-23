@@ -1591,31 +1591,37 @@ fn send_subtitle_request(
     Ok((response.status, response.text()))
 }
 
-/// 逐条翻译字幕；空文本原样保留，任一条失败即中止。
-fn translate_cues_with<F>(
+/// 把非空字幕文本交给 `translate` 批量翻译，再按原下标填回；空文本与时间轴保持不变。
+fn translate_cues_batched<F>(
     cues: &[pholix_subtitle::Cue],
     mut translate: F,
 ) -> Result<Vec<pholix_subtitle::Cue>, String>
 where
-    F: FnMut(&str) -> Result<String, String>,
+    F: FnMut(&[String]) -> Result<Vec<String>, String>,
 {
-    let mut translated = Vec::with_capacity(cues.len());
-    for cue in cues {
-        if cue.text.trim().is_empty() {
-            translated.push(cue.clone());
-            continue;
+    let mut texts = Vec::new();
+    let mut indices = Vec::new();
+    for (index, cue) in cues.iter().enumerate() {
+        if !cue.text.trim().is_empty() {
+            texts.push(cue.text.clone());
+            indices.push(index);
         }
-        let text = translate(&cue.text)?;
-        translated.push(pholix_subtitle::Cue {
-            start: cue.start,
-            end: cue.end,
-            text,
-        });
     }
-    Ok(translated)
+    if texts.is_empty() {
+        return Ok(cues.to_vec());
+    }
+    let translated = translate(&texts)?;
+    if translated.len() != texts.len() {
+        return Err("翻译结果条数不符".to_owned());
+    }
+    let mut result = cues.to_vec();
+    for (index, text) in indices.into_iter().zip(translated) {
+        result[index].text = text;
+    }
+    Ok(result)
 }
 
-/// 翻译整份字幕：按设置页启用的服务顺序逐条翻译，全部失败返回最后一个错误。
+/// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，全部失败返回最后一个错误。
 fn translate_cues(
     cues: &[pholix_subtitle::Cue],
     language: &str,
@@ -1626,45 +1632,94 @@ fn translate_cues(
     }
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
-    translate_cues_with(cues, |text| translate_cue(&client, text, language, configs))
-}
-
-/// 翻译单句字幕；按配置顺序尝试，全部失败返回最后一个错误。
-fn translate_cue(
-    client: &pholix_net::http::HttpClient,
-    text: &str,
-    language: &str,
-    configs: &[pholix_subtitle::translate::Config],
-) -> Result<String, String> {
-    use pholix_subtitle::translate;
-
     let mut last_error = "没有可用的翻译服务".to_owned();
     for config in configs {
-        let request = match translate::request_for(config, text, language) {
-            Ok(request) => request,
-            Err(error) => {
-                last_error = error.to_string();
-                continue;
-            }
-        };
-        let (status, body) = match send_subtitle_request(client, &request) {
-            Ok(response) => response,
-            Err(error) => {
-                last_error = error;
-                continue;
-            }
-        };
-        if !(200..300).contains(&status) {
-            last_error = format!("翻译 HTTP {status}");
-            continue;
-        }
-        match translate::parse_for(config, &body) {
-            Ok(translated) if !translated.trim().is_empty() => return Ok(translated),
-            Ok(_) => last_error = "翻译结果为空".to_owned(),
-            Err(error) => last_error = error.to_string(),
+        match translate_cues_batched(cues, |texts| {
+            translate_texts(&client, config, texts, language)
+        }) {
+            Ok(translated) => return Ok(translated),
+            Err(error) => last_error = error,
         }
     }
     Err(last_error)
+}
+
+/// 发一次翻译请求并检查状态码；429 映射为限流错误。
+fn send_translation_request(
+    client: &pholix_net::http::HttpClient,
+    request: &pholix_subtitle::service::Request,
+) -> Result<String, String> {
+    let (status, body) = send_subtitle_request(client, request)?;
+    if status == 429 {
+        return Err(pholix_subtitle::translate::Error::RateLimited.to_string());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("翻译 HTTP {status}"));
+    }
+    Ok(body)
+}
+
+/// 按服务能力翻译一批文本（TV `translateSegments`）：DeepL/Custom 16 条一批，
+/// Gemini 与官方 OpenAI 编号批量 8 条，其余逐条。
+fn translate_texts(
+    client: &pholix_net::http::HttpClient,
+    config: &pholix_subtitle::translate::Config,
+    texts: &[String],
+    language: &str,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate::{self, Service};
+
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut translated = Vec::with_capacity(texts.len());
+    if config.service == Service::DeepL {
+        let mut start = 0;
+        while start < texts.len() {
+            let (request, count) =
+                translate::deep_l_batch_request(config, &texts[start..], language)
+                    .map_err(|error| error.to_string())?;
+            let body = send_translation_request(client, &request)?;
+            let batch = translate::parse_deep_l(&body, count).map_err(|error| error.to_string())?;
+            translated.extend(batch);
+            start += count;
+        }
+        return Ok(translated);
+    }
+    if config.service == Service::Custom {
+        for chunk in texts.chunks(translate::batch_size(config)) {
+            let request = translate::subtitle_batch_request(config, chunk, language)
+                .map_err(|error| error.to_string())?;
+            let body = send_translation_request(client, &request)?;
+            let batch =
+                translate::parse_custom(&body, chunk.len()).map_err(|error| error.to_string())?;
+            translated.extend(batch);
+        }
+        return Ok(translated);
+    }
+    if translate::uses_numbered_batches(config) {
+        for chunk in texts.chunks(translate::batch_size(config)) {
+            let request = translate::subtitle_batch_request(config, chunk, language)
+                .map_err(|error| error.to_string())?;
+            let body = send_translation_request(client, &request)?;
+            let json = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
+            let batch =
+                translate::parse_numbered(&json, chunk.len()).map_err(|error| error.to_string())?;
+            translated.extend(batch);
+        }
+        return Ok(translated);
+    }
+    for text in texts {
+        let request =
+            translate::request_for(config, text, language).map_err(|error| error.to_string())?;
+        let body = send_translation_request(client, &request)?;
+        let result = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
+        if result.trim().is_empty() {
+            return Err("翻译结果为空".to_owned());
+        }
+        translated.push(result);
+    }
+    Ok(translated)
 }
 
 /// 翻译连通测试的例句（TV `SubtitleTranslationProbe.sample`）。
@@ -1688,13 +1743,7 @@ fn probe_translation(
         translate::request_for(config, text, language).map_err(|error| error.to_string())?;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
-    let (status, body) = send_subtitle_request(&client, &request)?;
-    if status == 429 {
-        return Err(translate::Error::RateLimited.to_string());
-    }
-    if !(200..300).contains(&status) {
-        return Err(format!("翻译 HTTP {status}"));
-    }
+    let body = send_translation_request(&client, &request)?;
     translate::parse_for(config, &body).map_err(|error| error.to_string())
 }
 
@@ -15738,9 +15787,9 @@ mod tests {
             },
         ];
         let mut seen = Vec::new();
-        let translated = translate_cues_with(&cues, |text| {
-            seen.push(text.to_owned());
-            Ok(format!("[{text}]"))
+        let translated = translate_cues_batched(&cues, |texts| {
+            seen = texts.to_vec();
+            Ok(texts.iter().map(|text| format!("[{text}]")).collect())
         })
         .unwrap();
         assert_eq!(seen, vec!["hello".to_owned()]);
@@ -15750,8 +15799,17 @@ mod tests {
         assert_eq!(translated[1].text, "  ");
         assert_eq!(translated[1].start, 1.0);
         assert_eq!(translated[1].end, 2.0);
-        let error = translate_cues_with(&cues, |_| Err("boom".to_owned())).unwrap_err();
+        let error = translate_cues_batched(&cues, |_| Err("boom".to_owned())).unwrap_err();
         assert_eq!(error, "boom");
+        let error = translate_cues_batched(&cues, |_| Ok(Vec::new())).unwrap_err();
+        assert_eq!(error, "翻译结果条数不符");
+        let blank = vec![pholix_subtitle::Cue {
+            start: 0.0,
+            end: 1.0,
+            text: " ".to_owned(),
+        }];
+        let untouched = translate_cues_batched(&blank, |_| panic!("全空字幕不请求翻译")).unwrap();
+        assert_eq!(untouched[0].text, " ");
     }
 
     #[test]
