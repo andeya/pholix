@@ -386,12 +386,20 @@ impl HistoryState {
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         if self.records.is_empty() {
-            return status_page(dark, "播放历史", "还没有播放记录", "history-empty");
+            return status_page(
+                dark,
+                pholix_ui::t!("history.title"),
+                pholix_ui::t!("history.empty"),
+                "history-empty",
+            );
         }
         let mut body = col().key("history").gap(6.0);
         for (index, record) in self.records.iter().enumerate() {
             let selected = self.cursor.selected() == Some(index);
-            let name = record.vod_name.as_deref().unwrap_or("未知影片");
+            let name = record
+                .vod_name
+                .as_deref()
+                .unwrap_or(pholix_ui::t!("history.unknown"));
             let progress = format_seconds(record.position / 1000);
             let label = format!("{name}  {progress}");
             body = body.child(pholix_ui::tap_row_with_cover(
@@ -405,7 +413,7 @@ impl HistoryState {
             ));
         }
         body = body.child(pholix_ui::tap_row(
-            "删除当前项",
+            pholix_ui::t!("history.delete"),
             false,
             "history-delete".to_owned(),
             dark,
@@ -413,12 +421,12 @@ impl HistoryState {
             pholix_ui::Tap::HistoryDelete,
         ));
         let body = body.child(
-            text("Enter 续播 · Del 或「删除当前项」移除")
+            text(pholix_ui::t!("history.help"))
                 .key("history-help")
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
         );
-        pholix_ui::page("播放历史", dark, body)
+        pholix_ui::page(pholix_ui::t!("history.title"), dark, body)
     }
 }
 
@@ -486,7 +494,12 @@ impl FavoritesState {
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
         if self.records.is_empty() {
-            return status_page(dark, "收藏", "还没有收藏", "favorites-empty");
+            return status_page(
+                dark,
+                pholix_ui::t!("favorites.title"),
+                pholix_ui::t!("favorites.empty"),
+                "favorites-empty",
+            );
         }
         let mut body = col().key("favorites").gap(6.0);
         let mut section = None;
@@ -494,13 +507,20 @@ impl FavoritesState {
             if section != Some(record.kind) {
                 section = Some(record.kind);
                 body = body.child(
-                    text(if record.kind == 1 { "直播" } else { "点播" })
-                        .key(format!("favorites-section-{}", record.kind))
-                        .font(type_::LABEL)
-                        .color(tok::theme(dark).text_secondary),
+                    text(if record.kind == 1 {
+                        pholix_ui::t!("live.title")
+                    } else {
+                        pholix_ui::t!("favorites.section_vod")
+                    })
+                    .key(format!("favorites-section-{}", record.kind))
+                    .font(type_::LABEL)
+                    .color(tok::theme(dark).text_secondary),
                 );
             }
-            let name = record.vod_name.as_deref().unwrap_or("未知影片");
+            let name = record
+                .vod_name
+                .as_deref()
+                .unwrap_or(pholix_ui::t!("history.unknown"));
             let site = record.site_name.as_deref().unwrap_or("");
             let label = if record.kind == 1 || site.is_empty() {
                 name.to_owned()
@@ -518,7 +538,7 @@ impl FavoritesState {
             ));
         }
         body = body.child(pholix_ui::tap_row(
-            "删除当前项",
+            pholix_ui::t!("history.delete"),
             false,
             "favorites-delete".to_owned(),
             dark,
@@ -526,12 +546,12 @@ impl FavoritesState {
             pholix_ui::Tap::FavoriteDelete,
         ));
         let body = body.child(
-            text("Enter 打开 · Del 或「删除当前项」移除")
+            text(pholix_ui::t!("favorites.help"))
                 .key("favorites-help")
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
         );
-        pholix_ui::page("收藏", dark, body)
+        pholix_ui::page(pholix_ui::t!("favorites.title"), dark, body)
     }
 }
 
@@ -623,22 +643,22 @@ impl EpgState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let title = format!("节目单 · {}", self.channel.name);
+        let title = pholix_ui::tf!("epg.title", ("name", &self.channel.name));
         if self.rows.is_empty() {
-            return status_page(dark, &title, "该频道暂无节目单", "epg-empty");
+            return status_page(dark, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
         }
         let mut body = col().key("epg").gap(6.0);
         for (index, row) in self.rows.iter().enumerate() {
             let status = if self.now_ms < row.start_ms {
-                "未开始"
+                pholix_ui::t!("epg.not_started")
             } else if self.now_ms >= row.end_ms {
                 if self.catchup.is_some() {
-                    "回看"
+                    pholix_ui::t!("epg.catchup")
                 } else {
-                    "已结束"
+                    pholix_ui::t!("epg.ended")
                 }
             } else {
-                "直播中"
+                pholix_ui::t!("epg.live")
             };
             let label = format!(
                 "{}–{}  {}  {status}",
@@ -656,9 +676,9 @@ impl EpgState {
             ));
         }
         let help = if self.catchup.is_some() {
-            "Enter 播放/回看 · ↑↓ 选择 · Esc 返回"
+            pholix_ui::t!("epg.help_catchup")
         } else {
-            "Enter 播放直播 · 已结束节目需频道配置时移 · Esc 返回"
+            pholix_ui::t!("epg.help")
         };
         let body = body.child(
             text(help)
@@ -746,12 +766,12 @@ fn spawn_cast(
                             {
                                 let _ = tx.send(CastMsg::Volume(volume));
                             }
-                            format!("已投屏：{title}")
+                            pholix_ui::tf!("cast.started", ("title", &title))
                         }
-                        Err(error) => format!("投屏失败：{error}"),
+                        Err(error) => pholix_ui::tf!("cast.failed", ("error", &error)),
                     }
                 }
-                Err(error) => format!("投屏失败：{error}"),
+                Err(error) => pholix_ui::tf!("cast.failed", ("error", &error)),
             };
         let _ = tx.send(CastMsg::Status(status));
         if let Some(wake) = wake {
@@ -777,14 +797,14 @@ fn spawn_cast_volume(control: String, volume: u8, wake: Option<Waker>) -> Receiv
                     Ok(_) => {
                         let _ = tx.send(CastMsg::Volume(volume));
                         if volume == 0 {
-                            "已静音".to_owned()
+                            pholix_ui::t!("cast.muted").to_owned()
                         } else {
-                            format!("音量已设为 {volume}%")
+                            pholix_ui::tf!("cast.volume_set", ("volume", &volume))
                         }
                     }
-                    Err(error) => format!("设置音量失败：{error}"),
+                    Err(error) => pholix_ui::tf!("cast.volume_failed", ("error", &error)),
                 },
-                Err(error) => format!("设置音量失败：{error}"),
+                Err(error) => pholix_ui::tf!("cast.volume_failed", ("error", &error)),
             };
         let _ = tx.send(CastMsg::Status(status));
         if let Some(wake) = wake {
@@ -802,11 +822,13 @@ fn spawn_cast_seek(control: String, seconds: u64, wake: Option<Waker>) -> Receiv
             match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
                 Ok(client) => {
                     match soap_call(&client, &control, "Seek", &pholix_dlna::seek_body(seconds)) {
-                        Ok(()) => format!("已跳转到 {}", format_seconds(seconds as i64)),
-                        Err(error) => format!("跳转失败：{error}"),
+                        Ok(()) => {
+                            pholix_ui::tf!("cast.seeked", ("time", &format_seconds(seconds as i64)))
+                        }
+                        Err(error) => pholix_ui::tf!("cast.seek_failed", ("error", &error)),
                     }
                 }
-                Err(error) => format!("跳转失败：{error}"),
+                Err(error) => pholix_ui::tf!("cast.seek_failed", ("error", &error)),
             };
         let _ = tx.send(CastMsg::Status(status));
         if let Some(wake) = wake {
@@ -859,11 +881,11 @@ fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<CastMsg> {
             match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()) {
                 Ok(client) => {
                     match soap_call(&client, &control, "Stop", pholix_dlna::stop_body()) {
-                        Ok(()) => "已停止投屏".to_owned(),
-                        Err(error) => format!("停止投屏失败：{error}"),
+                        Ok(()) => pholix_ui::t!("cast.stopped").to_owned(),
+                        Err(error) => pholix_ui::tf!("cast.stop_failed", ("error", &error)),
                     }
                 }
-                Err(error) => format!("停止投屏失败：{error}"),
+                Err(error) => pholix_ui::tf!("cast.stop_failed", ("error", &error)),
             };
         let _ = tx.send(CastMsg::Status(status));
         if let Some(wake) = wake {
@@ -3252,16 +3274,16 @@ impl CastState {
             CastMsg::Devices(devices) => {
                 self.searching = false;
                 self.status = if devices.is_empty() {
-                    "没有找到可投屏的设备".to_owned()
+                    pholix_ui::t!("cast.no_devices").to_owned()
                 } else {
-                    format!("找到 {} 个设备", devices.len())
+                    pholix_ui::tf!("cast.found_devices", ("count", &devices.len()))
                 };
                 self.cursor.reset(devices.len());
                 self.devices = devices;
             }
             CastMsg::Started(device) => {
                 self.searching = false;
-                self.status = format!("已投屏到 {}", device.name);
+                self.status = pholix_ui::tf!("cast.casting_to", ("name", &device.name));
                 self.active = Some(device);
             }
             CastMsg::Volume(volume) => {
@@ -3293,20 +3315,26 @@ impl CastState {
         }
         if let Some(active) = &self.active {
             let progress = if self.duration > 0 {
-                format!(
-                    " · 远程 {} / {}",
-                    format_seconds(self.position as i64),
-                    format_seconds(self.duration as i64)
+                pholix_ui::tf!(
+                    "cast.remote_progress",
+                    ("position", &format_seconds(self.position as i64)),
+                    ("duration", &format_seconds(self.duration as i64))
                 )
             } else {
                 String::new()
             };
+            let muted = if self.muted {
+                pholix_ui::t!("cast.muted_suffix")
+            } else {
+                ""
+            };
             body = body.child(
-                text(format!(
-                    "当前设备：{} · 音量 {}%{}{progress}",
-                    active.name,
-                    self.volume,
-                    if self.muted { " · 静音" } else { "" }
+                text(pholix_ui::tf!(
+                    "cast.active",
+                    ("name", &active.name),
+                    ("volume", &self.volume),
+                    ("muted", &muted),
+                    ("progress", &progress)
                 ))
                 .key("cast-active")
                 .font(type_::LABEL)
@@ -3317,21 +3345,25 @@ impl CastState {
                     .key("cast-controls")
                     .gap(6.0)
                     .child(pholix_ui::tap_button(
-                        "音量 −",
+                        pholix_ui::t!("cast.volume_down"),
                         "cast-volume-down".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::CastVolumeDown,
                     ))
                     .child(pholix_ui::tap_button(
-                        "音量 +",
+                        pholix_ui::t!("cast.volume_up"),
                         "cast-volume-up".to_owned(),
                         dark,
                         taps,
                         pholix_ui::Tap::CastVolumeUp,
                     ))
                     .child(pholix_ui::tap_button(
-                        if self.muted { "取消静音" } else { "静音" },
+                        if self.muted {
+                            pholix_ui::t!("player.unmute")
+                        } else {
+                            pholix_ui::t!("player.mute")
+                        },
                         "cast-mute".to_owned(),
                         dark,
                         taps,
@@ -3352,7 +3384,7 @@ impl CastState {
                         pholix_ui::Tap::CastSeekForward,
                     ))
                     .child(pholix_ui::tap_button(
-                        "停止",
+                        pholix_ui::t!("cast.stop"),
                         "cast-stop".to_owned(),
                         dark,
                         taps,
@@ -3370,15 +3402,15 @@ impl CastState {
         }
         body = body.child(
             text(if self.searching {
-                "正在搜索局域网内的 DLNA 渲染器…"
+                pholix_ui::t!("cast.searching")
             } else {
-                "Enter/点击 投屏当前剧集 · Esc 返回"
+                pholix_ui::t!("cast.help")
             })
             .key("cast-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
         );
-        pholix_ui::page("投屏", dark, body)
+        pholix_ui::page(pholix_ui::t!("cast.title"), dark, body)
     }
 }
 
@@ -4349,7 +4381,7 @@ impl DialogState {
         }
         if self.copyable && !self.message.is_empty() {
             body = body.child(pholix_ui::tap_row(
-                "复制",
+                pholix_ui::t!("dialog.copy"),
                 false,
                 "dialog-copy".to_owned(),
                 dark,
@@ -4387,7 +4419,7 @@ impl DialogState {
             let label = if field.enabled {
                 field.label.clone()
             } else {
-                format!("{}（禁用）", field.label)
+                pholix_ui::tf!("dialog.disabled", ("label", &field.label))
             };
             if field.kind == DialogKind::MultiSelect {
                 let choices = field
@@ -4406,7 +4438,7 @@ impl DialogState {
                     .collect::<Vec<_>>()
                     .join(" ");
                 body = body.child(pholix_ui::tap_row(
-                    &format!("{label}：{choices}"),
+                    &pholix_ui::tf!("dialog.field_value", ("label", &label), ("value", &choices)),
                     self.cursor == index,
                     format!("dialog-field-{index}"),
                     dark,
@@ -4424,12 +4456,16 @@ impl DialogState {
                 continue;
             }
             if field.kind == DialogKind::Select {
-                let label = format!(
-                    "{label}：{}",
-                    field
-                        .options
-                        .get(field.selected)
-                        .map_or("", |(_, label)| label)
+                let label = pholix_ui::tf!(
+                    "dialog.field_value",
+                    ("label", &label),
+                    (
+                        "value",
+                        &field
+                            .options
+                            .get(field.selected)
+                            .map_or("", |(_, label)| label)
+                    )
                 );
                 body = body.child(pholix_ui::tap_row(
                     &label,
@@ -4484,11 +4520,11 @@ impl DialogState {
         }
         for (index, button) in self.buttons.iter().enumerate() {
             let label = if self.action == Some(index) {
-                "处理中…".to_owned()
+                pholix_ui::t!("dialog.processing").to_owned()
             } else if button.enabled {
                 button.label.clone()
             } else {
-                format!("{}（禁用）", button.label)
+                pholix_ui::tf!("dialog.disabled", ("label", &button.label))
             };
             body = body.child(pholix_ui::tap_row(
                 &label,
@@ -4500,7 +4536,7 @@ impl DialogState {
             ));
         }
         body = body.child(
-            text("Enter 勾选/确定 · ←→ 选项 · ↑↓ 切换 · Esc 取消")
+            text(pholix_ui::t!("dialog.help"))
                 .key("dialog-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -11334,7 +11370,7 @@ impl AppState {
         self.cast.volume = target;
         self.cast.muted = target == 0;
         self.cast.searching = true;
-        self.cast.status = format!("正在设置音量为 {target}%…");
+        self.cast.status = pholix_ui::tf!("cast.setting_volume", ("volume", &target));
         self.cast_rx = Some(spawn_cast_volume(control, target, self.wake.0.clone()));
         true
     }
@@ -11398,7 +11434,7 @@ impl AppState {
             return false;
         };
         self.cast.searching = true;
-        self.cast.status = "正在停止投屏…".to_owned();
+        self.cast.status = pholix_ui::t!("cast.stopping").to_owned();
         self.cast_poll = None;
         self.cast.active = None;
         self.cast.position = 0;
@@ -15834,7 +15870,10 @@ mod tests {
         };
         let mut cast = CastState::default();
         cast.apply(CastMsg::Devices(vec![device.clone()]));
-        assert_eq!(cast.status, "找到 1 个设备");
+        assert_eq!(
+            cast.status,
+            pholix_ui::tf!("cast.found_devices", ("count", &1))
+        );
         cast.apply(CastMsg::Started(device));
         assert_eq!(
             cast.active.as_ref().map(|device| device.name.as_str()),
