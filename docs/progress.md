@@ -284,9 +284,12 @@
 - `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
 - 多音轨切换：Rune `Player` 只有文本轨 API（`add_text_track` 等），无内置音轨枚举/切换接口。
 - YouTube/迅雷/TVBUS 宿主与外部播放器：Rune 无对应原生 SDK/Intent 接口（`open_url` 只接受 http/https/mailto 并交给浏览器/默认应用），需宿主侧扩展或平台桥。
+- Android APK 安装：Rune 无 `PackageInstaller`/安装 Intent 接口，更新包校验完成后只能打开发布页由浏览器下载安装；桌面端用 `Tx::open_path` 打开已下载包。
+- Python/Node/JAR 插件运行时：无内嵌运行时依赖（`pholix-py`/`pholix-node`/`pholix-jar` 保持空壳）；`/spider-api` 的 `/format`（Python 格式化）与 `/spiders`（Java JAR 类名枚举）依赖对应运行时，仍返回 501/400。
+- OCR：Rune 无 OCR 运行时，`/ocr` 在参数校验后返回 503 `ocr_module_missing`，`/ocr/status` 固定 `installed=false`。
 
 ### 可推进（按建议优先级）
 
-1. 字幕：OCR（无运行时）；ChatGPT 账号登录与翻译已全链路接入（无真实账号 E2E）。
+1. 字幕：ChatGPT 账号登录与翻译已全链路接入（无真实账号 E2E，需真实账号手工验证）。
 2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）；已试 `[profile.release] opt-level = "z"`（`cargo build --release --target wasm32-unknown-unknown` 产物 21,263,576 字节，仅比默认档约 22 MB 少不到 1 MB，仍远超预算，已回退以保留性能；后续需裁剪 Rune 特性/依赖或启用 wasm-opt 类工具）。
-3. 其他：i18n（基础设施、全部 feature 页面与根包全部用户可见文案已完成；仅品牌名/格式分隔符/示例语料保持原样）、更新器（核心逻辑、平台检查/下载/校验/通知/安装动作与应用内更新页/自动检查/设置开关已完成；Android APK 安装因 Rune 无安装接口改为打开发布页）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload` 已实现）。
+3. 其他：i18n（基础设施、全部 feature 页面与根包全部用户可见文案已完成；仅品牌名/格式分隔符/示例语料保持原样）、更新器（核心逻辑、平台检查/下载/校验/通知/安装动作、应用内更新页/自动检查/设置开关与插件 `host.toast` 系统通知已完成）；`/spider-api` 的 JS 源码操作（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload`）已实现。
