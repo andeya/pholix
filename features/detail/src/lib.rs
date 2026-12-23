@@ -80,15 +80,31 @@ impl DetailState {
         self.episode_cursor.selected()
     }
 
+    /// 反转每条线路的剧集顺序（TV `History.revSort`）；当前选中项镜像到新下标。
+    pub fn reverse_episodes(&mut self) {
+        for flag in &mut self.flags {
+            flag.episodes.reverse();
+        }
+        let Some(index) = self.episode_cursor.selected() else {
+            return;
+        };
+        let Some(len) = self.selected_flag().map(|flag| flag.episodes.len()) else {
+            return;
+        };
+        if index < len {
+            let _ = self.episode_cursor.select(len - 1 - index);
+        }
+    }
+
     /// 不移动光标的相邻剧集：供预取使用；越界夹到首/末集。
     #[must_use]
     pub fn adjacent_episode(&self, forward: bool) -> Option<&Episode> {
         let flag = self.selected_flag()?;
         let last = flag.episodes.len().checked_sub(1)?;
         let current = self.selected_episode_index().unwrap_or(0);
+        let delta: i64 = if forward { 1 } else { -1 };
         let target = usize::try_from(
-            (i64::try_from(current).ok()? + i64::from(forward as i8))
-                .clamp(0, i64::try_from(last).ok()?),
+            (i64::try_from(current).ok()? + delta).clamp(0, i64::try_from(last).ok()?),
         )
         .ok()?;
         flag.episodes.get(target)
@@ -368,6 +384,24 @@ mod tests {
     }
 
     #[test]
+    fn reverse_episodes_mirrors_the_selected_index() {
+        let mut state = DetailState::new(Vod {
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2#第3集$https://a/3".to_owned(),
+            ..Vod::default()
+        });
+        assert!(state.select_episode(0));
+        assert_eq!(state.selected_episode().unwrap().url, "https://a/1");
+        state.reverse_episodes();
+        assert_eq!(state.selected_episode_index(), Some(2));
+        assert_eq!(state.selected_episode().unwrap().url, "https://a/1");
+        assert_eq!(state.flags()[0].episodes[0].url, "https://a/3");
+        state.reverse_episodes();
+        assert_eq!(state.selected_episode().unwrap().url, "https://a/1");
+        assert_eq!(state.flags()[0].episodes[0].url, "https://a/1");
+    }
+
+    #[test]
     fn adjacent_episode_clamps_without_moving_the_cursor() {
         let mut state = DetailState::new(Vod {
             vod_play_from: "线路A".to_owned(),
@@ -379,6 +413,7 @@ mod tests {
         assert_eq!(state.selected_episode_index(), Some(0));
         assert!(state.select_episode(2));
         assert_eq!(state.adjacent_episode(true).unwrap().url, "https://a/3");
+        assert_eq!(state.adjacent_episode(false).unwrap().url, "https://a/2");
         assert_eq!(state.selected_episode_index(), Some(2));
     }
 

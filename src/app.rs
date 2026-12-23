@@ -2034,6 +2034,10 @@ pub struct AppState {
     skip_ending: i64,
     /// 历史里的画面比例；`None` 表示用设置页的全局默认值。
     history_scale: Option<u8>,
+    /// 选集倒序（TV `History.revSort`）；详情剧集已按此顺序排列。
+    rev_sort: bool,
+    /// 倒序播放（TV `History.revPlay`）：下一集/预取方向反转。
+    rev_play: bool,
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
@@ -3147,6 +3151,8 @@ impl AppState {
             skip_opening: pholix_playback::skip::TIME_UNSET,
             skip_ending: pholix_playback::skip::TIME_UNSET,
             history_scale: None,
+            rev_sort: false,
+            rev_play: false,
             result_position_ms: 0,
             playback_failed: false,
             repeat_one: false,
@@ -4168,9 +4174,18 @@ impl AppState {
                     .map(|site| site.header.clone())
                     .unwrap_or_default();
                 let mut detail = DetailState::new(*vod);
+                self.rev_sort = false;
+                self.rev_play = false;
                 if let Some(site) = self.current_site.as_ref() {
                     let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
                     detail.set_favorite(self.history_db.is_favorite(&key));
+                    if let Some(record) = self.history_db.load(&key) {
+                        self.rev_sort = record.rev_sort;
+                        self.rev_play = record.rev_play;
+                        if record.rev_sort {
+                            detail.reverse_episodes();
+                        }
+                    }
                 }
                 self.detail = Some(detail);
                 self.reset_covers();
@@ -5038,6 +5053,8 @@ impl AppState {
             (Screen::Player, pholix_ui::Tap::PlayerOpeningReset) => self.reset_opening(),
             (Screen::Player, pholix_ui::Tap::PlayerEnding) => self.mark_ending(),
             (Screen::Player, pholix_ui::Tap::PlayerEndingReset) => self.reset_ending(),
+            (Screen::Player, pholix_ui::Tap::PlayerRevSort) => self.toggle_rev_sort(),
+            (Screen::Player, pholix_ui::Tap::PlayerRevPlay) => self.toggle_rev_play(),
             (Screen::Player, pholix_ui::Tap::PlayerPip) => self.toggle_picture_in_picture(),
             (Screen::Player, pholix_ui::Tap::PlayerMute) => {
                 self.media.as_ref().is_some_and(|clip| {
@@ -5901,6 +5918,10 @@ impl AppState {
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
         self.history_scale = None;
+        if self.detail.is_none() {
+            self.rev_sort = false;
+            self.rev_play = false;
+        }
         let mut start = self.result_position_ms.max(0);
         let mut rate = if self.player_from_live {
             self.play_rate
@@ -5914,6 +5935,7 @@ impl AppState {
                 rate = saved;
             }
             self.history_scale = history_scale(record.scale);
+            self.rev_play = record.rev_play;
             self.skip_opening = record.opening;
             self.skip_ending = record.ending;
             let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
@@ -5954,7 +5976,7 @@ impl AppState {
         }
         let flag = detail.selected_flag()?.flag.clone();
         let current = detail.selected_episode()?;
-        let next = detail.adjacent_episode(true)?;
+        let next = detail.adjacent_episode(!self.rev_play)?;
         if next.url.is_empty()
             || next.url == current.url
             || next.selected
@@ -6430,13 +6452,55 @@ impl AppState {
         if self.player_from_live {
             return self.switch_live_channel(next);
         }
+        let forward = if self.rev_play { !next } else { next };
         let Some(detail) = self.detail.as_mut() else {
             return false;
         };
-        if !detail.move_episode(next) {
+        if !detail.move_episode(forward) {
             return false;
         }
         self.play_selected()
+    }
+
+    /// 选集倒序开关（TV `onRevSort`）：立即反转当前详情剧集并写回历史。
+    fn toggle_rev_sort(&mut self) -> bool {
+        if self.player_from_live || self.screen != Screen::Player {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        self.rev_sort = !self.rev_sort;
+        detail.reverse_episodes();
+        let rev = self.rev_sort;
+        self.persist_history(|record| record.rev_sort = rev);
+        self.subtitle_note = if rev {
+            "选集已倒序"
+        } else {
+            "选集已正序"
+        }
+        .to_owned();
+        true
+    }
+
+    /// 倒序播放开关（TV `onRevPlay`）：后续下一集/预取方向反转并写回历史。
+    fn toggle_rev_play(&mut self) -> bool {
+        if self.player_from_live || self.screen != Screen::Player {
+            return false;
+        }
+        if self.detail.is_none() {
+            return false;
+        }
+        self.rev_play = !self.rev_play;
+        let rev = self.rev_play;
+        self.persist_history(|record| record.rev_play = rev);
+        self.subtitle_note = if rev {
+            "已切换倒序播放"
+        } else {
+            "已切换正序播放"
+        }
+        .to_owned();
+        true
     }
 
     /// 直播换台：移动频道光标并直接起播新频道；到列表边界时不动。
@@ -7400,10 +7464,11 @@ impl AppState {
         if self.player_from_live {
             return false;
         }
+        let forward = !self.rev_play;
         let Some(detail) = self.detail.as_mut() else {
             return false;
         };
-        if !detail.move_episode(true) {
+        if !detail.move_episode(forward) {
             return false;
         }
         self.play_selected()
@@ -8605,6 +8670,28 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         &state.taps,
                         pholix_ui::Tap::PlayerLines,
                     ))
+                    .child(pholix_ui::tap_button(
+                        if state.rev_sort {
+                            "选集正序"
+                        } else {
+                            "选集倒序"
+                        },
+                        "player-rev-sort".to_owned(),
+                        dark,
+                        &state.taps,
+                        pholix_ui::Tap::PlayerRevSort,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        if state.rev_play {
+                            "正序播放"
+                        } else {
+                            "倒序播放"
+                        },
+                        "player-rev-play".to_owned(),
+                        dark,
+                        &state.taps,
+                        pholix_ui::Tap::PlayerRevPlay,
+                    ))
             });
     let mut body = col()
         .key("player")
@@ -8917,7 +9004,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         body = body.child(controls);
     }
     body = body.child(
-        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · O/I 片头片尾 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · O/I 片头片尾 · R/T 倒序/倒序播放 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
             .key("player-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
@@ -9308,6 +9395,12 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("i") && state.screen == Screen::Player => {
             state.mark_ending()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("r") && state.screen == Screen::Player => {
+            state.toggle_rev_sort()
+        }
+        Key::Text(ref key) if key.eq_ignore_ascii_case("t") && state.screen == Screen::Player => {
+            state.toggle_rev_play()
         }
         Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
             state.open_live()
@@ -10519,6 +10612,114 @@ mod tests {
         assert_eq!(history_scale(3), None);
         assert_eq!(history_scale(0), Some(0));
         assert_eq!(history_scale(2), Some(2));
+    }
+
+    #[test]
+    fn detail_restores_rev_sort_and_rev_play_from_history() {
+        use pholix_core::model::Vod;
+        use pholix_store::model::HistoryRecord;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_history(&HistoryRecord {
+                key: "site@@@100@@@0".to_owned(),
+                rev_sort: true,
+                rev_play: true,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        let mut state = AppState {
+            screen: Screen::Detail,
+            current_site: Some(site("site", "测试站")),
+            history_db: LocalDb(Some(database)),
+            ..AppState::default()
+        };
+        assert!(state.apply_loaded(Loaded::Detail {
+            vod: Box::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://a/1#第2集$https://a/2#第3集$https://a/3".to_owned(),
+                ..Vod::default()
+            }),
+            danmaku: Vec::new(),
+        }));
+        let detail = state.detail.as_ref().unwrap();
+        assert!(state.rev_sort);
+        assert!(state.rev_play);
+        assert_eq!(detail.flags()[0].episodes[0].url, "https://a/3");
+    }
+
+    #[test]
+    fn toggling_rev_sort_and_rev_play_persists_to_history() {
+        use pholix_core::model::Vod;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Player,
+            history_db: LocalDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://a/1#第2集$https://a/2#第3集$https://a/3".to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        state.detail.as_mut().unwrap().select_episode(0);
+        assert!(state.toggle_rev_sort());
+        assert!(state.rev_sort);
+        assert_eq!(
+            state.detail.as_ref().unwrap().selected_episode_index(),
+            Some(2)
+        );
+        assert_eq!(
+            state.detail.as_ref().unwrap().flags()[0].episodes[0].url,
+            "https://a/3"
+        );
+        assert!(state.history_db.load("site@@@100@@@0").unwrap().rev_sort);
+        assert!(state.toggle_rev_play());
+        assert!(state.rev_play);
+        assert!(state.subtitle_note.contains("倒序播放"));
+        assert!(state.history_db.load("site@@@100@@@0").unwrap().rev_play);
+        assert!(state.toggle_rev_play());
+        assert!(!state.rev_play);
+        assert!(state.subtitle_note.contains("正序播放"));
+    }
+
+    #[test]
+    fn rev_play_reverses_step_episode_and_preload() {
+        use pholix_core::model::Vod;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Player,
+            current_site: Some(site("site", "测试站")),
+            history_key: "site@@@100@@@0".to_owned(),
+            history_db: LocalDb(Some(database)),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://a/1#第2集$https://a/2#第3集$https://a/3".to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        state.detail.as_mut().unwrap().select_episode(1);
+        assert_eq!(
+            state.next_preload_episode().map(|(url, _)| url),
+            Some("https://a/3".to_owned())
+        );
+        assert!(state.toggle_rev_play());
+        assert_eq!(
+            state.next_preload_episode().map(|(url, _)| url),
+            Some("https://a/1".to_owned())
+        );
+        assert!(state.step_episode(true), "倒序播放时下一集向上一集方向移动");
+        assert_eq!(state.episode_url, "https://a/1");
+        assert!(state.detail.as_mut().unwrap().select_episode(2));
+        assert!(state.play_next_episode(), "播完自动下一集也按倒序方向");
+        assert_eq!(state.episode_url, "https://a/2");
     }
 
     #[test]
