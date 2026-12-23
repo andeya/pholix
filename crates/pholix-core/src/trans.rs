@@ -23,6 +23,23 @@ pub fn t2s(text: &str) -> String {
     convert(text, T2S.get_or_init(|| table(TRADITIONAL, SIMPLIFIED)))
 }
 
+/// TV `Trans.convert`：按站点语言把搜索词转为目标字形。
+///
+/// 空语言按繁体转简体；`zh-tw`/`zh-hk`/`zh-mo`/`zh-hant` 转繁体；
+/// `zh-cn`/`zh-sg`/`zh-hans` 转简体；其它语言原样返回。
+#[must_use]
+pub fn for_lang(text: &str, lang: &str) -> String {
+    let language = lang.trim().to_ascii_lowercase();
+    if language.is_empty() {
+        return t2s(text);
+    }
+    match language.as_str() {
+        "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => s2t(text),
+        "zh-cn" | "zh-sg" | "zh-hans" => t2s(text),
+        _ => text.to_owned(),
+    }
+}
+
 fn table(from: &str, to: &str) -> BTreeMap<char, char> {
     from.chars().zip(to.chars()).collect()
 }
@@ -46,5 +63,15 @@ mod tests {
         assert_eq!(s2t("abc 123"), "abc 123");
         assert_eq!(t2s("😀"), "😀");
         assert_eq!(s2t(""), "");
+    }
+
+    #[test]
+    fn converts_search_terms_for_site_language() {
+        assert_eq!(for_lang("漢字轉換", ""), "汉字转换");
+        assert_eq!(for_lang("汉字转换", "zh-TW"), "漢字轉換");
+        assert_eq!(for_lang("汉字转换", "zh-hant"), "漢字轉換");
+        assert_eq!(for_lang("漢字轉換", "zh-cn"), "汉字转换");
+        assert_eq!(for_lang("汉字", "ja"), "汉字");
+        assert_eq!(for_lang("abc", "  "), "abc");
     }
 }
