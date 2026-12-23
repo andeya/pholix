@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::URL_SAFE;
 use pholix_core::model::Result as VodResult;
 use pholix_core::model::Site;
 use pholix_net::http::{HttpClient, Request};
@@ -79,7 +79,7 @@ fn base(site: &Site) -> std::result::Result<&str, SpiderError> {
 }
 
 fn type4_body(json: &str) -> String {
-    URL_SAFE_NO_PAD.encode(json)
+    URL_SAFE.encode(json)
 }
 
 /// TV `SiteApi.newCall`：`ext` 非空时写入 `extend` 参数，已有则原位覆盖。
@@ -766,7 +766,8 @@ mod tests {
 
         let q = category_query(&site(4), "1", "2", &extend).unwrap();
         assert_eq!(q.params[0].0, "ext");
-        assert_eq!(q.params[0].1, type4_body(r#"{"area":"大陆"}"#));
+        assert_eq!(q.params[0].1, URL_SAFE.encode(r#"{"area":"大陆"}"#));
+        assert!(q.params[0].1.ends_with('='));
     }
 
     #[test]
