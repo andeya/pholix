@@ -38,6 +38,10 @@ pub enum Command {
     Subtitle(bool),
     /// 弹幕开关。
     Danmaku(bool),
+    /// 单集循环开关。
+    Repeat(bool),
+    /// 翻转单集循环（`/action?do=control&type=repeat`）。
+    ToggleRepeat,
     /// 画面比例：0 适应、1 拉伸、2 裁切。
     Scale(u8),
     /// 切到下一条字幕轨。
@@ -100,6 +104,8 @@ pub struct Status {
     pub speed: f64,
     pub subtitle: bool,
     pub danmaku: bool,
+    /// 单集循环是否开启。
+    pub repeat_one: bool,
     /// 0 适应、1 拉伸、2 裁切。
     pub scale: u8,
     /// 例如「字幕轨 2/3」；空表示只有一条或没有字幕。
@@ -259,6 +265,13 @@ fn dispatch(
             },
             None => Response::text(400, "application/json", r#"{"ok":false}"#),
         },
+        ("GET", "/remote/repeat") => match bool_param(request.query.get("on")) {
+            Some(on) => match commands.send(Command::Repeat(on)) {
+                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            },
+            None => Response::text(400, "application/json", r#"{"ok":false}"#),
+        },
         ("GET", "/remote/subtitle-track") => match commands.send(Command::NextSubtitle) {
             Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
             Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
@@ -339,7 +352,7 @@ fn dispatch(
                 .map(|status| status.clone())
                 .unwrap_or_default();
             let body = format!(
-                r#"{{"title":{},"artist":{},"screen":{},"artwork":{},"url":{},"hasMedia":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{}}}"#,
+                r#"{{"title":{},"artist":{},"screen":{},"artwork":{},"url":{},"hasMedia":{},"playing":{},"position":{},"duration":{},"volume":{},"speed":{},"subtitle":{},"danmaku":{},"scale":{},"subtitleTrack":{},"danmakuTrack":{},"repeatOne":{}}}"#,
                 json(&status.title),
                 json(&status.artist),
                 json(&status.screen),
@@ -355,7 +368,8 @@ fn dispatch(
                 status.danmaku,
                 status.scale,
                 json(&status.subtitle_track),
-                json(&status.danmaku_track)
+                json(&status.danmaku_track),
+                status.repeat_one
             );
             Response::text(200, "application/json", body)
         }
@@ -438,6 +452,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
         Some("prev") => Command::Previous,
         Some("next") => Command::Next,
         Some("replay") => Command::Replay,
+        Some("repeat") => Command::ToggleRepeat,
         _ => return Response::text(400, "application/json", r#"{"ok":false}"#),
     };
     match commands.send(command) {
@@ -581,6 +596,7 @@ button:active{background:#333}
 <button id="scale" onclick="toggle('scale')">画面</button>
 <button id="subtitles" onclick="track('subtitle')">字幕轨</button>
 <button id="danmakus" onclick="track('danmaku')">弹幕源</button>
+<button id="repeat" onclick="toggle('repeat')">循环：关</button>
 <form id="send" onsubmit="sendDanmaku(event)">
 <select id="dm_mode" aria-label="弹幕模式"><option value="1">滚动</option><option value="5">顶部</option><option value="4">底部</option><option value="6">反向</option></select>
 <select id="dm_size" aria-label="弹幕大小"><option value="18">小</option><option value="25" selected>中</option><option value="36">大</option></select>
@@ -593,8 +609,8 @@ button:active{background:#333}
 const K="__TOKEN__";
 const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume"),speed=document.getElementById("speed");
 const subtitle=document.getElementById("subtitle"),danmaku=document.getElementById("danmaku"),scale=document.getElementById("scale");
-const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus"),logs=document.getElementById("logs");
-let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0};
+const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus"),repeat=document.getElementById("repeat"),logs=document.getElementById("logs");
+let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0,repeat:false};
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
 seek.onchange=()=>{dragging=false;fetch("/remote/seek?k="+encodeURIComponent(K)+"&t="+Math.floor(Number(seek.value)*1000),{cache:"no-store"}).then(poll)};
@@ -632,9 +648,10 @@ async function poll(){try{
   seek.disabled=!(s.duration>0);
   if(!draggingVolume)volume.value=String(Math.min(100,Math.max(0,Math.round(s.volume||0))));
   if(!draggingSpeed)speed.value=String(Math.min(4,Math.max(0.25,s.speed||1)));
-  last={subtitle:!!s.subtitle,danmaku:!!s.danmaku,scale:Number(s.scale)||0};
+  last={subtitle:!!s.subtitle,danmaku:!!s.danmaku,scale:Number(s.scale)||0,repeat:!!s.repeatOne};
   subtitle.textContent="字幕："+(last.subtitle?"开":"关");
   danmaku.textContent="弹幕："+(last.danmaku?"开":"关");
+  repeat.textContent="循环："+(last.repeat?"开":"关");
   scale.textContent="画面："+["适应","拉伸","裁切"][last.scale];
   subtitles.textContent=s.subtitleTrack||"字幕轨";
   danmakus.textContent=s.danmakuTrack||"弹幕源";
@@ -828,6 +845,7 @@ mod tests {
             speed: 1.5,
             subtitle: true,
             danmaku: true,
+            repeat_one: true,
             scale: 2,
             subtitle_track: "字幕轨 1/2".to_owned(),
             danmaku_track: String::new(),
@@ -845,7 +863,7 @@ mod tests {
         let body = String::from_utf8(response.body).unwrap();
         assert_eq!(
             body,
-            r#"{"title":"片名 \"A\"\n","artist":"第1集","screen":"Player","artwork":"https://img/p.jpg","url":"https://example.com/1.m3u8","hasMedia":true,"playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":""}"#
+            r#"{"title":"片名 \"A\"\n","artist":"第1集","screen":"Player","artwork":"https://img/p.jpg","url":"https://example.com/1.m3u8","hasMedia":true,"playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":"","repeatOne":true}"#
         );
     }
 
@@ -928,6 +946,8 @@ mod tests {
             ("subtitle", "1", Command::Subtitle(true)),
             ("subtitle", "0", Command::Subtitle(false)),
             ("danmaku", "1", Command::Danmaku(true)),
+            ("repeat", "1", Command::Repeat(true)),
+            ("repeat", "0", Command::Repeat(false)),
             ("scale", "2", Command::Scale(2)),
         ] {
             let key = if path == "scale" { "mode" } else { "on" };
@@ -947,6 +967,7 @@ mod tests {
         for (path, key, value) in [
             ("subtitle", "on", "yes"),
             ("danmaku", "on", "2"),
+            ("repeat", "on", "2"),
             ("scale", "mode", "3"),
         ] {
             assert_eq!(
@@ -1170,6 +1191,7 @@ mod tests {
             ("prev", Command::Previous),
             ("next", Command::Next),
             ("replay", Command::Replay),
+            ("repeat", Command::ToggleRepeat),
         ];
         for (kind, expected) in cases {
             let response = handle(
@@ -1182,11 +1204,7 @@ mod tests {
             assert_eq!(response.status, 200, "action {kind}");
             assert_eq!(rx.try_recv().unwrap(), expected);
         }
-        for (do_name, kind, status_code) in [
-            ("refresh", "home", 501),
-            ("control", "repeat", 400),
-            ("control", "", 400),
-        ] {
+        for (do_name, kind, status_code) in [("refresh", "home", 501), ("control", "", 400)] {
             assert_eq!(
                 handle(
                     &request("/action", &[("k", "t"), ("do", do_name), ("type", kind)]),
