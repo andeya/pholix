@@ -18,6 +18,7 @@ use pholix_feature_detail::{DetailState, PickerKind};
 use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
+use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchState};
 use pholix_feature_settings::{
@@ -183,6 +184,8 @@ enum Screen {
     Player,
     /// 播放页的线路/选集浮层；媒体继续播放。
     Picker,
+    /// 播放页的弹幕库手动搜索；媒体继续播放。
+    DanmakuSearch,
 }
 
 /// 播放历史列表。
@@ -2103,6 +2106,10 @@ pub struct AppState {
     danmaku_search: Option<Receiver<Result<Vec<pholix_danmaku::search::ApiItem>, String>>>,
     /// 发起搜索时的 `history_key + episode_url`；切集后丢弃旧结果。
     danmaku_search_key: Option<(String, String)>,
+    /// 播放页手动弹幕搜索页（TV `DanmakuSearchDialog`）。
+    danmaku_search_page: Option<DanmakuSearchState>,
+    /// 手动弹幕搜索请求。
+    danmaku_manual: Option<Receiver<Result<Vec<pholix_danmaku::search::ApiItem>, String>>>,
     /// 插件直播弹幕：持续到达的小批次，时间按当前播放进度填充。
     danmaku_stream: Option<Receiver<Vec<pholix_danmaku::Entry>>>,
     danmaku_on: bool,
@@ -3233,6 +3240,8 @@ impl AppState {
             danmaku_pending: None,
             danmaku_search: None,
             danmaku_search_key: None,
+            danmaku_search_page: None,
+            danmaku_manual: None,
             danmaku_stream: None,
             danmaku_on: prefs.danmaku,
             skip_segments: Vec::new(),
@@ -4183,7 +4192,9 @@ impl AppState {
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
             return true;
         }
-        if self.screen == Screen::Settings && self.text_edit.take().is_some() {
+        if matches!(self.screen, Screen::Settings | Screen::DanmakuSearch)
+            && self.text_edit.take().is_some()
+        {
             return true;
         }
         self.error = None;
@@ -4231,6 +4242,11 @@ impl AppState {
             }
             Screen::Picker => {
                 self.picker = None;
+                self.screen = Screen::Player;
+            }
+            Screen::DanmakuSearch => {
+                self.danmaku_search_page = None;
+                self.danmaku_manual = None;
                 self.screen = Screen::Player;
             }
         }
@@ -4439,6 +4455,13 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
+    let action = state
+        .danmaku_search_page
+        .as_mut()
+        .and_then(DanmakuSearchState::take_action);
+    if let Some(action) = action {
+        dirty |= state.handle_danmaku_search_action(action);
+    }
     if let Some(rx) = state.cast_rx.take() {
         match rx.try_recv() {
             Ok(msg) => {
@@ -4548,6 +4571,30 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 state.danmaku_search_key = None;
                 dirty = true;
+            }
+        }
+    }
+    if let Some(rx) = state.danmaku_manual.take() {
+        match rx.try_recv() {
+            Ok(result) => {
+                if state.screen == Screen::DanmakuSearch {
+                    if let Some(page) = state.danmaku_search_page.as_mut() {
+                        match result {
+                            Ok(items) => page.set_results(items),
+                            Err(message) => page.set_error(&message),
+                        }
+                    }
+                    dirty = true;
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => state.danmaku_manual = Some(rx),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if state.screen == Screen::DanmakuSearch {
+                    if let Some(page) = state.danmaku_search_page.as_mut() {
+                        page.set_error("搜索已取消");
+                    }
+                    dirty = true;
+                }
             }
         }
     }
@@ -5182,6 +5229,10 @@ impl AppState {
             Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
             Screen::Search => false,
+            Screen::DanmakuSearch => self
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::submit),
         }
     }
 
@@ -5239,6 +5290,7 @@ impl AppState {
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
             (Screen::Player, pholix_ui::Tap::PlayerDanmakuTrack) => self.cycle_danmaku(),
+            (Screen::Player, pholix_ui::Tap::PlayerDanmakuSearch) => self.open_danmaku_search(),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleEarlier) => {
                 self.adjust_subtitle_delay(-0.5);
                 true
@@ -5311,6 +5363,23 @@ impl AppState {
                     .as_mut()
                     .is_some_and(|live| live.select_channel(index))
                     && self.activate()
+            }
+            (Screen::DanmakuSearch, pholix_ui::Tap::DanmakuSearchSubmit) => self
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::submit),
+            (Screen::DanmakuSearch, pholix_ui::Tap::DanmakuSearchSettings) => {
+                self.open_danmaku_api_setting()
+            }
+            (Screen::DanmakuSearch, pholix_ui::Tap::DanmakuResult(index)) => {
+                let selected = self.danmaku_search_page.as_mut().and_then(|page| {
+                    if page.select(index) {
+                        page.selected().cloned()
+                    } else {
+                        None
+                    }
+                });
+                selected.is_some_and(|item| self.select_manual_danmaku(&item))
             }
             (Screen::Search, pholix_ui::Tap::Search(index)) => {
                 if self
@@ -6591,6 +6660,98 @@ impl AppState {
         self.load_danmaku(&fallback);
     }
 
+    /// 打开播放页的手动弹幕搜索（TV `DanmakuSearchDialog`）；直播与无媒体时不开。
+    fn open_danmaku_search(&mut self) -> bool {
+        if self.screen != Screen::Player || self.player_from_live || self.media.is_none() {
+            return false;
+        }
+        self.text_edit = None;
+        self.danmaku_manual = None;
+        self.danmaku_search_page = Some(DanmakuSearchState::new(
+            &self.player_title,
+            &self.player_artist,
+        ));
+        self.screen = Screen::DanmakuSearch;
+        true
+    }
+
+    /// 执行弹幕搜索页交回的动作；返回状态是否变化。
+    fn handle_danmaku_search_action(&mut self, action: DanmakuSearchAction) -> bool {
+        match action {
+            DanmakuSearchAction::Search { keyword, episode } => {
+                self.start_manual_danmaku_search(&keyword, &episode)
+            }
+            DanmakuSearchAction::Select(item) => self.select_manual_danmaku(&item),
+            DanmakuSearchAction::Settings => self.open_danmaku_api_setting(),
+        }
+    }
+
+    /// 弹幕库地址设置：复用设置页的单行文本编辑，保存后回到弹幕搜索页。
+    fn open_danmaku_api_setting(&mut self) -> bool {
+        self.text_edit = Some(TextSettingState::danmaku_api_url(
+            &self.settings.settings().danmaku_api_url,
+        ));
+        true
+    }
+
+    /// 发起手动弹幕库搜索：无地址时先打开地址设置，与 TV `DanmakuSearchDialog.search` 一致。
+    fn start_manual_danmaku_search(&mut self, keyword: &str, episode: &str) -> bool {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            if let Some(page) = self.danmaku_search_page.as_mut() {
+                page.set_note("请输入关键词");
+            }
+            return true;
+        }
+        let api_url = self.effective_danmaku_api();
+        if api_url.is_empty() {
+            if let Some(page) = self.danmaku_search_page.as_mut() {
+                page.set_note("请先设置弹幕库地址");
+            }
+            return self.open_danmaku_api_setting();
+        }
+        let (name, episode) = danmaku_search_terms(keyword, episode.trim());
+        let Some(rx) = catalog::search_danmaku(api_url, name, episode, self.wake.0.clone()) else {
+            if let Some(page) = self.danmaku_search_page.as_mut() {
+                page.set_note("无法发起搜索");
+            }
+            return true;
+        };
+        self.danmaku_manual = Some(rx);
+        if let Some(page) = self.danmaku_search_page.as_mut() {
+            page.begin_search();
+        }
+        true
+    }
+
+    /// 手动选中一条弹幕库结果：取消自动搜索，放到首位并切换过去（TV `setDanmaku`）。
+    fn select_manual_danmaku(&mut self, item: &pholix_danmaku::search::ApiItem) -> bool {
+        let url = item.url.trim();
+        if url.is_empty() || !is_danmaku_source(url) {
+            if let Some(page) = self.danmaku_search_page.as_mut() {
+                page.set_note("不支持的弹幕源");
+            }
+            return true;
+        }
+        self.danmaku_search = None;
+        self.danmaku_search_key = None;
+        self.danmaku_manual = None;
+        let source = Danmaku {
+            name: item.label().to_owned(),
+            url: url.to_owned(),
+        };
+        self.danmaku_sources
+            .retain(|existing| existing.url != source.url);
+        self.danmaku_sources.insert(0, source);
+        self.rebuild_danmaku_tracks();
+        let fallback = self.danmaku_fallback.clone();
+        self.load_danmaku(&fallback);
+        self.danmaku_search_page = None;
+        self.text_edit = None;
+        self.screen = Screen::Player;
+        true
+    }
+
     /// 多条插件弹幕源时给出「序号/总数」，供播放页按钮显示。
     fn danmaku_track_label(&self) -> Option<String> {
         (self.danmaku_tracks.len() > 1).then(|| {
@@ -7776,6 +7937,22 @@ impl AppState {
             TextSettingKind::DanmakuApiUrl => {
                 self.settings.set_danmaku_api_url(value.clone());
                 save_settings(self.settings.settings());
+                if self.screen == Screen::DanmakuSearch {
+                    let (keyword, episode) = self.danmaku_search_page.as_ref().map_or_else(
+                        || (String::new(), String::new()),
+                        |page| (page.keyword(), page.episode()),
+                    );
+                    if !self.effective_danmaku_api().is_empty() && !keyword.is_empty() {
+                        self.start_manual_danmaku_search(&keyword, &episode);
+                    } else if let Some(page) = self.danmaku_search_page.as_mut() {
+                        page.set_note(if value.is_empty() {
+                            "已恢复默认弹幕库"
+                        } else {
+                            "弹幕库已保存"
+                        });
+                    }
+                    return true;
+                }
                 self.settings.set_note(if value.is_empty() {
                     "已恢复默认弹幕库"
                 } else {
@@ -8768,6 +8945,16 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             |dialog| dialog.view(dark, &state.taps),
         ),
         Screen::Player => return player_view(state, dark),
+        Screen::DanmakuSearch => {
+            if let Some(edit) = &state.text_edit {
+                edit.view(dark)
+            } else {
+                state.danmaku_search_page.as_ref().map_or_else(
+                    || status_page(dark, "弹幕搜索", "", "danmaku-search-empty"),
+                    |page| page.view(dark, &state.taps),
+                )
+            }
+        }
         Screen::Picker => {
             return match (state.picker, state.detail.as_ref()) {
                 (Some(kind), Some(detail)) => detail.picker_view(kind, dark, &state.taps),
@@ -9533,6 +9720,15 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerDanmakuTrack,
                 ));
             }
+            if !state.player_from_live {
+                switch_controls = switch_controls.child(pholix_ui::tap_button(
+                    "弹幕搜索",
+                    "player-danmaku-search".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerDanmakuSearch,
+                ));
+            }
             switch_controls
         })
         .child(
@@ -9649,7 +9845,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         body = body.child(controls);
     }
     body = body.child(
-        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · [ ] 倍速 · O/I 片头片尾 · R/T 倒序/倒序播放 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
+        text("Enter/下方按钮 播放暂停 · ←→ ±60s · ↑↓ 音量 · 拖动快进/调音量 · M 静音 · V 字幕 · C 换轨 · Z/X 字幕延迟 · D 弹幕 · B 弹幕搜索 · [ ] 倍速 · O/I 片头片尾 · R/T 倒序/倒序播放 · PgUp/PgDn 上下集 · E 选集 · L 线路 · A 画面比例 · P 画中画 · Esc 返回")
             .key("player-help")
             .font(type_::LABEL)
             .color(t.text_secondary),
@@ -9699,6 +9895,10 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .subtitle_services
             .as_ref()
             .and_then(SubtitleServicesState::selection_key),
+        Screen::DanmakuSearch => state
+            .danmaku_search_page
+            .as_ref()
+            .and_then(DanmakuSearchState::selection_key),
         Screen::Cast => state.cast.selection_key(),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
             (Some(PickerKind::Flag), Some(detail)) => detail
@@ -9820,6 +10020,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .subtitle_services
                 .as_mut()
                 .is_some_and(SubtitleServicesState::move_down),
+            Screen::DanmakuSearch => state
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::move_down),
             Screen::Cast => state.cast.move_down(),
             Screen::Web => false,
             Screen::Keys => false,
@@ -9867,6 +10071,10 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
                 .subtitle_services
                 .as_mut()
                 .is_some_and(SubtitleServicesState::move_up),
+            Screen::DanmakuSearch => state
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::move_up),
             Screen::Cast => state.cast.move_up(),
             Screen::Web => false,
             Screen::Keys => false,
@@ -10032,6 +10240,9 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             state.danmaku_on = !state.danmaku_on;
             state.persist_play_prefs();
             true
+        }
+        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("b") => {
+            state.open_danmaku_search()
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("a") => {
             state.cycle_scale()
@@ -10335,6 +10546,25 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("player", |s: &mut AppState| {
                 s.ensure_media();
                 s.screen = Screen::Player;
+            }),
+            ("danmaku-search", |s: &mut AppState| {
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.ensure_media();
+                s.screen = Screen::Player;
+                s.open_danmaku_search();
+                if let Some(page) = s.danmaku_search_page.as_mut() {
+                    page.set_results(vec![
+                        pholix_danmaku::search::ApiItem {
+                            name: "示例弹幕源一".to_owned(),
+                            url: "https://www.bilibili.com/video/BV1".to_owned(),
+                        },
+                        pholix_danmaku::search::ApiItem {
+                            name: "示例弹幕源二".to_owned(),
+                            url: "https://www.bilibili.com/video/BV2".to_owned(),
+                        },
+                    ]);
+                }
             }),
             ("settings", |s: &mut AppState| {
                 s.open_settings();
@@ -12603,6 +12833,7 @@ mod tests {
             "player-ending",
             "player-ending-reset",
             "player-danmaku-toggle",
+            "player-danmaku-search",
             "player-scale-toggle",
             "player-slower",
             "player-faster",
@@ -13281,6 +13512,163 @@ mod tests {
             danmaku_search_terms("测试电影", ""),
             ("测试电影".to_owned(), String::new())
         );
+    }
+
+    #[test]
+    fn manual_danmaku_search_prefills_metadata_and_needs_media() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            player_title: "示例影片".to_owned(),
+            player_artist: "第1集".to_owned(),
+            ..AppState::default()
+        };
+        assert!(!state.open_danmaku_search(), "无媒体时不打开");
+        state.ensure_media();
+        assert!(state.open_danmaku_search());
+        assert_eq!(state.screen, Screen::DanmakuSearch);
+        let page = state.danmaku_search_page.as_ref().unwrap();
+        assert_eq!(page.keyword(), "示例影片");
+        assert_eq!(page.episode(), "第1集");
+
+        state.screen = Screen::Player;
+        state.player_from_live = true;
+        assert!(!state.open_danmaku_search(), "直播不打开弹幕搜索");
+    }
+
+    #[test]
+    fn manual_danmaku_search_opens_api_setting_when_missing() {
+        let mut state = AppState {
+            screen: Screen::DanmakuSearch,
+            danmaku_search_page: Some(DanmakuSearchState::new("影片", "")),
+            ..AppState::default()
+        };
+        assert!(
+            state.handle_danmaku_search_action(DanmakuSearchAction::Search {
+                keyword: "影片".to_owned(),
+                episode: String::new(),
+            })
+        );
+        assert_eq!(
+            state.text_edit.as_ref().map(TextSettingState::kind),
+            Some(TextSettingKind::DanmakuApiUrl)
+        );
+        assert_eq!(
+            state
+                .danmaku_search_page
+                .as_ref()
+                .map(DanmakuSearchState::note),
+            Some("请先设置弹幕库地址")
+        );
+        assert!(state.back(), "Esc 先关地址编辑");
+        assert_eq!(state.screen, Screen::DanmakuSearch);
+        assert!(state.text_edit.is_none());
+        assert!(state.back(), "再 Esc 回播放页");
+        assert_eq!(state.screen, Screen::Player);
+        assert!(state.danmaku_search_page.is_none());
+    }
+
+    #[test]
+    fn selecting_a_manual_danmaku_source_switches_and_returns() {
+        use pholix_danmaku::search::ApiItem;
+        let mut state = AppState {
+            screen: Screen::DanmakuSearch,
+            danmaku_search_key: Some(("k".to_owned(), "u".to_owned())),
+            danmaku_sources: vec![Danmaku {
+                name: "插件".to_owned(),
+                url: "https://www.bilibili.com/video/BV1".to_owned(),
+            }],
+            ..AppState::default()
+        };
+        state.rebuild_danmaku_tracks();
+        let mut page = DanmakuSearchState::new("影片", "");
+        page.set_results(vec![ApiItem {
+            name: "弹幕库".to_owned(),
+            url: "https://www.bilibili.com/video/BV2".to_owned(),
+        }]);
+        state.danmaku_search_page = Some(page);
+        assert!(state.apply_tap(pholix_ui::Tap::DanmakuResult(0)));
+        assert_eq!(state.screen, Screen::Player);
+        assert!(state.danmaku_search.is_none(), "取消在途自动搜索");
+        assert!(state.danmaku_search_key.is_none());
+        assert!(state.danmaku_search_page.is_none());
+        assert_eq!(state.danmaku_sources.len(), 2);
+        assert_eq!(state.danmaku_sources[0].name, "弹幕库");
+        assert_eq!(
+            state.danmaku_sources[0].url,
+            "https://www.bilibili.com/video/BV2"
+        );
+        assert_eq!(
+            state.danmaku_tracks[0],
+            "https://www.bilibili.com/video/BV2"
+        );
+        assert_eq!(state.danmaku_index, 0);
+    }
+
+    #[test]
+    fn manual_danmaku_search_rejects_unrecognized_sources() {
+        use pholix_danmaku::search::ApiItem;
+        let mut state = AppState {
+            screen: Screen::DanmakuSearch,
+            danmaku_search_page: Some(DanmakuSearchState::new("影片", "")),
+            ..AppState::default()
+        };
+        let item = ApiItem {
+            name: "坏".to_owned(),
+            url: "https://unknown.test/a".to_owned(),
+        };
+        assert!(state.select_manual_danmaku(&item));
+        assert_eq!(state.screen, Screen::DanmakuSearch);
+        assert_eq!(
+            state
+                .danmaku_search_page
+                .as_ref()
+                .map(DanmakuSearchState::note),
+            Some("不支持的弹幕源")
+        );
+    }
+
+    #[test]
+    fn manual_danmaku_search_queries_the_api_with_converted_terms() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 2048];
+            let read = socket.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let body = r#"[{"name":"弹幕库","url":"https://www.bilibili.com/video/BV2"}]"#;
+            let _ = socket.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            request
+        });
+        let mut state = AppState {
+            screen: Screen::DanmakuSearch,
+            config_danmaku: format!("http://{address}/s?name={{name}}&episode={{episode}}"),
+            danmaku_search_page: Some(DanmakuSearchState::new("漢字", "第1集")),
+            ..AppState::default()
+        };
+        assert!(state.start_manual_danmaku_search("漢字", "第1集"));
+        let rx = state.danmaku_manual.take().unwrap();
+        let result = rx.recv().unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request
+                .starts_with("GET /s?name=%E6%B1%89%E5%AD%97&episode=%E7%AC%AC1%E9%9B%86 HTTP/1.1"),
+            "{request}"
+        );
+        let items = result.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "弹幕库");
+        let page = state.danmaku_search_page.as_mut().unwrap();
+        page.set_results(items);
+        assert_eq!(page.results().len(), 1);
+        assert!(!page.loading());
     }
 
     #[test]

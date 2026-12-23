@@ -5,5 +5,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[dependencies]
+pholix-danmaku = { path = "../../crates/pholix-danmaku" }
+pholix-ui = { path = "../../crates/pholix-ui" }
+rune = { workspace = true }
+
 [lints]
 workspace = true
