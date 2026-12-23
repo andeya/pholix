@@ -6696,6 +6696,12 @@ impl AppState {
             (Screen::TranslationServices, pholix_ui::Tap::TranslationAutoSort) => {
                 self.start_translation_sort()
             }
+            (Screen::TranslationServices, pholix_ui::Tap::TranslationMoveUp) => {
+                self.move_translation_service(-1)
+            }
+            (Screen::TranslationServices, pholix_ui::Tap::TranslationMoveDown) => {
+                self.move_translation_service(1)
+            }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
             }
@@ -9754,6 +9760,17 @@ impl AppState {
         true
     }
 
+    /// 把当前选中的翻译服务上移/下移一位并保存优先级。
+    fn move_translation_service(&mut self, delta: isize) -> bool {
+        let Some(page) = self.translation_services.as_mut() else {
+            return false;
+        };
+        if !page.move_selected(delta) {
+            return false;
+        }
+        self.sync_translation_services_settings()
+    }
+
     /// Enter：切换免配置服务，或打开需配置服务的编辑页。
     fn activate_translation_service(&mut self) -> bool {
         let Some(page) = self.translation_services.as_mut() else {
@@ -12138,6 +12155,18 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
     }
 }
 
+/// 翻译服务列表的 Shift+↑/↓ 手动排序步长。
+fn translation_reorder_delta(event: &KeyEvent) -> Option<isize> {
+    if !event.mods.shift {
+        return None;
+    }
+    match event.key {
+        Key::Up => Some(-1),
+        Key::Down => Some(1),
+        _ => None,
+    }
+}
+
 fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
     if state.screen == Screen::Home && state.depot.is_some() {
         match event.key {
@@ -12155,6 +12184,12 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             Key::Escape => state.back(),
             _ => false,
         };
+    }
+    if state.screen == Screen::TranslationServices
+        && let Some(delta) = translation_reorder_delta(event)
+    {
+        state.move_translation_service(delta);
+        return true;
     }
     if state.screen == Screen::Player && state.player_from_live {
         match event.key {
@@ -17668,6 +17703,62 @@ mod tests {
         );
         assert!(state.back());
         assert_eq!(state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn translation_services_can_be_reordered_manually() {
+        use pholix_subtitle::translate::Service;
+        let mut state = AppState::default();
+        assert!(state.settings.select(41));
+        assert!(state.settings.activate());
+        assert!(state.handle_settings_action());
+        assert!(state.translation_services.as_mut().unwrap().select(1));
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationMoveUp));
+        assert_eq!(
+            state
+                .settings
+                .settings()
+                .translation_service_order()
+                .first()
+                .copied(),
+            Some(Service::Gemini)
+        );
+        assert_eq!(
+            state
+                .translation_services
+                .as_ref()
+                .unwrap()
+                .selection_key()
+                .as_deref(),
+            Some("translation-service-0")
+        );
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationMoveDown));
+        assert_eq!(
+            state.settings.settings().translation_service_order()[..2],
+            [Service::DeepL, Service::Gemini]
+        );
+        let shift = rune::Mods::SHIFT;
+        assert_eq!(
+            translation_reorder_delta(&KeyEvent {
+                key: Key::Up,
+                mods: shift,
+            }),
+            Some(-1)
+        );
+        assert_eq!(
+            translation_reorder_delta(&KeyEvent {
+                key: Key::Down,
+                mods: shift,
+            }),
+            Some(1)
+        );
+        assert_eq!(
+            translation_reorder_delta(&KeyEvent {
+                key: Key::Up,
+                mods: rune::Mods::NONE,
+            }),
+            None
+        );
     }
 
     #[test]
