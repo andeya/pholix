@@ -56,13 +56,13 @@ struct CastPlayback {
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_cast_history(text: &str) -> Result<CastPlayback, String> {
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| "投屏数据不是有效 JSON".to_owned())?;
+        serde_json::from_str(text).map_err(|_| pholix_ui::t!("cast.invalid_json").to_owned())?;
     let url = value
         .get("episodeUrl")
         .and_then(serde_json::Value::as_str)
         .map_or("", str::trim);
     if !playable_media_url(url) {
-        return Err("投屏地址无效".to_owned());
+        return Err(pholix_ui::t!("cast.invalid_url").to_owned());
     }
     let text = |key: &str| {
         value
@@ -74,7 +74,7 @@ fn parse_cast_history(text: &str) -> Result<CastPlayback, String> {
     let title = {
         let name = text("vodName");
         if name.is_empty() {
-            "投屏播放".to_owned()
+            pholix_ui::t!("cast.default_title").to_owned()
         } else {
             name
         }
@@ -112,7 +112,7 @@ fn cast_device_name(text: &str) -> String {
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| "局域网设备".to_owned())
+        .unwrap_or_else(|| pholix_ui::t!("cast.default_device").to_owned())
 }
 
 /// 播放地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
@@ -3461,18 +3461,18 @@ impl DialogField {
             DialogKind::MultiSelect => {
                 let items = value
                     .as_array()
-                    .ok_or_else(|| "multiselect 的 value 必须是字符串数组".to_owned())?;
+                    .ok_or_else(|| pholix_ui::t!("dialog.err_multiselect_array").to_owned())?;
                 let mut values = std::collections::BTreeSet::new();
                 for item in items {
                     let id = item
                         .as_str()
                         .filter(|id| !id.is_empty())
-                        .ok_or_else(|| "multiselect 的 value 必须是唯一选项字符串".to_owned())?;
+                        .ok_or_else(|| pholix_ui::t!("dialog.err_multiselect_unique").to_owned())?;
                     if !values.insert(id) {
-                        return Err(format!("多选值重复：{id}"));
+                        return Err(pholix_ui::tf!("dialog.err_duplicate_value", ("value", &id)));
                     }
                     if !self.options.iter().any(|(option, _)| option == id) {
-                        return Err(format!("未知的多选值：{id}"));
+                        return Err(pholix_ui::tf!("dialog.err_unknown_value", ("value", &id)));
                     }
                 }
                 Ok(DialogPatchValue::Checked(
@@ -3485,7 +3485,7 @@ impl DialogField {
             DialogKind::Select => {
                 let text = value
                     .as_str()
-                    .ok_or_else(|| "对话框输入项的 value 必须是字符串".to_owned())?;
+                    .ok_or_else(|| pholix_ui::t!("dialog.err_value_string").to_owned())?;
                 if text.is_empty() {
                     // TV 允许把下拉清空；pholix 的下拉始终选中一项，空值回到第一项。
                     return Ok(DialogPatchValue::Select(0));
@@ -3494,13 +3494,13 @@ impl DialogField {
                     .options
                     .iter()
                     .position(|(option, _)| option == text)
-                    .ok_or_else(|| format!("未知的选项值：{text}"))?;
+                    .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_option", ("value", &text)))?;
                 Ok(DialogPatchValue::Select(index))
             }
             _ => {
                 let text = value
                     .as_str()
-                    .ok_or_else(|| "对话框输入项的 value 必须是字符串".to_owned())?;
+                    .ok_or_else(|| pholix_ui::t!("dialog.err_value_string").to_owned())?;
                 Ok(DialogPatchValue::Text(text.to_owned()))
             }
         }
@@ -3519,20 +3519,35 @@ impl DialogField {
             ),
         };
         if self.required && empty {
-            return Some(format!("{}：必填", self.label));
+            return Some(pholix_ui::tf!(
+                "dialog.err_required",
+                ("label", &self.label)
+            ));
         }
         if self.max < self.min || length == 0 {
             return None;
         }
         let unit = if self.kind == DialogKind::MultiSelect {
-            "项"
+            pholix_ui::t!("dialog.unit_items")
         } else {
-            "字"
+            pholix_ui::t!("dialog.unit_chars")
         };
         if length < self.min {
-            return Some(format!("{}：至少 {} {}", self.label, self.min, unit));
+            return Some(pholix_ui::tf!(
+                "dialog.err_min",
+                ("label", &self.label),
+                ("min", &self.min),
+                ("unit", &unit)
+            ));
         }
-        (length > self.max).then(|| format!("{}：最多 {} {}", self.label, self.max, unit))
+        (length > self.max).then(|| {
+            pholix_ui::tf!(
+                "dialog.err_max",
+                ("label", &self.label),
+                ("max", &self.max),
+                ("unit", &unit)
+            )
+        })
     }
 
     fn value_json(&self) -> serde_json::Value {
@@ -3659,7 +3674,7 @@ fn dialog_qr_size(object: &serde_json::Map<String, serde_json::Value>) -> Result
     let size = value
         .as_f64()
         .filter(|size| size.fract() == 0.0 && (1.0..=220.0).contains(size))
-        .ok_or_else(|| "Dialog qrcodeSize 必须是 1 到 220 的整数".to_owned())?;
+        .ok_or_else(|| pholix_ui::t!("dialog.err_qr_size").to_owned())?;
     Ok(size as u32)
 }
 
@@ -3667,7 +3682,7 @@ fn dialog_qr_size(object: &serde_json::Map<String, serde_json::Value>) -> Result
 fn qr_image(text: &str, size: u32) -> Result<rune::Image, String> {
     use qrcodegen::{QrCode, QrCodeEcc};
     let code = QrCode::encode_text(text, QrCodeEcc::Medium)
-        .map_err(|_| "Dialog qrcode 内容过长，无法编码".to_owned())?;
+        .map_err(|_| pholix_ui::t!("dialog.err_qr_too_long").to_owned())?;
     let cache = rune::ImageCache::new(Arc::new(|| {}));
     const QUIET: u32 = 4;
     let modules = code.size() as u32 + QUIET * 2;
@@ -3698,9 +3713,10 @@ fn dialog_image(source: &str) -> Result<Option<rune::Image>, String> {
         return Ok(None);
     }
     if !source.starts_with("data:image/") {
-        return Err("Dialog image 必须是 base64 图片 data URI".to_owned());
+        return Err(pholix_ui::t!("dialog.err_image_uri").to_owned());
     }
-    let bytes = decode_data_uri(source).ok_or_else(|| "Dialog image 无法解码".to_owned())?;
+    let bytes = decode_data_uri(source)
+        .ok_or_else(|| pholix_ui::t!("dialog.err_image_decode").to_owned())?;
     Ok(Some(
         rune::ImageCache::new(Arc::new(|| {})).load(&bytes[..]),
     ))
@@ -3719,24 +3735,24 @@ impl DialogState {
     /// `callback` 表示对话框带插件回调（允许 `close: false` 按钮）。
     fn parse(options: &str, previous: Screen, callback: bool) -> Result<Self, String> {
         let value: serde_json::Value = serde_json::from_str(options)
-            .map_err(|error| format!("对话框参数不是 JSON：{error}"))?;
+            .map_err(|error| pholix_ui::tf!("dialog.err_json", ("error", &error)))?;
         let object = value
             .as_object()
-            .ok_or_else(|| "对话框参数必须是对象".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_object").to_owned())?;
         let mut fields = Vec::new();
         let mut names = std::collections::BTreeSet::new();
         if let Some(inputs) = object.get("inputs").and_then(serde_json::Value::as_array) {
             for input in inputs {
                 let item = input
                     .as_object()
-                    .ok_or_else(|| "对话框输入项必须是对象".to_owned())?;
+                    .ok_or_else(|| pholix_ui::t!("dialog.err_field_object").to_owned())?;
                 let name = item
                     .get("name")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
                 if name.is_empty() || !names.insert(name.clone()) {
-                    return Err("对话框输入项 name 必须非空且唯一".to_owned());
+                    return Err(pholix_ui::t!("dialog.err_field_name").to_owned());
                 }
                 let label = item
                     .get("label")
@@ -3754,7 +3770,9 @@ impl DialogState {
                     "number" | "phone" => DialogKind::Number,
                     "select" => DialogKind::Select,
                     "multiselect" => DialogKind::MultiSelect,
-                    other => return Err(format!("不支持的对话框输入类型：{other}")),
+                    other => {
+                        return Err(pholix_ui::tf!("dialog.err_field_kind", ("kind", &other)));
+                    }
                 };
                 let (min_key, max_key) = if kind == DialogKind::MultiSelect {
                     ("minItems", "maxItems")
@@ -3764,16 +3782,18 @@ impl DialogState {
                 let min = dialog_limit(item, min_key, 0)?;
                 let max = dialog_limit(item, max_key, usize::MAX)?;
                 if max < min {
-                    return Err(format!("对话框输入项 {name} 的上下限无效"));
+                    return Err(pholix_ui::tf!("dialog.err_field_bounds", ("name", &name)));
                 }
                 let mut options = Vec::new();
                 if matches!(kind, DialogKind::Select | DialogKind::MultiSelect) {
                     let items = item
                         .get("options")
                         .and_then(serde_json::Value::as_array)
-                        .ok_or_else(|| format!("对话框输入项 {name} 缺少选项"))?;
+                        .ok_or_else(|| {
+                            pholix_ui::tf!("dialog.err_field_options_missing", ("name", &name))
+                        })?;
                     if items.is_empty() {
-                        return Err("对话框选项至少需要一个".to_owned());
+                        return Err(pholix_ui::t!("dialog.err_options_empty").to_owned());
                     }
                     let mut values = std::collections::BTreeSet::new();
                     for option in items {
@@ -3781,16 +3801,21 @@ impl DialogState {
                             .get("value")
                             .and_then(serde_json::Value::as_str)
                             .filter(|value| !value.is_empty())
-                            .ok_or_else(|| "对话框选项缺少 value".to_owned())?;
+                            .ok_or_else(|| {
+                                pholix_ui::t!("dialog.err_option_value_missing").to_owned()
+                            })?;
                         if !values.insert(value) {
-                            return Err(format!("对话框选项 value 重复：{value}"));
+                            return Err(pholix_ui::tf!(
+                                "dialog.err_option_value_duplicate",
+                                ("value", &value)
+                            ));
                         }
                         let label = option
                             .get("label")
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or(value);
                         if label.is_empty() {
-                            return Err("对话框选项 label 不能为空".to_owned());
+                            return Err(pholix_ui::t!("dialog.err_option_label_empty").to_owned());
                         }
                         options.push((value.to_owned(), label.to_owned()));
                     }
@@ -3801,18 +3826,25 @@ impl DialogState {
                     let values = match &initial {
                         serde_json::Value::Null => &[][..],
                         serde_json::Value::Array(values) => values.as_slice(),
-                        _ => return Err("multiselect 的 value 必须是字符串数组".to_owned()),
+                        _ => {
+                            return Err(pholix_ui::t!("dialog.err_multiselect_array").to_owned());
+                        }
                     };
                     for value in values {
-                        let value = value
-                            .as_str()
-                            .ok_or_else(|| "multiselect 的 value 必须是字符串数组".to_owned())?;
+                        let value = value.as_str().ok_or_else(|| {
+                            pholix_ui::t!("dialog.err_multiselect_array").to_owned()
+                        })?;
                         let index = options
                             .iter()
                             .position(|(option, _)| option == value)
-                            .ok_or_else(|| format!("未知的多选值：{value}"))?;
+                            .ok_or_else(|| {
+                                pholix_ui::tf!("dialog.err_unknown_value", ("value", &value))
+                            })?;
                         if checked[index] {
-                            return Err(format!("多选值重复：{value}"));
+                            return Err(pholix_ui::tf!(
+                                "dialog.err_duplicate_value",
+                                ("value", &value)
+                            ));
                         }
                         checked[index] = true;
                     }
@@ -3821,11 +3853,14 @@ impl DialogState {
                     let initial = match &initial {
                         serde_json::Value::Null => "",
                         serde_json::Value::String(value) => value.as_str(),
-                        _ => return Err("对话框输入项的 value 必须是字符串".to_owned()),
+                        _ => return Err(pholix_ui::t!("dialog.err_value_string").to_owned()),
                     };
                     let index = options.iter().position(|(value, _)| value == initial);
                     if index.is_none() && !initial.is_empty() && !options.is_empty() {
-                        return Err(format!("未知的选项值：{initial}"));
+                        return Err(pholix_ui::tf!(
+                            "dialog.err_unknown_option",
+                            ("value", &initial)
+                        ));
                     }
                     index.unwrap_or(0)
                 };
@@ -3853,14 +3888,14 @@ impl DialogState {
         let buttons = match object.get("buttons").and_then(serde_json::Value::as_array) {
             Some(items) => {
                 if !(1..=3).contains(&items.len()) {
-                    return Err("对话框按钮数量必须是 1 到 3 个".to_owned());
+                    return Err(pholix_ui::t!("dialog.err_buttons_count").to_owned());
                 }
                 let mut buttons = Vec::new();
                 let mut ids = std::collections::BTreeSet::new();
                 for item in items {
                     let item = item
                         .as_object()
-                        .ok_or_else(|| "对话框按钮必须是对象".to_owned())?;
+                        .ok_or_else(|| pholix_ui::t!("dialog.err_button_object").to_owned())?;
                     let id = item
                         .get("id")
                         .and_then(serde_json::Value::as_str)
@@ -3872,26 +3907,27 @@ impl DialogState {
                         .unwrap_or_default()
                         .to_owned();
                     if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
-                        return Err("对话框按钮 id/label 必须非空且 id 唯一".to_owned());
+                        return Err(pholix_ui::t!("dialog.err_button_id_label").to_owned());
                     }
                     let close = dialog_flag(item, "close", true)?;
                     if !close && !callback {
-                        return Err("不关闭的对话框按钮需要回调支持".to_owned());
+                        return Err(pholix_ui::t!("dialog.err_button_close").to_owned());
                     }
                     let validate = match item.get("validate") {
                         None => None,
                         Some(value) => {
-                            let entries = value
-                                .as_array()
-                                .ok_or_else(|| "对话框按钮 validate 必须是字符串数组".to_owned())?;
+                            let entries = value.as_array().ok_or_else(|| {
+                                pholix_ui::t!("dialog.err_button_validate").to_owned()
+                            })?;
                             let mut list = Vec::with_capacity(entries.len());
                             for entry in entries {
                                 let name = entry.as_str().ok_or_else(|| {
-                                    "对话框按钮 validate 必须是字符串数组".to_owned()
+                                    pholix_ui::t!("dialog.err_button_validate").to_owned()
                                 })?;
                                 if !names.contains(name) {
-                                    return Err(format!(
-                                        "对话框按钮 validate 引用了未知输入项：{name}"
+                                    return Err(pholix_ui::tf!(
+                                        "dialog.err_button_validate_unknown",
+                                        ("name", &name)
                                     ));
                                 }
                                 list.push(name.to_owned());
@@ -3913,7 +3949,7 @@ impl DialogState {
             None => vec![
                 DialogButton {
                     id: "ok".to_owned(),
-                    label: "确定".to_owned(),
+                    label: pholix_ui::t!("dialog.confirm").to_owned(),
                     enabled: true,
                     close: true,
                     validate: None,
@@ -3921,7 +3957,7 @@ impl DialogState {
                 },
                 DialogButton {
                     id: "cancel".to_owned(),
-                    label: "取消".to_owned(),
+                    label: pholix_ui::t!("dialog.cancel").to_owned(),
                     enabled: true,
                     close: true,
                     validate: None,
@@ -3943,7 +3979,7 @@ impl DialogState {
             title: object
                 .get("title")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("插件对话框")
+                .unwrap_or(pholix_ui::t!("dialog.default_title"))
                 .to_owned(),
             message: object
                 .get("message")
@@ -4166,27 +4202,27 @@ impl DialogState {
     /// 复刻 TV `SpiderDialog.applyUpdate`：应用插件回调补丁；返回 `true` 表示已关闭。
     fn apply_patch(&mut self, button: &DialogButton, patch: &str) -> Result<bool, String> {
         let value: serde_json::Value = serde_json::from_str(patch)
-            .map_err(|error| format!("对话框回调返回的补丁不是 JSON：{error}"))?;
+            .map_err(|error| pholix_ui::tf!("dialog.err_patch_json", ("error", &error)))?;
         let object = value
             .as_object()
-            .ok_or_else(|| "对话框回调返回的补丁必须是对象".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_patch_object").to_owned())?;
         if let Some(qrcode) = object.get("qrcode") {
             let text = qrcode
                 .as_str()
                 .filter(|text| !text.trim().is_empty())
-                .ok_or_else(|| "Dialog qrcode 必须是非空字符串".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_qr_string").to_owned())?;
             self.qrcode = Some(qr_image(text, self.qrcode_size)?);
         }
         if let Some(message) = object.get("message") {
             let text = message
                 .as_str()
-                .ok_or_else(|| "Dialog message 必须是字符串".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_message_string").to_owned())?;
             self.message = text.to_owned();
         }
         if let Some(image) = object.get("image") {
             let source = image
                 .as_str()
-                .ok_or_else(|| "Dialog image 必须是字符串".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_image_string").to_owned())?;
             self.image = dialog_image(source)?;
         }
         if let Some(values) = object.get("values") {
@@ -4207,7 +4243,7 @@ impl DialogState {
             None => button.close,
             Some(value) => value
                 .as_bool()
-                .ok_or_else(|| "Dialog close 必须是布尔值".to_owned())?,
+                .ok_or_else(|| pholix_ui::t!("dialog.err_close_bool").to_owned())?,
         };
         if close && !invalid {
             let result = self.result_json(button.id.clone());
@@ -4222,14 +4258,14 @@ impl DialogState {
     fn apply_values(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let object = value
             .as_object()
-            .ok_or_else(|| "Dialog values 必须是对象".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_values_object").to_owned())?;
         let mut updates = Vec::with_capacity(object.len());
         for (name, value) in object {
             let index = self
                 .fields
                 .iter()
                 .position(|field| field.name == *name)
-                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+                .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_field", ("name", &name)))?;
             let parsed = self.fields[index].parse_patch_value(value)?;
             updates.push((index, parsed));
         }
@@ -4249,24 +4285,27 @@ impl DialogState {
     fn apply_input_states(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let items = value
             .as_array()
-            .ok_or_else(|| "Dialog inputs 必须是数组".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_inputs_array").to_owned())?;
         let mut updates = Vec::with_capacity(items.len());
         let mut seen = std::collections::BTreeSet::new();
         for item in items {
             let object = item
                 .as_object()
-                .ok_or_else(|| "Dialog inputs 项必须是对象".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_input_object").to_owned())?;
             let name = object
                 .get("name")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "Dialog inputs 项缺少 name".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_input_name_missing").to_owned())?;
             let index = self
                 .fields
                 .iter()
                 .position(|field| field.name == name)
-                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+                .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_field", ("name", &name)))?;
             if !seen.insert(name.to_owned()) {
-                return Err(format!("对话框输入项更新重复：{name}"));
+                return Err(pholix_ui::tf!(
+                    "dialog.err_input_duplicate",
+                    ("name", &name)
+                ));
             }
             let enabled = dialog_flag(object, "enabled", self.fields[index].enabled)?;
             updates.push((index, enabled));
@@ -4281,24 +4320,24 @@ impl DialogState {
     fn apply_button_states(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let items = value
             .as_array()
-            .ok_or_else(|| "Dialog buttons 必须是数组".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_buttons_array").to_owned())?;
         let mut updates = Vec::with_capacity(items.len());
         let mut seen = std::collections::BTreeSet::new();
         for item in items {
             let object = item
                 .as_object()
-                .ok_or_else(|| "Dialog buttons 项必须是对象".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_button_item_object").to_owned())?;
             let id = object
                 .get("id")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "Dialog buttons 项缺少 id".to_owned())?;
+                .ok_or_else(|| pholix_ui::t!("dialog.err_button_id_missing").to_owned())?;
             let index = self
                 .buttons
                 .iter()
                 .position(|button| button.id == id)
-                .ok_or_else(|| format!("未知的对话框按钮：{id}"))?;
+                .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_button", ("id", &id)))?;
             if !seen.insert(id.to_owned()) {
-                return Err(format!("对话框按钮更新重复：{id}"));
+                return Err(pholix_ui::tf!("dialog.err_button_duplicate", ("id", &id)));
             }
             let enabled = dialog_flag(object, "enabled", self.buttons[index].enabled)?;
             updates.push((index, enabled));
@@ -4313,7 +4352,7 @@ impl DialogState {
     fn apply_errors(&mut self, value: &serde_json::Value) -> Result<bool, String> {
         let object = value
             .as_object()
-            .ok_or_else(|| "Dialog errors 必须是对象".to_owned())?;
+            .ok_or_else(|| pholix_ui::t!("dialog.err_errors_object").to_owned())?;
         let mut updates = Vec::with_capacity(object.len());
         let mut first = None;
         let mut invalid = false;
@@ -4322,12 +4361,14 @@ impl DialogState {
                 .fields
                 .iter()
                 .position(|field| field.name == *name)
-                .ok_or_else(|| format!("未知的对话框输入项：{name}"))?;
+                .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_field", ("name", &name)))?;
             let message = match value {
                 serde_json::Value::Null => None,
                 serde_json::Value::String(text) if text.is_empty() => None,
                 serde_json::Value::String(text) => Some(text.clone()),
-                _ => return Err(format!("对话框输入项 {name} 的错误必须是字符串或 null")),
+                _ => {
+                    return Err(pholix_ui::tf!("dialog.err_error_string", ("name", &name)));
+                }
             };
             if message.is_some() {
                 invalid = true;
@@ -14570,23 +14611,62 @@ mod tests {
         assert!(dialog.submit());
         assert!(rx.try_recv().is_err());
         assert_eq!(dialog.cursor, 0);
-        assert_eq!(dialog.error.as_deref(), Some("账号：必填"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(pholix_ui::tf!("dialog.err_required", ("label", &"账号")).as_str())
+        );
         dialog.fields[0].edit = TextEdit::new("ab");
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
-        assert_eq!(dialog.error.as_deref(), Some("账号：至少 3 字"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(
+                pholix_ui::tf!(
+                    "dialog.err_min",
+                    ("label", &"账号"),
+                    ("min", &3),
+                    ("unit", &pholix_ui::t!("dialog.unit_chars"))
+                )
+                .as_str()
+            )
+        );
         dialog.fields[0].edit = TextEdit::new("bob");
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
-        assert_eq!(dialog.error.as_deref(), Some("标签：必填"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(pholix_ui::tf!("dialog.err_required", ("label", &"标签")).as_str())
+        );
         dialog.fields[1].checked = vec![true, false, false];
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
-        assert_eq!(dialog.error.as_deref(), Some("标签：至少 2 项"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(
+                pholix_ui::tf!(
+                    "dialog.err_min",
+                    ("label", &"标签"),
+                    ("min", &2),
+                    ("unit", &pholix_ui::t!("dialog.unit_items"))
+                )
+                .as_str()
+            )
+        );
         dialog.fields[1].checked = vec![true, true, true];
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
-        assert_eq!(dialog.error.as_deref(), Some("标签：最多 2 项"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(
+                pholix_ui::tf!(
+                    "dialog.err_max",
+                    ("label", &"标签"),
+                    ("max", &2),
+                    ("unit", &pholix_ui::t!("dialog.unit_items"))
+                )
+                .as_str()
+            )
+        );
         dialog.fields[1].checked = vec![true, true, false];
         dialog.cursor = dialog.fields.len();
         assert!(dialog.submit());
@@ -14640,7 +14720,10 @@ mod tests {
         assert!(dialog.submit());
         assert!(commands.try_recv().is_err());
         assert_eq!(dialog.cursor, 0);
-        assert_eq!(dialog.error.as_deref(), Some("验证码：必填"));
+        assert_eq!(
+            dialog.error.as_deref(),
+            Some(pholix_ui::tf!("dialog.err_required", ("label", &"验证码")).as_str())
+        );
         // validate 引用未知输入项在解析时报错。
         let bad = r#"{"inputs":[{"name":"code"}],"buttons":[{"id":"ok","label":"确定","validate":["missing"]}]}"#;
         assert!(DialogState::parse(bad, Screen::Home, true).is_err());
@@ -14722,7 +14805,13 @@ mod tests {
         let DialogCommand::Fail(message) = commands.try_recv().unwrap() else {
             panic!("expected fail");
         };
-        assert!(message.contains("未知的对话框输入项"), "{message}");
+        assert!(
+            message.contains(&pholix_ui::tf!(
+                "dialog.err_unknown_field",
+                ("name", &"missing")
+            )),
+            "{message}"
+        );
         assert!(dialog.finished());
     }
 
@@ -18823,13 +18912,16 @@ mod tests {
         assert_eq!(cast.position_ms, 42000);
         assert_eq!(cast.site_key, "site");
         let fallback = parse_cast_history(r#"{"episodeUrl":"https://cdn.test/b.m3u8"}"#).unwrap();
-        assert_eq!(fallback.title, "投屏播放");
+        assert_eq!(fallback.title, pholix_ui::t!("cast.default_title"));
         assert_eq!(fallback.position_ms, 0);
         assert!(parse_cast_history("not json").is_err());
         assert!(parse_cast_history(r#"{"episodeUrl":"file:///etc/passwd"}"#).is_err());
         assert!(parse_cast_history(r#"{"episodeUrl":"https://a/b c"}"#).is_err());
         assert_eq!(cast_device_name(r#"{"name":" 手机 "}"#), "手机");
-        assert_eq!(cast_device_name("bad"), "局域网设备");
+        assert_eq!(
+            cast_device_name("bad"),
+            pholix_ui::t!("cast.default_device")
+        );
     }
 
     #[test]
