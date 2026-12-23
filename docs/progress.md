@@ -193,7 +193,7 @@
 | 4.4l | 遥控页更多操作面板 | 完成（页面脚本检查） | 内嵌页在弹幕表单下新增可折叠「更多操作」：搜索（`do=search`）、推送播放（`do=push`）、刷新目标选择（`do=refresh`，首页/分类/详情/播放/直播）、字幕站密钥（`do=setting` + 站点下拉）、本机字幕路径（`do=file`），统一经 `act()` 调 `/action` 并刷新日志；`page_exposes_the_action_forms` 断言表单节点；页面脚本 `node --check` 通过 |
 | 4.4m | 遥控接收投屏 | 完成（桌面单测） | `/action?do=cast&history=&device=&config=` 经 `Action::Cast` 交给宿主：`history` 必填 ≤256 KiB、`device` ≤16 KiB、`config` 只校验 ≤2 MiB，失败 400/503；`parse_cast_history` 从 TV History JSON 取片名/剧集/海报/地址/进度/站点键，要求 HTTP(S) 地址；宿主按站点键复用请求头，清掉旧详情与历史键后带进度直接起播，`config` 不切换当前配置；1 个根测试 + remote 断言；wasm check、clippy、arch-check 通过 |
 | 4.4o | 遥控同步发送方向 | 完成（桌面单测） | 复刻 TV `Action.sendSync`/`post`：`/action?do=sync&mode=2`（或 mode 0 带 `device`）解析 Device JSON 的 http(s) `ip` 并发送 `Action::SyncSend`；宿主读取本机库组装表单（历史：`config` + `targets`；收藏：`targets` cid 对齐配置 id=1 + `configs`），后台 POST 到 `device/action?do=sync&mode=0&type=<history|keep>[&force=true]`，要求 200 且正文 `OK`，结果写日志/错误；`pholix-net::options::form_encode` 复用 form-urlencoded；1 个 net 测试 + 1 个 remote 测试 + 2 个根测试；wasm check、clippy、arch-check 通过 |
-| 4.4n | 遥控接收历史/收藏同步 | 完成（桌面单测） | `/action?do=sync&type=<history|keep>&mode=<0|1>&force=true&targets=…` 经 `Action::Sync` 交给宿主：mode 2 回 501，缺 type/targets 或 mode 非法 400，通道断开 503，成功回 `OK`；宿主解析 TV History/Keep JSON 数组，`force` 清空后合并，历史只保留较新 `createTime`，写日志并清空页面缓存；1 个根测试 + remote 断言 + 2 个存储测试；wasm check、clippy、arch-check 通过 |
+| 4.4n | 遥控接收历史/收藏同步 | 完成（桌面单测；发送见 4.4o） | `/action?do=sync&type=<history|keep>&mode=<0|1>&force=true&targets=…` 经 `Action::Sync` 交给宿主：缺 type/targets 或 mode 非法 400，通道断开 503，成功回 `OK`；宿主解析 TV History/Keep JSON 数组，`force` 清空后合并，历史只保留较新 `createTime`，写日志并清空页面缓存；1 个根测试 + remote 断言 + 2 个存储测试；wasm check、clippy、arch-check 通过 |
 | 4.4c | 遥控日志接口 | 完成（应用级） | 根包 `logs: VecDeque` 上限 200，`set_error`/起播/遥控命令写入；`Status.logs` 随快照下发，`/log/info?k=` 校验 token 与开关后返回 `{"lines":[...]}`；页面 `#logs` 展示最近 80 条；`log_info_returns_escaped_lines_and_requires_the_token`、`remote_logs_keep_the_newest_entries`；插件 console 进同一队列（`plugin_logs_are_drained_by_the_host`） |
 | 4.3c | DLNA 接收端接入 | 完成（桌面） | 设置页「接收投屏」开关（`Settings.cast_receive`，落 `settings.json`）；开启启动 `pholix-dlna::host`，每帧消费 `Renderer`：URI 起播、Play/Pause/Stop 控制播放器、Seek、音量/静音双向同步，回填进度/时长/音量；关闭停止 SSDP 并 byebye；headless `settings-dark` 布局含新行（`接收投屏 关`）；62 个根测试；Web 无 UDP 不启动；GENA 事件已支持（`SUBSCRIBE`/`UNSUBSCRIBE` + `NOTIFY`，传输状态/URI/时长/音量/静音去重推送）；渲染器 UDN 首次启动生成并落 `settings.json`，同网多实例不再共用固定 UUID |
 
@@ -208,3 +208,22 @@
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | 6.1 | Web PWA 与离线缓存 | 完成（构建 + 静态资源校验） | `packaging/web/manifest.webmanifest`（standalone、192/512 图标、主题色）、`sw.js`（版本淘汰、skipWaiting/claim）、`index.html` 注册 SW 并带 manifest/主题/apple 图标；`rune.toml [rune-pkg.web] assets` 让 rune-pkg 把清单/SW/图标复制到 `dist/web`（本仓 `ander` 工具升级 `d8d554a`）；SW 只缓存导航与静态扩展名，`/proxy`、`/cache`、`/remote` 与媒体流直连，避免把大文件/Range 请求写进缓存；`init()` 完成与 `load` 时按 `performance` 资源清单预缓存本次加载的 wasm/JS/字体，首个会话后即可离线；`rune-pkg wasm` 产物含四个文件，index 引用正确；`node --check sw.js`、内嵌 boot JS 检查通过；浏览器不可用，未做真机 E2E |
+
+## 剩余任务盘点（2026-12-23）
+
+### 阻塞（平台/上游缺口，不计入可推进）
+
+- `0.11` 桌面 GPU 媒体出画：本机 macOS 12 < Rune Metal 要求的 macOS 13，待 macOS 13+ 机器复测 `--scene media`。
+- `3.1a` iOS 媒体播放：Rune 媒体后端无 iOS 实现。
+- `3.4b` 网页解析（JX type 0/2/3/4）：Rune 全仓无 WebView，替代路径为宿主 WebView 桥或外部浏览器回填。
+- `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
+
+### 可推进（按建议优先级）
+
+1. `pholix-server` Local 文件服务：TV `Local.java` 的 `/file/`、静态页面、Range/206、`/local` 列表；同时补 `UrlUtil.convert` 的 `assets:`/`proxy:`/`file:` 改写。
+2. 字幕：zip 包多条字幕选择（当前只取最大一条）；字幕导出/外部字体；OpenSubtitles 限流与 token 刷新；用户启用/排序偏好。
+3. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
+4. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
+5. JS 插件：回调式 `onDialogAction`、按插件配额；`pholix-danmaku` 播放页内弹幕搜索对话框。
+6. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
+7. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）。
