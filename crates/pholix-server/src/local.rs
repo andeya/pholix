@@ -317,7 +317,7 @@ impl LocalService {
         fs::rename(source, &target).map_err(|_| internal("Unable to move file"))
     }
 
-    fn canonical_root(&self) -> Result<PathBuf, Response> {
+    pub(crate) fn canonical_root(&self) -> Result<PathBuf, Response> {
         fs::canonicalize(&self.root).map_err(|_| not_found("Storage root not found"))
     }
 
@@ -346,7 +346,7 @@ impl LocalService {
         Ok(canonical)
     }
 
-    fn resolve_existing_dir(&self, path: &str) -> Result<PathBuf, Response> {
+    pub(crate) fn resolve_existing_dir(&self, path: &str) -> Result<PathBuf, Response> {
         let directory = self.resolve_existing(path)?;
         if !directory.is_dir() {
             return Err(not_found("Directory not found"));
@@ -485,7 +485,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn display_path(path: &Path, root: &Path) -> String {
+pub(crate) fn display_path(path: &Path, root: &Path) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     if relative.as_os_str().is_empty() {
         String::new()
@@ -546,7 +546,7 @@ fn mime_for(path: &Path) -> &'static str {
     }
 }
 
-fn params(request: &Request) -> BTreeMap<String, String> {
+pub(crate) fn params(request: &Request) -> BTreeMap<String, String> {
     let mut params = request.query.clone();
     if request.method.eq_ignore_ascii_case("POST") && !request.body.is_empty() {
         params.extend(parse_form(&request.body));
@@ -554,7 +554,7 @@ fn params(request: &Request) -> BTreeMap<String, String> {
     params
 }
 
-fn validate_name(name: &str) -> Result<(), Response> {
+pub(crate) fn validate_name(name: &str) -> Result<(), Response> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
         return Err(bad_request("Invalid file name"));
     }
@@ -740,19 +740,19 @@ fn finish(result: Result<(), Response>) -> Response {
     )
 }
 
-fn bad_request(message: &str) -> Response {
+pub(crate) fn bad_request(message: &str) -> Response {
     Response::text(400, "text/plain; charset=utf-8", message)
 }
 
-fn forbidden(message: &str) -> Response {
+pub(crate) fn forbidden(message: &str) -> Response {
     Response::text(403, "text/plain; charset=utf-8", message)
 }
 
-fn not_found(message: &str) -> Response {
+pub(crate) fn not_found(message: &str) -> Response {
     Response::text(404, "text/plain; charset=utf-8", message)
 }
 
-fn internal(message: &str) -> Response {
+pub(crate) fn internal(message: &str) -> Response {
     Response::text(500, "text/plain; charset=utf-8", message)
 }
 
