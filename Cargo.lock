@@ -1688,6 +1688,7 @@ dependencies = [
 name = "pholix-feature-settings"
 version = "0.1.0"
 dependencies = [
+ "pholix-core",
  "pholix-subtitle",
  "pholix-ui",
  "rune",
@@ -1733,6 +1734,7 @@ dependencies = [
  "chrono",
  "pholix-core",
  "quick-xml",
+ "regex",
  "serde",
  "serde_json",
 ]

@@ -57,7 +57,10 @@ impl Catchup {
     fn append(&self, url: &str, result: &str) -> String {
         let mut url = url.to_owned();
         if let Some((from, to)) = self.replace.split_once(',') {
-            url = url.replace(from, to);
+            url = match regex::Regex::new(from) {
+                Ok(pattern) => pattern.replace_all(&url, to).into_owned(),
+                Err(_) => url.replace(from, to),
+            };
         }
         if url.contains('?') {
             return format!("{url}{}", result.replace('?', "&"));
@@ -434,6 +437,34 @@ mod tests {
         assert_eq!(
             catchup.format("http://live", 1_000, 2_000),
             "http://catchup/1"
+        );
+    }
+
+    #[test]
+    fn catchup_append_replace_supports_regex_groups() {
+        let catchup = Catchup {
+            kind: "append".to_owned(),
+            source: "?playseek={utc:1}".to_owned(),
+            replace: r"/PLTV/(\d+),/TVOD/$1".to_owned(),
+            ..Catchup::default()
+        };
+        assert_eq!(
+            catchup.format("http://x/PLTV/123.m3u8?token=a", 5_000, 9_000),
+            "http://x/TVOD/123.m3u8?token=a&playseek=5"
+        );
+    }
+
+    #[test]
+    fn catchup_append_replace_falls_back_to_literal_for_invalid_regex() {
+        let catchup = Catchup {
+            kind: "append".to_owned(),
+            source: "?playseek={utc:1}".to_owned(),
+            replace: "[,/TVOD/".to_owned(),
+            ..Catchup::default()
+        };
+        assert_eq!(
+            catchup.format("http://x/[1].m3u8?token=a", 5_000, 9_000),
+            "http://x//TVOD/1].m3u8?token=a&playseek=5"
         );
     }
 
