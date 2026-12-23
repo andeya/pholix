@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod download;
 pub mod local;
+pub mod parse;
 pub mod upload;
 pub mod url;
 
