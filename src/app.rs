@@ -2038,6 +2038,8 @@ pub struct AppState {
     rev_sort: bool,
     /// 倒序播放（TV `History.revPlay`）：下一集/预取方向反转。
     rev_play: bool,
+    /// 当前直播频道使用的线路下标（TV `Channel.index`）。
+    live_line: usize,
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
@@ -3153,6 +3155,7 @@ impl AppState {
             history_scale: None,
             rev_sort: false,
             rev_play: false,
+            live_line: 0,
             result_position_ms: 0,
             playback_failed: false,
             repeat_one: false,
@@ -4529,15 +4532,21 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             state.playback_failed = true;
             state.error = Some(format!("播放失败：{message}"));
             dirty = true;
-            let next_line = state
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.move_flag(true))
-                && state.play_selected();
-            if next_line {
-                state.error = None;
+            if state.player_from_live {
+                if state.settings.settings().live_change && state.next_live_line() {
+                    state.error = None;
+                }
             } else {
-                dirty |= state.try_source_fallback();
+                let next_line = state
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.move_flag(true))
+                    && state.play_selected();
+                if next_line {
+                    state.error = None;
+                } else {
+                    dirty |= state.try_source_fallback();
+                }
             }
         }
     }
@@ -6450,7 +6459,12 @@ impl AppState {
     /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
     fn step_episode(&mut self, next: bool) -> bool {
         if self.player_from_live {
-            return self.switch_live_channel(next);
+            let forward = if self.settings.settings().live_invert {
+                !next
+            } else {
+                next
+            };
+            return self.switch_live_channel(forward);
         }
         let forward = if self.rev_play { !next } else { next };
         let Some(detail) = self.detail.as_mut() else {
@@ -6503,18 +6517,69 @@ impl AppState {
         true
     }
 
-    /// 直播换台：移动频道光标并直接起播新频道；到列表边界时不动。
+    /// 直播换台（TV `moveChannel`）：组内移动；边界按设置跨组或组内环绕。
     fn switch_live_channel(&mut self, forward: bool) -> bool {
+        let across = self.settings.settings().live_across;
         let Some(live) = self.live.as_mut() else {
             return false;
         };
-        if !live.move_channel(forward) {
+        if !live.step_channel(forward, across) {
             return false;
         }
         let Some(channel) = live.selected_channel().cloned() else {
             return false;
         };
-        self.start_channel(channel)
+        self.start_channel_fresh(channel)
+    }
+
+    /// 当前直播频道切到下/上一条线路（TV `switchLine`），循环并提示线路序号。
+    fn cycle_live_line(&mut self, next: bool) -> bool {
+        if self.screen != Screen::Player || !self.player_from_live {
+            return false;
+        }
+        let Some(channel) = self
+            .live
+            .as_ref()
+            .and_then(LiveState::selected_channel)
+            .cloned()
+        else {
+            return false;
+        };
+        let len = channel.urls.len();
+        if len < 2 {
+            return false;
+        }
+        let step = if next { 1 } else { len - 1 };
+        self.live_line = (self.live_line + step) % len;
+        let line = self.live_line;
+        if !self.start_channel(channel) {
+            return false;
+        }
+        self.subtitle_note = format!("线路 {}/{}", line + 1, len);
+        true
+    }
+
+    /// 直播播放失败后换到下一线路（TV `fallbackAfterError`，不循环；已到最后一条返回 `false`）。
+    fn next_live_line(&mut self) -> bool {
+        let Some(channel) = self
+            .live
+            .as_ref()
+            .and_then(LiveState::selected_channel)
+            .cloned()
+        else {
+            return false;
+        };
+        let len = channel.urls.len();
+        if self.live_line + 1 >= len {
+            return false;
+        }
+        self.live_line += 1;
+        let line = self.live_line;
+        if !self.start_channel(channel) {
+            return false;
+        }
+        self.subtitle_note = format!("线路 {}/{}", line + 1, len);
+        true
     }
 
     /// 倍速步进，限制在 0.25x–4x。
@@ -7484,11 +7549,22 @@ impl AppState {
         else {
             return false;
         };
+        self.start_channel_fresh(channel)
+    }
+
+    /// 换到另一个频道时从第一条线路开始。
+    fn start_channel_fresh(&mut self, channel: pholix_live::model::Channel) -> bool {
+        self.live_line = 0;
         self.start_channel(channel)
     }
 
     fn start_channel(&mut self, channel: pholix_live::model::Channel) -> bool {
-        let Some(url) = channel.urls.first().cloned() else {
+        let Some(url) = channel
+            .urls
+            .get(self.live_line)
+            .or_else(|| channel.urls.first())
+            .cloned()
+        else {
             return false;
         };
         let mut header = channel.header.clone();
@@ -7573,6 +7649,7 @@ impl AppState {
         self.player_artwork.clear();
         self.player_from_live = true;
         self.player_back = Screen::Epg;
+        self.live_line = 0;
         self.screen = Screen::Player;
         self.start_player(&url, &header, false);
         true
@@ -7644,7 +7721,7 @@ impl AppState {
                 .find(|channel| channel.name == name)
                 .cloned()
         });
-        channel.is_some_and(|channel| self.start_channel(channel))
+        channel.is_some_and(|channel| self.start_channel_fresh(channel))
     }
 
     /// 读取最近 60 条历史并切到历史页。
@@ -9085,12 +9162,17 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             _ => false,
         };
     }
-    if state.screen == Screen::Player
-        && state.player_from_live
-        && let Key::Media(MediaKey::Next | MediaKey::Previous) = event.key
-        && state.step_episode(matches!(event.key, Key::Media(MediaKey::Next)))
-    {
-        return true;
+    if state.screen == Screen::Player && state.player_from_live {
+        match event.key {
+            Key::Left => return state.cycle_live_line(false),
+            Key::Right => return state.cycle_live_line(true),
+            Key::Media(MediaKey::Next | MediaKey::Previous)
+                if state.step_episode(matches!(event.key, Key::Media(MediaKey::Next))) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
     }
     if state.screen == Screen::Player
         && let Some(clip) = state.media.as_ref()
@@ -11475,6 +11557,106 @@ mod tests {
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.player_title, "CCTV-1");
         assert!(state.player_from_live);
+    }
+
+    #[test]
+    fn live_channel_crosses_groups_and_cycles_lines() {
+        use pholix_live::model::{Channel, Group, Live};
+        let live = Live {
+            groups: vec![
+                Group {
+                    name: "央视".to_owned(),
+                    channel: vec![
+                        Channel {
+                            name: "CCTV1".to_owned(),
+                            urls: vec![
+                                "https://example.com/1a.m3u8".to_owned(),
+                                "https://example.com/1b.m3u8".to_owned(),
+                            ],
+                            ..Channel::default()
+                        },
+                        Channel {
+                            name: "CCTV2".to_owned(),
+                            urls: vec!["https://example.com/2.m3u8".to_owned()],
+                            ..Channel::default()
+                        },
+                    ],
+                    ..Group::default()
+                },
+                Group {
+                    name: "卫视".to_owned(),
+                    channel: vec![Channel {
+                        name: "湖南".to_owned(),
+                        urls: vec!["https://example.com/hn.m3u8".to_owned()],
+                        ..Channel::default()
+                    }],
+                    ..Group::default()
+                },
+            ],
+            ..Live::default()
+        };
+        let mut state = AppState {
+            screen: Screen::Live,
+            live: Some(LiveState::new(live)),
+            ..AppState::default()
+        };
+        assert!(state.play_channel());
+        assert_eq!(state.live_line, 0);
+        assert!(state.cycle_live_line(true));
+        assert_eq!(state.live_line, 1);
+        assert!(state.subtitle_note.contains("线路 2/2"));
+        assert!(state.cycle_live_line(true), "线路循环回第一条");
+        assert_eq!(state.live_line, 0);
+
+        assert!(state.step_episode(true));
+        assert_eq!(state.player_title, "CCTV2");
+        assert_eq!(state.live_line, 0, "换台后从第一条线路开始");
+        assert!(state.step_episode(true), "默认跨到下一分组的第一个频道");
+        assert_eq!(state.player_title, "湖南");
+
+        state.settings = SettingsState::new(Settings {
+            live_invert: true,
+            ..Settings::default()
+        });
+        assert!(state.step_episode(true), "反转后下一台向上一组方向");
+        assert_eq!(state.player_title, "CCTV2");
+
+        state.settings = SettingsState::new(Settings {
+            live_across: false,
+            ..Settings::default()
+        });
+        assert!(state.step_episode(true), "不跨组时组内环绕");
+        assert_eq!(state.player_title, "CCTV1");
+    }
+
+    #[test]
+    fn live_failure_moves_to_the_next_line_only() {
+        use pholix_live::model::{Channel, Group, Live};
+        let live = Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec![
+                        "https://example.com/1a.m3u8".to_owned(),
+                        "https://example.com/1b.m3u8".to_owned(),
+                    ],
+                    ..Channel::default()
+                }],
+                ..Group::default()
+            }],
+            ..Live::default()
+        };
+        let mut state = AppState {
+            screen: Screen::Live,
+            live: Some(LiveState::new(live)),
+            ..AppState::default()
+        };
+        assert!(state.play_channel());
+        assert!(state.next_live_line());
+        assert_eq!(state.live_line, 1);
+        assert!(state.subtitle_note.contains("线路 2/2"));
+        assert!(!state.next_live_line(), "最后一条线路不再循环");
     }
 
     #[test]

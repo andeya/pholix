@@ -56,6 +56,12 @@ pub struct Settings {
     pub dlna_uuid: String,
     /// 自定义 User-Agent；空串使用内置移动端 UA。
     pub user_agent: String,
+    /// 直播切台到分组边界时跨到相邻分组（TV `LiveSetting.isAcross`，默认开）。
+    pub live_across: bool,
+    /// 直播播放失败时自动换下一条线路（TV `LiveSetting.isChange`，默认开）。
+    pub live_change: bool,
+    /// 直播上下台方向反转（TV `LiveSetting.isInvert`，默认关）。
+    pub live_invert: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +92,9 @@ impl Default for Settings {
             config_url: String::new(),
             dlna_uuid: String::new(),
             user_agent: String::new(),
+            live_across: true,
+            live_change: true,
+            live_invert: false,
         }
     }
 }
@@ -115,7 +124,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 27;
+const ROWS: usize = 30;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -407,6 +416,21 @@ impl SettingsState {
                 self.action = Some(SettingsAction::UserAgent);
                 true
             }
+            27 => {
+                self.settings.live_across = !self.settings.live_across;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            28 => {
+                self.settings.live_change = !self.settings.live_change;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            29 => {
+                self.settings.live_invert = !self.settings.live_invert;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             _ => false,
         }
     }
@@ -414,7 +438,7 @@ impl SettingsState {
     /// 左右键：开关或倍速档位。
     pub fn cycle(&mut self, step: i32) -> bool {
         match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 => self.activate(),
+            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 => self.activate(),
             2 => self.cycle_speed(step),
             15 => self.cycle_scale(step),
             16 => self.cycle_subtitle_size(step),
@@ -563,6 +587,9 @@ impl SettingsState {
             ("主题", theme_label(self.theme()).to_owned()),
             ("插件管理", String::new()),
             ("自定义 UA", ua_summary(&self.settings)),
+            ("直播跨分组", on_off(self.settings.live_across)),
+            ("直播失败换线", on_off(self.settings.live_change)),
+            ("直播上下台反转", on_off(self.settings.live_invert)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -1195,6 +1222,24 @@ mod tests {
         assert!(state.settings().preload_next);
         assert!(state.cycle(0));
         assert!(!state.settings().preload_next);
+    }
+
+    #[test]
+    fn live_rows_toggle_and_default_like_tv() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.settings().live_across);
+        assert!(state.settings().live_change);
+        assert!(!state.settings().live_invert);
+        assert!(state.select(27));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(!state.settings().live_across);
+        assert!(state.select(28));
+        assert!(state.cycle(1));
+        assert!(!state.settings().live_change);
+        assert!(state.select(29));
+        assert!(state.activate());
+        assert!(state.settings().live_invert);
     }
 
     #[test]

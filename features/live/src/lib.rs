@@ -158,6 +158,58 @@ impl LiveState {
         }
     }
 
+    /// 播放页切台（TV `moveChannel`）：组内移动；到边界时 `across` 跨到相邻非空分组，
+    /// 否则在当前分组内环绕；只有一组且要求跨组时不动。
+    pub fn step_channel(&mut self, forward: bool, across: bool) -> bool {
+        let size = self.selected_group().map_or(0, |group| group.channel.len());
+        if size == 0 {
+            return false;
+        }
+        let position = self.channel_cursor.index();
+        let boundary = if forward {
+            position + 1 >= size
+        } else {
+            position == 0
+        };
+        if !boundary {
+            return if forward {
+                self.channel_cursor.move_next()
+            } else {
+                self.channel_cursor.move_prev()
+            };
+        }
+        if !across {
+            let target = if forward { 0 } else { size - 1 };
+            return self.channel_cursor.select(target);
+        }
+        let count = self.groups.len();
+        if count <= 1 {
+            return false;
+        }
+        let start = self.group_cursor.index();
+        for step in 1..=count {
+            let index = if forward {
+                (start + step) % count
+            } else {
+                (start + count - step % count) % count
+            };
+            let Some(group) = self.live.groups.get(self.groups[index]) else {
+                continue;
+            };
+            if group.channel.is_empty() {
+                continue;
+            }
+            self.group_cursor.select(index);
+            self.channel_cursor = ListCursor::new(group.channel.len());
+            if !forward {
+                self.channel_cursor.select(group.channel.len() - 1);
+            }
+            self.reset_covers();
+            return true;
+        }
+        false
+    }
+
     /// 收藏的频道名；列表里用 ★ 前缀标记。
     pub fn set_favorites(&mut self, names: impl IntoIterator<Item = String>) {
         self.favorites = names.into_iter().collect();
@@ -289,6 +341,26 @@ mod tests {
             ],
             ..Live::default()
         }
+    }
+
+    #[test]
+    fn step_channel_crosses_groups_or_wraps_within_the_group() {
+        let mut state = LiveState::new(live());
+        assert!(state.move_channel(true));
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV2"));
+        assert!(state.step_channel(true, false), "不跨组时组内环绕");
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
+        assert!(state.step_channel(false, false));
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV2"));
+        assert!(state.step_channel(true, true), "跨组跳过隐藏分组");
+        assert_eq!(state.selected_channel_name().as_deref(), Some("湖南"));
+        assert!(state.step_channel(true, true), "最后一组跨回第一组");
+        assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
+        assert!(
+            state.step_channel(false, true),
+            "向前跨组选上一组最后一个频道"
+        );
+        assert_eq!(state.selected_channel_name().as_deref(), Some("湖南"));
     }
 
     #[test]
