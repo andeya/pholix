@@ -1124,102 +1124,167 @@ pub fn live_danmaku(
 
 /// 通用 GET 文本。
 pub fn fetch_text(url: &str) -> Option<String> {
+    fetch_text_with_headers(url, &std::collections::BTreeMap::new())
+}
+
+/// 带请求头的 GET 文本；配置级请求头仍会覆盖同名项。
+pub fn fetch_text_with_headers(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
     with_client(|client| {
+        let mut request = pholix_net::http::Request::new(url);
+        request.options.headers.clone_from(headers);
         client
-            .get_text(url)
+            .execute(&request)
+            .map(|response| response.text())
             .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
     })
     .ok()
 }
 
-/// 浏览器只保留配置级请求头；DNS/代理/DoH 由浏览器接管。
-#[cfg(target_arch = "wasm32")]
-pub fn configure(config: &pholix_core::config::VodConfig) {
-    let headers = config
-        .headers
-        .iter()
-        .filter_map(|header| {
-            let values = header.header.as_ref()?.as_object()?;
-            let values = values
-                .iter()
-                .map(|(name, value)| {
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
-                    (name.clone(), value)
-                })
-                .collect();
-            Some(pholix_net::http::HeaderRule {
-                host: header.host.clone(),
-                headers: values,
-            })
-        })
-        .collect();
-    let _ = network_config().set(pholix_net::http::ClientConfig {
-        headers,
-        ..pholix_net::http::ClientConfig::default()
-    });
+/// 点播/直播配置里影响网络请求的字段。
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        dead_code,
+        reason = "浏览器只使用配置级请求头，hosts/doh/proxy 由浏览器接管"
+    )
+)]
+struct NetworkRules {
+    hosts: Vec<String>,
+    doh: Vec<pholix_core::config::Doh>,
+    proxy: Vec<pholix_core::config::Proxy>,
+    headers: Vec<pholix_core::config::Header>,
 }
 
-/// 网络配置（TV `initList` 的 `hosts`/`doh`）；需在首次请求前调用。
-#[cfg(not(target_arch = "wasm32"))]
-pub fn configure(config: &pholix_core::config::VodConfig) {
-    if let Ok(mut sites) = sites().lock() {
-        *sites = config.sites.clone();
-    }
-    let hosts = config
-        .hosts
-        .iter()
-        .filter_map(|entry| entry.split_once('='))
-        .map(|(host, ip)| (host.trim().to_owned(), ip.trim().to_owned()))
-        .collect();
-    let doh = config.doh.iter().find_map(|entry| {
-        if entry.url.is_empty() {
-            return None;
+impl NetworkRules {
+    fn from_vod(config: &pholix_core::config::VodConfig) -> Self {
+        Self {
+            hosts: config.hosts.clone(),
+            doh: config.doh.clone(),
+            proxy: config.proxy.clone(),
+            headers: config.headers.clone(),
         }
-        pholix_net::doh::DohConfig::new(&entry.url, &entry.ips).ok()
-    });
-    let proxies = config
-        .proxy
-        .iter()
-        .map(|proxy| pholix_net::http::ProxyRule {
-            hosts: proxy.hosts.clone(),
-            urls: proxy.urls.clone(),
-        })
-        .collect();
-    let headers = config
-        .headers
-        .iter()
-        .filter_map(|header| {
-            let values = header.header.as_ref()?.as_object()?;
-            let values = values
-                .iter()
-                .map(|(name, value)| {
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
-                    (name.clone(), value)
-                })
-                .collect();
-            Some(pholix_net::http::HeaderRule {
-                host: header.host.clone(),
-                headers: values,
-            })
-        })
-        .collect();
-    let _ = network_config().set(pholix_net::http::ClientConfig {
-        hosts,
-        doh,
-        proxies,
-        headers,
-        ..pholix_net::http::ClientConfig::default()
-    });
+    }
+
+    fn from_live(config: &pholix_live::config::LiveConfig) -> Self {
+        Self {
+            hosts: config.hosts.clone(),
+            doh: config.doh.clone(),
+            proxy: config.proxy.clone(),
+            headers: config.headers.clone(),
+        }
+    }
+}
+
+/// 合并后的全局网络配置；`generation` 变化时重建 HTTP 客户端。
+#[derive(Debug, Default)]
+struct NetworkState {
+    vod: NetworkRules,
+    live: NetworkRules,
+    generation: u64,
+    client: Option<(u64, Result<pholix_net::http::HttpClient, String>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sites() -> &'static std::sync::Mutex<Vec<Site>> {
     static SITES: std::sync::OnceLock<std::sync::Mutex<Vec<Site>>> = std::sync::OnceLock::new();
     SITES.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn network_state() -> &'static std::sync::Mutex<NetworkState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<NetworkState>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(NetworkState::default()))
+}
+
+fn update_network(update: impl FnOnce(&mut NetworkState)) {
+    if let Ok(mut state) = network_state().lock() {
+        update(&mut state);
+        state.generation = state.generation.wrapping_add(1);
+        state.client = None;
+    }
+}
+
+/// 点播配置级网络设置（`headers`/`proxy`/`hosts`/`doh`）；配置变更后下次请求生效。
+pub fn configure(config: &pholix_core::config::VodConfig) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(mut sites) = sites().lock() {
+        *sites = config.sites.clone();
+    }
+    update_network(|state| state.vod = NetworkRules::from_vod(config));
+}
+
+/// 直播配置级网络设置；与点播配置合并（直播规则排在点播之后）。
+pub fn configure_live(config: &pholix_live::config::LiveConfig) {
+    update_network(|state| state.live = NetworkRules::from_live(config));
+}
+
+fn header_rules<'a>(
+    headers: impl Iterator<Item = &'a pholix_core::config::Header>,
+) -> Vec<pholix_net::http::HeaderRule> {
+    headers
+        .filter_map(|header| {
+            let values = header.header.as_ref()?.as_object()?;
+            let values = values
+                .iter()
+                .map(|(name, value)| {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (name.clone(), value)
+                })
+                .collect();
+            Some(pholix_net::http::HeaderRule {
+                host: header.host.clone(),
+                headers: values,
+            })
+        })
+        .collect()
+}
+
+fn client_config(vod: &NetworkRules, live: &NetworkRules) -> pholix_net::http::ClientConfig {
+    let headers = header_rules(vod.headers.iter().chain(&live.headers));
+    #[cfg(target_arch = "wasm32")]
+    {
+        // 浏览器只保留配置级请求头；DNS/代理/DoH 由浏览器接管。
+        pholix_net::http::ClientConfig {
+            headers,
+            ..pholix_net::http::ClientConfig::default()
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut hosts = std::collections::BTreeMap::new();
+        for entry in vod.hosts.iter().chain(&live.hosts) {
+            if let Some((host, ip)) = entry.split_once('=') {
+                hosts.insert(host.trim().to_owned(), ip.trim().to_owned());
+            }
+        }
+        let doh = vod.doh.iter().chain(&live.doh).find_map(|entry| {
+            if entry.url.is_empty() {
+                return None;
+            }
+            pholix_net::doh::DohConfig::new(&entry.url, &entry.ips).ok()
+        });
+        let proxies = vod
+            .proxy
+            .iter()
+            .chain(&live.proxy)
+            .map(|proxy| pholix_net::http::ProxyRule {
+                hosts: proxy.hosts.clone(),
+                urls: proxy.urls.clone(),
+            })
+            .collect();
+        pholix_net::http::ClientConfig {
+            hosts,
+            doh,
+            proxies,
+            headers,
+            ..pholix_net::http::ClientConfig::default()
+        }
+    }
 }
 
 /// `/proxy` 的响应。
@@ -1333,26 +1398,26 @@ fn parse_proxy(json: &str) -> Result<ProxyResponse, String> {
     })
 }
 
-fn network_config() -> &'static std::sync::OnceLock<pholix_net::http::ClientConfig> {
-    static NETWORK: std::sync::OnceLock<pholix_net::http::ClientConfig> =
-        std::sync::OnceLock::new();
-    &NETWORK
+fn client() -> Result<pholix_net::http::HttpClient, String> {
+    let mut state = network_state()
+        .lock()
+        .map_err(|_| "网络配置已损坏".to_owned())?;
+    if let Some((generation, client)) = &state.client
+        && *generation == state.generation
+    {
+        return client.clone();
+    }
+    let config = client_config(&state.vod, &state.live);
+    let client = pholix_net::http::HttpClient::new(&config).map_err(|error| error.to_string());
+    state.client = Some((state.generation, client.clone()));
+    client
 }
 
 fn with_client<T>(
     run: impl FnOnce(&pholix_net::http::HttpClient) -> Result<T, pholix_spider::SpiderError>,
 ) -> Result<T, pholix_spider::SpiderError> {
-    use std::sync::OnceLock;
-
-    static CLIENT: OnceLock<Result<pholix_net::http::HttpClient, String>> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        let config = network_config().get().cloned().unwrap_or_default();
-        pholix_net::http::HttpClient::new(&config).map_err(|error| error.to_string())
-    });
-    match client {
-        Ok(client) => run(client),
-        Err(error) => Err(pholix_spider::SpiderError::new(error.clone())),
-    }
+    let client = client().map_err(pholix_spider::SpiderError::new)?;
+    run(&client)
 }
 
 #[cfg(all(
@@ -1628,6 +1693,60 @@ mod tests {
         ] {
             assert!(live_danmaku_entry(&bad).is_none());
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn client_config_merges_vod_and_live_network_rules() {
+        let vod = NetworkRules {
+            hosts: vec!["a.example=1.1.1.1".to_owned()],
+            doh: vec![pholix_core::config::Doh {
+                url: "https://dns.example/dns-query".to_owned(),
+                ..pholix_core::config::Doh::default()
+            }],
+            proxy: vec![pholix_core::config::Proxy {
+                name: "vod".to_owned(),
+                hosts: vec!["a.example".to_owned()],
+                urls: vec!["http://127.0.0.1:7890".to_owned()],
+            }],
+            headers: vec![pholix_core::config::Header {
+                host: "a.example".to_owned(),
+                header: Some(serde_json::json!({"Referer": "https://vod.example"})),
+            }],
+        };
+        let live = NetworkRules {
+            hosts: vec![
+                "a.example=2.2.2.2".to_owned(),
+                "b.example=3.3.3.3".to_owned(),
+            ],
+            doh: Vec::new(),
+            proxy: vec![pholix_core::config::Proxy {
+                name: "live".to_owned(),
+                hosts: vec!["b.example".to_owned()],
+                urls: vec!["http://127.0.0.1:7891".to_owned()],
+            }],
+            headers: vec![pholix_core::config::Header {
+                host: "a.example".to_owned(),
+                header: Some(serde_json::json!({"Referer": "https://live.example", "X-Live": "1"})),
+            }],
+        };
+        let config = client_config(&vod, &live);
+        assert_eq!(
+            config.hosts.get("a.example").map(String::as_str),
+            Some("2.2.2.2")
+        );
+        assert_eq!(
+            config.hosts.get("b.example").map(String::as_str),
+            Some("3.3.3.3")
+        );
+        assert_eq!(config.proxies.len(), 2);
+        assert_eq!(config.proxies[1].hosts, ["b.example"]);
+        assert_eq!(config.headers.len(), 2);
+        assert_eq!(
+            config.headers[1].headers.get("Referer").map(String::as_str),
+            Some("https://live.example")
+        );
+        assert!(config.doh.is_some());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

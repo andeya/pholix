@@ -202,6 +202,66 @@ impl Channel {
     pub fn assign_number(&mut self, number: usize) {
         self.number = format!("{number:03}");
     }
+
+    /// TV `Channel.live(Live)`：频道缺省时继承直播源的 UA、点击、请求头、Origin、
+    /// Referer 与时移配置，并按直播源的 `epg`/`logo` 模板展开 `{id}`/`{name}`/`{epg}`/`{logo}`。
+    pub fn inherit_from(&mut self, live: &Live) {
+        if !live.ua.is_empty() && self.ua.is_empty() {
+            self.ua.clone_from(&live.ua);
+        }
+        if !live.click.is_empty() && self.click.is_empty() {
+            self.click.clone_from(&live.click);
+        }
+        if !live.header.is_empty() && self.header.is_empty() {
+            self.header.clone_from(&live.header);
+        }
+        if !live.origin.is_empty() && self.origin.is_empty() {
+            self.origin.clone_from(&live.origin);
+        }
+        if !live.referer.is_empty() && self.referer.is_empty() {
+            self.referer.clone_from(&live.referer);
+        }
+        if let Some(catchup) = &live.catchup
+            && !catchup.is_empty()
+            && self.catchup.as_ref().is_none_or(Catchup::is_empty)
+        {
+            self.catchup = Some(catchup.clone());
+        }
+        if live.epg.contains('{') && !self.epg.starts_with("http") {
+            let template = live
+                .epg
+                .split(',')
+                .find(|url| url.contains('{'))
+                .unwrap_or(live.epg.as_str());
+            self.epg = template
+                .replace("{id}", &self.tvg_id)
+                .replace("{name}", &self.tvg_name)
+                .replace("{epg}", &self.epg);
+        }
+        if live.logo.contains('{') && !self.logo.starts_with("http") {
+            self.logo = live
+                .logo
+                .replace("{id}", &self.tvg_id)
+                .replace("{name}", &self.tvg_name)
+                .replace("{logo}", &self.logo);
+        }
+    }
+
+    /// TV `Channel.getHeaders`：`ua`/`origin`/`referer` 覆盖同名的 `header` 项。
+    #[must_use]
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        let mut headers = self.header.clone();
+        if !self.ua.is_empty() {
+            headers.insert("User-Agent".to_owned(), self.ua.clone());
+        }
+        if !self.origin.is_empty() {
+            headers.insert("Origin".to_owned(), self.origin.clone());
+        }
+        if !self.referer.is_empty() {
+            headers.insert("Referer".to_owned(), self.referer.clone());
+        }
+        headers
+    }
 }
 
 /// 分组；名字里的 `_` 把剩余部分当作密码（隐藏分组）。

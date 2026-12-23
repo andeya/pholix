@@ -30,8 +30,19 @@ pub fn parse(live: &mut Live, text: &str) {
     apply(live);
 }
 
-/// TV `apply`：补编号并按顺序编号。
+/// TV `apply`：补编号并按顺序编号，再把直播源的默认请求头与模板继承到频道。
 fn apply(live: &mut Live) {
+    let defaults = Live {
+        ua: live.ua.clone(),
+        click: live.click.clone(),
+        header: live.header.clone(),
+        origin: live.origin.clone(),
+        referer: live.referer.clone(),
+        catchup: live.catchup.clone(),
+        epg: live.epg.clone(),
+        logo: live.logo.clone(),
+        ..Live::default()
+    };
     let mut number = 0;
     for group in &mut live.groups {
         for channel in &mut group.channel {
@@ -39,6 +50,7 @@ fn apply(live: &mut Live) {
                 number += 1;
                 channel.assign_number(number);
             }
+            channel.inherit_from(&defaults);
         }
     }
 }
@@ -462,6 +474,63 @@ mod tests {
         let visible = Group::new("央视_1234", true);
         assert_eq!(visible.name, "央视_1234");
         assert!(!visible.is_hidden());
+    }
+
+    #[test]
+    fn channels_inherit_live_defaults_and_expand_templates() {
+        let mut live = Live {
+            ua: "LiveUA".to_owned(),
+            origin: "https://origin.example".to_owned(),
+            referer: "https://ref.example".to_owned(),
+            click: "click".to_owned(),
+            header: BTreeMap::from([("X-Live".to_owned(), "1".to_owned())]),
+            catchup: Some(Catchup {
+                kind: "append".to_owned(),
+                source: "?start={utc:1}".to_owned(),
+                ..Catchup::default()
+            }),
+            epg: "http://epg.example/{id}/{name}.xml".to_owned(),
+            logo: "http://logo.example/{id}/{name}/{logo}.png".to_owned(),
+            ..Live::default()
+        };
+        parse(
+            &mut live,
+            "#EXTM3U\n#EXTINF:-1 tvg-id=\"c1\" tvg-name=\"CCTV1\" tvg-logo=\"own.png\",CCTV-1\nhttp://a\n",
+        );
+        let channel = &live.groups[0].channel[0];
+        assert_eq!(channel.ua, "LiveUA");
+        assert_eq!(channel.origin, "https://origin.example");
+        assert_eq!(channel.referer, "https://ref.example");
+        assert_eq!(channel.click, "click");
+        assert_eq!(channel.header.get("X-Live").map(String::as_str), Some("1"));
+        assert!(channel.catchup.as_ref().is_some_and(|c| c.kind == "append"));
+        assert_eq!(channel.epg, "http://epg.example/c1/CCTV1.xml");
+        assert_eq!(channel.logo, "http://logo.example/c1/CCTV1/own.png.png");
+    }
+
+    #[test]
+    fn channel_headers_merge_ua_origin_referer_over_header_map() {
+        let channel = Channel {
+            header: BTreeMap::from([
+                ("Referer".to_owned(), "https://old".to_owned()),
+                ("X-Test".to_owned(), "1".to_owned()),
+            ]),
+            ua: "UA".to_owned(),
+            origin: "https://origin".to_owned(),
+            referer: "https://ref".to_owned(),
+            ..Channel::default()
+        };
+        let headers = channel.headers();
+        assert_eq!(headers.get("User-Agent").map(String::as_str), Some("UA"));
+        assert_eq!(
+            headers.get("Origin").map(String::as_str),
+            Some("https://origin")
+        );
+        assert_eq!(
+            headers.get("Referer").map(String::as_str),
+            Some("https://ref")
+        );
+        assert_eq!(headers.get("X-Test").map(String::as_str), Some("1"));
     }
 
     #[test]

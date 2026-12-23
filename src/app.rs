@@ -4758,7 +4758,9 @@ impl AppState {
         #[cfg(target_arch = "wasm32")]
         let (_, spider_rx) = mpsc::channel();
         let (report_tx, report_rx) = mpsc::channel();
-        let (live_sources, live_source) = load_live(&prefs.config_url).unwrap_or_default();
+        let live_load = load_live(&prefs.config_url);
+        let live_source = live_load.as_ref().map_or(0, |load| load.index);
+        let live_sources = live_load.map(|load| load.config.lives).unwrap_or_default();
         let mut state = Self {
             screen: Screen::Home,
             home,
@@ -7161,8 +7163,35 @@ fn revoke_chatgpt_token(client_id: &str, refresh: &str) -> bool {
     )
 }
 
+/// 解析成功的直播配置与默认选中源。
+struct LiveLoad {
+    config: pholix_live::config::LiveConfig,
+    index: usize,
+}
+
+/// 直播 depot 的第一条子配置地址；非 depot JSON 返回 `None`。
+fn live_depot_url(text: &str) -> Option<String> {
+    let object: serde_json::Value = serde_json::from_str(text).ok()?;
+    let urls = object.get("urls")?;
+    let depots: Vec<pholix_core::config::Depot> = serde_json::from_value(urls.clone()).ok()?;
+    depots
+        .into_iter()
+        .map(|depot| depot.url)
+        .find(|url| !url.trim().is_empty())
+}
+
+/// 读取直播配置文本：http(s) 走网络，其余当本地路径。
+fn read_live_text(source: &str) -> Option<String> {
+    let fetch_source = catalog::convert_url(source);
+    if fetch_source.starts_with("http://") || fetch_source.starts_with("https://") {
+        catalog::fetch_text(&fetch_source)
+    } else {
+        std::fs::read_to_string(source).ok()
+    }
+}
+
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
-fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {
+fn load_live(config_url: &str) -> Option<LiveLoad> {
     let mut sources = Vec::new();
     if let Ok(source) = std::env::var("PHOLIX_LIVE") {
         sources.push(source);
@@ -7196,23 +7225,31 @@ fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)>
     let mut seen = std::collections::HashSet::new();
     sources.retain(|source| seen.insert(source.clone()));
     for source in sources {
-        let fetch_source = catalog::convert_url(&source);
-        let text = if fetch_source.starts_with("http://") || fetch_source.starts_with("https://") {
-            catalog::fetch_text(&fetch_source)
-        } else {
-            std::fs::read_to_string(&source).ok()
-        };
-        let Some(text) = text else {
+        let mut source = source;
+        let Some(mut text) = read_live_text(&source) else {
             continue;
         };
-        let Some((mut lives, index)) = live_from_text(&source, &text) else {
+        // TV `LiveConfig.parseDepot`：直播配置也可以是 `urls` 列表，取第一条子配置。
+        for _ in 0..3 {
+            let Some(depot) = live_depot_url(&text) else {
+                break;
+            };
+            let Some(next) = read_live_text(&depot) else {
+                break;
+            };
+            source = depot;
+            text = next;
+        }
+        let Some((mut config, index)) = live_from_text(&source, &text) else {
             continue;
         };
-        let live = &mut lives[index];
+        // 先应用直播配置级网络设置，再下载内联地址与后续 EPG/台标。
+        catalog::configure_live(&config);
+        let live = &mut config.lives[index];
         let live_url = catalog::convert_url(&live.url);
         if live.groups.is_empty()
             && (live_url.starts_with("http://") || live_url.starts_with("https://"))
-            && let Some(inner) = catalog::fetch_text(&live_url)
+            && let Some(inner) = catalog::fetch_text_with_headers(&live_url, &live.headers())
         {
             pholix_live::parser::parse(live, &inner);
         }
@@ -7227,13 +7264,14 @@ fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)>
         if live.groups.is_empty() {
             continue;
         }
-        return Some((lives, index));
+        return Some(LiveLoad { config, index });
     }
+    catalog::configure_live(&pholix_live::config::LiveConfig::default());
     None
 }
 
-/// 直播配置文本：`lives` JSON 保留全部源，其余按 M3U/TXT 解析成单源。
-fn live_from_text(source: &str, text: &str) -> Option<(Vec<pholix_live::model::Live>, usize)> {
+/// 直播配置文本：`lives` JSON 保留全部源与顶层网络字段，其余按 M3U/TXT 解析成单源。
+fn live_from_text(source: &str, text: &str) -> Option<(pholix_live::config::LiveConfig, usize)> {
     if let Ok(object) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(object) = object.as_object()
         && object.contains_key("lives")
@@ -7246,7 +7284,7 @@ fn live_from_text(source: &str, text: &str) -> Option<(Vec<pholix_live::model::L
                 .unwrap_or_default(),
         );
         let index = config.home.min(config.lives.len().saturating_sub(1));
-        return (!config.lives.is_empty()).then_some((config.lives, index));
+        return (!config.lives.is_empty()).then_some((config, index));
     }
     let mut live = pholix_live::model::Live {
         name: source.to_owned(),
@@ -7254,7 +7292,13 @@ fn live_from_text(source: &str, text: &str) -> Option<(Vec<pholix_live::model::L
         ..pholix_live::model::Live::default()
     };
     pholix_live::parser::parse(&mut live, text);
-    Some((vec![live], 0))
+    Some((
+        pholix_live::config::LiveConfig {
+            lives: vec![live],
+            ..pholix_live::config::LiveConfig::default()
+        },
+        0,
+    ))
 }
 
 /// EPG 地址：`PHOLIX_EPG` 优先，其次 M3U 的 `tvg-url`；逗号分隔。
@@ -12091,10 +12135,7 @@ impl AppState {
         if let (Some(next), Some(catchup), Some(url)) = (next, catchup, current_url.as_ref()) {
             let target = catchup.format(url, next.start_ms, next.end_ms);
             if !target.is_empty() {
-                let mut header = channel.header.clone();
-                if !channel.ua.is_empty() {
-                    header.insert("User-Agent".to_owned(), channel.ua.clone());
-                }
+                let header = channel.headers();
                 self.error = None;
                 self.player_title = format!("{} · {}", channel.name, next.title);
                 self.player_artist.clear();
@@ -12124,10 +12165,7 @@ impl AppState {
         else {
             return false;
         };
-        let mut header = channel.header.clone();
-        if !channel.ua.is_empty() {
-            header.insert("User-Agent".to_owned(), channel.ua.clone());
-        }
+        let header = channel.headers();
         let now = self
             .live
             .as_ref()
@@ -12196,10 +12234,7 @@ impl AppState {
         } else {
             return false;
         };
-        let mut header = epg.channel.header.clone();
-        if !epg.channel.ua.is_empty() {
-            header.insert("User-Agent".to_owned(), epg.channel.ua.clone());
-        }
+        let header = epg.channel.headers();
         self.error = None;
         self.player_title = format!("{} · {}", epg.channel.name, row.title);
         self.player_artist.clear();
@@ -12518,12 +12553,16 @@ impl AppState {
     /// 首次进入直播时装载配置；启动时已装载则不重复读盘。
     fn load_live_sources(&mut self) -> bool {
         let config_url = self.settings.settings().config_url;
-        let Some((sources, index)) = load_live(&config_url) else {
+        let Some(load) = load_live(&config_url) else {
             return false;
         };
-        self.live_sources = sources;
-        self.live_source = index;
-        self.live = self.live_sources.get(index).cloned().map(LiveState::new);
+        self.live_sources = load.config.lives;
+        self.live_source = load.index;
+        self.live = self
+            .live_sources
+            .get(self.live_source)
+            .cloned()
+            .map(LiveState::new);
         self.epg.clear();
         self.epg_pending = None;
         true
@@ -12567,7 +12606,8 @@ impl AppState {
             let url = live_url;
             let name = live.name.clone();
             let epg = live.epg.clone();
-            if let Some(text) = catalog::fetch_text(&url) {
+            let headers = live.headers();
+            if let Some(text) = catalog::fetch_text_with_headers(&url, &headers) {
                 pholix_live::parser::parse(live, &text);
                 if live.name.is_empty() {
                     live.name = name;
@@ -15932,16 +15972,32 @@ mod tests {
     }
 
     #[test]
+    fn live_depot_url_picks_the_first_child_config() {
+        let text =
+            r#"{"urls":[{"name":"A","url":""},{"name":"B","url":"https://b.example/live.json"}]}"#;
+        assert_eq!(
+            live_depot_url(text).as_deref(),
+            Some("https://b.example/live.json")
+        );
+        assert_eq!(live_depot_url(r#"{"lives":[]}"#), None);
+        assert_eq!(live_depot_url("not json"), None);
+    }
+
+    #[test]
     fn live_config_json_selects_the_home_source_and_m3u_still_parses() {
-        let json = r#"{"sites":[{"key":"a","name":"A"}],"home":"B","lives":[{"name":"A","url":"https://a.example/live.m3u"},{"name":"B","url":"https://b.example/live.m3u"}]}"#;
-        let (lives, index) = live_from_text("https://cfg.example/live.json", json).unwrap();
+        let json = r#"{"sites":[{"key":"a","name":"A"}],"home":"B","headers":[{"host":"b.example","header":{"Referer":"https://ref.example"}}],"lives":[{"name":"A","url":"https://a.example/live.m3u"},{"name":"B","url":"https://b.example/live.m3u"}]}"#;
+        let (config, index) = live_from_text("https://cfg.example/live.json", json).unwrap();
+        assert_eq!(config.headers.len(), 1);
+        assert_eq!(config.headers[0].host, "b.example");
+        let lives = config.lives;
         assert_eq!(index, 1);
         assert_eq!(lives.len(), 2);
         let live = &lives[index];
         assert_eq!(live.name, "B");
         assert_eq!(live.url, "https://b.example/live.m3u");
         let playlist = "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\nhttp://x.example/1.m3u8\n";
-        let (lives, index) = live_from_text("live.m3u", playlist).unwrap();
+        let (config, index) = live_from_text("live.m3u", playlist).unwrap();
+        let lives = config.lives;
         let live = &lives[index];
         assert_eq!(live.groups.len(), 1);
         assert_eq!(live.groups[0].channel.len(), 1);
