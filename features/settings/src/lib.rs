@@ -81,6 +81,29 @@ pub struct Settings {
     pub danmaku_font_file: String,
     /// 字幕翻译目标语言（MyMemory/Google 语言代码，默认 `zh-CN`）。
     pub subtitle_translate_lang: String,
+    /// 字幕翻译服务覆盖配置（TV 服务名 → 配置）；未设置的服务按 TV 默认启用规则。
+    pub translation_services: std::collections::BTreeMap<String, TranslationServiceSetting>,
+}
+
+/// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslationServiceSetting {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub key: String,
+    pub model: String,
+}
+
+impl Default for TranslationServiceSetting {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            endpoint: String::new(),
+            key: String::new(),
+            model: String::new(),
+        }
+    }
 }
 
 impl Settings {
@@ -120,6 +143,107 @@ impl Settings {
     ) {
         self.subtitle_services
             .insert(service.key().to_owned(), enabled);
+    }
+
+    /// 翻译服务当前配置；未保存过的服务按 TV 默认规则（免密钥站默认开，ChatGPT 除外）。
+    #[must_use]
+    pub fn translation_setting(
+        &self,
+        service: pholix_subtitle::translate::Service,
+    ) -> TranslationServiceSetting {
+        if let Some(saved) = self.translation_services.get(service.name()) {
+            return saved.clone();
+        }
+        TranslationServiceSetting {
+            enabled: default_translation_enabled(service, "", ""),
+            endpoint: String::new(),
+            key: String::new(),
+            model: String::new(),
+        }
+    }
+
+    /// 翻译服务是否启用。
+    #[must_use]
+    pub fn translation_service_enabled(
+        &self,
+        service: pholix_subtitle::translate::Service,
+    ) -> bool {
+        self.translation_setting(service).enabled
+    }
+
+    /// 按当前配置构造翻译请求参数（已按服务能力裁剪）。
+    #[must_use]
+    pub fn translation_config(
+        &self,
+        service: pholix_subtitle::translate::Service,
+    ) -> pholix_subtitle::translate::Config {
+        let setting = self.translation_setting(service);
+        pholix_subtitle::translate::Config::new(
+            service,
+            &setting.endpoint,
+            &setting.key,
+            &setting.model,
+        )
+    }
+
+    /// 翻译服务是否可用：已启用、配置合法；ChatGPT 账号登录尚未支持。
+    #[must_use]
+    pub fn translation_service_ready(&self, service: pholix_subtitle::translate::Service) -> bool {
+        if service == pholix_subtitle::translate::Service::ChatGpt {
+            return false;
+        }
+        self.translation_service_enabled(service)
+            && self.translation_config(service).validate().is_none()
+    }
+
+    /// 播放页翻译按优先级使用：已配置的 AI 服务优先，其次 Google、Index、MyMemory。
+    #[must_use]
+    pub fn translation_configs(&self) -> Vec<pholix_subtitle::translate::Config> {
+        let mut services: Vec<_> = pholix_subtitle::translate::Service::ALL
+            .into_iter()
+            .filter(|service| self.translation_service_ready(*service))
+            .collect();
+        services.sort_by_key(|service| translation_priority(*service));
+        services
+            .into_iter()
+            .map(|service| self.translation_config(service).with_resolved_model())
+            .collect()
+    }
+
+    /// 记录翻译服务启用开关；保留已保存的地址、密钥与模型。
+    pub fn set_translation_enabled(
+        &mut self,
+        service: pholix_subtitle::translate::Service,
+        enabled: bool,
+    ) {
+        let mut setting = self.translation_setting(service);
+        setting.enabled = enabled;
+        self.translation_services
+            .insert(service.name().to_owned(), setting);
+    }
+
+    /// 保存翻译服务配置；首次保存时按 TV 规则决定启用状态，已有配置保留原开关。
+    pub fn save_translation_setting(
+        &mut self,
+        service: pholix_subtitle::translate::Service,
+        endpoint: &str,
+        key: &str,
+        model: &str,
+    ) {
+        let enabled = self.translation_services.get(service.name()).map_or_else(
+            || default_translation_enabled(service, key, endpoint),
+            |setting| setting.enabled,
+        );
+        let config = pholix_subtitle::translate::Config::new(service, endpoint, key, model);
+        self.translation_services.insert(
+            service.name().to_owned(),
+            TranslationServiceSetting {
+                enabled,
+                endpoint: config.endpoint,
+                key: config.key,
+                model: config.model,
+            },
+        );
     }
 }
 
@@ -163,6 +287,7 @@ impl Default for Settings {
             subtitle_font_file: String::new(),
             danmaku_font_file: String::new(),
             subtitle_translate_lang: "zh-CN".to_owned(),
+            translation_services: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -197,10 +322,12 @@ pub enum SettingsAction {
     SubtitleFont,
     /// 选择外部弹幕字体文件。
     DanmakuFont,
+    /// 配置各字幕翻译服务。
+    TranslationServices,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 41;
+const ROWS: usize = 42;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -573,6 +700,10 @@ impl SettingsState {
                 true
             }
             40 => self.cycle_translate_lang(1),
+            41 => {
+                self.action = Some(SettingsAction::TranslationServices);
+                true
+            }
             _ => false,
         }
     }
@@ -760,6 +891,7 @@ impl SettingsState {
                 "字幕翻译语言",
                 translate_lang_label(&self.settings.subtitle_translate_lang).to_owned(),
             ),
+            ("翻译服务", translation_services_summary(&self.settings)),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -883,6 +1015,85 @@ fn subtitle_services_summary(settings: &Settings) -> String {
         "{ready}/{} 可用",
         pholix_subtitle::service::Service::ALL.len()
     )
+}
+
+/// 可用翻译服务数量（已启用且配置合法）。
+fn translation_services_summary(settings: &Settings) -> String {
+    let ready = pholix_subtitle::translate::Service::ALL
+        .into_iter()
+        .filter(|service| settings.translation_service_ready(*service))
+        .count();
+    format!(
+        "{ready}/{} 可用",
+        pholix_subtitle::translate::Service::ALL.len()
+    )
+}
+
+/// 翻译服务默认启用规则（TV `SubtitleTranslationSetting.isEnabled`）。
+fn default_translation_enabled(
+    service: pholix_subtitle::translate::Service,
+    key: &str,
+    endpoint: &str,
+) -> bool {
+    use pholix_subtitle::translate::Service;
+    if !service.has_key() {
+        return service != Service::ChatGpt;
+    }
+    if service == Service::Custom {
+        return !endpoint.trim().is_empty();
+    }
+    !key.trim().is_empty() || (service == Service::OpenAi && !endpoint.trim().is_empty())
+}
+
+/// 翻译服务在播放页的尝试顺序：已配置的 AI 服务优先，其次 Google、Index、MyMemory。
+fn translation_priority(service: pholix_subtitle::translate::Service) -> u8 {
+    use pholix_subtitle::translate::Service;
+    match service {
+        Service::GoogleGtx => 2,
+        Service::IndexTranslate => 3,
+        Service::MyMemory => 4,
+        _ => 1,
+    }
+}
+
+/// 翻译服务的显示名。
+#[must_use]
+pub fn translation_service_label(service: pholix_subtitle::translate::Service) -> &'static str {
+    use pholix_subtitle::translate::Service;
+    match service {
+        Service::DeepL => "DeepL",
+        Service::Gemini => "Gemini",
+        Service::OpenAi => "OpenAI",
+        Service::ChatGpt => "ChatGPT",
+        Service::Claude => "Claude",
+        Service::DeepSeek => "DeepSeek",
+        Service::Doubao => "豆包",
+        Service::Cloudflare => "Cloudflare",
+        Service::IndexTranslate => "Index Translate",
+        Service::MyMemory => "MyMemory",
+        Service::GoogleGtx => "Google 翻译",
+        Service::Custom => "自定义服务",
+    }
+}
+
+/// 翻译服务状态摘要。
+fn translation_service_status(
+    settings: &Settings,
+    service: pholix_subtitle::translate::Service,
+) -> &'static str {
+    use pholix_subtitle::translate::{Field, Service};
+    if !settings.translation_service_enabled(service) {
+        return "已关闭";
+    }
+    if service == Service::ChatGpt {
+        return "未支持账号登录";
+    }
+    match settings.translation_config(service).validate() {
+        None => "可用",
+        Some(Field::Endpoint) => "需配置地址",
+        Some(Field::Key) => "需配置密钥",
+        Some(Field::Model) => "需配置模型",
+    }
 }
 
 /// 字幕站启用页：九个站点逐行开关，Enter 切换，Esc 返回。
@@ -1112,6 +1323,337 @@ impl SubtitleKeysState {
                 .color(t.text_secondary),
         );
         pholix_ui::page("字幕站点密钥", dark, body)
+    }
+}
+
+/// 翻译服务页动作；宿主负责落盘或打开编辑页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslationServicesAction {
+    /// 启用开关变化，需要保存。
+    Changed,
+    /// 编辑某个服务的地址/密钥/模型。
+    Edit(pholix_subtitle::translate::Service),
+}
+
+/// 翻译服务列表页：十二个服务逐行显示状态，左右/Enter 切换，Enter 在可配置服务上进入编辑。
+#[derive(Debug)]
+pub struct TranslationServicesState {
+    settings: Settings,
+    cursor: ListCursor,
+    action: Option<TranslationServicesAction>,
+}
+
+impl TranslationServicesState {
+    #[must_use]
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            cursor: ListCursor::new(pholix_subtitle::translate::Service::ALL.len()),
+            action: None,
+        }
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.settings.clone()
+    }
+
+    /// 用最新设置覆盖本页副本（编辑页返回时同步）。
+    pub fn replace_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// 当前选中行的元素键。
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("translation-service-{index}"))
+    }
+
+    pub fn move_down(&mut self) -> bool {
+        self.cursor.move_next()
+    }
+
+    pub fn move_up(&mut self) -> bool {
+        self.cursor.move_prev()
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        self.cursor.select(index)
+    }
+
+    #[must_use]
+    pub fn take_action(&mut self) -> Option<TranslationServicesAction> {
+        self.action.take()
+    }
+
+    fn selected_service(&self) -> Option<pholix_subtitle::translate::Service> {
+        pholix_subtitle::translate::Service::ALL
+            .get(self.cursor.index())
+            .copied()
+    }
+
+    /// 切换当前服务启用状态。
+    pub fn toggle_selected(&mut self) -> bool {
+        let Some(service) = self.selected_service() else {
+            return false;
+        };
+        let next = !self.settings.translation_service_enabled(service);
+        self.settings.set_translation_enabled(service, next);
+        self.action = Some(TranslationServicesAction::Changed);
+        true
+    }
+
+    /// 左右键：开关当前服务。
+    pub fn cycle(&mut self, _step: i32) -> bool {
+        self.toggle_selected()
+    }
+
+    /// Enter：有地址/密钥/模型的服务进入编辑，其余切换开关。
+    pub fn activate(&mut self) -> bool {
+        let Some(service) = self.selected_service() else {
+            return false;
+        };
+        if service.has_key() || service.has_model() {
+            self.action = Some(TranslationServicesAction::Edit(service));
+            true
+        } else {
+            self.toggle_selected()
+        }
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let t = rune::tok::theme(dark);
+        let index = self.cursor.index();
+        let mut body = col().w_full().gap(2.0).child(
+            text("字幕翻译按此顺序尝试：已配置的 AI 服务优先，其次 Google、Index、MyMemory。")
+                .key("translation-services-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        for (row, service) in pholix_subtitle::translate::Service::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let status = translation_service_status(&self.settings, service);
+            let label = format!("{}    {status}", translation_service_label(service));
+            body = body.child(pholix_ui::tap_row(
+                &label,
+                row == index,
+                format!("translation-service-{row}"),
+                dark,
+                taps,
+                pholix_ui::Tap::TranslationService(row),
+            ));
+        }
+        body = body.child(
+            text("↑↓ 选择 · ←→ 开关 · Enter 编辑 · Esc 返回")
+                .key("translation-services-footer")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page("翻译服务", dark, body)
+    }
+}
+
+/// 翻译服务编辑页的字段类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranslationFieldKind {
+    Endpoint,
+    Key,
+    Model,
+}
+
+#[derive(Debug)]
+struct TranslationFieldEdit {
+    kind: TranslationFieldKind,
+    label: &'static str,
+    key: &'static str,
+    help: String,
+    edit: TextEdit,
+}
+
+/// 翻译服务编辑页：按服务能力展示地址/密钥/模型，Enter 下一项/保存。
+#[derive(Debug)]
+pub struct TranslationServiceEditState {
+    service: pholix_subtitle::translate::Service,
+    fields: Vec<TranslationFieldEdit>,
+    focus: usize,
+    saved: bool,
+}
+
+impl TranslationServiceEditState {
+    #[must_use]
+    pub fn new(
+        service: pholix_subtitle::translate::Service,
+        setting: &TranslationServiceSetting,
+    ) -> Self {
+        use pholix_subtitle::translate::{Config, Service};
+        let mut fields = Vec::new();
+        if service.has_key() {
+            let config = Config::new(service, "", &setting.key, "");
+            let help = match service {
+                Service::Cloudflare => "填写 32 位 Cloudflare 账号 ID；留空无效。".to_owned(),
+                Service::Custom => {
+                    "完整的服务地址（http(s)://）；自定义服务没有默认地址。".to_owned()
+                }
+                _ => format!("留空使用默认地址：{}", config.default_endpoint()),
+            };
+            fields.push(TranslationFieldEdit {
+                kind: TranslationFieldKind::Endpoint,
+                label: "服务地址",
+                key: "translation-endpoint-field",
+                help,
+                edit: TextEdit::new(setting.endpoint.trim()),
+            });
+            let key_help = if service == Service::Custom {
+                "可选；服务不鉴权时留空。只保存在本机 settings.json。".to_owned()
+            } else if service == Service::OpenAi {
+                "官方地址必填；自定义地址可留空。只保存在本机 settings.json。".to_owned()
+            } else {
+                "只保存在本机 settings.json；留空表示未配置密钥。".to_owned()
+            };
+            fields.push(TranslationFieldEdit {
+                kind: TranslationFieldKind::Key,
+                label: "密钥",
+                key: "translation-key-field",
+                help: key_help,
+                edit: TextEdit::new(setting.key.trim()),
+            });
+        }
+        if service.has_model() {
+            let config = Config::new(service, &setting.endpoint, &setting.key, "");
+            let default_model = config.default_model();
+            let help = if default_model.is_empty() {
+                "当前服务地址没有默认模型，必须填写模型名。".to_owned()
+            } else {
+                format!("留空使用默认模型：{default_model}")
+            };
+            fields.push(TranslationFieldEdit {
+                kind: TranslationFieldKind::Model,
+                label: "模型",
+                key: "translation-model-field",
+                help,
+                edit: TextEdit::new(setting.model.trim()),
+            });
+        }
+        Self {
+            service,
+            fields,
+            focus: 0,
+            saved: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn service(&self) -> pholix_subtitle::translate::Service {
+        self.service
+    }
+
+    fn value(&self, kind: TranslationFieldKind) -> String {
+        self.fields
+            .iter()
+            .find(|field| field.kind == kind)
+            .map_or_else(String::new, |field| field.edit.text.trim().to_owned())
+    }
+
+    /// 地址输入；服务不支持自定义地址时为空串。
+    #[must_use]
+    pub fn endpoint(&self) -> String {
+        self.value(TranslationFieldKind::Endpoint)
+    }
+
+    /// 密钥输入；免密钥服务为空串。
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.value(TranslationFieldKind::Key)
+    }
+
+    /// 模型输入；无模型服务为空串。
+    #[must_use]
+    pub fn model(&self) -> String {
+        self.value(TranslationFieldKind::Model)
+    }
+
+    #[must_use]
+    pub const fn saved(&self) -> bool {
+        self.saved
+    }
+
+    fn move_focus(&mut self, delta: isize) -> bool {
+        if self.fields.is_empty() {
+            return false;
+        }
+        let next = (self.focus as isize + delta).rem_euclid(self.fields.len() as isize) as usize;
+        if next == self.focus {
+            return false;
+        }
+        self.focus = next;
+        true
+    }
+
+    /// Enter：切到下一字段，最后一个字段时提交保存。
+    pub fn activate(&mut self) -> bool {
+        if self.focus + 1 < self.fields.len() {
+            self.focus += 1;
+        } else {
+            self.saved = true;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn view(&self, dark: bool) -> El {
+        let t = rune::tok::theme(dark);
+        let help = self
+            .fields
+            .get(self.focus)
+            .map_or("该服务没有可编辑的配置项。", |field| {
+                field.help.as_str()
+            });
+        let mut body = col().w_full().gap(8.0).child(
+            text(help.to_owned())
+                .key("translation-edit-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        for (index, field) in self.fields.iter().enumerate() {
+            let marker = if index == self.focus { "▶ " } else { "  " };
+            body = body.child(
+                text(format!("{marker}{}", field.label))
+                    .key(format!("translation-label-{index}"))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+            body = body.child(
+                text_input(&field.edit, type_::BODY.lh(24.0))
+                    .key(field.key)
+                    .w_full()
+                    .color(t.text)
+                    .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
+                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                        match event.key {
+                            Key::Down => state.move_focus(1),
+                            Key::Up => state.move_focus(-1),
+                            Key::Enter => state.activate(),
+                            _ => false,
+                        }
+                    }),
+            );
+        }
+        body = body.child(
+            text("Enter 下一项/保存 · ↑↓ 切换 · Esc 返回")
+                .key("translation-edit-footer")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page(
+            &format!("翻译服务 · {}", translation_service_label(self.service)),
+            dark,
+            body,
+        )
     }
 }
 
@@ -1782,5 +2324,154 @@ mod tests {
         assert!(state.select(35));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleServices));
+    }
+
+    #[test]
+    fn translation_services_default_to_free_services_and_order_like_tv() {
+        use pholix_subtitle::translate::Service;
+        let mut settings = Settings::default();
+        assert_eq!(translation_services_summary(&settings), "3/12 可用");
+        assert!(settings.translation_service_ready(Service::GoogleGtx));
+        assert!(settings.translation_service_ready(Service::IndexTranslate));
+        assert!(settings.translation_service_ready(Service::MyMemory));
+        assert!(!settings.translation_service_ready(Service::ChatGpt));
+        assert!(!settings.translation_service_ready(Service::DeepL));
+        assert!(!settings.translation_service_enabled(Service::ChatGpt));
+        assert!(!settings.translation_service_enabled(Service::DeepL));
+        let names: Vec<_> = settings
+            .translation_configs()
+            .into_iter()
+            .map(|config| config.service.name())
+            .collect();
+        assert_eq!(names, vec!["GOOGLE_GTX", "INDEX_TRANSLATE", "MYMEMORY"]);
+
+        settings.save_translation_setting(Service::DeepL, "", " key:fx ", "");
+        assert!(settings.translation_service_ready(Service::DeepL));
+        assert!(!settings.translation_service_ready(Service::ChatGpt));
+        let names: Vec<_> = settings
+            .translation_configs()
+            .into_iter()
+            .map(|config| config.service.name())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["DEEPL", "GOOGLE_GTX", "INDEX_TRANSLATE", "MYMEMORY"]
+        );
+
+        settings.set_translation_enabled(Service::GoogleGtx, false);
+        assert!(!settings.translation_service_ready(Service::GoogleGtx));
+        assert!(
+            !settings
+                .translation_configs()
+                .iter()
+                .any(|config| config.service == Service::GoogleGtx)
+        );
+
+        settings.save_translation_setting(Service::OpenAi, "https://example.com/v1", "", "");
+        assert!(settings.translation_service_enabled(Service::OpenAi));
+        assert!(!settings.translation_service_ready(Service::OpenAi));
+        settings.save_translation_setting(Service::OpenAi, "https://example.com/v1", "", "m");
+        assert!(settings.translation_service_ready(Service::OpenAi));
+
+        settings.save_translation_setting(Service::Custom, "https://example.com", "", "");
+        assert!(settings.translation_service_ready(Service::Custom));
+        settings.save_translation_setting(Service::IndexTranslate, "https://ignored", "k", "");
+        let setting = settings.translation_setting(Service::IndexTranslate);
+        assert!(setting.endpoint.is_empty());
+        assert!(setting.key.is_empty());
+        assert_eq!(
+            settings.translation_config(Service::IndexTranslate).model(),
+            "Index-Translate-35B-A3B"
+        );
+    }
+
+    #[test]
+    fn translation_services_row_opens_the_page_and_edits_or_toggles() {
+        use pholix_subtitle::translate::Service;
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(41));
+        assert!(state.activate());
+        assert_eq!(
+            state.take_action(),
+            Some(SettingsAction::TranslationServices)
+        );
+        let mut page = TranslationServicesState::new(Settings::default());
+        assert_eq!(
+            page.selection_key().as_deref(),
+            Some("translation-service-0")
+        );
+        assert!(page.activate());
+        assert_eq!(
+            page.take_action(),
+            Some(TranslationServicesAction::Edit(Service::DeepL))
+        );
+        assert!(page.select(9));
+        assert!(page.activate());
+        assert_eq!(page.take_action(), Some(TranslationServicesAction::Changed));
+        assert!(
+            !page
+                .settings()
+                .translation_service_enabled(Service::MyMemory)
+        );
+        assert!(page.cycle(-1));
+        assert!(
+            page.settings()
+                .translation_service_enabled(Service::MyMemory)
+        );
+        assert!(page.select(10));
+        assert!(page.toggle_selected());
+        assert!(
+            !page
+                .settings()
+                .translation_service_enabled(Service::GoogleGtx)
+        );
+        page.replace_settings(Settings::default());
+        assert!(
+            page.settings()
+                .translation_service_enabled(Service::GoogleGtx)
+        );
+        assert!(page.move_down());
+        assert!(page.move_up());
+    }
+
+    #[test]
+    fn translation_edit_collects_fields_by_service_capability() {
+        use pholix_subtitle::translate::Service;
+        let mut setting = TranslationServiceSetting {
+            enabled: true,
+            endpoint: " https://api.example.com ".to_owned(),
+            key: " secret ".to_owned(),
+            model: " model-x ".to_owned(),
+        };
+        let mut edit = TranslationServiceEditState::new(Service::DeepL, &setting);
+        assert_eq!(edit.service(), Service::DeepL);
+        assert_eq!(edit.endpoint(), "https://api.example.com");
+        assert_eq!(edit.key(), "secret");
+        assert_eq!(edit.model(), "");
+        assert!(!edit.saved());
+        assert!(edit.activate());
+        assert!(!edit.saved());
+        assert!(edit.activate());
+        assert!(edit.saved());
+
+        let mut gemini = TranslationServiceEditState::new(Service::Gemini, &setting);
+        assert_eq!(gemini.model(), "model-x");
+        assert!(gemini.activate());
+        assert!(gemini.activate());
+        assert!(!gemini.saved());
+        assert!(gemini.activate());
+        assert!(gemini.saved());
+
+        let mut index = TranslationServiceEditState::new(Service::IndexTranslate, &setting);
+        assert_eq!(index.endpoint(), "");
+        assert_eq!(index.key(), "");
+        assert!(index.activate());
+        assert!(index.saved());
+
+        setting.key = "".to_owned();
+        let custom = TranslationServiceEditState::new(Service::Custom, &setting);
+        assert_eq!(custom.endpoint(), "https://api.example.com");
+        assert_eq!(custom.key(), "");
+        let _ = custom.view(true);
     }
 }
