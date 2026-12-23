@@ -1,0 +1,1474 @@
+//! TV `SpiderTest.java`：`/spider-api` 插件调试接口（JS 插件）。
+//!
+//! 会话最多 8 个、空闲 15 分钟过期；请求头 `X-Spider-Session` 指定会话。
+//! 加载与调用在工作线程执行，结果由 `GET /spider-api` 快照轮询；插件源码读取与
+//! JS 执行由宿主通过 [`SpiderHost`] 注入。
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+use crate::{Request, Response};
+
+const API: &str = "/spider-api";
+const LIFETIME_MS: u64 = 15 * 60 * 1000;
+const MAX_SESSIONS: usize = 8;
+const MAX_BODY: usize = 6 * 1024 * 1024;
+const DEFAULT_TIMEOUT_SECS: u64 = 30;
+const MAX_TIMEOUT_SECS: u64 = 300;
+
+/// 取消正在执行的插件调用。
+#[derive(Clone)]
+pub struct SpiderCancel {
+    cancel: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl SpiderCancel {
+    /// 用宿主提供的取消动作构造句柄。
+    pub fn new(cancel: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            cancel: Arc::new(cancel),
+        }
+    }
+
+    /// 请求取消；重复调用无副作用。
+    pub fn cancel(&self) {
+        (self.cancel)();
+    }
+}
+
+impl std::fmt::Debug for SpiderCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpiderCancel")
+    }
+}
+
+/// 已加载的调试实例与取消句柄。
+pub struct LoadedSpider {
+    /// 插件实例；调用在工作线程里串行执行。
+    pub instance: Box<dyn SpiderInstance>,
+    /// 取消正在执行的调用。
+    pub cancel: SpiderCancel,
+}
+
+impl LoadedSpider {
+    /// 组合实例与取消句柄。
+    #[must_use]
+    pub fn new(instance: Box<dyn SpiderInstance>, cancel: SpiderCancel) -> Self {
+        Self { instance, cancel }
+    }
+}
+
+/// 调试实例：调用插件导出的任意方法。
+pub trait SpiderInstance: Send {
+    /// 调用 `method`；`args` 是 JSON 数组，`timeout` 为本次调用上限。
+    ///
+    /// # Errors
+    /// 插件抛错、超时、已取消或方法不存在。
+    fn invoke(&mut self, method: &str, args: &str, timeout: Duration) -> Result<String, String>;
+}
+
+/// 宿主提供的插件加载与播放能力。
+pub trait SpiderHost: Send + Sync {
+    /// 调试源码根目录（创建会话返回的 `root`）；没有时为空串。
+    fn root(&self) -> String {
+        String::new()
+    }
+
+    /// 读取并加载插件源码。
+    ///
+    /// # Errors
+    /// 源码下载/读取失败、语法错误或初始化失败。
+    fn load(&self, api: &str, ext: &str, timeout: Duration) -> Result<LoadedSpider, String>;
+
+    /// 把 `playerContent` 结果的播放地址推给播放器；通道断开返回 `false`。
+    fn play(&self, url: &str) -> bool;
+}
+
+/// `/spider-api` 服务：会话表与路由。
+pub struct SpiderTestService {
+    host: Arc<dyn SpiderHost>,
+    sessions: Mutex<BTreeMap<String, Arc<Session>>>,
+}
+
+impl SpiderTestService {
+    /// 用宿主实现构造服务。
+    #[must_use]
+    pub fn new(host: Arc<dyn SpiderHost>) -> Self {
+        Self {
+            host,
+            sessions: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// 处理 `/spider-api` 与 `/spider-api/...`；其它路径返回 `None`。
+    #[must_use]
+    pub fn handle(&self, request: &Request) -> Option<Response> {
+        if request.path != API && !request.path.starts_with("/spider-api/") {
+            return None;
+        }
+        Some(match self.route(request) {
+            Ok(response) => response,
+            Err(failure) => failure.response(),
+        })
+    }
+
+    fn route(&self, request: &Request) -> Result<Response, Failure> {
+        require_origin(request)?;
+        let method = request.method.as_str();
+        if !matches!(method, "GET" | "POST" | "DELETE") {
+            return Ok(json_response(
+                405,
+                &json!({"error": "GET, POST or DELETE required"}),
+            ));
+        }
+        if method == "POST" && request.path != format!("{API}/upload") {
+            let json_type = request.headers.get("content-type").is_some_and(|value| {
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            });
+            if !json_type {
+                return Ok(json_response(
+                    415,
+                    &json!({"error": "application/json required"}),
+                ));
+            }
+        }
+        if request.path == API && method == "POST" {
+            let session = self.create()?;
+            return Ok(json_response(
+                200,
+                &json!({"session": session.key, "root": self.host.root()}),
+            ));
+        }
+        let key = request
+            .headers
+            .get("x-spider-session")
+            .map_or("", String::as_str);
+        let session = self.require(key)?;
+        if request.path == API && method == "GET" {
+            return Ok(json_response(200, &session.snapshot()));
+        }
+        if request.path == API && method == "DELETE" {
+            if let Ok(mut sessions) = self.sessions.lock() {
+                sessions.remove(key);
+            }
+            session.close();
+            return Ok(json_response(200, &json!({})));
+        }
+        if method == "GET"
+            && matches!(
+                request.path.as_str(),
+                "/spider-api/files" | "/spider-api/versions"
+            )
+        {
+            return Err(Failure::unsupported(
+                "Source files are not available on this platform",
+                "source_files_unavailable",
+            ));
+        }
+        if method != "POST" {
+            return Ok(json_response(405, &json!({"error": "POST required"})));
+        }
+        self.execute(&session, request)
+    }
+
+    fn create(&self) -> Result<Arc<Session>, Failure> {
+        let now = now_millis();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, session| !session.expired(now));
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(Failure::Conflict("Too many crawler sessions".to_owned()));
+        }
+        let key = random_hex(32);
+        let session = Arc::new(Session::new(key.clone()));
+        sessions.insert(key, Arc::clone(&session));
+        Ok(session)
+    }
+
+    fn require(&self, key: &str) -> Result<Arc<Session>, Failure> {
+        if key.is_empty() {
+            return Err(Failure::Forbidden(
+                "Crawler session expired. Reconnect.".to_owned(),
+            ));
+        }
+        let now = now_millis();
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.retain(|_, session| !session.expired(now));
+        let session = sessions
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Failure::Forbidden("Crawler session expired. Reconnect.".to_owned()))?;
+        session.touch(now);
+        Ok(session)
+    }
+
+    fn execute(&self, session: &Arc<Session>, request: &Request) -> Result<Response, Failure> {
+        let action = request.path.strip_prefix(API).unwrap_or_default();
+        if action == "/upload" {
+            return Err(Failure::unsupported(
+                "Source upload is not available on this platform",
+                "source_files_unavailable",
+            ));
+        }
+        let body = parse_body(request)?;
+        match action {
+            "/load" => self.load(session, &body),
+            "/run" => self.run(session, &body),
+            "/cancel" => {
+                session.cancel();
+                Ok(json_response(200, &session.snapshot()))
+            }
+            "/play" => self.play(session, &body),
+            "/format" => Err(Failure::unsupported(
+                "Python formatting is not available",
+                "python_format_unavailable",
+            )),
+            "/spiders" => Err(Failure::BadRequest(
+                "Java crawler JAR is required".to_owned(),
+            )),
+            "/file" | "/save" | "/checkpoint" | "/version" | "/restore" => {
+                Err(Failure::unsupported(
+                    "Source files are not available on this platform",
+                    "source_files_unavailable",
+                ))
+            }
+            _ => Err(Failure::BadRequest("Unknown crawler request".to_owned())),
+        }
+    }
+
+    fn load(&self, session: &Arc<Session>, body: &Map<String, Value>) -> Result<Response, Failure> {
+        let api = body
+            .get("api")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Failure::BadRequest("Crawler API is required".to_owned()))?
+            .to_owned();
+        if api.ends_with(".java") {
+            return Err(Failure::BadRequest(
+                "Load a JAR to test Java crawlers".to_owned(),
+            ));
+        }
+        if api.starts_with("csp_") {
+            return Err(Failure::BadRequest(
+                "Java crawlers are not supported".to_owned(),
+            ));
+        }
+        if !crawler_path(&api).ends_with(".js") {
+            return Err(Failure::BadRequest("Use a .js crawler API".to_owned()));
+        }
+        let ext = body
+            .get("ext")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let timeout = timeout(body)?;
+        let host = Arc::clone(&self.host);
+        session.start_load(api, ext, timeout, move |api, ext, timeout| {
+            host.load(api, ext, timeout)
+        })?;
+        Ok(json_response(200, &session.snapshot()))
+    }
+
+    fn run(&self, session: &Arc<Session>, body: &Map<String, Value>) -> Result<Response, Failure> {
+        let method = body
+            .get("method")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::BadRequest("Invalid request body".to_owned()))?;
+        let args = body
+            .get("args")
+            .and_then(Value::as_array)
+            .ok_or_else(|| Failure::BadRequest("Invalid request body".to_owned()))?;
+        validate_call(method, args)?;
+        let timeout = timeout(body)?;
+        let args_json = Value::Array(args.clone()).to_string();
+        session.start_run(method.to_owned(), args_json, timeout)?;
+        Ok(json_response(200, &session.snapshot()))
+    }
+
+    fn play(&self, session: &Arc<Session>, body: &Map<String, Value>) -> Result<Response, Failure> {
+        let result = body
+            .get("result")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::BadRequest("Invalid request body".to_owned()))?;
+        let state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.state == "loading" || state.state == "running" {
+            return Err(Failure::Conflict(
+                "Cancel the current request first".to_owned(),
+            ));
+        }
+        if state.state != "done" || state.method != "playerContent" || state.result != result {
+            return Err(Failure::Conflict(
+                "Run playerContent successfully before sending its result".to_owned(),
+            ));
+        }
+        drop(state);
+        let parsed: Value = serde_json::from_str(result)
+            .map_err(|_| Failure::BadRequest("Invalid request body".to_owned()))?;
+        let url = parsed
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if url.is_empty() {
+            return Err(Failure::BadRequest("Playback URL is empty".to_owned()));
+        }
+        if self.host.play(url) {
+            Ok(json_response(200, &json!({})))
+        } else {
+            Err(Failure::Unavailable("Playback unavailable".to_owned()))
+        }
+    }
+}
+
+struct Session {
+    key: String,
+    state: Mutex<State>,
+}
+
+struct State {
+    state: String,
+    result: String,
+    elapsed: u64,
+    api: String,
+    ext: String,
+    method: String,
+    loaded: bool,
+    generation: u64,
+    instance: Option<Box<dyn SpiderInstance>>,
+    cancel: Option<SpiderCancel>,
+    last_access: u64,
+    closed: bool,
+}
+
+impl Session {
+    fn new(key: String) -> Self {
+        Self {
+            key,
+            state: Mutex::new(State {
+                state: String::new(),
+                result: String::new(),
+                elapsed: 0,
+                api: String::new(),
+                ext: String::new(),
+                method: String::new(),
+                loaded: false,
+                generation: 0,
+                instance: None,
+                cancel: None,
+                last_access: now_millis(),
+                closed: false,
+            }),
+        }
+    }
+
+    fn touch(&self, now: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.last_access = now;
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        self.state.lock().map_or(true, |state| {
+            state.closed || now.saturating_sub(state.last_access) >= LIFETIME_MS
+        })
+    }
+
+    fn snapshot(&self) -> Value {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let name = if state.state.is_empty() {
+            "idle"
+        } else {
+            state.state.as_str()
+        };
+        json!({
+            "state": name,
+            "result": state.result,
+            "elapsed": state.elapsed,
+            "loaded": state.loaded,
+            "api": state.api,
+            "ext": state.ext,
+            "jar": "",
+            "spiders": [],
+            "requests": {},
+        })
+    }
+
+    fn start_load<F>(
+        self: &Arc<Self>,
+        api: String,
+        ext: String,
+        timeout: Duration,
+        load: F,
+    ) -> Result<(), Failure>
+    where
+        F: FnOnce(&str, &str, Duration) -> Result<LoadedSpider, String> + Send + 'static,
+    {
+        let request = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            require_idle(&state)?;
+            state.generation += 1;
+            state.state = "loading".to_owned();
+            state.result.clear();
+            state.elapsed = 0;
+            state.api = api.clone();
+            state.ext = ext.clone();
+            state.method.clear();
+            state.loaded = false;
+            state.instance = None;
+            state.cancel = None;
+            state.generation
+        };
+        let session = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("pholix-spider-load".to_owned())
+            .spawn(move || {
+                let started = Instant::now();
+                let result = load(&api, &ext, timeout);
+                session.finish_load(request, result, started);
+            });
+        if let Err(error) = spawned {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.generation == request {
+                state.state = "error".to_owned();
+                state.result = error.to_string();
+            }
+            return Err(Failure::Internal(error.to_string()));
+        }
+        Ok(())
+    }
+
+    fn finish_load(&self, request: u64, result: Result<LoadedSpider, String>, started: Instant) {
+        let elapsed = elapsed_ms(started);
+        let mut discard = None;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed || state.generation != request {
+            discard = result.ok();
+        } else {
+            match result {
+                Ok(loaded) => {
+                    state.instance = Some(loaded.instance);
+                    state.cancel = Some(loaded.cancel);
+                    state.loaded = true;
+                    state.state = "loaded".to_owned();
+                    state.result.clear();
+                }
+                Err(message) => {
+                    state.loaded = false;
+                    state.state = "error".to_owned();
+                    state.result = message;
+                }
+            }
+            state.elapsed = elapsed;
+        }
+        drop(state);
+        drop(discard);
+    }
+
+    fn start_run(
+        self: &Arc<Self>,
+        method: String,
+        args: String,
+        timeout: Duration,
+    ) -> Result<(), Failure> {
+        let (request, instance) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            require_idle(&state)?;
+            if !state.loaded {
+                return Err(Failure::Conflict("Load the crawler first".to_owned()));
+            }
+            let Some(instance) = state.instance.take() else {
+                return Err(Failure::Conflict("Load the crawler first".to_owned()));
+            };
+            state.generation += 1;
+            state.state = "running".to_owned();
+            state.method = method.clone();
+            state.result.clear();
+            state.elapsed = 0;
+            (state.generation, instance)
+        };
+        let session = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("pholix-spider-run".to_owned())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut instance = instance;
+                let result = instance.invoke(&method, &args, timeout);
+                session.finish_run(request, instance, result, started);
+            });
+        if let Err(error) = spawned {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.generation == request {
+                state.state = "error".to_owned();
+                state.result = error.to_string();
+                state.loaded = false;
+            }
+            return Err(Failure::Internal(error.to_string()));
+        }
+        Ok(())
+    }
+
+    fn finish_run(
+        &self,
+        request: u64,
+        instance: Box<dyn SpiderInstance>,
+        result: Result<String, String>,
+        started: Instant,
+    ) {
+        let elapsed = elapsed_ms(started);
+        let mut returned = Some(instance);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed || state.generation != request {
+            drop(state);
+            drop(returned);
+            return;
+        }
+        match result {
+            Ok(text) => {
+                state.state = "done".to_owned();
+                state.result = format_result(&text);
+            }
+            Err(message) if message.contains("超时") => {
+                state.state = "timedout".to_owned();
+                state.result = "Crawler request timed out".to_owned();
+                state.loaded = false;
+                returned = None;
+            }
+            Err(message) if message.contains("已取消") => {
+                state.loaded = false;
+                returned = None;
+            }
+            Err(message) => {
+                state.state = "error".to_owned();
+                state.result = message;
+            }
+        }
+        state.elapsed = elapsed;
+        if let Some(instance) = returned.take() {
+            state.instance = Some(instance);
+        }
+        drop(state);
+        drop(returned);
+    }
+
+    fn cancel(&self) {
+        let (cancel, instance) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.generation += 1;
+            state.state = "cancelled".to_owned();
+            state.loaded = false;
+            (state.cancel.take(), state.instance.take())
+        };
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
+        drop(instance);
+    }
+
+    fn close(&self) {
+        let (cancel, instance) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.closed = true;
+            state.generation += 1;
+            state.loaded = false;
+            (state.cancel.take(), state.instance.take())
+        };
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
+        drop(instance);
+    }
+}
+
+fn require_idle(state: &State) -> Result<(), Failure> {
+    if state.closed {
+        return Err(Failure::Conflict("Crawler session ended".to_owned()));
+    }
+    if state.state == "loading" || state.state == "running" {
+        return Err(Failure::Conflict(
+            "Cancel the current request first".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// 校验方法名与参数（TV `SpiderTestSession.call`）。
+fn validate_call(method: &str, args: &[Value]) -> Result<(), Failure> {
+    let count = match method {
+        "homeVideoContent" | "manualVideoCheck" => 0,
+        "homeContent" | "detailContent" | "liveContent" | "isVideoFormat" | "action" | "proxy" => 1,
+        "searchContent" | "playerContent" => 3,
+        "categoryContent" => 4,
+        _ => {
+            return Err(Failure::BadRequest(format!(
+                "Unknown crawler method: {method}"
+            )));
+        }
+    };
+    if args.len() != count && !(method == "searchContent" && args.len() == 2) {
+        return Err(Failure::BadRequest(format!(
+            "Invalid crawler arguments: {method}"
+        )));
+    }
+    match method {
+        "homeVideoContent" | "manualVideoCheck" => {}
+        "homeContent" => require_bool(args, 0)?,
+        "categoryContent" => {
+            require_string(args, 0)?;
+            require_string(args, 1)?;
+            require_bool(args, 2)?;
+            require_string_map(args, 3)?;
+        }
+        "detailContent" => require_strings(args, 0)?,
+        "searchContent" => {
+            require_string(args, 0)?;
+            require_bool(args, 1)?;
+            if args.len() == 3 {
+                require_string(args, 2)?;
+            }
+        }
+        "playerContent" => {
+            require_string(args, 0)?;
+            require_string(args, 1)?;
+            require_strings(args, 2)?;
+        }
+        "liveContent" | "isVideoFormat" | "action" => require_string(args, 0)?,
+        "proxy" => require_string_map(args, 0)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn require_bool(args: &[Value], index: usize) -> Result<(), Failure> {
+    if args.get(index).and_then(Value::as_bool).is_some() {
+        Ok(())
+    } else {
+        Err(Failure::BadRequest(format!(
+            "Crawler argument requires a boolean: {index}"
+        )))
+    }
+}
+
+fn require_string(args: &[Value], index: usize) -> Result<(), Failure> {
+    if args.get(index).and_then(Value::as_str).is_some() {
+        Ok(())
+    } else {
+        Err(Failure::BadRequest(
+            "Crawler argument requires a string".to_owned(),
+        ))
+    }
+}
+
+fn require_strings(args: &[Value], index: usize) -> Result<(), Failure> {
+    let Some(values) = args.get(index).and_then(Value::as_array) else {
+        return Err(Failure::BadRequest(
+            "Crawler argument requires a string".to_owned(),
+        ));
+    };
+    if values.iter().all(Value::is_string) {
+        Ok(())
+    } else {
+        Err(Failure::BadRequest(
+            "Crawler argument requires a string".to_owned(),
+        ))
+    }
+}
+
+fn require_string_map(args: &[Value], index: usize) -> Result<(), Failure> {
+    let Some(values) = args.get(index).and_then(Value::as_object) else {
+        return Err(Failure::BadRequest(
+            "Crawler argument requires a string".to_owned(),
+        ));
+    };
+    if values.values().all(Value::is_string) {
+        Ok(())
+    } else {
+        Err(Failure::BadRequest(
+            "Crawler argument requires a string".to_owned(),
+        ))
+    }
+}
+
+fn crawler_path(api: &str) -> &str {
+    api.split(['?', '#']).next().unwrap_or(api)
+}
+
+fn timeout(body: &Map<String, Value>) -> Result<Duration, Failure> {
+    let Some(value) = body.get("timeout") else {
+        return Ok(Duration::from_secs(DEFAULT_TIMEOUT_SECS));
+    };
+    let seconds = value
+        .as_u64()
+        .filter(|seconds| (1..=MAX_TIMEOUT_SECS).contains(seconds))
+        .ok_or_else(|| Failure::BadRequest("Timeout must be 1 to 300 seconds".to_owned()))?;
+    Ok(Duration::from_secs(seconds))
+}
+
+fn parse_body(request: &Request) -> Result<Map<String, Value>, Failure> {
+    if request.body.len() > MAX_BODY {
+        return Err(Failure::BadRequest("Invalid request body".to_owned()));
+    }
+    let value: Value = serde_json::from_slice(&request.body)
+        .map_err(|_| Failure::BadRequest("Invalid request body".to_owned()))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(Failure::BadRequest("JSON object required".to_owned())),
+    }
+}
+
+fn format_result(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::String(text)) => text,
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => {
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_owned())
+        }
+        _ => text.to_owned(),
+    }
+}
+
+fn require_origin(request: &Request) -> Result<(), Failure> {
+    if request.headers.get("sec-fetch-site").map(String::as_str) == Some("cross-site") {
+        return Err(Failure::Forbidden("Same origin required".to_owned()));
+    }
+    let Some(origin) = request.headers.get("origin") else {
+        return Ok(());
+    };
+    let Some(host) = request.headers.get("host") else {
+        return Err(Failure::Forbidden("Same origin required".to_owned()));
+    };
+    if normalize_origin(origin) != normalize_origin(&format!("http://{}", host.trim())) {
+        return Err(Failure::Forbidden("Same origin required".to_owned()));
+    }
+    Ok(())
+}
+
+fn normalize_origin(value: &str) -> String {
+    let lower = value.trim().to_ascii_lowercase();
+    lower
+        .strip_suffix(":80")
+        .map_or(lower.clone(), str::to_owned)
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn random_hex(len: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut out = String::with_capacity(len);
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos() as u64);
+    while out.len() < len {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(seed);
+        hasher.write_u32(std::process::id());
+        seed = hasher.finish();
+        for byte in seed.to_be_bytes() {
+            if out.len() >= len {
+                break;
+            }
+            out.push_str(&format!("{byte:02x}"));
+        }
+    }
+    out
+}
+
+enum Failure {
+    Forbidden(String),
+    BadRequest(String),
+    Conflict(String),
+    Unavailable(String),
+    Unsupported(String, &'static str),
+    Internal(String),
+}
+
+impl Failure {
+    fn unsupported(message: &str, code: &'static str) -> Self {
+        Self::Unsupported(message.to_owned(), code)
+    }
+
+    fn response(&self) -> Response {
+        match self {
+            Self::Forbidden(message) => error_response(403, message, None),
+            Self::BadRequest(message) => error_response(400, message, None),
+            Self::Conflict(message) => error_response(409, message, None),
+            Self::Unavailable(message) => error_response(503, message, None),
+            Self::Unsupported(message, code) => error_response(501, message, Some(code)),
+            Self::Internal(message) => error_response(500, message, None),
+        }
+    }
+}
+
+fn error_response(status: u16, message: &str, code: Option<&str>) -> Response {
+    let mut body = json!({"error": message});
+    if let Some(code) = code {
+        if let Some(object) = body.as_object_mut() {
+            object.insert("code".to_owned(), Value::String(code.to_owned()));
+        }
+    }
+    json_response(status, &body)
+}
+
+fn json_response(status: u16, body: &Value) -> Response {
+    let mut response = Response::text(status, "application/json; charset=utf-8", body.to_string());
+    response
+        .headers
+        .insert("Cache-Control".to_owned(), "no-store".to_owned());
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct FakeHost {
+        mode: Mutex<String>,
+        play: Mutex<Vec<String>>,
+        cancel: Arc<AtomicBool>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl FakeHost {
+        fn new(mode: &str) -> Arc<Self> {
+            Arc::new(Self {
+                mode: Mutex::new(mode.to_owned()),
+                play: Mutex::new(Vec::new()),
+                cancel: Arc::new(AtomicBool::new(false)),
+                dropped: Arc::new(AtomicBool::new(false)),
+            })
+        }
+
+        fn set_mode(&self, mode: &str) {
+            *self.mode.lock().unwrap() = mode.to_owned();
+        }
+    }
+
+    impl SpiderHost for FakeHost {
+        fn root(&self) -> String {
+            "/tmp/spider".to_owned()
+        }
+
+        fn load(&self, _api: &str, _ext: &str, _timeout: Duration) -> Result<LoadedSpider, String> {
+            let mode = self.mode.lock().unwrap().clone();
+            if mode == "load-error" {
+                return Err("load failed".to_owned());
+            }
+            let cancel = Arc::clone(&self.cancel);
+            let handle = Arc::clone(&cancel);
+            let instance = FakeInstance {
+                mode,
+                cancel,
+                dropped: Arc::clone(&self.dropped),
+            };
+            Ok(LoadedSpider::new(
+                Box::new(instance),
+                SpiderCancel::new(move || handle.store(true, Ordering::Relaxed)),
+            ))
+        }
+
+        fn play(&self, url: &str) -> bool {
+            self.play.lock().unwrap().push(url.to_owned());
+            true
+        }
+    }
+
+    struct FakeInstance {
+        mode: String,
+        cancel: Arc<AtomicBool>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for FakeInstance {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl SpiderInstance for FakeInstance {
+        fn invoke(
+            &mut self,
+            method: &str,
+            args: &str,
+            _timeout: Duration,
+        ) -> Result<String, String> {
+            match self.mode.as_str() {
+                "block" => {
+                    while !self.cancel.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err("JS 插件 homeContent 已取消，需重建实例".to_owned())
+                }
+                "timeout" => Err("JS 插件 homeContent 超时（1s）".to_owned()),
+                "error" => Err("boom".to_owned()),
+                _ => {
+                    let args: Value = serde_json::from_str(args).unwrap();
+                    if method == "playerContent" {
+                        Ok(json!({"url": args[1], "flag": args[0]}).to_string())
+                    } else {
+                        Ok(json!({"method": method, "args": args}).to_string())
+                    }
+                }
+            }
+        }
+    }
+
+    fn request(method: &str, path: &str, session: Option<&str>, body: Option<&Value>) -> Request {
+        let mut headers = BTreeMap::new();
+        let mut bytes = Vec::new();
+        if method == "POST" {
+            headers.insert("content-type".to_owned(), "application/json".to_owned());
+            bytes = body.map_or_else(|| b"{}".to_vec(), |value| value.to_string().into_bytes());
+        }
+        if let Some(session) = session {
+            headers.insert("x-spider-session".to_owned(), session.to_owned());
+        }
+        Request {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: BTreeMap::new(),
+            headers,
+            body: bytes,
+            remote: None,
+        }
+    }
+
+    fn body_json(response: &Response) -> Value {
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
+    fn create(service: &SpiderTestService) -> String {
+        let response = service
+            .handle(&request("POST", "/spider-api", None, Some(&json!({}))))
+            .unwrap();
+        assert_eq!(response.status, 200);
+        body_json(&response)["session"].as_str().unwrap().to_owned()
+    }
+
+    fn wait_for(service: &SpiderTestService, session: &str, states: &[&str]) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let response = service
+                .handle(&request("GET", "/spider-api", Some(session), None))
+                .unwrap();
+            let snapshot = body_json(&response);
+            if states.contains(&snapshot["state"].as_str().unwrap_or_default()) {
+                return snapshot;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {states:?}: {snapshot}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn session_lifecycle_requires_same_origin_and_session_header() {
+        let host = FakeHost::new("echo");
+        let service = SpiderTestService::new(host);
+
+        let mut cross = request("POST", "/spider-api", None, Some(&json!({})));
+        cross
+            .headers
+            .insert("sec-fetch-site".to_owned(), "cross-site".to_owned());
+        assert_eq!(service.handle(&cross).unwrap().status, 403);
+
+        let mut origin = request("POST", "/spider-api", None, Some(&json!({})));
+        origin
+            .headers
+            .insert("origin".to_owned(), "http://evil.example".to_owned());
+        origin
+            .headers
+            .insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+        assert_eq!(service.handle(&origin).unwrap().status, 403);
+
+        let mut same = request("POST", "/spider-api", None, Some(&json!({})));
+        same.headers
+            .insert("origin".to_owned(), "http://127.0.0.1:8080".to_owned());
+        same.headers
+            .insert("host".to_owned(), "127.0.0.1:8080".to_owned());
+        let response = service.handle(&same).unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(body_json(&response)["root"], "/tmp/spider");
+
+        assert_eq!(
+            service
+                .handle(&request("GET", "/spider-api", None, None))
+                .unwrap()
+                .status,
+            403
+        );
+        let session = create(&service);
+        let snapshot = wait_for(&service, &session, &["idle"]);
+        assert_eq!(snapshot["loaded"], false);
+
+        let mut text = request("POST", "/spider-api/load", Some(&session), Some(&json!({})));
+        text.headers
+            .insert("content-type".to_owned(), "text/plain".to_owned());
+        assert_eq!(service.handle(&text).unwrap().status, 415);
+
+        let put = Request {
+            method: "PUT".to_owned(),
+            ..request("GET", "/spider-api", Some(&session), None)
+        };
+        assert_eq!(service.handle(&put).unwrap().status, 405);
+
+        assert_eq!(
+            service
+                .handle(&request("DELETE", "/spider-api", Some(&session), None))
+                .unwrap()
+                .status,
+            200
+        );
+        assert_eq!(
+            service
+                .handle(&request("GET", "/spider-api", Some(&session), None))
+                .unwrap()
+                .status,
+            403
+        );
+
+        // 同源请求已建了 1 个会话，删除后补满其余名额，再多一个即 409。
+        for _ in 0..MAX_SESSIONS - 1 {
+            create(&service);
+        }
+        assert_eq!(
+            service
+                .handle(&request("POST", "/spider-api", None, Some(&json!({}))))
+                .unwrap()
+                .status,
+            409
+        );
+    }
+
+    #[test]
+    fn loads_runs_formats_and_pushes_playback() {
+        let host = FakeHost::new("echo");
+        let service = SpiderTestService::new(Arc::clone(&host) as Arc<dyn SpiderHost>);
+        let session = create(&service);
+
+        for api in [
+            "https://example.com/Crawler.java",
+            "csp_Demo",
+            "https://example.com/a.py",
+        ] {
+            let response = service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/load",
+                    Some(&session),
+                    Some(&json!({"api": api})),
+                ))
+                .unwrap();
+            assert_eq!(response.status, 400, "{api}");
+        }
+
+        let response = service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/test.js", "ext": "{\"a\":1}", "timeout": 5})),
+            ))
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let snapshot = wait_for(&service, &session, &["loaded"]);
+        assert_eq!(snapshot["loaded"], true);
+        assert_eq!(snapshot["api"], "https://example.com/test.js");
+        assert_eq!(snapshot["ext"], "{\"a\":1}");
+
+        let unknown = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "nope", "args": []})),
+            ))
+            .unwrap();
+        assert_eq!(unknown.status, 400);
+        assert_eq!(body_json(&unknown)["error"], "Unknown crawler method: nope");
+
+        let bad_args = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "categoryContent", "args": ["m", "1", "yes", {}]})),
+            ))
+            .unwrap();
+        assert_eq!(bad_args.status, 400);
+        assert_eq!(
+            body_json(&bad_args)["error"],
+            "Crawler argument requires a boolean: 2"
+        );
+
+        let run = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "homeContent", "args": [true]})),
+            ))
+            .unwrap();
+        assert_eq!(run.status, 200);
+        let snapshot = wait_for(&service, &session, &["done"]);
+        let result = snapshot["result"].as_str().unwrap().to_owned();
+        assert!(result.contains("\"method\": \"homeContent\""), "{result}");
+        assert!(result.contains("\"args\": [\n    true\n  ]"), "{result}");
+
+        let search = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "searchContent", "args": ["片名", false]})),
+            ))
+            .unwrap();
+        assert_eq!(search.status, 200);
+        wait_for(&service, &session, &["done"]);
+
+        let play = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "playerContent", "args": ["flag", "https://video.example/1.m3u8", []]})),
+            ))
+            .unwrap();
+        assert_eq!(play.status, 200);
+        let snapshot = wait_for(&service, &session, &["done"]);
+        let result = snapshot["result"].as_str().unwrap().to_owned();
+        let wrong = service
+            .handle(&request(
+                "POST",
+                "/spider-api/play",
+                Some(&session),
+                Some(&json!({"result": "{}"})),
+            ))
+            .unwrap();
+        assert_eq!(wrong.status, 409);
+        let accepted = service
+            .handle(&request(
+                "POST",
+                "/spider-api/play",
+                Some(&session),
+                Some(&json!({"result": result})),
+            ))
+            .unwrap();
+        assert_eq!(accepted.status, 200);
+        assert_eq!(
+            host.play.lock().unwrap().as_slice(),
+            ["https://video.example/1.m3u8"]
+        );
+    }
+
+    #[test]
+    fn reports_load_errors_and_timeouts() {
+        let host = FakeHost::new("load-error");
+        let service = SpiderTestService::new(Arc::clone(&host) as Arc<dyn SpiderHost>);
+        let session = create(&service);
+
+        let load = service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/a.js"})),
+            ))
+            .unwrap();
+        assert_eq!(load.status, 200);
+        let snapshot = wait_for(&service, &session, &["error"]);
+        assert_eq!(snapshot["result"], "load failed");
+        assert_eq!(snapshot["loaded"], false);
+        assert_eq!(
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/run",
+                    Some(&session),
+                    Some(&json!({"method": "homeVideoContent", "args": []})),
+                ))
+                .unwrap()
+                .status,
+            409
+        );
+
+        host.set_mode("timeout");
+        service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/a.js"})),
+            ))
+            .unwrap();
+        wait_for(&service, &session, &["loaded"]);
+        service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "homeContent", "args": [true]})),
+            ))
+            .unwrap();
+        let snapshot = wait_for(&service, &session, &["timedout"]);
+        assert_eq!(snapshot["result"], "Crawler request timed out");
+        assert_eq!(snapshot["loaded"], false);
+        assert_eq!(
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/run",
+                    Some(&session),
+                    Some(&json!({"method": "homeContent", "args": [true]})),
+                ))
+                .unwrap()
+                .status,
+            409
+        );
+
+        host.set_mode("error");
+        service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/a.js"})),
+            ))
+            .unwrap();
+        wait_for(&service, &session, &["loaded"]);
+        for _ in 0..2 {
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/run",
+                    Some(&session),
+                    Some(&json!({"method": "homeContent", "args": [true]})),
+                ))
+                .unwrap();
+            let snapshot = wait_for(&service, &session, &["error"]);
+            assert_eq!(snapshot["result"], "boom");
+            assert_eq!(snapshot["loaded"], true);
+        }
+
+        for timeout in [json!(0), json!(301), json!("10")] {
+            let response = service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/load",
+                    Some(&session),
+                    Some(&json!({"api": "https://example.com/a.js", "timeout": timeout})),
+                ))
+                .unwrap();
+            assert_eq!(response.status, 400);
+        }
+    }
+
+    #[test]
+    fn cancels_a_blocked_call_and_releases_the_instance() {
+        let host = FakeHost::new("block");
+        let service = SpiderTestService::new(Arc::clone(&host) as Arc<dyn SpiderHost>);
+        let session = create(&service);
+        service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/a.js"})),
+            ))
+            .unwrap();
+        wait_for(&service, &session, &["loaded"]);
+        service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!({"method": "homeContent", "args": [true]})),
+            ))
+            .unwrap();
+        wait_for(&service, &session, &["running"]);
+        assert_eq!(
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/run",
+                    Some(&session),
+                    Some(&json!({"method": "homeContent", "args": [true]})),
+                ))
+                .unwrap()
+                .status,
+            409
+        );
+
+        let cancelled = service
+            .handle(&request(
+                "POST",
+                "/spider-api/cancel",
+                Some(&session),
+                Some(&json!({})),
+            ))
+            .unwrap();
+        assert_eq!(cancelled.status, 200);
+        let snapshot = body_json(&cancelled);
+        assert_eq!(snapshot["state"], "cancelled");
+        assert_eq!(snapshot["loaded"], false);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host.dropped.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline, "instance was not dropped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.cancel.load(Ordering::Relaxed));
+        assert_eq!(
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/run",
+                    Some(&session),
+                    Some(&json!({"method": "homeContent", "args": [true]})),
+                ))
+                .unwrap()
+                .status,
+            409
+        );
+    }
+
+    #[test]
+    fn unsupported_endpoints_and_expired_sessions() {
+        let host = FakeHost::new("echo");
+        let service = SpiderTestService::new(host);
+        let session = create(&service);
+
+        let format = service
+            .handle(&request(
+                "POST",
+                "/spider-api/format",
+                Some(&session),
+                Some(&json!({"text": "print(1)"})),
+            ))
+            .unwrap();
+        assert_eq!(format.status, 501);
+        assert_eq!(body_json(&format)["code"], "python_format_unavailable");
+
+        assert_eq!(
+            service
+                .handle(&request(
+                    "POST",
+                    "/spider-api/spiders",
+                    Some(&session),
+                    Some(&json!({})),
+                ))
+                .unwrap()
+                .status,
+            400
+        );
+        let files = service
+            .handle(&request("GET", "/spider-api/files", Some(&session), None))
+            .unwrap();
+        assert_eq!(files.status, 501);
+        assert_eq!(body_json(&files)["code"], "source_files_unavailable");
+
+        let unknown = service
+            .handle(&request(
+                "POST",
+                "/spider-api/nope",
+                Some(&session),
+                Some(&json!({})),
+            ))
+            .unwrap();
+        assert_eq!(unknown.status, 400);
+        assert_eq!(body_json(&unknown)["error"], "Unknown crawler request");
+        assert_eq!(
+            service
+                .handle(&request("GET", "/spider-api/run", Some(&session), None))
+                .unwrap()
+                .status,
+            405
+        );
+        let bad = service
+            .handle(&request(
+                "POST",
+                "/spider-api/run",
+                Some(&session),
+                Some(&json!([1, 2])),
+            ))
+            .unwrap();
+        assert_eq!(bad.status, 400);
+        assert_eq!(body_json(&bad)["error"], "JSON object required");
+
+        {
+            let sessions = service.sessions.lock().unwrap();
+            let session = sessions.get(&session).unwrap();
+            session.state.lock().unwrap().last_access = 0;
+        }
+        assert_eq!(
+            service
+                .handle(&request("GET", "/spider-api", Some(&session), None))
+                .unwrap()
+                .status,
+            403
+        );
+        assert!(service
+            .handle(&request("GET", "/other", None, None))
+            .is_none());
+    }
+}

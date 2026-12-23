@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -49,6 +49,25 @@ impl std::fmt::Display for JsError {
 
 impl std::error::Error for JsError {}
 
+/// 取消正在执行的 JS 调用：`cancel()` 后 quickjs 中断处理器中止当前脚本。
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// 请求取消；脚本在下一条指令处被中断。
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+    }
+
+    /// 是否已被取消。
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+}
+
 /// 同步 JS 引擎；不跨线程（`Runtime` 是 `!Send`），调用方放在工作线程里。
 pub struct JsEngine {
     runtime: Runtime,
@@ -56,6 +75,8 @@ pub struct JsEngine {
     logs: Rc<RefCell<Vec<String>>>,
     /// 0 表示不限时；否则为 Unix 毫秒截止时间。
     deadline: Arc<AtomicU64>,
+    /// 外部取消标志；`set_timeout` 每次重置。
+    cancelled: Arc<AtomicBool>,
     /// ES 模块源码表；插件源码注册后模板无需二次下载。
     modules: module::ModuleRegistry,
     /// 长连接句柄；`Drop` 时统一关闭。
@@ -116,7 +137,12 @@ impl JsEngine {
         let deadline = Arc::new(AtomicU64::new(0));
         let watch = Arc::clone(&deadline);
         let dialog_deadline = Arc::clone(&deadline);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let watch_cancel = Arc::clone(&cancelled);
         runtime.set_interrupt_handler(Some(Box::new(move || {
+            if watch_cancel.load(Ordering::Relaxed) {
+                return true;
+            }
             let deadline = watch.load(Ordering::Relaxed);
             deadline != 0 && now_millis() >= deadline
         })));
@@ -804,6 +830,7 @@ impl JsEngine {
             context,
             logs,
             deadline,
+            cancelled,
             modules,
             sockets,
             danmaku,
@@ -842,11 +869,13 @@ impl JsEngine {
     }
 
     /// 设置执行截止时间；`None` 取消。超时由 quickjs 中断处理器中止当前脚本。
+    /// 同时清除上一次的取消标志。
     pub fn set_timeout(&self, timeout: Option<Duration>) {
         let deadline = timeout.map_or(0, |timeout| {
             let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
             now_millis().saturating_add(millis)
         });
+        self.cancelled.store(false, Ordering::Relaxed);
         self.deadline.store(deadline, Ordering::Relaxed);
     }
 
@@ -855,6 +884,20 @@ impl JsEngine {
     pub fn timed_out(&self) -> bool {
         let deadline = self.deadline.load(Ordering::Relaxed);
         deadline != 0 && now_millis() >= deadline
+    }
+
+    /// 取消句柄：可从其它线程中断当前脚本。
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        CancelToken {
+            flag: Arc::clone(&self.cancelled),
+        }
+    }
+
+    /// 当前调用是否被取消。
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     /// 求值并返回结果的 JSON 文本；`undefined` 返回 `"null"`。
