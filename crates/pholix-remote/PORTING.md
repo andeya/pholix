@@ -33,9 +33,10 @@
 13e. `/action?do=cast&history=&device=&config=` 发送 `Action::Cast`：`history` 必填（≤256 KiB），`device` ≤16 KiB，`config` 只校验 ≤2 MiB，失败 400、通道断开 503。宿主从 `history` JSON 取 `vodName`/`vodRemarks`/`vodPic`/`episodeUrl`/`position`/`key`，要求 `episodeUrl` 是 HTTP(S) 地址；按 `key` 的站点键匹配当前配置站点以复用请求头，清掉旧详情/历史键后以该地址与进度直接起播；`config` 不切换当前配置（与 TV 不同，见有意差异）；`device.name` 只进日志。
 13f. `/action?do=sync&type=<history|keep>&mode=<0|1|2>&force=true&device=&targets=…`：`mode` 缺省 0；mode 2 或 mode 0 带 `device` 时发送本机数据到 `device.ip`（Device JSON，http(s) 基址，≤16 KiB，校验失败 400），`mode=2` 只发送；mode 0/1 接收 `targets`（非空、≤4 MiB JSON 数组，缺失 400）；`type` 非法 400，通道断开 503，成功回纯文本 `OK` 以兼容 TV 发送端校验。接收：宿主用 `HistoryRecord`/`KeepRecord` 解析 TV JSON 数组，历史按主键 upsert 且只保留 `createTime` 不早于本地的记录，收藏按主键 upsert，`cid` 统一写 0，`force=true` 先清空对应表；`config`/`configs` 被忽略（不切换配置）。发送：宿主读取本机库，历史 POST `config`（当前配置记录）+ `targets`，收藏 POST `targets`（cid 对齐配置 id=1）+ `configs`，目标 URL 为 `device/action?do=sync&mode=0&type=<type>[&force=true]`，要求 200 且正文 `OK`；结果写日志/错误行。
 14. `/remote/artwork?k=<token>&key=<32 位小写十六进制 md5>` 取当前 `Status.artwork`：`key` 格式非法 400，地址为空或与当前海报 md5 不符 404（TV 同形）。`data:image/<type>;base64,…` 由 `pholix-core::data_uri::decode_image` 直接解码（≤8 MiB，MIME 取 data URI 的 `image/*`），无效 data URI 502；远程地址由宿主侧网络层下载（上限 8 MiB），透传上游 `Content-Type`（非 `image/*` 回退 `image/jpeg`），下载失败 502。成功响应 `Cache-Control: no-store`；页面直接使用状态里的 `/remote/artwork?key=…` 再拼 token。
+15. `GET /remote/ws?k=<token>` 升级为 WebSocket（`pholix-server::ws`）：token/开关校验失败仍 403；升级成功后立即推送一帧状态 JSON（与 `/remote/status` 同字段），随后每秒推送一次，期间读取客户端 ping（回 pong）与 close 帧，开关关闭或连接断开即结束；页面优先用 WebSocket 渲染状态，断开后 2 秒重连，连接期间停止 2 秒轮询并保留轮询兜底。
 
 ## 未移植
 
 - `/remote` 与 `/remote/key` 的 POST 兼容形态（TV 客户端用 32 位 hex `key` + 表单）；当前只用 `?k=<token>` 的 GET。
 - 配对码/多用户鉴权；当前局域网内拿到完整 URL 即可操作。
-- WebSocket 推送；页面用 2s 轮询。
+- `/remote/status` 之外的 TV 遥控协议（`/remote` 媒体 key 校验与 `/remote/key` 按住/释放状态机）。

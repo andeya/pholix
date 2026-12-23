@@ -14,6 +14,7 @@
   - 路径限制：所有路径（含符号链接解析后）必须在根目录内；删除/移动根目录返回 403；目标已存在返回 409；移入自身返回 400；TV 对回环地址放开任意路径读取，这里不开放。
 - `/download/start|status|pause|resume|cancel`（`download::DownloadManager`，对齐 TV `Fetch.java`）：仅 POST；单任务下载，冲突返回 409，状态 JSON `{id,name,path,state,total,downloaded,speed,error}` 带 `Cache-Control: no-store`；先写目标目录下 `.tv-downloads/<id>.part`（目录列表跳过），完成后改名到目标；暂停保留 `.part`，恢复用 `Range` 续传（206 追加、200 重新开始），取消删除 `.part`；`status` 可不带 `id`，其余接口 `id` 必须匹配否则 409；无任务 404，参数缺失/非法 URL/非法文件名 400；下载总超时 24 小时，走 `pholix-net` 阻塞流式客户端。
 - 静态资源兜底（`local::StaticAssets`）：`/` 默认 `index.html`，缺失回 404 HTML，拒绝 `..` 路径；宿主注入 `pholix_js::embedded_assets()`（`js/lib/catvod.js`、`net.js`、`dialog.js`、`spider.js`）。
+- `ws`（最小 WebSocket 服务端）：`Response` 支持 `upgrade` 回调，`status == 101` 时只写响应头后把连接交给回调；`ws::accept` 校验 `Upgrade: websocket` + `Sec-WebSocket-Key`（SHA-1 + GUID，返回 400 或 101 `Sec-WebSocket-Accept`），`send_text`/`send_pong`/`read_frame` 支持文本、二进制、ping/pong、close 帧（单帧上限 64 KiB，客户端掩码解码）。
 - `url::convert`（TV `UrlUtil.convert`）：`assets://` → `{server}/...`、`proxy://` → `{server}proxy?...`、`file://` → `{server}file/...`（路径百分号编码）；其它协议或服务未启动时原样返回。宿主接入点：普通站点 `api`/`ext`、JS 插件下载地址与 `init`/`url`（缓存键仍用原地址）、解析服务 `parse.url`、直播源地址/源内 `url`/EPG 地址、封面与台标。
 
 ## 差异与后续
