@@ -11,7 +11,7 @@
 | `api/SubtitleServiceSource.java`（Shooter/迅雷/SubDL/SubtitleDB/Gestdown/Subtis/OpenSubtitles/SubSource） | `service` 的请求构造与响应解析 | 完成（子源鉴权在 app） |
 | `api/AssrtMirrorSource.java` | `service::{assrt_mirror_search_requests,parse_assrt_mirror}` | 免密镜像搜索（HTML 正则；无详情/文件列表） |
 | `api/SubtitleApi.java` 调度/并发/取消 | App 播放页 `S` 搜索 | 部分（并发搜索 + SubtitleDB 分页；按启用开关过滤站点） |
-| `setting/SubtitleServiceSetting.java` | `service::Service::{ALL,label,from_key,token_valid}` + `Settings::subtitle_service_*` + 设置页「字幕站点」 | 完成（启用开关；搜索顺序固定为 pholix 站点顺序） |
+| `setting/SubtitleServiceSetting.java` | `service::Service::{ALL,ORDERED,label,from_key,token_valid,has_chinese_label}` + `Settings::subtitle_service_*` + 设置页「字幕站点」 | 完成 |
 
 ## 行为清单
 
@@ -30,13 +30,13 @@
 12. 播放页 `S`：按 `player_title` 并发请求 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像；任一成功即按 URL 去重追加字幕轨并切到第一条；状态行显示「在线字幕 +N · C 切换」，SubtitleDB 有下一页时提示 `N`。
 13. 选中 zip 字幕（SubDL/SubSource）时下载整包，`archive::extract_all` 解压全部文本轨并按格式（SRT→ASS→VTT→TTML）、同格式大小降序、文件名排序，`__MACOSX/` 与空文本忽略；解压上限 256 项 / 128 MiB。宿主把压缩包轨就地展开成多条本地字幕轨（`local:<url>#<序号>`，`format` 记格式），选中第一条并提示「压缩包字幕 N 条 · C 切换」，单条时提示「已载入字幕 <名字>」；没有可解析条目时保留压缩包轨并提示「压缩包内没有可用字幕」。
 14. 文本解码：UTF-8 BOM、UTF-16 LE/BE BOM、合法 UTF-8，其次按 GBK 解码；换行统一为 `\n`。
-15. 字幕站启用偏好：设置页「字幕站点」列出 9 个站点（迅雷/射手网/伪射手网/SubtitleDB/Gestdown/Subtis/SubDL/OpenSubtitles/SubSource），逐行切换并落 `settings.json` 的 `subtitle_services`；未单独设置时按 TV 默认（免密站启用，付费站配置有效 token 才启用）；ASSRT/OpenSubtitles/SubSource 的 token 必须是可打印 ASCII（TV `isTokenValid`），SubDL 只需非空。搜索前按启用状态过滤，付费站还需有效 token；全部关闭时返回「请先设置并启用字幕服务。」；ASSRT 无 token 时保留 pholix 的免密镜像搜索。
+15. 字幕站启用偏好：设置页「字幕站点」按 `Service::ORDERED` 列出 9 个站点（射手网/伪射手网/迅雷/Gestdown/Subtis/SubtitleDB/OpenSubtitles/SubDL/SubSource，对齐 TV `getOptions` 排序：中文名在前、免密站在前、同类按显示名），逐行切换并落 `settings.json` 的 `subtitle_services`；未单独设置时按 TV 默认（免密站启用，付费站配置有效 token 才启用）；ASSRT/OpenSubtitles/SubSource 的 token 必须是可打印 ASCII（TV `isTokenValid`），SubDL 只需非空。搜索前按启用状态过滤，付费站还需有效 token；全部关闭时返回「请先设置并启用字幕服务。」；ASSRT 无 token 时保留 pholix 的免密镜像搜索。
 16. OpenSubtitles 懒解析（TV `resolveOpenSubtitles` 按需换链接）：搜索只拿 `file_id`（`Item.url` 为空），宿主 `sub_from_item` 映射为 `opensubtitles:<file_id>` 占位地址（`open_subtitles_placeholder`/`open_subtitles_file_id`），`track_format` 把占位轨视为 srt；选中该轨时才调 `/download` 换真实链接并取正文，解析出的链接缓存到 `AppState.resolved_subtitles`（同一部影片内切回来不再消耗下载配额，换片/直播时清空）；429 统一报「HTTP 429 请求过于频繁或超出配额」；拉取失败把错误写进状态行（`SubtitlePayload::Failed`）。
 
 ## 未移植
 
 - ASSRT API（`AssrtSource`/`AssrtDownloadSource`）的 API key、详情/文件列表两步查询；镜像搜索用 HTML 正则，站点改版会失效。
-- 字幕站排序偏好（沿用 pholix 固定顺序，未复刻 TV 按中文名/是否需 token/显示名的排序）；OpenSubtitles 只用 API Key（TV 亦无登录 JWT 刷新流程），不做跨进程配额持久化。
+- 字幕站排序按固定中文显示名拼音序与英文 ASCII 序，不用 Android `Collator`，英文系统语言下不随 TV 变成纯英文名排序；OpenSubtitles 只用 API Key（TV 亦无登录 JWT 刷新流程），不做跨进程配额持久化。
 - TV 在字幕搜索对话框里把 zip 条目替换为可选列表；pholix 改为就地展开成多条字幕轨（`C` 切换）。
 - 字幕翻译/AI 转写（`SubtitleTranslation*`、`Speech*`、`GeminiAudioTranscription` 等）与 OCR（`BitmapSubtitleOcr`）。
 - 下载、导出到 Downloads（`SubtitleExport`）、外部字体（`ExternalFont`）。
