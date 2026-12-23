@@ -6051,10 +6051,8 @@ impl AppState {
                     return true;
                 }
                 if needs_parse(&play, &self.config_flags) {
-                    self.finish_playback_report();
-                    self.report_item = play.playback_report.clone();
-                    self.report_site = self.current_site.clone();
-                    self.load_subtitles(&play.subs);
+                    // 解析服务只替换播放地址；位置、跳过段、弹幕与元数据仍来自播放载荷。
+                    self.apply_play_metadata(&play);
                     let parse = self
                         .parses
                         .iter()
@@ -6084,7 +6082,6 @@ impl AppState {
                 if self.screen != Screen::Player {
                     return false;
                 }
-                self.skip_segments.clear();
                 self.start_player(&url, &header, false);
                 true
             }
@@ -17250,12 +17247,20 @@ mod tests {
             }),
             parse: Some(1),
             jx_from: "解析A".to_owned(),
+            position: Some(1500),
+            skip_segments: vec![pholix_core::model::SkipSegment {
+                kind: "opening".to_owned(),
+                start: Some(1000),
+                end: Some(2000),
+            }],
             ..pholix_core::model::Result::default()
         };
         assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
         assert!(state.pending.is_some(), "parse=1 应把请求交给解析服务");
         assert!(state.media.is_none());
         assert!(state.error.is_none());
+        assert_eq!(state.result_position_ms, 1500);
+        assert_eq!(state.skip_segments.len(), 1);
 
         let header = std::collections::BTreeMap::from([("X-Test".to_owned(), "1".to_owned())]);
         assert!(state.apply_loaded(Loaded::Parsed {
@@ -17263,6 +17268,8 @@ mod tests {
             header,
         }));
         assert!(state.media.is_some(), "解析结果应起播");
+        assert_eq!(state.result_position_ms, 0, "解析后的起播应消费载荷位置");
+        assert_eq!(state.skip_segments.len(), 1, "解析不应清掉载荷跳过段");
     }
 
     #[test]
