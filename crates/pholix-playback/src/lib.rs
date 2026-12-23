@@ -1,8 +1,9 @@
-//! 播放内核的纯逻辑：跳过区间、线路/源回退、验证重试与 YouTube SABR 协议。
+//! 播放内核的纯逻辑：跳过区间、线路/源回退、验证重试、画面/音频特效与 YouTube SABR 协议。
 //!
 //! 对应 TV `playback/vod/{VodSkipPolicy,VodFallbackPolicy,VerificationRetryPolicy}`；
 //! 媒体引擎与界面状态留在 `pholix-app`。
 
+pub mod audio_effect;
 pub mod effect;
 pub mod fallback;
 pub mod history;
