@@ -1076,6 +1076,16 @@ pub fn translation_service_label(service: pholix_subtitle::translate::Service) -
     }
 }
 
+/// 配置校验缺失字段的中文名。
+fn translation_field_label(field: pholix_subtitle::translate::Field) -> &'static str {
+    use pholix_subtitle::translate::Field;
+    match field {
+        Field::Endpoint => "需配置地址",
+        Field::Key => "需配置密钥",
+        Field::Model => "需配置模型",
+    }
+}
+
 /// 翻译服务状态摘要。
 fn translation_service_status(
     settings: &Settings,
@@ -1482,6 +1492,8 @@ pub struct TranslationServiceEditState {
     fields: Vec<TranslationFieldEdit>,
     models: Vec<String>,
     loading_models: bool,
+    testing: bool,
+    test_result: Option<Result<String, String>>,
     focus: usize,
     saved: bool,
 }
@@ -1546,9 +1558,53 @@ impl TranslationServiceEditState {
             fields,
             models: Vec::new(),
             loading_models: false,
+            testing: false,
+            test_result: None,
             focus: 0,
             saved: false,
         }
+    }
+
+    /// 用当前输入构造配置并开始测试；配置不完整时直接记录失败原因。
+    pub fn start_test(&mut self) -> Option<pholix_subtitle::translate::Config> {
+        if self.testing {
+            return None;
+        }
+        let config = pholix_subtitle::translate::Config::new(
+            self.service,
+            &self.endpoint(),
+            &self.key(),
+            &self.model(),
+        )
+        .with_resolved_model();
+        if let Some(field) = config.validate() {
+            self.test_result = Some(Err(format!(
+                "配置不完整（{}）",
+                translation_field_label(field)
+            )));
+            return None;
+        }
+        self.testing = true;
+        self.test_result = None;
+        Some(config)
+    }
+
+    /// 记录测试结果。
+    pub fn finish_test(&mut self, result: Result<String, String>) {
+        self.testing = false;
+        self.test_result = Some(result);
+    }
+
+    /// 是否正在测试。
+    #[must_use]
+    pub const fn testing(&self) -> bool {
+        self.testing
+    }
+
+    /// 最近一次测试结果；未测试时为 `None`。
+    #[must_use]
+    pub fn test_result(&self) -> Option<&Result<String, String>> {
+        self.test_result.as_ref()
     }
 
     /// 标记是否正在获取模型列表。
@@ -1678,6 +1734,31 @@ impl TranslationServiceEditState {
                             _ => false,
                         }
                     }),
+            );
+        }
+        if !self.fields.is_empty() {
+            body = body.child(pholix_ui::tap_button(
+                if self.testing {
+                    "正在测试…"
+                } else {
+                    "测试连接"
+                },
+                "translation-test".to_owned(),
+                dark,
+                taps,
+                pholix_ui::Tap::TranslationTest,
+            ));
+        }
+        if let Some(result) = &self.test_result {
+            let message = match result {
+                Ok(translation) => format!("测试通过：{translation}"),
+                Err(error) => format!("测试失败：{error}"),
+            };
+            body = body.child(
+                text(message)
+                    .key("translation-test-result")
+                    .font(type_::LABEL)
+                    .color(t.text),
             );
         }
         if self.service.has_model() {
@@ -2564,5 +2645,35 @@ mod tests {
 
         let mut index = TranslationServiceEditState::new(Service::IndexTranslate, &setting);
         assert!(!index.select_model(0), "无模型字段的服务不接受选择");
+    }
+
+    #[test]
+    fn translation_edit_probe_checks_config_before_starting() {
+        use pholix_subtitle::translate::Service;
+        let mut edit =
+            TranslationServiceEditState::new(Service::DeepL, &TranslationServiceSetting::default());
+        assert!(edit.start_test().is_none());
+        assert!(!edit.testing());
+        assert!(
+            matches!(edit.test_result(), Some(Err(message)) if message.contains("需配置密钥")),
+            "缺密钥时直接给出原因"
+        );
+        let taps = pholix_ui::Taps::new();
+        let _ = edit.view(true, &taps);
+
+        let setting = TranslationServiceSetting {
+            enabled: true,
+            endpoint: String::new(),
+            key: "key".to_owned(),
+            model: String::new(),
+        };
+        let mut edit = TranslationServiceEditState::new(Service::DeepL, &setting);
+        let config = edit.start_test().unwrap();
+        assert_eq!(config.key, "key");
+        assert!(edit.testing());
+        assert!(edit.start_test().is_none(), "测试中不重复发起");
+        edit.finish_test(Ok("你好".to_owned()));
+        assert!(!edit.testing());
+        assert_eq!(edit.test_result(), Some(&Ok("你好".to_owned())));
     }
 }

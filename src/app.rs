@@ -1667,6 +1667,37 @@ fn translate_cue(
     Err(last_error)
 }
 
+/// 翻译连通测试的例句（TV `SubtitleTranslationProbe.sample`）。
+fn translation_probe_sample(language: &str) -> &'static str {
+    if language == "en" {
+        "早安。請把門關上。"
+    } else {
+        "Good morning. Please close the door."
+    }
+}
+
+/// 用一句例句测试翻译配置（TV `SubtitleTranslationProbe.run`）。
+fn probe_translation(
+    config: &pholix_subtitle::translate::Config,
+    text: &str,
+    language: &str,
+) -> Result<String, String> {
+    use pholix_subtitle::translate;
+
+    let request =
+        translate::request_for(config, text, language).map_err(|error| error.to_string())?;
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
+    let (status, body) = send_subtitle_request(&client, &request)?;
+    if status == 429 {
+        return Err(translate::Error::RateLimited.to_string());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("翻译 HTTP {status}"));
+    }
+    translate::parse_for(config, &body).map_err(|error| error.to_string())
+}
+
 /// 拉取翻译服务的模型列表（最多 `MAX_PAGES` 页）；中途失败返回已取到的部分。
 fn fetch_translation_models(config: &pholix_subtitle::translate::Config) -> Vec<String> {
     use pholix_subtitle::translate::models;
@@ -2461,6 +2492,7 @@ pub struct AppState {
     translation_services: Option<TranslationServicesState>,
     translation_edit: Option<TranslationServiceEditState>,
     translation_models_rx: Option<Receiver<Vec<String>>>,
+    translation_probe_rx: Option<Receiver<Result<String, String>>>,
     /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
     text_edit: Option<TextSettingState>,
     history_key: String,
@@ -4048,6 +4080,7 @@ impl AppState {
             translation_services: None,
             translation_edit: None,
             translation_models_rx: None,
+            translation_probe_rx: None,
             text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -5035,6 +5068,7 @@ impl AppState {
             Screen::TranslationServiceEdit => {
                 self.translation_edit = None;
                 self.translation_models_rx = None;
+                self.translation_probe_rx = None;
                 self.screen = Screen::TranslationServices;
             }
             Screen::TranslationServices => {
@@ -5288,6 +5322,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
     dirty |= state.poll_translation_models();
+    dirty |= state.poll_translation_probe();
     dirty |= state.poll_translation_edit();
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
@@ -6261,6 +6296,9 @@ impl AppState {
                 .translation_edit
                 .as_mut()
                 .is_some_and(|edit| edit.select_model(index)),
+            (Screen::TranslationServiceEdit, pholix_ui::Tap::TranslationTest) => {
+                self.test_translation_service()
+            }
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
             }
@@ -9279,6 +9317,60 @@ impl AppState {
         self.translation_models_rx = Some(rx);
     }
 
+    /// 测试当前编辑页的翻译配置；配置不完整时编辑页直接显示原因。
+    fn test_translation_service(&mut self) -> bool {
+        let Some(edit) = self.translation_edit.as_mut() else {
+            return false;
+        };
+        let Some(config) = edit.start_test() else {
+            return true;
+        };
+        let language = subtitle_translate_language(&self.settings.settings());
+        let sample = translation_probe_sample(&language).to_owned();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if cfg!(test) {
+                return true;
+            }
+            let (tx, rx) = mpsc::channel();
+            let waker = self.wake.0.clone();
+            std::thread::spawn(move || {
+                let result = probe_translation(&config, &sample, &language);
+                let _ = tx.send(result);
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+            self.translation_probe_rx = Some(rx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let result = probe_translation(&config, &sample, &language);
+            let (tx, rx) = mpsc::channel();
+            let _ = tx.send(result);
+            self.translation_probe_rx = Some(rx);
+        }
+        true
+    }
+
+    /// 翻译测试结果到达后写回编辑页。
+    fn poll_translation_probe(&mut self) -> bool {
+        let Some(rx) = self.translation_probe_rx.as_ref() else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err("测试已中断".to_owned()),
+        };
+        self.translation_probe_rx = None;
+        if let Some(edit) = self.translation_edit.as_mut() {
+            edit.finish_test(result);
+            return true;
+        }
+        false
+    }
+
     /// 模型列表到达后填入编辑页；编辑页已关闭时丢弃。
     fn poll_translation_models(&mut self) -> bool {
         let Some(rx) = self.translation_models_rx.as_ref() else {
@@ -9318,6 +9410,7 @@ impl AppState {
         let model = edit.model();
         self.translation_edit = None;
         self.translation_models_rx = None;
+        self.translation_probe_rx = None;
         let mut settings = self.settings.settings();
         settings.save_translation_setting(service, &endpoint, &key, &model);
         let ready = settings.translation_service_ready(service);
@@ -16884,6 +16977,54 @@ mod tests {
         assert!(!state.apply_tap(pholix_ui::Tap::TranslationModel(9)));
         assert!(state.back());
         assert_eq!(state.screen, Screen::TranslationServices);
+    }
+
+    #[test]
+    fn translation_probe_reports_results_on_the_edit_page() {
+        use pholix_feature_settings::TranslationServiceSetting;
+        use pholix_subtitle::translate::Service;
+        let setting = TranslationServiceSetting {
+            enabled: true,
+            endpoint: String::new(),
+            key: "key".to_owned(),
+            model: String::new(),
+        };
+        let mut state = AppState {
+            screen: Screen::TranslationServiceEdit,
+            translation_edit: Some(TranslationServiceEditState::new(Service::Gemini, &setting)),
+            ..AppState::default()
+        };
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationTest));
+        assert!(state.translation_edit.as_ref().unwrap().testing());
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok("Good morning.".to_owned())).unwrap();
+        state.translation_probe_rx = Some(rx);
+        assert!(state.poll_translation_probe());
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().test_result(),
+            Some(&Ok("Good morning.".to_owned()))
+        );
+        assert!(!state.translation_edit.as_ref().unwrap().testing());
+
+        let mut invalid = AppState {
+            screen: Screen::TranslationServiceEdit,
+            translation_edit: Some(TranslationServiceEditState::new(
+                Service::DeepL,
+                &TranslationServiceSetting::default(),
+            )),
+            ..AppState::default()
+        };
+        assert!(invalid.apply_tap(pholix_ui::Tap::TranslationTest));
+        assert!(invalid.translation_probe_rx.is_none());
+        assert!(matches!(
+            invalid.translation_edit.as_ref().unwrap().test_result(),
+            Some(Err(message)) if message.contains("需配置密钥")
+        ));
+        assert_eq!(translation_probe_sample("en"), "早安。請把門關上。");
+        assert_eq!(
+            translation_probe_sample("zh-CN"),
+            "Good morning. Please close the door."
+        );
     }
 
     #[test]
