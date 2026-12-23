@@ -36,6 +36,90 @@ use crate::report;
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
 /// 可解析的字幕轨格式：URL 必须是 http(s)，格式取 `format` 或扩展名。
+/// 投屏历史解析结果：从 TV `History` JSON 取可直接起播的字段。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CastPlayback {
+    title: String,
+    artist: String,
+    artwork: String,
+    url: String,
+    position_ms: i64,
+    site_key: String,
+}
+
+/// 投屏历史 JSON：要求 `episodeUrl` 是可播放的 HTTP(S) 地址；其余字段缺省回退。
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_cast_history(text: &str) -> Result<CastPlayback, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "投屏数据不是有效 JSON".to_owned())?;
+    let url = value
+        .get("episodeUrl")
+        .and_then(serde_json::Value::as_str)
+        .map_or("", str::trim);
+    if !playable_media_url(url) {
+        return Err("投屏地址无效".to_owned());
+    }
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map_or("", str::trim)
+            .to_owned()
+    };
+    let title = {
+        let name = text("vodName");
+        if name.is_empty() {
+            "投屏播放".to_owned()
+        } else {
+            name
+        }
+    };
+    let position_ms = value
+        .get("position")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|position| *position > 0)
+        .unwrap_or(0);
+    let site_key = value
+        .get("key")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|key| pholix_core::browse::parse_history_key(key))
+        .map_or_else(String::new, |(site, _, _)| site.to_owned());
+    Ok(CastPlayback {
+        title,
+        artist: text("vodRemarks"),
+        artwork: text("vodPic"),
+        url: url.to_owned(),
+        position_ms,
+        site_key,
+    })
+}
+
+/// 投屏发送方名称：Device JSON 的 `name`，解析失败回退「局域网设备」。
+#[cfg(not(target_arch = "wasm32"))]
+fn cast_device_name(text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "局域网设备".to_owned())
+}
+
+/// 投屏地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
+#[cfg(not(target_arch = "wasm32"))]
+fn playable_media_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    url.len() <= 4096
+        && !url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        && (lower.starts_with("http://") || lower.starts_with("https://"))
+}
+
 fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format> {
     if !(sub.url.starts_with("http://")
         || sub.url.starts_with("https://")
@@ -6282,7 +6366,50 @@ impl AppState {
                 true
             }
             pholix_remote::Action::File(path) => self.apply_remote_file(&path),
+            pholix_remote::Action::Cast { history, device } => self.apply_cast(&history, &device),
         }
+    }
+
+    /// 接收局域网投屏：从 TV History JSON 取片名/地址/海报/进度直接起播，不切换当前站点配置。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_cast(&mut self, history: &str, device: &str) -> bool {
+        let cast = match parse_cast_history(history) {
+            Ok(cast) => cast,
+            Err(message) => {
+                self.set_error(message);
+                return true;
+            }
+        };
+        let from = cast_device_name(device);
+        self.push_log(format!("投屏：{from} → {}", cast.title));
+        let site = self
+            .home
+            .sites()
+            .iter()
+            .find(|site| !cast.site_key.is_empty() && site.key == cast.site_key)
+            .cloned();
+        let header = site
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
+        self.current_site = site;
+        self.detail = None;
+        self.player_title = cast.title;
+        self.player_artist = cast.artist;
+        self.player_episode_label.clear();
+        self.player_artwork = cast.artwork;
+        self.player_from_live = false;
+        self.fallback_resume_ms = 0;
+        self.result_position_ms = cast.position_ms;
+        if self.screen != Screen::Player {
+            self.player_back = self.screen;
+        }
+        self.screen = Screen::Player;
+        self.history_key.clear();
+        self.episode_url = cast.url.clone();
+        self.skip_segments.clear();
+        self.clear_preload();
+        self.start_player(&cast.url, &header, true);
+        true
     }
 
     /// 遥控端请求打开本机文件：只接受字幕扩展名并直接挂到当前播放页；APK 安装不在本平台能力内。
@@ -11663,6 +11790,28 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn cast_history_extracts_playback_fields_and_rejects_bad_urls() {
+        let cast = parse_cast_history(
+            r#"{"key":"site@@@vod@@@0","vodName":"片名","vodRemarks":"第2集","vodPic":"https://img/p.jpg","episodeUrl":"https://cdn.test/a.m3u8","position":42000}"#,
+        )
+        .unwrap();
+        assert_eq!(cast.title, "片名");
+        assert_eq!(cast.artist, "第2集");
+        assert_eq!(cast.artwork, "https://img/p.jpg");
+        assert_eq!(cast.url, "https://cdn.test/a.m3u8");
+        assert_eq!(cast.position_ms, 42000);
+        assert_eq!(cast.site_key, "site");
+        let fallback = parse_cast_history(r#"{"episodeUrl":"https://cdn.test/b.m3u8"}"#).unwrap();
+        assert_eq!(fallback.title, "投屏播放");
+        assert_eq!(fallback.position_ms, 0);
+        assert!(parse_cast_history("not json").is_err());
+        assert!(parse_cast_history(r#"{"episodeUrl":"file:///etc/passwd"}"#).is_err());
+        assert!(parse_cast_history(r#"{"episodeUrl":"https://a/b c"}"#).is_err());
+        assert_eq!(cast_device_name(r#"{"name":" 手机 "}"#), "手机");
+        assert_eq!(cast_device_name("bad"), "局域网设备");
     }
 
     #[test]

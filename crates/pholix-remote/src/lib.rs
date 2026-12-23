@@ -105,6 +105,8 @@ pub enum Action {
     Setting { name: String, text: String },
     /// 让宿主打开本机文件：字幕文件直接载入播放页，其它类型按平台能力处理。
     File(String),
+    /// 接收局域网投屏：`history` 为 TV History JSON，`device` 为发送方 Device JSON。
+    Cast { history: String, device: String },
 }
 
 /// 页面轮询的播放状态。
@@ -484,6 +486,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
                         && !path.chars().any(char::is_control)
                 })
                 .map(|path| Action::File(path.to_owned())),
+            Some("cast") => cast_action(request),
             _ => None,
         };
         return match action {
@@ -494,7 +497,7 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
             None if job.is_some_and(|job| {
                 matches!(
                     job,
-                    "push" | "search" | "danmaku" | "refresh" | "setting" | "file"
+                    "push" | "search" | "danmaku" | "refresh" | "setting" | "file" | "cast"
                 )
             }) =>
             {
@@ -542,6 +545,29 @@ fn refresh_action(request: &Request) -> Option<Action> {
         _ => return None,
     };
     Some(Action::Refresh(refresh))
+}
+
+/// `/action?do=cast&history=&device=&config=`：`history` 必填（≤256 KiB），`device` ≤16 KiB，`config` 只校验大小（≤2 MiB）。
+fn cast_action(request: &Request) -> Option<Action> {
+    let history = request.query.get("history")?.trim();
+    if history.is_empty() || history.len() > 256 * 1024 {
+        return None;
+    }
+    let device = request
+        .query
+        .get("device")
+        .map_or("", |device| device.trim());
+    let config = request
+        .query
+        .get("config")
+        .map_or("", |config| config.trim());
+    if device.len() > 16 * 1024 || config.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    Some(Action::Cast {
+        history: history.to_owned(),
+        device: device.to_owned(),
+    })
 }
 
 /// `/action?do=setting&name=&text=`：服务名必填，密钥文本非空且无控制字符。
@@ -1332,6 +1358,18 @@ mod tests {
                 ],
                 Action::File("/sdcard/My Movie.srt".to_owned()),
             ),
+            (
+                vec![
+                    ("k", "t"),
+                    ("do", "cast"),
+                    ("history", " {\"vodName\":\"片\"} "),
+                    ("device", " {\"name\":\"手机\"} "),
+                ],
+                Action::Cast {
+                    history: "{\"vodName\":\"片\"}".to_owned(),
+                    device: "{\"name\":\"手机\"}".to_owned(),
+                },
+            ),
         ] {
             let response = dispatch(
                 &request("/action", &query),
@@ -1386,6 +1424,13 @@ mod tests {
             vec![("k", "t"), ("do", "file")],
             vec![("k", "t"), ("do", "file"), ("path", "  ")],
             vec![("k", "t"), ("do", "file"), ("path", "a\nb.srt")],
+            vec![("k", "t"), ("do", "cast")],
+            vec![("k", "t"), ("do", "cast"), ("history", "  ")],
+            vec![
+                ("k", "t"),
+                ("do", "cast"),
+                ("history", &"x".repeat(256 * 1024 + 1)),
+            ],
         ] {
             assert_eq!(
                 dispatch(
