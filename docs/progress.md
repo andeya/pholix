@@ -127,6 +127,7 @@
 | 2.5i | 直播源 JSON 分组数组 | 完成 | 复刻 TV `LiveParser.start` 的 `Json.isArray` 分支：`pholix_live::parser::parse_source` 在文本为 JSON 分组数组时按 `Group.arrayFrom` 直接解析分组并执行编号/默认值继承，否则回退 M3U/TXT；`load_live` 内联源与 `switch_live_source` 改用 `parse_source`；1 个 live 测试 |
 | 2.5j | 直播源 JS 插件 `liveContent` | 完成（桌面单测） | 复刻 TV `LiveParser.getText` 的 `live.api` 分支：`catalog::live_content` 以直播源名/`api`/`ext`/`header` 构造 type 3 站点并调 JS 插件 `liveContent(live.url)`（非 JS `api` 报错，Web 返回不支持）；app `fetch_live_source` 统一内联源与 `switch_live_source` 的文本获取（插件优先，否则带 `live.headers()` 下载），再交 `parser::parse_source`；新增 `live_plugin_returns_live_text` 测试 |
 | 2.5k | 直播分组默认名与密码后缀语义 | 完成 | 复刻 TV `Group(String, boolean)`：名字含 `_` 时始终去掉后缀，`pass=false` 才把后缀记为密码；去后缀后为空用默认分组名「直播」，覆盖 M3U 无 `group-title` 与 TXT 空分组名；扩展分组测试并新增 M3U/TXT 默认分组测试 |
+| 2.5l | 直播源 EPG 地址过滤 | 完成 | 复刻 TV `Live.getEpgXml`：直播源自带 `epg` 只取不含 `{` 且含 `xml`/`gz` 的条目，模板地址留给频道级展开；`PHOLIX_EPG` 显式覆盖不过滤模板；新增 `live_epg_urls_skip_templates_and_non_xml_entries` 测试 |
 | 2.5a | 直播节目单与时移回看 | 完成 | 直播页 `E` 打开当前频道节目单（`EpgState`，按 `tvgId`/`tvgName`/名称匹配）；已结束节目用频道或播放列表级 `Catchup`（`Catchup::decide`）展开回看地址，未配置时移的已结束项明确不播；当前/未开始项直接起播；`pholix-live::epg::find_channel`/`format_clock`；headless `epg` 场景验证布局 |
 | 2.6a | 列表分页 | 完成 | 列表页 `PageDown` 追加下一页并保留光标；标题显示 `当前页/总页数`（`pagecount` 未知时不显示，追加空页即视为结束）；列表底部「加载下一页」可点（`Tap::ListMore`），最后一页自动隐藏；19 个根测试 + 4 个 list 测试 |
 | 2.6 | 分类筛选 | 完成 | 首页载荷的 `filters` 合并进分类；分类页向下进入筛选行，左右切换取值，Enter 打开分类时把非空值作为 `extend`（type 1 `f`、type 4 `ext`）；18 个根测试 + 3 个 browse 测试 |
