@@ -3,6 +3,7 @@
 //! 对应；
 //! 媒体引擎与界面状态留在 `pholix-app`。
 
+pub mod effect;
 pub mod fallback;
 pub mod history;
 pub mod metadata;
