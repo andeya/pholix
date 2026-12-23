@@ -76,6 +76,42 @@ pub fn resume_seconds(record: &HistoryRecord, episode_url: &str) -> Option<f64> 
     (same && record.position > 0 && record.duration > 0).then_some(record.position as f64)
 }
 
+/// 同名历史合并窗口：TV `History.shouldMerge` 为 10 分钟；历史 `duration`
+/// 当前以秒存储，故窗口为 600 秒。
+const MERGE_WINDOW_SECONDS: i64 = 10 * 60;
+
+/// 同名历史合并结果：目标记录要继承的片头/片尾，以及需要删除的旧记录键。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SameNameMerge {
+    pub opening: Option<i64>,
+    pub ending: Option<i64>,
+    pub delete_keys: Vec<String>,
+}
+
+/// 保存前合并同名历史（TV `History.merge`）：`items` 为同名历史（按时间倒序）。
+/// 与 `target` 不同键、双方时长有效且差值不超过 10 分钟的旧记录把片头/片尾
+/// 让给 `target`（目标已设置时不覆盖），随后被删除。
+#[must_use]
+pub fn merge_same_name(target: &HistoryRecord, items: &[HistoryRecord]) -> SameNameMerge {
+    if target.duration <= 0 {
+        return SameNameMerge::default();
+    }
+    let matches: Vec<&HistoryRecord> = items
+        .iter()
+        .filter(|item| item.key != target.key)
+        .filter(|item| item.duration > 0)
+        .filter(|item| (item.duration - target.duration).abs() <= MERGE_WINDOW_SECONDS)
+        .collect();
+    let Some(first) = matches.first() else {
+        return SameNameMerge::default();
+    };
+    SameNameMerge {
+        opening: (target.opening == crate::skip::TIME_UNSET).then_some(first.opening),
+        ending: (target.ending == crate::skip::TIME_UNSET).then_some(first.ending),
+        delete_keys: matches.iter().map(|item| item.key.clone()).collect(),
+    }
+}
+
 /// 观看记录（未起播）：清进度并刷新时间。
 pub fn save_visit(record: &mut HistoryRecord, time: i64) {
     record.create_time = time;
@@ -194,5 +230,43 @@ mod tests {
         let mut disc = record("https://a/1.m3u8", "第 1 集", "线路一");
         save_disc_visit(&mut disc, 99);
         assert_eq!((disc.create_time, disc.position), (99, 70_000));
+    }
+
+    #[test]
+    fn same_name_merge_inherits_skip_values_and_drops_duplicates() {
+        let mut target = record("https://a/2.m3u8", "第 2 集", "线路一");
+        target.key = "new".to_owned();
+        target.opening = crate::skip::TIME_UNSET;
+        target.ending = crate::skip::TIME_UNSET;
+        let mut first = record("https://a/1.m3u8", "第 1 集", "线路一");
+        first.key = "old-1".to_owned();
+        first.opening = 30_000;
+        first.ending = 60_000;
+        let mut second = record("https://a/0.m3u8", "第 0 集", "线路一");
+        second.key = "old-2".to_owned();
+        second.opening = 90_000;
+        let merged = merge_same_name(&target, &[first.clone(), second.clone(), target.clone()]);
+        assert_eq!(merged.opening, Some(30_000));
+        assert_eq!(merged.ending, Some(60_000));
+        assert_eq!(
+            merged.delete_keys,
+            vec!["old-1".to_owned(), "old-2".to_owned()],
+            "同键与自身不参与合并"
+        );
+
+        target.opening = 5_000;
+        let kept = merge_same_name(&target, &[first.clone()]);
+        assert_eq!(kept.opening, None, "已设置的片头不被覆盖");
+        assert_eq!(kept.ending, Some(60_000));
+
+        let mut far = first.clone();
+        far.duration += MERGE_WINDOW_SECONDS + 1;
+        let outside = merge_same_name(&target, &[far]);
+        assert!(outside.delete_keys.is_empty());
+        assert_eq!(outside.opening, None);
+
+        let mut invalid = first;
+        invalid.duration = 0;
+        assert!(merge_same_name(&target, &[invalid]).delete_keys.is_empty());
     }
 }

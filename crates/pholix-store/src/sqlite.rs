@@ -205,6 +205,18 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// 按配置与片名查同名历史（TV `History.findByName`）。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn histories_named(&self, cid: i32, name: &str) -> Result<Vec<HistoryRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History WHERE cid=?1 AND vodName=?2 ORDER BY createTime DESC",
+        )?;
+        let rows = statement.query_map(params![cid, name], history_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// 全部观看历史，备份用。
     ///
     /// # Errors
@@ -701,6 +713,35 @@ mod tests {
         database.delete_keep(&record.key).unwrap();
         assert!(database.keep(&record.key).unwrap().is_none());
         assert!(database.keeps().unwrap().is_empty());
+    }
+
+    #[test]
+    fn histories_named_filters_by_cid_and_name() {
+        let database = Database::open_in_memory().unwrap();
+        for (key, name, cid) in [
+            ("a@@@1@@@0", "同名剧", 0),
+            ("b@@@2@@@0", "同名剧", 0),
+            ("c@@@3@@@0", "另一部", 0),
+            ("d@@@4@@@1", "同名剧", 1),
+        ] {
+            database
+                .save_history(&HistoryRecord {
+                    key: key.to_owned(),
+                    vod_name: Some(name.to_owned()),
+                    cid,
+                    ..HistoryRecord::default()
+                })
+                .unwrap();
+        }
+        let found: Vec<String> = database
+            .histories_named(0, "同名剧")
+            .unwrap()
+            .into_iter()
+            .map(|record| record.key)
+            .collect();
+        assert_eq!(found.len(), 2);
+        assert!(found.contains(&"a@@@1@@@0".to_owned()));
+        assert!(found.contains(&"b@@@2@@@0".to_owned()));
     }
 
     #[test]

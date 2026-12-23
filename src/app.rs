@@ -1602,6 +1602,25 @@ impl LocalDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn named(&self, name: &str) -> Vec<pholix_store::model::HistoryRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.histories_named(0, name).ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn named(&self, name: &str) -> Vec<pholix_store::model::HistoryRecord> {
+        let mut records: Vec<_> =
+            web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+                .into_iter()
+                .filter(|record| record.cid == 0 && record.vod_name.as_deref() == Some(name))
+                .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        records
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
         Some(
             self.0
@@ -6317,7 +6336,27 @@ impl AppState {
         record.create_time = now_millis();
         record.position = position;
         record.duration = duration;
+        self.merge_history(&mut record);
         self.history_db.save(&record);
+    }
+
+    /// 保存前合并同名历史（TV `History.merge`）：同名且时长差不超过 10 分钟的
+    /// 旧记录把片头/片尾让给新记录后删除。
+    fn merge_history(&mut self, record: &mut pholix_store::model::HistoryRecord) {
+        let Some(name) = record.vod_name.as_deref() else {
+            return;
+        };
+        let items = self.history_db.named(name);
+        let merged = pholix_playback::history::merge_same_name(record, &items);
+        if let Some(opening) = merged.opening {
+            record.opening = opening;
+        }
+        if let Some(ending) = merged.ending {
+            record.ending = ending;
+        }
+        for key in &merged.delete_keys {
+            self.history_db.delete_history(key);
+        }
     }
 
     /// 当前播放是否可写历史：只在点播播放页且有历史键时。
@@ -11316,6 +11355,57 @@ mod tests {
         state.save_history(600.0, Some(600.0), true, 20.0);
         let record = state.history_db.load("site@@@100@@@0").unwrap();
         assert_eq!(record.position, 0, "片尾应把进度归零，下次从头播放");
+    }
+
+    #[test]
+    fn saving_history_merges_same_name_within_ten_minutes() {
+        use pholix_core::model::Vod;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_history(&pholix_store::model::HistoryRecord {
+                key: "old@@@99@@@0".to_owned(),
+                vod_name: Some("测试电影".to_owned()),
+                opening: 30,
+                ending: 45,
+                duration: 600,
+                ..pholix_store::model::HistoryRecord::default()
+            })
+            .unwrap();
+        database
+            .save_history(&pholix_store::model::HistoryRecord {
+                key: "far@@@98@@@0".to_owned(),
+                vod_name: Some("测试电影".to_owned()),
+                opening: 90,
+                ending: 90,
+                duration: 5_000,
+                ..pholix_store::model::HistoryRecord::default()
+            })
+            .unwrap();
+        let mut state = AppState {
+            history_db: LocalDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            episode_url: "https://example.com/1.m3u8".to_owned(),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                ..Vod::default()
+            })),
+            ..AppState::default()
+        };
+        state.save_history(42.5, Some(600.0), false, 10.0);
+        let record = state.history_db.load("site@@@100@@@0").unwrap();
+        assert_eq!(record.opening, 30, "同名旧记录的片头应被继承");
+        assert_eq!(record.ending, 45, "同名旧记录的片尾应被继承");
+        assert!(
+            state.history_db.load("old@@@99@@@0").is_none(),
+            "被合并的同名记录应删除"
+        );
+        assert!(
+            state.history_db.load("far@@@98@@@0").is_some(),
+            "时长差超过 10 分钟的同名记录不应合并"
+        );
     }
 
     #[test]
