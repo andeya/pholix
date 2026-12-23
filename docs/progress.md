@@ -226,6 +226,8 @@
 
 | 5.6 | 更新器核心逻辑 | 完成（纯逻辑） | 复刻 TV `Github.java`/`UpdatePackage.java` 的纯逻辑：`pholix-core::update::select_release` 从 GitHub releases JSON 选比当前版本新的正式版（跳过 draft/prerelease、版本号非法、资产非 `uploaded`，按 `x.y.z` 比较），`release_notes` 按 `# 電視版 `/`# 手機版 ` 分段并转列表符号（无分段原样返回），`UpdatePackage` 校验字段、生成 `update-<sha256>.apk` 文件名并流式校验文件大小与 `sha256:` 摘要；下载/安装/通知留给平台；3 个 core 测试；clippy、arch-check、wasm check 通过 |
 
+| 5.7 | 内嵌图片缓存（`/image/<md5>`） | 完成（无宿主调用方） | 复刻 TV `ImgUtil.cache`/`Image.java`：`pholix-server::image::ImageCache::cache(url)` 非 data URI 原样返回，`data:image/*;base64,…`（≤8 MiB）解码后按 MD5 缓存并返回 `/image/<md5>`，缓存按解码后字节计 16 MiB 上限、淘汰最旧条目、重复缓存移到最新；`GET`/`HEAD /image/<key>` 返回原 MIME 与字节（未知 404、其它方法 405）；宿主 `ensure_proxy_server` 接入；2 个 crate 测试（地址/404/405 与权重淘汰）；clippy、arch-check、wasm check 通过 |
+
 ## M6 任务表
 
 | # | 任务 | 状态 | 证据 / 备注 |
@@ -249,4 +251,4 @@
 3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权。
 4. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
 5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-6. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/image`、`/spider`）。
+6. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/spider`）。
