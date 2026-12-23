@@ -42,7 +42,7 @@
 2. `update_episode` 不匹配时把 `position/duration` 置 `-1`，再写入新剧集名/地址/线路。
 3. `apply_progress` 只接受 `position >= 0 && duration > 0`；保存门禁同样要求该条件。
 4. `can_schedule_save` 是距上次保存超过 5 秒；调度在 app 的 2 秒节流里。
-5. 续播要求同一集或同源地址，且进度为正、时长有效；应用层保存时先读旧记录，保留 `opening/ending/speed/scale/cid`。
+5. 续播要求同一集或同源地址，且进度为正、时长有效；`resume_ms` 直接返回毫秒。`position/duration/opening/ending` 与 TV `History` 一致按毫秒存储，应用层保存时先读旧记录，保留 `opening/ending/speed/scale/cid`。
 6. 历史级倍速/画面比例（TV `initialPlaybackSpeed`/`getScale`/`setSpeed`/`setScale`）：`speed` 有效（0.25–4）才覆盖全局默认，`scale` 0–2 才覆盖全局默认；播放页改值写回当前历史，无痕模式只改内存。
 7. 选集倒序/倒序播放（TV `History.revSort`/`revPlay`）：详情加载时按历史反转剧集；倒序播放时 `step_episode`/`play_next_episode`/预取方向取反。
 8. 同名历史合并（TV `History.merge`/`findByName`）：`merge_same_name` 只匹配不同键、双方时长有效且差值 ≤10 分钟的同名记录，目标未设置片头/片尾时继承首个命中的值，并返回需删除的旧键；app 在保存历史前调用。
