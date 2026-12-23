@@ -27,7 +27,7 @@
 - `Group(name, pass)`：名字含 `_` 时始终去掉后缀，`pass=false` 才把后缀记作密码；去后缀后为空用默认分组名「直播」（TV `R.string.setting_live`）。
 - `Channel.same_as`：名字优先、编号兜底，合并 URL。
 - `Catchup::format`：`{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`、
-  `timestamp`、`|UTC`；`append` 支持逗号分隔的 `from,to` 替换。
+  `timestamp`、`|UTC`；`append` 支持逗号分隔的 `from,to` 正则替换。
 
 ## 有意差异
 
@@ -36,8 +36,8 @@
 - **翻译**：`Channel.trans`/`Group.trans` 不在此层；简繁转换由 UI 层统一决定。
 - **时间格式**：TV 用 Java `DateTimeFormatter`；这里把常用的
   `yyyy/yy/MM/dd/HH/mm/ss` 映射到 chrono，未覆盖的字母原样输出。
-- **replace**：TV 用正则 `replaceAll`；这里按字面量替换。TV 默认/央视模板都是
-  字面量，正则替换留给时移播放层。
+- **replace**：TV 用正则 `replaceAll`；这里用 `regex` 的 `replace_all`（同样支持
+  `$1` 分组引用），正则非法时回退字面量替换，避免 TV 的运行时异常。
 - **网络**：`LiveParser.getText` 不在此 crate；app 的 `fetch_live_source` 复刻其分支（`api` 非空时经 `catalog::live_content` 调 JS 插件 `liveContent(url)`，否则按 `live.url` 带 `live.headers()` 下载），再用 `parser::parse_source` 解析。
 - **配置加载**：`LiveConfig.load` 的 `Decoder`/`Depot`/`Config.find`/`RuleConfig` 合并与 `LiveApi.parse` 不入本 crate；`from_object` 只处理已解码 JSON。
 - **拦截中断**：没有 `Thread.interrupted()` 轮询。
