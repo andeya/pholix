@@ -275,6 +275,15 @@ fn handle(
             );
             Response::text(200, "application/json", body)
         }
+        ("GET", "/remote/info") => {
+            let body = format!(
+                r#"{{"name":"Pholix","version":{},"os":{},"arch":{}}}"#,
+                json(env!("CARGO_PKG_VERSION")),
+                json(std::env::consts::OS),
+                json(std::env::consts::ARCH)
+            );
+            Response::text(200, "application/json", body)
+        }
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
@@ -712,6 +721,30 @@ mod tests {
             &status,
         );
         assert_eq!(disabled.status, 403);
+    }
+
+    #[test]
+    fn remote_info_reports_the_product_and_host() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status::default());
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/remote/info", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            format!(
+                r#"{{"name":"Pholix","version":"{}","os":"{}","arch":"{}"}}"#,
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
+        );
     }
 
     #[test]
