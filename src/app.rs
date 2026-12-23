@@ -2291,6 +2291,8 @@ struct DialogState {
     message: String,
     /// 顶层的 base64 图片（TV `dialog.image`）；空表示不显示。
     image: Option<rune::Image>,
+    /// 顶层的二维码内容（TV `dialog.qrcode`）；空表示不显示。
+    qrcode: Option<rune::Image>,
     fields: Vec<DialogField>,
     buttons: Vec<DialogButton>,
     cursor: usize,
@@ -2309,6 +2311,47 @@ impl fmt::Debug for DialogState {
             .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
+}
+
+/// TV `dialog.qrcodeSize`：整数 1..=220，缺省 220。
+fn dialog_qr_size(object: &serde_json::Map<String, serde_json::Value>) -> Result<u32, String> {
+    let Some(value) = object.get("qrcodeSize") else {
+        return Ok(220);
+    };
+    let size = value
+        .as_f64()
+        .filter(|size| size.fract() == 0.0 && (1.0..=220.0).contains(size))
+        .ok_or_else(|| "Dialog qrcodeSize 必须是 1 到 220 的整数".to_owned())?;
+    Ok(size as u32)
+}
+
+/// 生成白底黑码位图；码位按 2x 像素渲染，避免高密度屏幕发虚。
+fn qr_image(text: &str, size: u32) -> Result<rune::Image, String> {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let code = QrCode::encode_text(text, QrCodeEcc::Medium)
+        .map_err(|_| "Dialog qrcode 内容过长，无法编码".to_owned())?;
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    const QUIET: u32 = 4;
+    let modules = code.size() as u32 + QUIET * 2;
+    let scale = (size * 2 / modules).max(1);
+    let pixels = modules * scale;
+    let mut rgba = vec![255_u8; (pixels * pixels * 4) as usize];
+    for y in 0..code.size() as u32 {
+        for x in 0..code.size() as u32 {
+            if !code.get_module(x as i32, y as i32) {
+                continue;
+            }
+            let start_x = (x + QUIET) * scale;
+            let start_y = (y + QUIET) * scale;
+            for py in start_y..start_y + scale {
+                for px in start_x..start_x + scale {
+                    let offset = ((py * pixels + px) * 4) as usize;
+                    rgba[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+    }
+    Ok(cache.rgba(pixels, pixels, rgba))
 }
 
 impl DialogState {
@@ -2509,6 +2552,11 @@ impl DialogState {
                 Some(rune::ImageCache::new(Arc::new(|| {})).load(&bytes[..]))
             }
         };
+        let qrcode = match object.get("qrcode").and_then(serde_json::Value::as_str) {
+            None => None,
+            Some("") => None,
+            Some(text) => Some(qr_image(text, dialog_qr_size(object)?)?),
+        };
         Ok(Self {
             title: object
                 .get("title")
@@ -2521,6 +2569,7 @@ impl DialogState {
                 .unwrap_or_default()
                 .to_owned(),
             image,
+            qrcode,
             fields,
             buttons,
             cursor: 0,
@@ -2646,6 +2695,15 @@ impl DialogState {
                     .key("dialog-message")
                     .font(type_::BODY)
                     .color(t.text),
+            );
+        }
+        if let Some(qrcode) = &self.qrcode {
+            body = body.child(
+                el().key("dialog-qrcode").w(220.0).h(220.0).center().child(
+                    el().w_full()
+                        .h_full()
+                        .pixels_fit(qrcode.pixels(), rune::SurfaceFit::Fit),
+                ),
             );
         }
         if let Some(image) = &self.image {
@@ -8413,6 +8471,39 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let empty = DialogState::parse(r#"{"image":""}"#, Screen::Home, tx).unwrap();
         assert!(empty.image.is_none());
+    }
+
+    #[test]
+    fn dialog_renders_qrcode_with_tv_limits() {
+        let (tx, _rx) = mpsc::channel();
+        let dialog = DialogState::parse(
+            r#"{"title":"扫码登录","qrcode":"https://example.com/login"}"#,
+            Screen::Home,
+            tx,
+        )
+        .unwrap();
+        assert!(dialog.qrcode.is_some(), "缺省 220 应生成二维码");
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.dialog = Some(dialog);
+        state.screen = Screen::Dialog;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("dialog-qrcode").is_some(), "二维码节点应渲染");
+        for size in ["0", "221", "1.5", "\"220\"", "-1"] {
+            let (tx, _rx) = mpsc::channel();
+            let options = format!(r#"{{"qrcode":"a","qrcodeSize":{size}}}"#);
+            assert!(
+                DialogState::parse(&options, Screen::Home, tx).is_err(),
+                "qrcodeSize={size} 必须拒绝"
+            );
+        }
+        let (tx, _rx) = mpsc::channel();
+        let small =
+            DialogState::parse(r#"{"qrcode":"a","qrcodeSize":1}"#, Screen::Home, tx).unwrap();
+        assert!(small.qrcode.is_some(), "1 也合法");
+        let (tx, _rx) = mpsc::channel();
+        let empty = DialogState::parse(r#"{"qrcode":""}"#, Screen::Home, tx).unwrap();
+        assert!(empty.qrcode.is_none());
     }
 
     #[test]
