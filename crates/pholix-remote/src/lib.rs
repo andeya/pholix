@@ -301,7 +301,10 @@ fn dispatch(
         return page(&request.query.get("k").cloned().unwrap_or_default());
     }
     let merged = if request.method == "POST"
-        && matches!(request.path.as_str(), "/action" | "/remote" | "/remote/key")
+        && matches!(
+            request.path.as_str(),
+            "/action" | "/remote" | "/remote/key" | "/remote/subtitle" | "/remote/danmaku"
+        )
         && !request.body.is_empty()
     {
         let form = request.headers.get("content-type").is_some_and(|value| {
@@ -344,6 +347,10 @@ fn dispatch(
         }
         ("POST", "/remote") => remote_control(request, commands, status),
         ("POST", "/remote/key") => remote_key(request, commands, keys),
+        ("POST", "/remote/subtitle") => {
+            remote_media(request, actions, status, RemoteMedia::Subtitle)
+        }
+        ("POST", "/remote/danmaku") => remote_media(request, actions, status, RemoteMedia::Danmaku),
         ("GET", "/remote/key") => match request
             .query
             .get("code")
@@ -728,6 +735,78 @@ fn remote_key(request: &Request, commands: &Sender<Command>, keys: &Mutex<KeySta
         return remote_text(503, "Remote key unavailable");
     }
     remote_json(200, &format!(r#"{{"accepted":true,"holding":{holding}}}"#))
+}
+
+/// TV `POST /remote/subtitle` 与 `POST /remote/danmaku` 的媒体类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemoteMedia {
+    Subtitle,
+    Danmaku,
+}
+
+/// TV `POST /remote/{subtitle,danmaku}`：校验播放 key 后把路径交给宿主。
+fn remote_media(
+    request: &Request,
+    actions: &Sender<Action>,
+    status: &Mutex<Status>,
+    kind: RemoteMedia,
+) -> Response {
+    if !same_origin(request) {
+        return remote_text(403, "Same origin required");
+    }
+    let raw_path = request
+        .query
+        .get("path")
+        .map(String::as_str)
+        .unwrap_or_default();
+    let Some(path) = remote_media_path(raw_path) else {
+        return remote_text(400, "Invalid media path");
+    };
+    let media_key = request
+        .query
+        .get("key")
+        .map(String::as_str)
+        .unwrap_or_default();
+    if !is_artwork_key(media_key) {
+        return remote_text(400, "Invalid playback key");
+    }
+    let snapshot = status
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default();
+    if !snapshot.has_media || snapshot.media_key.is_empty() || snapshot.media_key != media_key {
+        return remote_json(409, &playback_json(&snapshot));
+    }
+    if snapshot.live {
+        return remote_text(409, "Playback unavailable");
+    }
+    let action = match kind {
+        RemoteMedia::Subtitle => {
+            if playable_url(&path) {
+                Action::Refresh(Refresh::Subtitle(path))
+            } else {
+                Action::File(path)
+            }
+        }
+        RemoteMedia::Danmaku => {
+            if playable_url(&path) || path.starts_with("spider://") {
+                Action::Refresh(Refresh::Danmaku(path))
+            } else {
+                return remote_text(400, "Invalid media path");
+            }
+        }
+    };
+    if actions.send(action).is_err() {
+        return remote_text(503, "Playback unavailable");
+    }
+    remote_json(200, &playback_json(&snapshot))
+}
+
+/// TV 媒体路径：去空白后非空、≤4096 字符、无控制字符（本地文件名允许空格）。
+fn remote_media_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    (!path.is_empty() && path.chars().count() <= 4096 && !path.chars().any(char::is_control))
+        .then(|| path.to_owned())
 }
 
 /// TV `/remote` 播放快照：无播放时只回 `{"active":false}`。
@@ -2940,6 +3019,180 @@ mod tests {
             );
         }
         assert!(command_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tv_remote_media_posts_validate_the_playback_key_and_forward_paths() {
+        let (commands, _command_rx) = std::sync::mpsc::channel();
+        let (actions, action_rx) = std::sync::mpsc::channel();
+        let media_key = "0123456789abcdef0123456789abcdef";
+        let status = Mutex::new(Status {
+            has_media: true,
+            media_key: media_key.to_owned(),
+            ..Status::default()
+        });
+        let enabled = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
+        let keys = Mutex::new(KeyState::default());
+        let post = |path: &str, fields: &[(&str, &str)]| {
+            dispatch(
+                &form_request(path, fields),
+                "t",
+                &enabled,
+                &commands,
+                &actions,
+                &status,
+                &busy,
+                &keys,
+            )
+        };
+
+        let response = post(
+            "/remote/subtitle",
+            &[
+                ("k", "t"),
+                ("path", "/sdcard/My%20Movie.srt"),
+                ("key", media_key),
+            ],
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::File("/sdcard/My Movie.srt".to_owned())
+        );
+        let response = post(
+            "/remote/subtitle",
+            &[
+                ("k", "t"),
+                ("path", "https://example.com/a.srt"),
+                ("key", media_key),
+            ],
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::Refresh(Refresh::Subtitle("https://example.com/a.srt".to_owned()))
+        );
+        let response = post(
+            "/remote/danmaku",
+            &[
+                ("k", "t"),
+                ("path", "https://example.com/a.xml"),
+                ("key", media_key),
+            ],
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::Refresh(Refresh::Danmaku("https://example.com/a.xml".to_owned()))
+        );
+        let response = post(
+            "/remote/danmaku",
+            &[("k", "t"), ("path", "spider://site/1"), ("key", media_key)],
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            action_rx.try_recv().unwrap(),
+            Action::Refresh(Refresh::Danmaku("spider://site/1".to_owned()))
+        );
+
+        assert_eq!(
+            post(
+                "/remote/danmaku",
+                &[("k", "t"), ("path", "/sdcard/a.xml"), ("key", media_key)]
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            post(
+                "/remote/subtitle",
+                &[("k", "t"), ("path", "  "), ("key", media_key)]
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            post(
+                "/remote/subtitle",
+                &[("k", "t"), ("path", "/a.srt"), ("key", "bad")]
+            )
+            .status,
+            400
+        );
+        let wrong_key = "f".repeat(32);
+        assert_eq!(
+            post(
+                "/remote/subtitle",
+                &[("k", "t"), ("path", "/a.srt"), ("key", wrong_key.as_str())]
+            )
+            .status,
+            409
+        );
+        status.lock().unwrap().live = true;
+        assert_eq!(
+            post(
+                "/remote/subtitle",
+                &[("k", "t"), ("path", "/a.srt"), ("key", media_key)]
+            )
+            .status,
+            409
+        );
+        {
+            let mut locked = status.lock().unwrap();
+            locked.live = false;
+            locked.has_media = false;
+        }
+        let response = post(
+            "/remote/danmaku",
+            &[
+                ("k", "t"),
+                ("path", "https://example.com/a.xml"),
+                ("key", media_key),
+            ],
+        );
+        assert_eq!(response.status, 409);
+        assert_eq!(response.body, br#"{"active":false}"#);
+        assert!(action_rx.try_recv().is_err());
+
+        let mut cross = form_request(
+            "/remote/subtitle",
+            &[("k", "t"), ("path", "/a.srt"), ("key", media_key)],
+        );
+        cross
+            .headers
+            .insert("origin".to_owned(), "http://evil.example".to_owned());
+        cross
+            .headers
+            .insert("host".to_owned(), "localhost:8080".to_owned());
+        assert_eq!(
+            dispatch(
+                &cross, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
+            403
+        );
+        assert_eq!(
+            post(
+                "/remote/subtitle",
+                &[("path", "/a.srt"), ("key", media_key)]
+            )
+            .status,
+            403
+        );
+        let mut json = form_request(
+            "/remote/subtitle",
+            &[("k", "t"), ("path", "/a.srt"), ("key", media_key)],
+        );
+        json.headers
+            .insert("content-type".to_owned(), "application/json".to_owned());
+        assert_eq!(
+            dispatch(
+                &json, "t", &enabled, &commands, &actions, &status, &busy, &keys
+            )
+            .status,
+            400
+        );
     }
 
     #[test]
