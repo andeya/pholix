@@ -14504,6 +14504,7 @@ fn setup(state: &mut AppState, waker: Waker) {
         ensure_proxy_server(state.spider_tx.clone());
         install_dialog_handler(state.dialog_tx.clone(), waker.clone());
         install_web_handler(state.web_tx.clone(), waker.clone());
+        install_toast_handler();
     }
     state.wake = Wake(Some(waker));
 }
@@ -14564,6 +14565,20 @@ fn install_dialog_handler(tx: mpsc::Sender<DialogRequest>, waker: Waker) {
             true
         },
     )));
+}
+
+/// 把插件 `host.toast` 接到系统通知；通知不可用时保持只写日志缓冲。
+#[cfg(not(target_arch = "wasm32"))]
+fn install_toast_handler() {
+    pholix_js::set_toast_handler(Some(Arc::new(|message: &str| {
+        if pholix_platform::notify::available() {
+            pholix_platform::notify::post(
+                "pholix-plugin-toast",
+                pholix_ui::t!("plugins.toast_title"),
+                message,
+            );
+        }
+    })));
 }
 
 /// 把插件线程的 `host.openWeb` 接到 UI：校验并投递登录页，立即返回是否受理。

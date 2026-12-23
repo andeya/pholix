@@ -330,6 +330,7 @@
   "plugins.read_source_failed": "Failed to read plugin source: {{error}}",
   "plugins.source": "Source: {{url}}",
   "plugins.stale": "Update pending {{size}}",
+  "plugins.toast_title": "Plugin message",
   "plugins.uncached": "Not cached",
   "remote.apk_unsupported": "Installing APKs is not supported on this platform",
   "remote.closed": "Web remote closed",

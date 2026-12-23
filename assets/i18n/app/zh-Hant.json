@@ -330,6 +330,7 @@
   "plugins.read_source_failed": "讀取外掛原始碼失敗：{{error}}",
   "plugins.source": "原始碼：{{url}}",
   "plugins.stale": "待更新 {{size}}",
+  "plugins.toast_title": "外掛提示",
   "plugins.uncached": "未快取",
   "remote.apk_unsupported": "目前平台不支援安裝 APK",
   "remote.closed": "網頁遙控已關閉",
