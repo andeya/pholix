@@ -13,6 +13,7 @@
 | media3 `BiliParser` | `parse_bili` / `Entry` | 完成（时间、模式、字号、颜色、文本） |
 | `api/DanmakuApi.java` + `bean/Danmaku.java` | `search::{search_request, parse_search, fetch, effective_api_url, ApiItem}` | 完成（未做繁简转换） |
 | `setting/DanmakuSetting.getEffectiveApiUrl` | `search::effective_api_url` | 完成 |
+| `ui/dialog/DanmakuSearchDialog.java` | `features/player::DanmakuSearchState` + `app.rs` 手动搜索流程 | 完成 |
 
 ## 行为清单
 
@@ -25,6 +26,7 @@
 7. 结果按时间稳定排序，时间相同保持文档顺序；时间不可解析或文本为空的条目丢弃。
 8. 所有请求带 Chrome UA 与平台 Referer/Origin，响应体有 `MAX_RESPONSE_BYTES` 上限。
 9. 弹幕库搜索：关键词先经 `pholix-core::trans::t2s` 繁转简（TV `Trans.t2s`）；有效地址取设置页 `danmaku_api_url`，为空时用配置 `danmaku`；模板含 `{name}`/`{episode}` 发 GET（占位符百分号编码），否则 POST 表单 `name`/`episode`；响应是 `[{name,url}]` JSON 数组，`null` 视为空列表，空地址条目不可用。app 侧：`danmaku_load` 关闭时忽略插件弹幕源；`danmaku_load && danmaku_auto` 且站点 `danmaku != 0` 时起播自动搜索，取首条可识别平台的结果；`danmaku_spider_first` 且已有插件源时追加，否则插到最前并立即加载。
+10. 播放页手动搜索（TV `DanmakuSearchDialog`）：`B` 键或「弹幕搜索」按钮进入独立页面，片名/集数默认取 `player_title`/`player_artist`；Enter 在结果与当前输入一致时选中当前结果，否则发起搜索（关键词同样 `t2s`），空关键词提示「请输入关键词」；弹幕库地址为空时先打开地址编辑页，保存后自动重搜；选中一条可识别源后取消在途自动搜索、置顶并立即加载后返回播放页；直播与无媒体不打开。
 
 ## 未移植
 
@@ -32,7 +34,7 @@
 - 优酷依赖服务端下发的 `_m_h5_tk`，有效期与风控策略由优酷控制；2026-12-22 实测该接口对同一份已对齐的请求间歇返回 `FAIL_SYS_API_NOT_FOUNDED`，Rust/Python/curl 均复现，非签名实现差异。
 - 芒果页面 `duration:"2451 min"` 被 TV 当作秒使用；Rust 保持同一语义，否则分段数会放大 41 倍。
 - 腾讯 `content_style` 的更多排版字段、优酷 `ct` 风格字段未建模；只保留时间/模式/颜色/文本。
-- 未实现播放页内的弹幕搜索对话框（TV `DanmakuSearchDialog`）；设置页可配置 `danmaku_api_url` 并自动搜索。
+- 手动搜索页把结果直接列表展示，未复刻 TV 侧边弹出对话框与「搜索中」遮罩动画；选中结果后不强制打开弹幕显示（`danmaku_on` 仍由 `D` 控制）。
 
 ## 验证
 
