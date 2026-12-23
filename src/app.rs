@@ -1033,7 +1033,7 @@ fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)>
         searches.push(("Shooter", Box::new(|query| one_page(search_shooter(query)))));
     }
     if settings.subtitle_service_enabled(Service::Assrt) {
-        let token = settings.assrt_token.trim().to_owned();
+        let token = settings.subtitle_token(Service::Assrt).trim().to_owned();
         if token.is_empty() {
             searches.push((
                 "ASSRT",
@@ -1065,21 +1065,27 @@ fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)>
         ));
     }
     if settings.subtitle_service_ready(Service::OpenSubtitles) {
-        let key = settings.opensubtitles_key.trim().to_owned();
+        let key = settings
+            .subtitle_token(Service::OpenSubtitles)
+            .trim()
+            .to_owned();
         searches.push((
             "OpenSubtitles",
             Box::new(move |query| one_page(search_open_subtitles(query, &key))),
         ));
     }
-    if settings.subtitle_service_enabled(Service::Subdl) && !settings.subdl_key.trim().is_empty() {
-        let key = settings.subdl_key.trim().to_owned();
+    if settings.subtitle_service_ready(Service::Subdl) {
+        let key = settings.subtitle_token(Service::Subdl).trim().to_owned();
         searches.push((
             "SubDL",
             Box::new(move |query| one_page(search_subdl(query, &key))),
         ));
     }
     if settings.subtitle_service_ready(Service::SubSource) {
-        let key = settings.subsource_key.trim().to_owned();
+        let key = settings
+            .subtitle_token(Service::SubSource)
+            .trim()
+            .to_owned();
         searches.push((
             "SubSource",
             Box::new(move |query| one_page(search_sub_source(query, &key))),
@@ -5610,6 +5616,8 @@ impl AppState {
     fn adopt_config(&mut self, config: VodConfig) {
         catalog::configure(&config);
         self.remember_config(&config);
+        self.settings
+            .set_config_subtitle_tokens(config.service.subtitle_tokens.clone());
         self.parses = config.parses;
         self.config_flags = config.flags;
         self.config_danmaku = config.danmaku;
@@ -8336,7 +8344,12 @@ impl AppState {
             if let Some(link) = self.resolved_subtitles.get(&sub.url).cloned() {
                 self.fetch_subtitle_text(link, pholix_subtitle::Format::Srt);
             } else {
-                let key = self.settings.settings().opensubtitles_key.trim().to_owned();
+                let key = self
+                    .settings
+                    .settings()
+                    .subtitle_token(pholix_subtitle::service::Service::OpenSubtitles)
+                    .trim()
+                    .to_owned();
                 let placeholder = sub.url.clone();
                 let name = sub.name.clone();
                 self.fetch_open_subtitles_subtitle(placeholder, file_id, key, name);
@@ -8505,7 +8518,11 @@ impl AppState {
     fn search_more_subtitles_async(&mut self, cursor: SubtitleCursor) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
-        let assrt_token = self.settings.settings().assrt_token;
+        let assrt_token = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::Assrt)
+            .to_owned();
         std::thread::spawn(move || {
             let outcome = match cursor {
                 SubtitleCursor::SubtitleDb(query, offset) => {
@@ -8549,7 +8566,11 @@ impl AppState {
 
     #[cfg(target_arch = "wasm32")]
     fn search_more_subtitles_async(&mut self, cursor: SubtitleCursor) {
-        let assrt_token = self.settings.settings().assrt_token;
+        let assrt_token = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::Assrt)
+            .to_owned();
         let outcome = match cursor {
             SubtitleCursor::SubtitleDb(query, offset) => search_subtitle_db_page(&query, offset)
                 .map(|(items, next)| {
@@ -8584,7 +8605,11 @@ impl AppState {
     fn fetch_subtitle_text(&mut self, url: String, format: pholix_subtitle::Format) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
-        let key = self.settings.settings().subsource_key;
+        let key = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::SubSource)
+            .to_owned();
         std::thread::spawn(move || {
             let cues = fetch_subtitle_bytes(&url, &key)
                 .and_then(|bytes| {
@@ -8602,7 +8627,11 @@ impl AppState {
 
     #[cfg(target_arch = "wasm32")]
     fn fetch_subtitle_text(&mut self, url: String, format: pholix_subtitle::Format) {
-        let key = self.settings.settings().subsource_key;
+        let key = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::SubSource)
+            .to_owned();
         let cues = fetch_subtitle_bytes(&url, &key)
             .and_then(|bytes| {
                 pholix_subtitle::parse(&String::from_utf8_lossy(&bytes), format)
@@ -8781,7 +8810,11 @@ impl AppState {
     fn fetch_subtitle_zip(&mut self, url: String) {
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.wake.0.clone();
-        let key = self.settings.settings().subsource_key;
+        let key = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::SubSource)
+            .to_owned();
         std::thread::spawn(move || {
             let entries = fetch_subtitle_bytes(&url, &key)
                 .ok()
@@ -8800,7 +8833,11 @@ impl AppState {
 
     #[cfg(target_arch = "wasm32")]
     fn fetch_subtitle_zip(&mut self, url: String) {
-        let key = self.settings.settings().subsource_key;
+        let key = self
+            .settings
+            .settings()
+            .subtitle_token(pholix_subtitle::service::Service::SubSource)
+            .to_owned();
         let entries = fetch_subtitle_bytes(&url, &key)
             .ok()
             .and_then(|bytes| pholix_subtitle::archive::extract_all(&bytes).ok())
@@ -15956,6 +15993,30 @@ mod tests {
         assert!(names(&settings).contains(&"OpenSubtitles"));
         settings.subsource_key = "密钥".to_owned();
         assert!(!names(&settings).contains(&"SubSource"));
+
+        let from_config = Settings {
+            config_subtitle_tokens: std::collections::BTreeMap::from([
+                ("ASSRT".to_owned(), "cfg-assrt".to_owned()),
+                ("SUBDL".to_owned(), "cfg-subdl".to_owned()),
+                ("OPENSUBTITLES".to_owned(), "cfg-os".to_owned()),
+                ("SUBSOURCE".to_owned(), "cfg-ss".to_owned()),
+            ]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            names(&from_config),
+            [
+                "Shooter",
+                "ASSRT",
+                "迅雷",
+                "Gestdown",
+                "Subtis",
+                "SubtitleDB",
+                "OpenSubtitles",
+                "SubDL",
+                "SubSource"
+            ]
+        );
         for service in Service::ALL {
             settings.set_subtitle_service(service, false);
         }
@@ -15969,6 +16030,27 @@ mod tests {
             .as_deref(),
             Some(pholix_ui::t!("subtitle.err_services_disabled"))
         );
+    }
+
+    #[test]
+    fn adopting_config_installs_subtitle_tokens() {
+        use pholix_core::config::ServiceConfig;
+        use pholix_subtitle::service::Service;
+
+        let mut state = AppState::default();
+        state.adopt_config(VodConfig {
+            service: ServiceConfig {
+                subtitle_tokens: std::collections::BTreeMap::from([(
+                    "ASSRT".to_owned(),
+                    "cfg-token".to_owned(),
+                )]),
+                ..ServiceConfig::default()
+            },
+            ..VodConfig::default()
+        });
+        let settings = state.settings.settings();
+        assert_eq!(settings.subtitle_token(Service::Assrt), "cfg-token");
+        assert!(settings.subtitle_service_ready(Service::Assrt));
     }
 
     #[test]
