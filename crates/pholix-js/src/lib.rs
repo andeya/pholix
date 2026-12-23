@@ -133,6 +133,7 @@ impl JsEngine {
         context
             .with(|ctx| {
                 let log = Function::new(ctx.clone(), move |line: String| {
+                    record_plugin_log(&line);
                     let mut lines = sink.borrow_mut();
                     if lines.len() >= 200 {
                         lines.remove(0);
@@ -890,6 +891,31 @@ fn dialog_handler() -> Option<Arc<DialogHandler>> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// 所有 JS 引擎共用的插件日志环形队列；宿主每帧取走显示/转发。
+static PLUGIN_LOGS: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+const PLUGIN_LOG_CAPACITY: usize = 200;
+
+fn record_plugin_log(line: &str) {
+    let mut lines = PLUGIN_LOGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if lines.len() >= PLUGIN_LOG_CAPACITY {
+        lines.pop_front();
+    }
+    lines.push_back(line.to_owned());
+}
+
+/// 取走自上次调用以来所有插件的 `console.log`/宿主 JS 日志。
+#[must_use]
+pub fn take_plugin_logs() -> Vec<String> {
+    let mut lines = PLUGIN_LOGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut *lines).into()
 }
 
 /// CatVod `host.getUserAgent` 的宿主实现：返回当前 WebView/网络层 UA。
@@ -2024,6 +2050,14 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("req "))
         );
+    }
+
+    #[test]
+    fn plugin_logs_are_drained_by_the_host() {
+        let _ = take_plugin_logs();
+        let engine = JsEngine::new().unwrap();
+        engine.eval_json(r#"console.log("plugin-line")"#).unwrap();
+        assert!(take_plugin_logs().iter().any(|line| line == "plugin-line"));
     }
 
     #[test]
