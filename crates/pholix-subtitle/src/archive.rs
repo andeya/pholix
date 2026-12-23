@@ -90,6 +90,7 @@ fn rank(name: &str) -> Result<u8, ()> {
         Format::Srt => 0,
         Format::Ass => 1,
         Format::Vtt => 2,
+        Format::Ttml => 3,
     })
 }
 

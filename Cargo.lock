@@ -1802,6 +1802,7 @@ name = "pholix-subtitle"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "quick-xml",
  "regex",
  "serde_json",
  "url",
