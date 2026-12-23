@@ -10,7 +10,7 @@
 | `playback/vod/VodPlaybackState.java` | `state::State` | 平台无关子集；媒体句柄与系统媒体会话留在平台层 |
 | `playback/vod/VodPlaybackMedia.java` | `metadata::MediaMetadata` | 完成（字段推导；系统通知/锁屏未接） |
 | `playback/vod/VodPreloader.java` | `preload::{Preloader, next_episode, next_episode_at}` | 完成；app 已接「15 秒后解析/预解码下一集」与命中接管 |
-| `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；网络搜索与宿主 UI 未接 |
+| `playback/vod/VodFallbackPolicy.java` | `fallback::FallbackState` | 决策部分；app 已接线路回退与跨站同名片源自动换源（见下） |
 | `playback/vod/VerificationRetryPolicy.java` | `fallback::VerificationRetry` | 完成 |
 | `playback/vod/VodHistoryPolicy.java` | `history` | 完成（纯策略；落库/线程在 app） |
 | `utils/SourceUrl.java` | `SourceUrl` | 完成（不含 `TorrentUrl.fromLegacy`） |
@@ -52,6 +52,14 @@
 3. 设置页「预取下一集」默认关；关闭时只清计时，不建播放器。
 4. type 4 站点先走 `catalog::player`，`parse=1`、`msg`、空地址或线路不匹配的结果直接丢弃；直链直接建播放器并 `Player::preload()` 解码首帧。
 5. 换集时缓存须同时匹配线路名与剧集地址；播放器已进入 `Failed` 时丢弃缓存并走正常请求，避免把失败状态带进新一集。
+
+## 自动换源（app）
+
+- 播放器 `Failed` 且当前详情还有下一条线路时，只切线路；全部线路都失败才开始跨站搜索。
+- 搜索范围限定 `searchable != Some(0)` 且 `changeable != Some(0)` 的站点，候选要求片名与当前片名完全一致。
+- 候选按站点顺序逐条拉详情；新详情优先按失败前的剧集名精确匹配，其次包含匹配，最后取第一条非空线路的第一集。
+- 已尝试的 `站点键 + 影片 id` 记入集合，避免同一候选重复请求；用户手动选集/换线路会取消在途搜索或详情请求。
+- 与 TV 的差异：TV 在换源前会保存并恢复历史进度；Rust 版新源从 0 开始，缺少同源历史时行为一致。
 
 ## 未移植
 
