@@ -12,6 +12,7 @@
   - 文件：`ETag`（路径 + mtime + 长度 CRC32）、`If-None-Match`（`*` 或精确值）→ 304、`Range`/`If-Range` → 206 或 416（`Content-Range: bytes */len`）、`Accept-Ranges: bytes`，按扩展名给 MIME；目录列表 JSON `{parent, files:[{name, path, time, dir}]}`，目录优先、名字不区分大小写排序，跳过 `.tv-downloads`，`time` 为本地时间 `yyyy/MM/dd HH:mm:ss`，`parent` 根目录为 `.`、根的直接子目录为空串。
   - 目录/文件管理：`/newFolder`、`/delFolder`、`/delFile`、`/rename`（POST）、`/move`（POST）、`/upload`（`multipart/form-data`；`.zip` 解压，4096 项 / 512 MiB 上限，拒绝 `..`、绝对路径与盘符条目；普通文件临时文件替换）。
   - 路径限制：所有路径（含符号链接解析后）必须在根目录内；删除/移动根目录返回 403；目标已存在返回 409；移入自身返回 400；TV 对回环地址放开任意路径读取，这里不开放。
+- `/download/start|status|pause|resume|cancel`（`download::DownloadManager`，对齐 TV `Fetch.java`）：仅 POST；单任务下载，冲突返回 409，状态 JSON `{id,name,path,state,total,downloaded,speed,error}` 带 `Cache-Control: no-store`；先写目标目录下 `.tv-downloads/<id>.part`（目录列表跳过），完成后改名到目标；暂停保留 `.part`，恢复用 `Range` 续传（206 追加、200 重新开始），取消删除 `.part`；`status` 可不带 `id`，其余接口 `id` 必须匹配否则 409；无任务 404，参数缺失/非法 URL/非法文件名 400；下载总超时 24 小时，走 `pholix-net` 阻塞流式客户端。
 - 静态资源兜底（`local::StaticAssets`）：`/` 默认 `index.html`，缺失回 404 HTML，拒绝 `..` 路径；宿主注入 `pholix_js::embedded_assets()`（`js/lib/catvod.js`、`net.js`、`dialog.js`、`spider.js`）。
 - `url::convert`（TV `UrlUtil.convert`）：`assets://` → `{server}/...`、`proxy://` → `{server}proxy?...`、`file://` → `{server}file/...`（路径百分号编码）；其它协议或服务未启动时原样返回。宿主接入点：普通站点 `api`/`ext`、JS 插件下载地址与 `init`/`url`（缓存键仍用原地址）、解析服务 `parse.url`、直播源地址/源内 `url`/EPG 地址、封面与台标。
 
@@ -20,4 +21,5 @@
 1. 监听 `0.0.0.0`，与 TV 的局域网地址一致；没有鉴权，依赖局域网边界。
 2. 请求体仍要求 `Content-Length`，未实现分块请求体；`/upload` 受 8 MiB 正文上限约束，TV 的分块上传 `/upload/start|chunk|finish` 未移植。
 3. `/file` 请求的错误码比 TV 统一 500 更精确（400/403/404/405/409/416）；目录列表与 `Local.java` 字段一致。
-4. Nano 的 `/media`、`/image`、`/action`、`/parse`、`/screenshot`、`/ocr`、`/spider`、`/fetch`、`/device`、`/tvbus` 未移植；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
+4. Nano 的 `/media`、`/image`、`/action`、`/parse`、`/screenshot`、`/ocr`、`/spider`、`/device`、`/tvbus` 未移植；静态资源只有内嵌 `js/lib`，不含 TV 的 Web 管理页。
+5. `/download` 只做单连接 + Range 续传，没有 TV `Download` 的失败自动重试与多连接；暂停/取消在下一个数据块到达时生效（阻塞读不能立即打断）。
