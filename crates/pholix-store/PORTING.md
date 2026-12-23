@@ -36,6 +36,7 @@
 
 - `KeepRecord`/`TrackRecord`/`ConfigRecord`/`DeviceRecord` 的 `kind` 在 JSON 中序列化为 TV 的 `type`（`#[serde(rename = "type", alias = "kind")]`），读取同时接受旧的 `kind`；`LiveRecord.boot`/`pass` 改为布尔值以匹配 TV `Live` Bean 的 `boot`/`pass`。此前备份 JSON 写 `kind`/整数，TV 恢复时会丢失收藏/站点类型或反序列化失败。
 - 新增 `Database::sync_history`/`sync_keeps`：局域网同步按主键 upsert（历史只保留 `createTime` 不早于本地的记录，`cid` 统一写 0），`force` 先清空对应表。
+- `HistoryRecord::default()` 对齐 TV `History` 构造函数：`speed = 1.0`、`scale = -1`（未设置）；`Database::open` 对已有库执行幂等迁移，把 `speed <= 0 && scale = 0` 的旧历史行标为 `scale = -1`。
 
 ## 备份文件（`backup_file`）
 
