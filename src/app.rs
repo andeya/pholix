@@ -3310,7 +3310,8 @@ impl AppState {
             self.set_cover(slot, bytes);
             return;
         }
-        let Some((url, extra)) = cover_spec(pic) else {
+        let converted = catalog::convert_url(pic);
+        let Some((url, extra)) = cover_spec(&converted) else {
             return;
         };
         let mut headers = headers.clone();
@@ -4978,8 +4979,9 @@ fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)>
     let mut seen = std::collections::HashSet::new();
     sources.retain(|source| seen.insert(source.clone()));
     for source in sources {
-        let text = if source.starts_with("http://") || source.starts_with("https://") {
-            catalog::fetch_text(&source)
+        let fetch_source = catalog::convert_url(&source);
+        let text = if fetch_source.starts_with("http://") || fetch_source.starts_with("https://") {
+            catalog::fetch_text(&fetch_source)
         } else {
             std::fs::read_to_string(&source).ok()
         };
@@ -4990,9 +4992,10 @@ fn load_live(config_url: &str) -> Option<(Vec<pholix_live::model::Live>, usize)>
             continue;
         };
         let live = &mut lives[index];
+        let live_url = catalog::convert_url(&live.url);
         if live.groups.is_empty()
-            && (live.url.starts_with("http://") || live.url.starts_with("https://"))
-            && let Some(inner) = catalog::fetch_text(&live.url)
+            && (live_url.starts_with("http://") || live_url.starts_with("https://"))
+            && let Some(inner) = catalog::fetch_text(&live_url)
         {
             pholix_live::parser::parse(live, &inner);
         }
@@ -5048,8 +5051,8 @@ fn epg_urls(live: &pholix_live::model::Live) -> Vec<String> {
     source
         .split(',')
         .map(str::trim)
+        .map(catalog::convert_url)
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-        .map(str::to_owned)
         .collect()
 }
 
@@ -8428,11 +8431,16 @@ impl AppState {
         if index == self.live_source {
             return false;
         }
+        let live_url = self
+            .live_sources
+            .get(index)
+            .map(|live| catalog::convert_url(&live.url))
+            .unwrap_or_default();
         if let Some(live) = self.live_sources.get_mut(index)
             && live.groups.is_empty()
-            && (live.url.starts_with("http://") || live.url.starts_with("https://"))
+            && (live_url.starts_with("http://") || live_url.starts_with("https://"))
         {
-            let url = live.url.clone();
+            let url = live_url;
             let name = live.name.clone();
             let epg = live.epg.clone();
             if let Some(text) = catalog::fetch_text(&url) {
@@ -10038,12 +10046,19 @@ fn ensure_proxy_server() {
     let cache = Arc::new(pholix_server::cache::CacheStore::open(
         catalog::data_dir().map(|dir| dir.join("cache.json")),
     ));
+    let local = catalog::data_dir().map(pholix_server::local::LocalService::new);
+    let assets =
+        pholix_server::local::StaticAssets::new(pholix_js::embedded_assets(), "index.html");
     let handler = Arc::new(
         move |request: pholix_server::Request| -> pholix_server::Response {
             if request.path == "/cache" {
                 pholix_server::cache::handle(&request, &cache)
-            } else {
+            } else if let Some(response) = local.as_ref().and_then(|local| local.handle(&request)) {
+                response
+            } else if request.path == "/proxy" {
                 catalog::handle_proxy(&request)
+            } else {
+                assets.serve(&request)
             }
         },
     );

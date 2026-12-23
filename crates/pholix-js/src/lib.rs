@@ -20,6 +20,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 mod crypto;
 mod html;
 mod module;
+
+pub use module::embedded_assets;
 mod url;
 use md5::{Digest as _, Md5};
 use pholix_core::trans;

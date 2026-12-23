@@ -722,6 +722,7 @@ fn artwork_response(url: &str) -> Result<Response, String> {
         content_type: content_type.to_owned(),
         headers,
         body: response.body,
+        file: None,
     })
 }
 
