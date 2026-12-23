@@ -295,10 +295,7 @@ impl SpiderTestService {
     fn execute(&self, session: &Arc<Session>, request: &Request) -> Result<Response, Failure> {
         let action = request.path.strip_prefix(API).unwrap_or_default();
         if action == "/upload" {
-            return Err(Failure::unsupported(
-                "Source upload is not available on this platform",
-                "source_files_unavailable",
-            ));
+            return self.upload_source(session, request);
         }
         let body = parse_body(request)?;
         match action {
@@ -439,6 +436,62 @@ impl SpiderTestService {
         Ok(json_response(200, &snapshot))
     }
 
+    /// 上传源码（TV `Client.upload`）：解析 multipart 的 `source` 文件，存到
+    /// `<root>/spider-test/<会话>/<文件名>` 后按选择源码处理。
+    fn upload_source(
+        &self,
+        session: &Arc<Session>,
+        request: &Request,
+    ) -> Result<Response, Failure> {
+        {
+            let state = session
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            require_idle(&state)?;
+        }
+        let content_type = request
+            .headers
+            .get("content-type")
+            .map_or("", String::as_str);
+        let (name, data) = parse_multipart_source(content_type, &request.body)
+            .ok_or_else(|| Failure::BadRequest("Choose a .js file".to_owned()))?;
+        let valid_name = !name.is_empty()
+            && !name.contains('/')
+            && !name.contains('\\')
+            && name != "."
+            && name != ".."
+            && name.ends_with(".js");
+        if !valid_name {
+            return Err(Failure::BadRequest("Choose a .js file".to_owned()));
+        }
+        if data.len() > crate::spider_source::MAX_BYTES {
+            return Err(Failure::Internal("Source is too large".to_owned()));
+        }
+        let root = self.host.root();
+        let history = self.source_history(&root);
+        let canonical_root = std::fs::canonicalize(&root).map_err(|_| {
+            Failure::Internal("Cannot store source. Check file permission.".to_owned())
+        })?;
+        let directory = canonical_root.join("spider-test").join(&session.key);
+        std::fs::create_dir_all(&directory).map_err(|_| {
+            Failure::Internal("Cannot store source. Check file permission.".to_owned())
+        })?;
+        let target = directory.join(&name);
+        write_source_file(&target, &data)?;
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        require_idle(&state)?;
+        let source = SpiderSource::open(&target, &history).map_err(source_failure)?;
+        release(&mut state);
+        let snapshot = source.snapshot();
+        state.source = Some(source);
+        state.state = "idle".to_owned();
+        Ok(json_response(200, &snapshot))
+    }
+
     /// 保存源码（TV `Client.save`）：版本不符或文件已变返回 409。
     fn save_source(
         &self,
@@ -529,6 +582,96 @@ impl SpiderTestService {
             PathBuf::from(history)
         }
     }
+}
+
+/// 解析 `multipart/form-data` 里的 `source` 文件部分，返回文件名与内容。
+fn parse_multipart_source(content_type: &str, body: &[u8]) -> Option<(String, Vec<u8>)> {
+    let mut parts = content_type.split(';');
+    let kind = parts.next()?.trim();
+    if !kind.eq_ignore_ascii_case("multipart/form-data") {
+        return None;
+    }
+    let boundary = parts.find_map(|part| {
+        let part = part.trim();
+        part.strip_prefix("boundary=")
+            .map(|value| value.trim_matches('"').to_owned())
+    })?;
+    if boundary.is_empty() {
+        return None;
+    }
+    let delimiter = format!("--{boundary}");
+    let delimiter = delimiter.as_bytes();
+    let mut position = find_bytes(body, delimiter, 0)?;
+    loop {
+        let after = position + delimiter.len();
+        if body.get(after..after + 2) == Some(b"--") {
+            return None;
+        }
+        let start = after.checked_add(2)?;
+        let next = find_bytes(body, delimiter, start)?;
+        let mut segment = &body[start..next];
+        if let Some(stripped) = segment.strip_suffix(b"\r\n") {
+            segment = stripped;
+        }
+        let header_end = find_bytes(segment, b"\r\n\r\n", 0)?;
+        let headers = std::str::from_utf8(&segment[..header_end]).ok()?;
+        let content = &segment[header_end + 4..];
+        let mut name = None;
+        let mut filename = None;
+        for line in headers.split("\r\n") {
+            let Some((header, value)) = line.split_once(':') else {
+                continue;
+            };
+            if !header.trim().eq_ignore_ascii_case("content-disposition") {
+                continue;
+            }
+            name = disposition_param(value, "name");
+            filename = disposition_param(value, "filename");
+        }
+        if name.as_deref() == Some("source") {
+            if let Some(filename) = filename {
+                return Some((filename, content.to_vec()));
+            }
+        }
+        position = next;
+    }
+}
+
+fn disposition_param(value: &str, key: &str) -> Option<String> {
+    for part in value.split(';') {
+        let part = part.trim();
+        let Some(rest) = part.strip_prefix(key) else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim();
+        let quoted = rest.strip_prefix('"')?.strip_suffix('"')?;
+        return Some(quoted.to_owned());
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from > haystack.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
+}
+
+fn write_source_file(target: &Path, data: &[u8]) -> Result<(), Failure> {
+    let error = || Failure::Internal("Cannot store source. Check file permission.".to_owned());
+    let temp = target.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&temp, data).map_err(|_| error())?;
+    if std::fs::rename(&temp, target).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error());
+    }
+    Ok(())
 }
 
 /// 请求体里的必填字符串字段（TV `body.getString`）。
@@ -2013,5 +2156,82 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(&outside);
+    }
+    fn multipart_source(session: &str, filename: &str, content: &str) -> Request {
+        let boundary = "----pholixboundary";
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"source\"; filename=\"{filename}\"\r\nContent-Type: application/javascript\r\n\r\n{content}\r\n--{boundary}--\r\n"
+        );
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "content-type".to_owned(),
+            format!("multipart/form-data; boundary={boundary}"),
+        );
+        headers.insert("x-spider-session".to_owned(), session.to_owned());
+        Request {
+            method: "POST".to_owned(),
+            path: "/spider-api/upload".to_owned(),
+            query: BTreeMap::new(),
+            headers,
+            body: body.into_bytes(),
+            remote: None,
+        }
+    }
+
+    #[test]
+    fn uploads_source_files_and_selects_them() {
+        let root =
+            std::env::temp_dir().join(format!("pholix-spider-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let host = FakeHost::with_root("echo", &root.to_string_lossy());
+        let service = SpiderTestService::new(host);
+        let session = create(&service);
+
+        let uploaded = service
+            .handle(&multipart_source(&session, "crawler.js", "// uploaded"))
+            .unwrap();
+        assert_eq!(uploaded.status, 200);
+        let body = body_json(&uploaded);
+        assert_eq!(body["name"], "crawler.js");
+        assert_eq!(body["text"], "// uploaded");
+        let path = body["path"].as_str().unwrap();
+        assert!(path.ends_with(&format!("spider-test/{session}/crawler.js")));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "// uploaded");
+        let version = body["version"].as_str().unwrap().to_owned();
+        let saved = service
+            .handle(&request(
+                "POST",
+                "/spider-api/save",
+                Some(&session),
+                Some(&json!({"version": version, "text": "// edited"})),
+            ))
+            .unwrap();
+        assert_eq!(saved.status, 200);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "// edited");
+
+        for name in ["notes.txt", "../evil.js", "sub/crawler.js"] {
+            let rejected = service
+                .handle(&multipart_source(&session, name, "x"))
+                .unwrap();
+            assert_eq!(rejected.status, 400, "{name}");
+            assert_eq!(body_json(&rejected)["error"], "Choose a .js file");
+        }
+        let oversized = "a".repeat(crate::spider_source::MAX_BYTES + 1);
+        let too_large = service
+            .handle(&multipart_source(&session, "big.js", &oversized))
+            .unwrap();
+        assert_eq!(too_large.status, 500);
+        assert_eq!(body_json(&too_large)["error"], "Source is too large");
+
+        let mut plain = request("POST", "/spider-api/upload", Some(&session), None);
+        plain
+            .headers
+            .insert("content-type".to_owned(), "application/json".to_owned());
+        plain.body = b"{}".to_vec();
+        let not_multipart = service.handle(&plain).unwrap();
+        assert_eq!(not_multipart.status, 400);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
