@@ -1707,10 +1707,10 @@ fn search_subtis(
     Ok(service::parse_subtis(status, &text)?.items)
 }
 
-fn send_subtitle_request(
+fn send_subtitle_response(
     client: &pholix_net::http::HttpClient,
     request: &pholix_subtitle::service::Request,
-) -> Result<(u16, String), String> {
+) -> Result<pholix_net::http::HttpResponse, String> {
     use pholix_subtitle::service::Method;
 
     let mut options = pholix_net::options::RequestOptions {
@@ -1731,12 +1731,19 @@ fn send_subtitle_request(
             .insert("content-type".to_owned(), body.content_type().to_owned());
         options.body = Some(body.as_text());
     }
-    let response = client
+    client
         .execute(&pholix_net::http::Request {
             url: request.url.clone(),
             options,
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+}
+
+fn send_subtitle_request(
+    client: &pholix_net::http::HttpClient,
+    request: &pholix_subtitle::service::Request,
+) -> Result<(u16, String), String> {
+    let response = send_subtitle_response(client, request)?;
     Ok((response.status, response.text()))
 }
 
@@ -1962,19 +1969,27 @@ fn translation_cache_key_parts(
         .collect()
 }
 
-/// 发一次翻译请求并检查状态码；429 映射为限流错误。
+/// 发一次翻译请求并检查状态码；429、DeepL 456 与 Google 挑战页映射为限流错误。
 fn send_translation_request(
     client: &pholix_net::http::HttpClient,
+    service: pholix_subtitle::translate::Service,
     request: &pholix_subtitle::service::Request,
 ) -> Result<String, String> {
-    let (status, body) = send_subtitle_request(client, request)?;
-    if status == 429 {
+    let response = send_subtitle_response(client, request)?;
+    let status = response.status;
+    let location = response.header("location").map(str::to_owned);
+    if pholix_subtitle::translate::retry::is_rate_limited(
+        service,
+        status,
+        location.as_deref(),
+        &request.url,
+    ) {
         return Err(pholix_subtitle::translate::Error::RateLimited.to_string());
     }
     if !(200..300).contains(&status) {
         return Err(pholix_ui::tf!("translate.err_http", ("status", &status)));
     }
-    Ok(body)
+    Ok(response.text())
 }
 
 /// 内存中保留的翻译缓存条数。
@@ -2112,7 +2127,7 @@ fn translate_texts(
             let (request, count) =
                 translate::deep_l_batch_request(config, &texts[start..], language)
                     .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, &request)?;
+            let body = send_translation_request(client, config.service, &request)?;
             let batch = translate::parse_deep_l(&body, count).map_err(|error| error.to_string())?;
             translated.extend(batch);
             start += count;
@@ -2125,7 +2140,7 @@ fn translate_texts(
             ensure_not_cancelled(task)?;
             let request = translate::subtitle_batch_request(config, chunk, language)
                 .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, &request)?;
+            let body = send_translation_request(client, config.service, &request)?;
             let batch =
                 translate::parse_custom(&body, chunk.len()).map_err(|error| error.to_string())?;
             translated.extend(batch);
@@ -2138,7 +2153,7 @@ fn translate_texts(
             ensure_not_cancelled(task)?;
             let request = translate::subtitle_batch_request(config, chunk, language)
                 .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, &request)?;
+            let body = send_translation_request(client, config.service, &request)?;
             let json = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
             let batch =
                 translate::parse_numbered(&json, chunk.len()).map_err(|error| error.to_string())?;
@@ -2151,7 +2166,7 @@ fn translate_texts(
         ensure_not_cancelled(task)?;
         let request =
             translate::request_for(config, text, language).map_err(|error| error.to_string())?;
-        let body = send_translation_request(client, &request)?;
+        let body = send_translation_request(client, config.service, &request)?;
         let result = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
         if result.trim().is_empty() {
             return Err(pholix_ui::t!("translate.err_empty").to_owned());
@@ -2324,7 +2339,7 @@ fn probe_translation(
         translate::request_for(config, text, language).map_err(|error| error.to_string())?;
     let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
         .map_err(|error| error.to_string())?;
-    let body = send_translation_request(&client, &request)?;
+    let body = send_translation_request(&client, config.service, &request)?;
     translate::parse_for(config, &body).map_err(|error| error.to_string())
 }
 

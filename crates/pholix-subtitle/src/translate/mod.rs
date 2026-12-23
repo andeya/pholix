@@ -12,6 +12,7 @@ use crate::service::{Method, Request, RequestBody};
 
 pub mod chatgpt;
 pub mod models;
+pub mod retry;
 
 const DEEPL_FREE_URL: &str = "https://api-free.deepl.com/v2/translate";
 const DEEPL_PRO_URL: &str = "https://api.deepl.com/v2/translate";
