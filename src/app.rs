@@ -3293,6 +3293,36 @@ impl AppState {
         let mut dirty = false;
         while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.push_log(format!("遥控：{command:?}"));
+            if let pholix_remote::Command::Play = command {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.play();
+                    dirty = true;
+                }
+                continue;
+            }
+            if let pholix_remote::Command::Pause = command {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.pause();
+                    dirty = true;
+                }
+                continue;
+            }
+            if let pholix_remote::Command::Stop = command {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.pause();
+                    clip.seek(0.0);
+                    dirty = true;
+                }
+                continue;
+            }
+            if let pholix_remote::Command::Replay = command {
+                if let Some(clip) = self.media.as_ref() {
+                    clip.seek(0.0);
+                    clip.play();
+                    dirty = true;
+                }
+                continue;
+            }
             if let pholix_remote::Command::Speed(percent) = command {
                 if let Some(clip) = self.media.as_ref() {
                     let rate = f32::from(percent) / 100.0;
@@ -3375,6 +3405,10 @@ impl AppState {
                 pholix_remote::Command::Seek(_)
                 | pholix_remote::Command::Volume(_)
                 | pholix_remote::Command::Speed(_) => continue,
+                pholix_remote::Command::Play
+                | pholix_remote::Command::Pause
+                | pholix_remote::Command::Stop
+                | pholix_remote::Command::Replay => continue,
             };
             dirty |= on_key(
                 self,
@@ -3425,8 +3459,11 @@ impl AppState {
         };
         pholix_remote::Status {
             title,
+            artist: self.player_artist.clone(),
             screen,
             artwork: self.player_artwork.clone(),
+            url: self.episode_url.clone(),
+            has_media: self.media.is_some(),
             playing,
             position,
             duration,
