@@ -276,5 +276,5 @@
 ### 可推进（按建议优先级）
 
 1. 字幕：OCR（无运行时）；ChatGPT 账号登录与翻译已全链路接入（无真实账号 E2E）。
-2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
+2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）；已试 `[profile.release] opt-level = "z"`（`cargo build --release --target wasm32-unknown-unknown` 产物 21,263,576 字节，仅比默认档约 22 MB 少不到 1 MB，仍远超预算，已回退以保留性能；后续需裁剪 Rune 特性/依赖或启用 wasm-opt 类工具）。
 3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload` 已实现）。
