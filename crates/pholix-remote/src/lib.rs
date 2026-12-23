@@ -84,6 +84,8 @@ pub struct Status {
     pub subtitle_track: String,
     /// 例如「弹幕源 2/3」；空表示只有一条或没有插件弹幕源。
     pub danmaku_track: String,
+    /// 宿主最近日志（旧→新），供 `/log/info` 展示。
+    pub logs: Vec<String>,
 }
 
 /// 遥控服务句柄。
@@ -258,6 +260,21 @@ fn handle(
                 }
             }
         }
+        ("GET", "/log/info") => {
+            let body = status.lock().map_or_else(
+                |_| r#"{"lines":[]}"#.to_owned(),
+                |status| {
+                    let lines = status
+                        .logs
+                        .iter()
+                        .map(|line| json(line))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(r#"{{"lines":[{lines}]}}"#)
+                },
+            );
+            Response::text(200, "application/json", body)
+        }
         ("GET", "/remote/status") => {
             let status = status
                 .lock()
@@ -382,6 +399,8 @@ button:active{background:#333}
 #seek,#volume,#speed{width:calc(100% - 32px);margin:0 16px 10px;accent-color:#5a8}
 #volume{margin-bottom:4px}
 #seek:disabled{opacity:.35}
+#logs{margin:0 16px 16px;padding:10px;background:#1b1b1b;border-radius:10px;max-height:240px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#bbb;white-space:pre-wrap;word-break:break-all}
+#logs[hidden]{display:none}
 </style></head>
 <body>
 <header><img id="art" alt="" hidden><div><h1>Pholix 遥控</h1><div id="meta">未连接</div></div></header>
@@ -407,11 +426,12 @@ button:active{background:#333}
 <button id="subtitles" onclick="track('subtitle')">字幕轨</button>
 <button id="danmakus" onclick="track('danmaku')">弹幕源</button>
 </main>
+<pre id="logs" hidden aria-label="日志"></pre>
 <script>
 const K="__TOKEN__";
 const meta=document.getElementById("meta"),bar=document.querySelector("#bar i"),art=document.getElementById("art"),seek=document.getElementById("seek"),volume=document.getElementById("volume"),speed=document.getElementById("speed");
 const subtitle=document.getElementById("subtitle"),danmaku=document.getElementById("danmaku"),scale=document.getElementById("scale");
-const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus");
+const subtitles=document.getElementById("subtitles"),danmakus=document.getElementById("danmakus"),logs=document.getElementById("logs");
 let dragging=false,draggingVolume=false,draggingSpeed=false,last={subtitle:true,danmaku:true,scale:0};
 art.onerror=()=>{art.hidden=true};
 seek.oninput=()=>{dragging=true};
@@ -448,7 +468,15 @@ async function poll(){try{
   subtitles.textContent=s.subtitleTrack||"字幕轨";
   danmakus.textContent=s.danmakuTrack||"弹幕源";
 }catch(e){meta.textContent="连接失败"}}
-poll();setInterval(poll,2000);
+async function pollLogs(){try{
+  const r=await fetch("/log/info?k="+encodeURIComponent(K),{cache:"no-store"});
+  if(!r.ok){logs.hidden=true;return}
+  const data=await r.json(),lines=Array.isArray(data.lines)?data.lines:[];
+  logs.textContent=lines.slice(-80).join("\n");
+  logs.hidden=lines.length===0;
+  logs.scrollTop=logs.scrollHeight;
+}catch(e){logs.hidden=true}}
+poll();pollLogs();setInterval(poll,2000);setInterval(pollLogs,5000);
 </script>
 </body></html>
 "##;
@@ -629,6 +657,7 @@ mod tests {
             scale: 2,
             subtitle_track: "字幕轨 1/2".to_owned(),
             danmaku_track: String::new(),
+            logs: Vec::new(),
         });
         let enabled = AtomicBool::new(true);
         let response = handle(
@@ -644,6 +673,45 @@ mod tests {
             body,
             r#"{"title":"片名 \"A\"\n","screen":"Player","artwork":"https://img/p.jpg","playing":true,"position":61,"duration":120,"volume":80,"speed":1.5,"subtitle":true,"danmaku":true,"scale":2,"subtitleTrack":"字幕轨 1/2","danmakuTrack":""}"#
         );
+    }
+
+    #[test]
+    fn log_info_returns_escaped_lines_and_requires_the_token() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let status = Mutex::new(Status {
+            logs: vec!["播放：片名".to_owned(), "错误：\"引号\"".to_owned()],
+            ..Status::default()
+        });
+        let enabled = AtomicBool::new(true);
+        let response = handle(
+            &request("/log/info", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            String::from_utf8(response.body).unwrap(),
+            r#"{"lines":["播放：片名","错误：\"引号\""]}"#
+        );
+        let denied = handle(
+            &request("/log/info", &[("k", "wrong")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(denied.status, 403);
+        enabled.store(false, Ordering::Relaxed);
+        let disabled = handle(
+            &request("/log/info", &[("k", "t")]),
+            "t",
+            &enabled,
+            &tx,
+            &status,
+        );
+        assert_eq!(disabled.status, 403);
     }
 
     #[test]
