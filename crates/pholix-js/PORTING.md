@@ -4,7 +4,7 @@
 
 | TV / catvod | Rust | 状态 |
 | --- | --- | --- |
-| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + 编解码/加密 + local/缓存 + stream/socket + ES 模块完成，dialog 已接 UI（含顶层 base64 `image`、`qrcode` 与 `copyable`；回调式 `onDialogAction` 未支持） |
+| `quickjs/*` + `assets/js`（CatVod JS 插件 Host） | `JsEngine` | 内核 + 编解码/加密 + local/缓存 + stream/socket + ES 模块完成，dialog 已接 UI（含顶层 base64 `image`、`qrcode`、`copyable` 与回调式 `onDialogAction`） |
 | `Spider` ABI 的 JS 实现 | `spider::JsSpider` | 经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`）均支持 |
 
 ## 已完成
@@ -26,6 +26,6 @@
 
 ## 未移植（按优先级）
 
-1. CatVod Host API：`dialog` 已接入 App（同步阻塞插件线程，UI 提交后返回 `{button, values}`；`multiselect` 已支持（←→ 选项、Enter 勾选、提交字符串数组）；`min/max`、`required` 输入校验、`cancelable`、顶层 `image`（base64 data URI）与 `qrcode`（`qrcodeSize` 1..=220）已实现；回调式 `onDialogAction` 未实现）、`openWeb`（按 `Web.isValid` 校验 `url`/`mode`，投递 `Screen::Web`，无内嵌 WebView 时降级为外部浏览器按钮并立即返回 `true`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3 与常用 Jsoup 后缀伪类，`:not(...)`/`:has(...)` 内嵌 `:contains`/`:has` 等伪类时递归解析（如 `.row:not(:contains(广告))`、`.row:has(a:contains(A))`）；`:not()`/`:has()` 空参数报错。
+1. CatVod Host API：`dialog` 已接入 App（同步阻塞插件线程，UI 提交后返回 `{button, values}`；`multiselect` 已支持（←→ 选项、Enter 勾选、提交字符串数组）；`min/max`、`required` 输入校验、`cancelable`、顶层 `image`（base64 data URI）与 `qrcode`（`qrcodeSize` 1..=220）已实现；回调式 `onDialogAction` 已实现：`host.dialog(options, id)` 经 `__pholix_dialog` 的会话通道（`pholix_core::dialog`）阻塞等待 UI 指令，按钮事件调用 JS `dialogActions.action(id, event)` 并抽干 Promise 得到补丁，补丁支持 `qrcode`/`message`/`image`/`values`/`inputs`/`buttons`/`errors`/`close`，回调抛错或补丁非法时插件侧收到异常）、`openWeb`（按 `Web.isValid` 校验 `url`/`mode`，投递 `Screen::Web`，无内嵌 WebView 时降级为外部浏览器按钮并立即返回 `true`）；`toast` 写入日志缓冲（无界面提示），`sleep` 在插件线程阻塞等待（上限 60s，关闭会话不中断）。`assets://` 模块已有内嵌资产目录。`htmlQuery` 支持标准 CSS3 与常用 Jsoup 后缀伪类，`:not(...)`/`:has(...)` 内嵌 `:contains`/`:has` 等伪类时递归解析（如 `.row:not(:contains(广告))`、`.row:has(a:contains(A))`）；`:not()`/`:has()` 空参数报错。
 2. 插件生命周期：安装/更新/哈希/manifest 与 `spider-crash.log` 已做（见第 11 条），运行时堆上限 128 MiB；缺插件管理 UI 与按插件配额。
 3. `catvod:host` 的 `connect`/`socketSend`/`socketClose` 已接入 `pholix-net::socket`（后台读线程 + 事件队列，`open`/`message`/`close`/`error`，二进制按 `ArrayBuffer` 回调）；`proxyUrl` 由宿主启动的 `/proxy` 服务提供基址（未启动时返回空串；`local=true` 用 `127.0.0.1`，`false` 用局域网地址；服务监听 `0.0.0.0`，与 TV 一样暴露给局域网）；`dialog` 见上，`openWeb` 已按 `Web.isValid` 校验并投递登录页；`getUserAgent` 优先调用 `set_user_agent_handler` 安装的处理器，未安装时回退 `pholix-net` 的默认 UA。`net.req`/`ws`/`stream`/`download`、`local`、文本/加密工具已可用。
