@@ -22,7 +22,7 @@
 10. `spider::JsSpider`：独立工作线程持有 `JsEngine`（`JsEngine` 非 `Send`，`Spider` 要求 `Send`），所有调用经通道串行；求值插件源码后按需调用 `init(extend)`；实现 `pholix_spider::Spider` 的 home/category/detail/search/player/live/action/proxy/manualVideoCheck/isVideoFormat，JSON 字符串原样透传（`liveContent`/`action` 解包成纯文本）。经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`、`export default class extends Spider`、`catvod:host` 桥）均支持。
 11. `catalog` 的 type 3 分支：下载 `.js` 源码并按 `api` 进程内缓存；同时落盘 `<data>/spider/<sha256(api)>/{source.js,manifest.json}`（url/siteKey/sha256/size/fetchedAt），读取时重算哈希，24 小时内直接命中，过期后网络失败回退旧副本；加载失败与「需重建实例」追加 `<data>/spider/spider-crash.log`；按 `site.key` 复用 `JsSpider`（`Mutex` + 进程级表）、`local` 目录取 `PHOLIX_DATA_DIR` → `$HOME/.local/share/pholix` → Android 私有目录；rquickjs 在 Android 上用 bindgen 生成绑定（`scripts/rune-pkg.sh` 注入 `LIBCLANG_PATH` 与 NDK sysroot 头文件），iOS 同样由脚本注入 iPhoneOS SDK 后 bindgen（`rune-pkg ios --debug` 已产出 xcframework）。
 
-12. 超时：`JsSpiderOptions::timeout`（默认 30s）在求值插件源码、`init` 和每次插件调用前设置 quickjs 中断截止时间；超时抛「JS 插件 … 超时」并把实例标记为不可复用（中断可能破坏 quickjs 引用计数）。`catalog` 收到「需重建实例」后从缓存表删除，下次点击重新启动插件。
+12. 超时与取消：`JsSpiderOptions::timeout`（默认 30s）在求值插件源码、`init` 和每次插件调用前设置 quickjs 中断截止时间；超时抛「JS 插件 … 超时」并把实例标记为不可复用（中断可能破坏 quickjs 引用计数）。`JsEngine::cancel_token` 返回跨线程 `CancelToken`，`JsSpider::cancel_token` 可在其它线程取消正在执行的调用（中断处理器检查取消标志，调用返回「已取消，需重建实例」并标记不可复用）；`JsSpider::invoke(name, args_json, timeout)` 可调用任意导出方法并覆盖本次超时，供 `/spider-api` 调试接口使用。`catalog` 收到「需重建实例」后从缓存表删除，下次点击重新启动插件。
 13. 按插件配额（TV `NetCache`/`NetStore`）：`net.cached` 缓存最多 64 条且总权重 ≤16 MiB（按缓存 JSON 字符串的 UTF-16 字节计，超限按时间淘汰最旧条目，仍返回本次结果）；`local` 存储每插件落盘 ≤16 MiB（`spider-local-<sha256>.json`），超限的 `set`/`delete` 回滚并抛「local 存储超出每插件配额（16 MiB）」。
 
 ## 未移植（按优先级）
