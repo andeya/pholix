@@ -1543,6 +1543,7 @@ dependencies = [
  "pholix-feature-home",
  "pholix-feature-list",
  "pholix-feature-live",
+ "pholix-feature-player",
  "pholix-feature-plugins",
  "pholix-feature-search",
  "pholix-feature-settings",
@@ -1653,6 +1654,11 @@ dependencies = [
 [[package]]
 name = "pholix-feature-player"
 version = "0.1.0"
+dependencies = [
+ "pholix-danmaku",
+ "pholix-ui",
+ "rune",
+]
 
 [[package]]
 name = "pholix-feature-plugins"

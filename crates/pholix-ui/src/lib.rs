@@ -223,6 +223,8 @@ pub enum Tap {
     PlayerSubtitleTrack,
     /// 在多个插件弹幕源之间循环。
     PlayerDanmakuTrack,
+    /// 播放页的「弹幕搜索」。
+    PlayerDanmakuSearch,
     /// 从本地文件载入字幕。
     PlayerLocalSubtitle,
     /// 字幕提前 0.5 秒。
@@ -247,6 +249,12 @@ pub enum Tap {
     PlayerRevPlay,
     /// 字幕站启用页的站点行。
     SubtitleService(usize),
+    /// 弹幕搜索页的「搜索」按钮。
+    DanmakuSearchSubmit,
+    /// 弹幕搜索页的「弹幕库地址」按钮。
+    DanmakuSearchSettings,
+    /// 弹幕搜索页的结果行。
+    DanmakuResult(usize),
     /// 投屏页的设备行。
     Cast(usize),
     /// 投屏控制：音量 -10。
