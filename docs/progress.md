@@ -248,6 +248,7 @@
 
 | 5.7 | 内嵌图片缓存（`/image/<md5>`） | 完成（无宿主调用方） | 复刻 TV `ImgUtil.cache`/`Image.java`：`pholix-server::image::ImageCache::cache(url)` 非 data URI 原样返回，`data:image/*;base64,…`（≤8 MiB）解码后按 MD5 缓存并返回 `/image/<md5>`，缓存按解码后字节计 16 MiB 上限、淘汰最旧条目、重复缓存移到最新；`GET`/`HEAD /image/<key>` 返回原 MIME 与字节（未知 404、其它方法 405）；宿主 `ensure_proxy_server` 接入；2 个 crate 测试（地址/404/405 与权重淘汰）；clippy、arch-check、wasm check 通过 |
 
+| 5.8d | 插件调试源码上传（`/spider-api/upload`） | 完成（桌面单测） | 复刻 TV `Client.upload`：解析 `multipart/form-data` 的 `source` 文件（文件名非空、无 `/`/`\`、`.js`，否则 400 `Choose a .js file`），超过 2 MiB 返回 500 `Source is too large`，写入 `<root>/spider-test/<会话>/<文件名>` 后按选择源码处理（打开 `SpiderSource`、释放实例、状态 `idle`）；`/format`、`/spiders` 仍 501/400；新增 1 个 server 测试；clippy、arch-check 通过 |
 | 5.8c | 插件调试源码路由（选择/保存/版本/恢复） | 完成（桌面单测） | 复刻 TV `SpiderTest.Client` 的源码操作并接入 `/spider-api`：`POST /file` 校验 `path` 在根目录内且为 `.js` 文件并打开 `SpiderSource`（根目录外 403、非 `.js`/不存在 400），`POST /save`（版本不符/文件已变 409）、`POST /checkpoint`、`GET /versions`、`POST /version`（非法 id 400）、`POST /restore`（路径或版本不符 409）均要求空闲状态与已选源码（否则 409 `Open a source file first`），成功后释放实例并复位 `idle`；`SpiderHost` 新增 `history_root`（app 用 `<data>/cache/spider-source-history`，缺省回落根目录 `.spider-source-history`）；`/upload` 仍 501；新增 1 个 server 测试并更新未支持端点测试；clippy、arch-check、wasm check 通过 |
 | 5.8b | 插件源码版本历史模块（`SpiderSource`） | 完成（纯文件逻辑） | 复刻 TV `SpiderSource`：`pholix-server::spider_source::SpiderSource` 打开源码（严格 UTF-8、2 MiB 上限、保留 BOM 与 CRLF、快照 `{name, path, text, version, writable}`），保存前校验传入版本与磁盘文件一致、首次保存自动留原版本快照、原子写盘；`checkpoint` 写 `<history_root>/<md5(规范路径)>/<43 位 id>.bak` 并清理超过 8 个的旧快照；`versions`（`id/time/size/current`）、`version`（校验 id 格式与内容指纹）、`restore`（校验路径与版本、先快照再恢复、重置 backed_up）；`SourceError` 按 TV 文案与状态码（400/403/409/500）分类；新增 3 个 crate 测试；`/file` 等路由待接入；clippy、arch-check 通过 |
 | 5.8a | 插件调试目录列表（`/spider-api/files`） | 完成（桌面单测） | 复刻 TV `SpiderTest.list`：`GET /spider-api/files`（需会话头）按 `path` 参数（默认宿主根目录）列目录，规范化后须在根目录内否则 403 `Choose a file in shared storage`，不可打开/非目录 500 `Cannot open folder. Check file permission.`；返回 `{path, parent, entries:[{name, path, directory}]}`，目录优先、名称忽略大小写排序，只列目录与 `.js` 文件（JS-only 差异），根目录 `parent` 为 null；新增 1 个 server 测试并更新未支持端点测试；clippy、arch-check 通过 |
@@ -274,4 +275,4 @@
 
 1. 字幕：ChatGPT 登录接入（协议/校验、账号状态与流式翻译解析已完成，余本地回调监听、凭据落盘、账号 UI 与播放页接入）与 OCR。
 2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时与源码上传（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore` 已实现）。
+3. 其他：i18n、更新器（平台下载/安装/通知）、Python/Node/JAR 插件运行时（当前空壳）；`/spider-api` 的 Python/Java 运行时（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload` 已实现）。
