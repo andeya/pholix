@@ -1667,6 +1667,45 @@ fn translate_cue(
     Err(last_error)
 }
 
+/// 拉取翻译服务的模型列表（最多 `MAX_PAGES` 页）；中途失败返回已取到的部分。
+fn fetch_translation_models(config: &pholix_subtitle::translate::Config) -> Vec<String> {
+    use pholix_subtitle::translate::models;
+
+    let Some(first) = models::models_url(config) else {
+        return Vec::new();
+    };
+    let Ok(client) = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+    else {
+        return Vec::new();
+    };
+    let mut collected = Vec::new();
+    let mut next = Some(first.clone());
+    let mut page = 1;
+    while let Some(url) = next.take() {
+        let request = models::models_request(config, &url);
+        let Ok((status, body)) = send_subtitle_request(&client, &request) else {
+            break;
+        };
+        if !(200..300).contains(&status) || body.len() > models::MAX_RESPONSE_BYTES {
+            break;
+        }
+        let Ok(parsed) = models::parse_models_page(config, &first, page, &body) else {
+            break;
+        };
+        for model in parsed.models {
+            if !collected.contains(&model) {
+                collected.push(model);
+            }
+        }
+        next = parsed.next;
+        page += 1;
+        if page > models::MAX_PAGES {
+            break;
+        }
+    }
+    collected
+}
+
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
     let format = pholix_subtitle::Format::detect(&item.name)
         .or_else(|| pholix_subtitle::Format::detect(&item.url))
@@ -2421,6 +2460,7 @@ pub struct AppState {
     subtitle_services: Option<SubtitleServicesState>,
     translation_services: Option<TranslationServicesState>,
     translation_edit: Option<TranslationServiceEditState>,
+    translation_models_rx: Option<Receiver<Vec<String>>>,
     /// 设置页的单行文本编辑（配置地址 / 自定义 UA）。
     text_edit: Option<TextSettingState>,
     history_key: String,
@@ -4007,6 +4047,7 @@ impl AppState {
             subtitle_services: None,
             translation_services: None,
             translation_edit: None,
+            translation_models_rx: None,
             text_edit: None,
             history_key: String::new(),
             episode_url: String::new(),
@@ -4993,6 +5034,7 @@ impl AppState {
             }
             Screen::TranslationServiceEdit => {
                 self.translation_edit = None;
+                self.translation_models_rx = None;
                 self.screen = Screen::TranslationServices;
             }
             Screen::TranslationServices => {
@@ -5245,6 +5287,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
     dirty |= state.poll_keys();
+    dirty |= state.poll_translation_models();
     dirty |= state.poll_translation_edit();
     dirty |= state.poll_text_edit();
     dirty |= state.pump_cast_receive();
@@ -6214,6 +6257,10 @@ impl AppState {
                 }
                 self.activate_translation_service()
             }
+            (Screen::TranslationServiceEdit, pholix_ui::Tap::TranslationModel(index)) => self
+                .translation_edit
+                .as_mut()
+                .is_some_and(|edit| edit.select_model(index)),
             (Screen::Cast, pholix_ui::Tap::Cast(index)) => {
                 self.cast.select(index) && self.cast_selected()
             }
@@ -9175,9 +9222,83 @@ impl AppState {
         match action {
             TranslationServicesAction::Changed => self.sync_translation_services_settings(),
             TranslationServicesAction::Edit(service) => {
-                let setting = self.settings.settings().translation_setting(service);
-                self.translation_edit = Some(TranslationServiceEditState::new(service, &setting));
-                self.screen = Screen::TranslationServiceEdit;
+                self.open_translation_edit(service);
+                true
+            }
+        }
+    }
+
+    /// 打开翻译服务编辑页；有模型的服务顺带拉取可选模型列表。
+    fn open_translation_edit(&mut self, service: pholix_subtitle::translate::Service) {
+        let setting = self.settings.settings().translation_setting(service);
+        self.translation_edit = Some(TranslationServiceEditState::new(service, &setting));
+        self.translation_models_rx = None;
+        if service.has_model() {
+            let config = self
+                .settings
+                .settings()
+                .translation_config(service)
+                .with_resolved_model();
+            self.start_translation_models(config);
+        }
+        self.screen = Screen::TranslationServiceEdit;
+    }
+
+    /// 后台拉取模型列表；结果由 `poll_translation_models` 交给编辑页。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_translation_models(&mut self, config: pholix_subtitle::translate::Config) {
+        if cfg!(test) || pholix_subtitle::translate::models::models_url(&config).is_none() {
+            return;
+        }
+        if let Some(edit) = self.translation_edit.as_mut() {
+            edit.set_models_loading(true);
+        }
+        let (tx, rx) = mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let models = fetch_translation_models(&config);
+            let _ = tx.send(models);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.translation_models_rx = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn start_translation_models(&mut self, config: pholix_subtitle::translate::Config) {
+        if cfg!(test) || pholix_subtitle::translate::models::models_url(&config).is_none() {
+            return;
+        }
+        if let Some(edit) = self.translation_edit.as_mut() {
+            edit.set_models_loading(true);
+        }
+        let models = fetch_translation_models(&config);
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(models);
+        self.translation_models_rx = Some(rx);
+    }
+
+    /// 模型列表到达后填入编辑页；编辑页已关闭时丢弃。
+    fn poll_translation_models(&mut self) -> bool {
+        let Some(rx) = self.translation_models_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(models) => {
+                self.translation_models_rx = None;
+                if let Some(edit) = self.translation_edit.as_mut() {
+                    edit.set_models(models);
+                    return true;
+                }
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.translation_models_rx = None;
+                if let Some(edit) = self.translation_edit.as_mut() {
+                    edit.set_models_loading(false);
+                }
                 true
             }
         }
@@ -9196,6 +9317,7 @@ impl AppState {
         let key = edit.key();
         let model = edit.model();
         self.translation_edit = None;
+        self.translation_models_rx = None;
         let mut settings = self.settings.settings();
         settings.save_translation_setting(service, &endpoint, &key, &model);
         let ready = settings.translation_service_ready(service);
@@ -10194,7 +10316,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ),
         Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
             || status_page(dark, "翻译服务", "", "translation-edit-empty"),
-            |edit| edit.view(dark),
+            |edit| edit.view(dark, &state.taps),
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
@@ -16732,6 +16854,36 @@ mod tests {
                 .settings()
                 .translation_service_ready(Service::DeepL)
         );
+    }
+
+    #[test]
+    fn translation_models_arrive_and_fill_the_model_field() {
+        use pholix_feature_settings::TranslationServiceSetting;
+        use pholix_subtitle::translate::Service;
+        let setting = TranslationServiceSetting::default();
+        let (tx, rx) = mpsc::channel();
+        tx.send(vec![
+            "gemini-3.5-flash-lite".to_owned(),
+            "gemini-3.8-flash".to_owned(),
+        ])
+        .unwrap();
+        let mut state = AppState {
+            screen: Screen::TranslationServiceEdit,
+            translation_edit: Some(TranslationServiceEditState::new(Service::Gemini, &setting)),
+            translation_models_rx: Some(rx),
+            ..AppState::default()
+        };
+        assert!(state.poll_translation_models());
+        assert!(state.translation_models_rx.is_none());
+        assert_eq!(state.translation_edit.as_ref().unwrap().models().len(), 2);
+        assert!(state.apply_tap(pholix_ui::Tap::TranslationModel(1)));
+        assert_eq!(
+            state.translation_edit.as_ref().unwrap().model(),
+            "gemini-3.8-flash"
+        );
+        assert!(!state.apply_tap(pholix_ui::Tap::TranslationModel(9)));
+        assert!(state.back());
+        assert_eq!(state.screen, Screen::TranslationServices);
     }
 
     #[test]
