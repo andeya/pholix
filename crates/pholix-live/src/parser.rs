@@ -221,6 +221,7 @@ struct Setting {
     parse: Option<i32>,
     force_key: bool,
     header: BTreeMap<String, String>,
+    drm_header: BTreeMap<String, String>,
 }
 
 impl Setting {
@@ -273,12 +274,11 @@ impl Setting {
         } else if line.starts_with("#EXTVLCOPT:http-referrer") {
             self.referer = value_after_ci(line, "referrer=");
         } else if line.starts_with("#KODIPROP:inputstream.adaptive.license_key") {
-            self.key = value_after_ci(line, "license_key=").or_else(|| {
-                line.split_once('#')
-                    .and_then(|(_, rest)| rest.split_once(':').map(|(_, v)| v.trim().to_owned()))
-            });
+            self.key(line);
         } else if line.starts_with("#KODIPROP:inputstream.adaptive.license_type") {
             self.kind = value_after_ci(line, "license_type=");
+        } else if line.starts_with("#KODIPROP:inputstream.adaptive.drm_legacy") {
+            self.drm_legacy(line);
         } else if line.starts_with("#KODIPROP:inputstream.adaptive.manifest_type") {
             if let Some(value) = value_after_ci(line, "manifest_type=") {
                 self.format = Some(normalize_format(&value));
@@ -315,7 +315,14 @@ impl Setting {
         if !self.header.is_empty() {
             channel.header.clone_from(&self.header);
         }
-        // DRM 只保留原始 key/type；UUID 归一在播放层。
+        if let (Some(key), Some(kind)) = (&self.key, &self.kind) {
+            channel.drm = Some(pholix_core::model::Drm {
+                key: key.clone(),
+                kind: kind.clone(),
+                force_key: self.force_key,
+                header: self.drm_header.clone(),
+            });
+        }
     }
 
     fn clear(&mut self) {
@@ -355,6 +362,63 @@ impl Setting {
     fn referer(&mut self, line: &str) {
         self.referer =
             value_after_ci(line, "referer=").or_else(|| value_after_ci(line, "referrer="));
+    }
+
+    fn key(&mut self, line: &str) {
+        let raw = line.split("license_key=").nth(1).unwrap_or(line).trim();
+        if raw.starts_with("http") {
+            let (key, headers) = raw
+                .split_once('|')
+                .map_or((raw, None), |(key, rest)| (key.trim(), Some(rest)));
+            if let Some(headers) = headers {
+                self.drm_headers(headers);
+            }
+            self.key = Some(key.to_owned());
+        } else {
+            // TV 在 localKey 里用 ClearKey 归一；这里保留原始字符串，UUID 归一留给播放层。
+            self.key = Some(raw.to_owned());
+        }
+    }
+
+    fn drm_legacy(&mut self, line: &str) {
+        let raw = line.split("drm_legacy=").nth(1).unwrap_or_default().trim();
+        if let Some((kind, key)) = raw.split_once('|') {
+            let kind = kind.trim();
+            self.kind = Some(
+                kind.split("license_type=")
+                    .nth(1)
+                    .map_or(kind, str::trim)
+                    .to_owned(),
+            );
+            self.key(key.trim());
+        } else {
+            self.kind = None;
+            self.key = None;
+        }
+    }
+
+    fn drm_headers(&mut self, line: &str) {
+        if line.contains('|') {
+            for text in line.split('|') {
+                self.drm_headers(text);
+            }
+            return;
+        }
+        for pair in line.trim().split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().trim_matches('"');
+            let value = value.trim().trim_matches('"');
+            match key {
+                "drmScheme" => self.kind = Some(value.to_owned()),
+                "drmLicense" => self.key = Some(value.to_owned()),
+                _ if !key.is_empty() => {
+                    self.drm_header.insert(key.to_owned(), value.to_owned());
+                }
+                _ => {}
+            }
+        }
     }
 
     fn header(&mut self, line: &str) {
@@ -563,6 +627,51 @@ mod tests {
         assert!(channel.catchup.as_ref().is_some_and(|c| c.kind == "append"));
         assert_eq!(channel.epg, "http://epg.example/c1/CCTV1.xml");
         assert_eq!(channel.logo, "http://logo.example/c1/CCTV1/own.png.png");
+    }
+
+    #[test]
+    fn kodiprop_drm_license_and_legacy_fill_channel_drm() {
+        let mut live = Live::default();
+        parse(
+            &mut live,
+            "#EXTM3U\n\
+forceKey=true\n\
+#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha\n\
+#KODIPROP:inputstream.adaptive.license_key=https://license.example/key|X-Drm=1\n\
+#KODIPROP:inputstream.adaptive.stream_headers=drmScheme=override&X-Stream=3\n\
+#EXTINF:-1,HTTP DRM\n\
+http://a.m3u8\n\
+#EXTINF:-1,Legacy DRM\n\
+#KODIPROP:inputstream.adaptive.drm_legacy=clearkey|https://license.example/legacy|X-Legacy=2\n\
+http://b.m3u8\n",
+        );
+        let first = &live.groups[0].channel[0];
+        let drm = first.drm.as_ref().unwrap();
+        assert_eq!(drm.key, "https://license.example/key");
+        assert_eq!(drm.kind, "override");
+        assert!(drm.force_key);
+        assert_eq!(drm.header.get("X-Drm").map(String::as_str), Some("1"));
+        assert_eq!(first.header.get("X-Stream").map(String::as_str), Some("3"));
+        let second = &live.groups[0].channel[1];
+        let drm = second.drm.as_ref().unwrap();
+        assert_eq!(drm.key, "https://license.example/legacy");
+        assert_eq!(drm.kind, "clearkey");
+        assert_eq!(drm.header.get("X-Legacy").map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn channel_json_keeps_timeshift_and_drm() {
+        let channel: Channel = serde_json::from_str(
+            r#"{"name":"C1","timeshift":{"url":"http://t/{time}","start":100,"window":3600},"drm":{"key":"k","type":"t","forceKey":true,"header":{"X":"1"}}}"#,
+        )
+        .unwrap();
+        let timeshift = channel.timeshift.as_ref().unwrap();
+        assert_eq!(timeshift.url, "http://t/{time}");
+        assert_eq!((timeshift.start, timeshift.window), (100, 3600));
+        let drm = channel.drm.as_ref().unwrap();
+        assert_eq!((drm.key.as_str(), drm.kind.as_str()), ("k", "t"));
+        assert!(drm.force_key);
+        assert_eq!(drm.header.get("X").map(String::as_str), Some("1"));
     }
 
     #[test]

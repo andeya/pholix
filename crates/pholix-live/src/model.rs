@@ -185,10 +185,14 @@ pub struct Channel {
     pub tvg_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catchup: Option<Catchup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeshift: Option<pholix_core::model::Timeshift>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub header: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drm: Option<pholix_core::model::Drm>,
 }
 
 impl Channel {
