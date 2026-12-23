@@ -161,6 +161,7 @@
 | 3.7aa | 外部弹幕字体 | 完成 | 设置页新增「弹幕字体」「恢复默认弹幕字体」两行，与字幕字体共用选择/清洗/落盘/启动重注册流程（`danmaku_font_file`）；弹幕 `TextStyle` 经 `DanmakuView.family` 指向注册字体族，未设置时回退内置字体；1 个 settings 测试 + 1 个根测试（注册落盘与重置）并更新弹幕样式断言；wasm check、clippy、arch-check 通过 |
 | 3.7z | 外部字幕字体 | 完成 | 设置页新增「字幕字体」「恢复默认字体」两行；「字幕字体」经 Rune `Tx::pick_file`（ttf/otf/ttc/otc，≤32 MiB）读取字体，`Tx::add_font` 注册到 Rune 字体集合并取首个族名，字幕 `TextStyle` 用 `Family::intern` 指向该族；字体字节复制到 `<data>/fonts/<清洗文件名>`（主名 ≤48 字符），文件名存 `settings.json` 的 `subtitle_font_file`，启动时在 `poll` 读回重新注册；「恢复默认字体」清空设置并回退内置字体；1 个 settings 测试 + 4 个根测试（文件名清洗、目录读取、注册落盘与重置、非字体文件拒绝）；wasm check、clippy、arch-check 通过 |
 | 3.7ab | 公共字幕翻译 API | 完成（纯请求/解析） | 复刻 TV `PublicSubtitleTranslationApi`：`pholix-subtitle::translate` 支持 MyMemory（`langpair=autodetect|<语言>`，单句 ≤500 UTF-8 字节）与 Google gtx（`client=gtx&sl=auto&tl=<语言>&dt=t&q=`）的请求构造与响应解析；MyMemory 429/`quotaFinished` 映射 `Error::RateLimited`，非 200/字段非法报错；Google 拼接非空译文、非字符串报错；目标语言为空或含控制字符拒绝；2 个 crate 测试；播放页接入与其余翻译服务待后续；clippy、arch-check、wasm check 通过 |
+| 3.7aj | 翻译服务优先级与自动排序 | 完成 | `Settings.translation_priority`（TV 服务名列表，落 `settings.json`）决定列表与播放页调度顺序：已配置优先级在前，其余按 AI 服务优先、Google gtx、Index Translate、MyMemory；`apply_translation_probe_order` 按测速结果重排（只计测速成功的可用服务，无成功则不变）；翻译服务列表页按优先级排列并新增「自动排序」按钮（`Tap::TranslationAutoSort`）：原生端对全部可用服务并发测速（线程 + channel + waker，失败计 0 不计入排序），全部返回后重排、落盘并在页面提示「已按测速排序」/失败原因；Web 端提示不支持；新增 2 个 settings 测试 + 1 个根测试；clippy、arch-check、wasm check 通过 |
 | 3.7ai | 字幕翻译批量调度 | 完成 | 复刻 TV `translateSegments`/`translateDeepLBatch`：`pholix-subtitle::translate` 新增 `uses_numbered_batches`、`batch_size`（DeepL/Custom 16、编号批量 8、其余 1）、`deep_l_batch_request`（正文超 128 KiB 时折半缩批，单条超限报错）、`parse_custom`；播放页「翻译字幕」改为先收集非空文本按服务批量翻译再按原下标填回（空文本与时间轴不变，整批失败换下一个服务，429 报限流）；新增 1 个 crate 测试并更新根测试；clippy、arch-check、wasm check 通过 |
 | 3.7ah | 翻译服务连通测试 | 完成 | 编辑页新增「测试连接」按钮（`Tap::TranslationTest`）：先用当前字段构造并校验配置，不完整直接报缺失字段（地址/密钥/模型）；合法则用 TV 例句（目标语言 `en` 用中文句，否则英文句）调 `request_for`/`parse_for`（原生线程 + channel + waker，wasm 同步，测试跳过网络，429 报限流），结果以「测试通过：译文」/「测试失败：原因」写在编辑页，测试中显示「正在测试…」且不重复发起，关闭/保存编辑页丢弃未完成结果；新增 1 个 settings 测试 + 1 个根测试；clippy、arch-check、wasm check 通过 |
 | 3.7ag | 翻译服务模型选择 | 完成 | 打开带模型字段的翻译服务编辑页时，宿主后台按 `translate::models` 分页拉取模型列表（原生线程 + channel + waker，wasm 同步，上限 6 页/512 KiB，测试跳过网络）；到达后编辑页在模型输入框下方列出「可选模型」（`Tap::TranslationModel`，点击填入输入框，当前模型高亮），加载中显示「正在获取模型列表…」；关闭/保存编辑页丢弃未完成请求；新增 1 个 settings 测试 + 1 个根测试；clippy、arch-check、wasm check 通过 |
@@ -257,7 +258,7 @@
 
 ### 可推进（按建议优先级）
 
-1. 字幕：翻译模型探测/连通测试、优先级排序与 OCR。
+1. 字幕：翻译缓存/取消/流式输出、ChatGPT 登录与 OCR。
 2. 遥控：配对码/多用户鉴权。
 3. JS 插件：`/spider-api` 插件调试接口（TV `SpiderTest.java`）。
 4. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
