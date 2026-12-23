@@ -182,4 +182,3 @@
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| 6.1 | Web PWA 与离线缓存 | 完成（构建 + 静态资源校验） | `packaging/web/manifest.webmanifest`（standalone、192/512 图标、主题色）、`sw.js`（同源 GET 缓存优先、后台更新、版本淘汰、skipWaiting/claim）、`index.html` 注册 SW 并带 manifest/主题/apple 图标；`rune.toml [rune-pkg.web] assets` 让 rune-pkg 把清单/SW/图标复制到 `dist/web`（本仓 `ander` 工具升级 `d8d554a`）；`rune-pkg wasm` 产物含四个文件，index 引用正确；`node --check sw.js`、内嵌 boot JS 检查通过；浏览器不可用，未做真机 E2E |
