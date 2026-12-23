@@ -85,6 +85,8 @@ pub struct Settings {
     pub translation_services: std::collections::BTreeMap<String, TranslationServiceSetting>,
     /// 字幕翻译服务优先级（TV 服务名列表）；空列表表示默认顺序。
     pub translation_priority: Vec<String>,
+    /// 界面语言：空串跟随系统，否则为 locale id（`en`/`zh-Hans`/`zh-Hant`）。
+    pub language: String,
 }
 
 /// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
@@ -382,6 +384,7 @@ impl Default for Settings {
             subtitle_translate_lang: "zh-CN".to_owned(),
             translation_services: std::collections::BTreeMap::new(),
             translation_priority: Vec::new(),
+            language: String::new(),
         }
     }
 }
@@ -421,7 +424,7 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 42;
+const ROWS: usize = 43;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -773,7 +776,7 @@ impl SettingsState {
             }
             37 => {
                 if self.settings.subtitle_font_file.is_empty() {
-                    self.note = "当前已是默认字体".to_owned();
+                    self.note = pholix_ui::t!("settings.default_font_note").to_owned();
                 } else {
                     self.settings.subtitle_font_file.clear();
                     self.action = Some(SettingsAction::Changed);
@@ -786,7 +789,7 @@ impl SettingsState {
             }
             39 => {
                 if self.settings.danmaku_font_file.is_empty() {
-                    self.note = "当前已是默认字体".to_owned();
+                    self.note = pholix_ui::t!("settings.default_font_note").to_owned();
                 } else {
                     self.settings.danmaku_font_file.clear();
                     self.action = Some(SettingsAction::Changed);
@@ -798,6 +801,7 @@ impl SettingsState {
                 self.action = Some(SettingsAction::TranslationServices);
                 true
             }
+            42 => self.cycle_language(1),
             _ => false,
         }
     }
@@ -817,6 +821,7 @@ impl SettingsState {
             20 => self.cycle_danmaku_seconds(step),
             24 => self.cycle_theme(step),
             40 => self.cycle_translate_lang(step),
+            42 => self.cycle_language(step),
             _ => false,
         }
     }
@@ -886,6 +891,13 @@ impl SettingsState {
         true
     }
 
+    fn cycle_language(&mut self, step: i32) -> bool {
+        self.settings.language =
+            pholix_ui::i18n::cycle_language(&self.settings.language, step).to_owned();
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
     fn cycle_translate_lang(&mut self, step: i32) -> bool {
         let current = TRANSLATE_LANGS
             .iter()
@@ -926,66 +938,157 @@ impl SettingsState {
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let rows = [
-            ("弹幕", on_off(self.settings.danmaku)),
-            ("字幕", on_off(self.settings.subtitle)),
-            ("默认倍速", format!("{:.2}x", self.settings.speed)),
-            ("重新加载配置", String::new()),
-            ("清空观看历史", String::new()),
-            ("清空收藏", String::new()),
-            ("投屏到设备", String::new()),
-            ("接收投屏", on_off(self.settings.cast_receive)),
-            ("导出备份", String::new()),
-            ("从最新备份恢复", String::new()),
-            ("字幕站点密钥", key_summary(&self.settings)),
-            ("无痕播放", on_off(self.settings.incognito)),
-            ("网页遥控", on_off(self.settings.remote_enabled)),
-            ("配置地址", config_summary(&self.settings)),
-            ("预取下一集", on_off(self.settings.preload_next)),
-            ("画面比例", scale_label(self.settings.scale_mode)),
             (
-                "字幕大小",
+                pholix_ui::t!("settings.danmaku"),
+                on_off(self.settings.danmaku),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle"),
+                on_off(self.settings.subtitle),
+            ),
+            (
+                pholix_ui::t!("settings.default_speed"),
+                format!("{:.2}x", self.settings.speed),
+            ),
+            (pholix_ui::t!("settings.reload_config"), String::new()),
+            (pholix_ui::t!("settings.clear_history"), String::new()),
+            (pholix_ui::t!("settings.clear_favorites"), String::new()),
+            (pholix_ui::t!("settings.cast_device"), String::new()),
+            (
+                pholix_ui::t!("settings.cast_receive"),
+                on_off(self.settings.cast_receive),
+            ),
+            (pholix_ui::t!("settings.export_backup"), String::new()),
+            (pholix_ui::t!("settings.import_backup"), String::new()),
+            (
+                pholix_ui::t!("settings.subtitle_keys"),
+                key_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.incognito"),
+                on_off(self.settings.incognito),
+            ),
+            (
+                pholix_ui::t!("settings.remote"),
+                on_off(self.settings.remote_enabled),
+            ),
+            (
+                pholix_ui::t!("settings.config_url"),
+                config_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.preload_next"),
+                on_off(self.settings.preload_next),
+            ),
+            (
+                pholix_ui::t!("settings.scale"),
+                scale_label(self.settings.scale_mode),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_size"),
                 format!("{}%", nearest(&SUBTITLE_SIZES, self.settings.subtitle_size)),
             ),
-            ("字幕位置", bottom_label(self.settings.subtitle_bottom)),
             (
-                "弹幕大小",
+                pholix_ui::t!("settings.subtitle_position"),
+                bottom_label(self.settings.subtitle_bottom),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_size"),
                 format!("{}%", nearest(&DANMAKU_SCALES, self.settings.danmaku_scale)),
             ),
             (
-                "弹幕不透明度",
+                pholix_ui::t!("settings.danmaku_opacity"),
                 format!("{}%", nearest(&DANMAKU_ALPHAS, self.settings.danmaku_alpha)),
             ),
             (
-                "弹幕速度",
-                format!(
-                    "{} 秒",
-                    nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds)
+                pholix_ui::t!("settings.danmaku_speed"),
+                pholix_ui::i18n::format(
+                    pholix_ui::i18n::key("settings.seconds"),
+                    &[(
+                        "seconds",
+                        &nearest(&DANMAKU_SECONDS, self.settings.danmaku_seconds),
+                    )],
                 ),
             ),
-            ("滚动弹幕", on_off(self.settings.danmaku_show_scroll)),
-            ("顶部弹幕", on_off(self.settings.danmaku_show_top)),
-            ("底部弹幕", on_off(self.settings.danmaku_show_bottom)),
-            ("主题", theme_label(self.theme()).to_owned()),
-            ("插件管理", String::new()),
-            ("自定义 UA", ua_summary(&self.settings)),
-            ("直播跨分组", on_off(self.settings.live_across)),
-            ("直播失败换线", on_off(self.settings.live_change)),
-            ("直播上下台反转", on_off(self.settings.live_invert)),
-            ("启动进入直播", on_off(self.settings.boot_live)),
-            ("加载弹幕", on_off(self.settings.danmaku_load)),
-            ("自动搜索弹幕", on_off(self.settings.danmaku_auto)),
-            ("插件弹幕优先", on_off(self.settings.danmaku_spider_first)),
-            ("弹幕库地址", api_summary(&self.settings)),
-            ("字幕站点", subtitle_services_summary(&self.settings)),
-            ("字幕字体", font_summary(&self.settings.subtitle_font_file)),
-            ("恢复默认字体", String::new()),
-            ("弹幕字体", font_summary(&self.settings.danmaku_font_file)),
-            ("恢复默认弹幕字体", String::new()),
             (
-                "字幕翻译语言",
+                pholix_ui::t!("settings.danmaku_scroll"),
+                on_off(self.settings.danmaku_show_scroll),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_top"),
+                on_off(self.settings.danmaku_show_top),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_bottom"),
+                on_off(self.settings.danmaku_show_bottom),
+            ),
+            (
+                pholix_ui::t!("settings.theme"),
+                theme_label(self.theme()).to_owned(),
+            ),
+            (pholix_ui::t!("settings.plugins"), String::new()),
+            (
+                pholix_ui::t!("settings.user_agent"),
+                ua_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.live_across"),
+                on_off(self.settings.live_across),
+            ),
+            (
+                pholix_ui::t!("settings.live_change"),
+                on_off(self.settings.live_change),
+            ),
+            (
+                pholix_ui::t!("settings.live_invert"),
+                on_off(self.settings.live_invert),
+            ),
+            (
+                pholix_ui::t!("settings.boot_live"),
+                on_off(self.settings.boot_live),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_load"),
+                on_off(self.settings.danmaku_load),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_auto"),
+                on_off(self.settings.danmaku_auto),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_spider_first"),
+                on_off(self.settings.danmaku_spider_first),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_api"),
+                api_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_sites"),
+                subtitle_services_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_font"),
+                font_summary(&self.settings.subtitle_font_file),
+            ),
+            (pholix_ui::t!("settings.subtitle_font_reset"), String::new()),
+            (
+                pholix_ui::t!("settings.danmaku_font"),
+                font_summary(&self.settings.danmaku_font_file),
+            ),
+            (pholix_ui::t!("settings.danmaku_font_reset"), String::new()),
+            (
+                pholix_ui::t!("settings.translate_language"),
                 translate_lang_label(&self.settings.subtitle_translate_lang).to_owned(),
             ),
-            ("翻译服务", translation_services_summary(&self.settings)),
+            (
+                pholix_ui::t!("settings.translation_services"),
+                translation_services_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.language"),
+                pholix_ui::i18n::language_label(&self.settings.language),
+            ),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -1005,7 +1108,7 @@ impl SettingsState {
             ));
         }
         body = body.child(
-            text("↑↓ 选择 · ←→/Enter 切换 · Esc 返回")
+            text(pholix_ui::t!("settings.help"))
                 .key("settings-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1018,7 +1121,7 @@ impl SettingsState {
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page("设置", dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.title"), dark, body)
     }
 }
 
@@ -1036,15 +1139,15 @@ fn translate_lang_label(lang: &str) -> &'static str {
 fn font_summary(file: &str) -> String {
     let file = file.trim();
     if file.is_empty() {
-        "默认".to_owned()
+        pholix_ui::t!("settings.default").to_owned()
     } else {
         file.to_owned()
     }
 }
 
-/// 配置地址摘要：只显示 host，避免设置页被长 URL 撑开。
-fn config_summary(settings: &Settings) -> String {
-    let url = settings.config_url.trim();
+/// 地址摘要：只显示 host，避免长 URL/模板撑开设置页。
+fn configured_summary(value: &str) -> String {
+    let url = value.trim();
     if url.is_empty() {
         return String::new();
     }
@@ -1055,31 +1158,28 @@ fn config_summary(settings: &Settings) -> String {
         .split('/')
         .next()
         .unwrap_or(url);
-    format!("已配置 {host}")
+    pholix_ui::i18n::format(
+        pholix_ui::i18n::key("settings.configured"),
+        &[("host", &host)],
+    )
 }
 
-/// 弹幕库地址摘要：只显示 host，避免长模板撑开设置页。
+/// 配置地址摘要。
+fn config_summary(settings: &Settings) -> String {
+    configured_summary(&settings.config_url)
+}
+
+/// 弹幕库地址摘要。
 fn api_summary(settings: &Settings) -> String {
-    let url = settings.danmaku_api_url.trim();
-    if url.is_empty() {
-        return String::new();
-    }
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or(url);
-    format!("已配置 {host}")
+    configured_summary(&settings.danmaku_api_url)
 }
 
 /// 自定义 UA 摘要：只显示是否覆盖，避免长 UA 撑开设置页。
 fn ua_summary(settings: &Settings) -> String {
     if settings.user_agent.trim().is_empty() {
-        "默认".to_owned()
+        pholix_ui::t!("settings.default").to_owned()
     } else {
-        "已自定义".to_owned()
+        pholix_ui::t!("settings.custom").to_owned()
     }
 }
 
@@ -1094,9 +1194,20 @@ pub fn key_count(settings: &Settings) -> usize {
 
 fn key_summary(settings: &Settings) -> String {
     match key_count(settings) {
-        0 => "未配置".to_owned(),
-        count => format!("已配置 {count} 个"),
+        0 => pholix_ui::t!("settings.not_configured").to_owned(),
+        count => pholix_ui::i18n::format(
+            pholix_ui::i18n::key("settings.key_count"),
+            &[("count", &count)],
+        ),
     }
+}
+
+/// `ready/total 可用` 摘要。
+fn available_summary(ready: usize, total: usize) -> String {
+    pholix_ui::i18n::format(
+        pholix_ui::i18n::key("settings.available"),
+        &[("ready", &ready), ("total", &total)],
+    )
 }
 
 /// 可用字幕站数量（已启用且 token 有效）。
@@ -1105,10 +1216,7 @@ fn subtitle_services_summary(settings: &Settings) -> String {
         .into_iter()
         .filter(|service| settings.subtitle_service_ready(*service))
         .count();
-    format!(
-        "{ready}/{} 可用",
-        pholix_subtitle::service::Service::ALL.len()
-    )
+    available_summary(ready, pholix_subtitle::service::Service::ALL.len())
 }
 
 /// 可用翻译服务数量（已启用且配置合法）。
@@ -1117,10 +1225,7 @@ fn translation_services_summary(settings: &Settings) -> String {
         .into_iter()
         .filter(|service| settings.translation_service_ready(*service))
         .count();
-    format!(
-        "{ready}/{} 可用",
-        pholix_subtitle::translate::Service::ALL.len()
-    )
+    available_summary(ready, pholix_subtitle::translate::Service::ALL.len())
 }
 
 /// 翻译服务默认启用规则（TV `SubtitleTranslationSetting.isEnabled`）。
@@ -2354,9 +2459,9 @@ impl TextSettingState {
 /// 吸附到最近档位。
 fn theme_label(theme: u8) -> &'static str {
     match theme {
-        1 => "深色",
-        2 => "浅色",
-        _ => "跟随系统",
+        1 => pholix_ui::t!("settings.theme_dark"),
+        2 => pholix_ui::t!("settings.theme_light"),
+        _ => pholix_ui::t!("language.follow_system"),
     }
 }
 
@@ -2379,11 +2484,11 @@ fn cycle(values: &[u8], value: u8, step: i32) -> u8 {
 
 fn bottom_label(bottom: u8) -> String {
     match nearest(&SUBTITLE_BOTTOMS, bottom) {
-        20 => "低",
-        32 => "较低",
-        44 => "默认",
-        60 => "较高",
-        _ => "高",
+        20 => pholix_ui::t!("settings.position_low"),
+        32 => pholix_ui::t!("settings.position_lower"),
+        44 => pholix_ui::t!("settings.default"),
+        60 => pholix_ui::t!("settings.position_higher"),
+        _ => pholix_ui::t!("settings.position_high"),
     }
     .to_owned()
 }
@@ -2391,18 +2496,18 @@ fn bottom_label(bottom: u8) -> String {
 /// TV `scale` 的三种模式。
 fn scale_label(mode: u8) -> String {
     match mode {
-        1 => "拉伸",
-        2 => "裁切",
-        _ => "适应",
+        1 => pholix_ui::t!("settings.scale_stretch"),
+        2 => pholix_ui::t!("settings.scale_crop"),
+        _ => pholix_ui::t!("settings.scale_fit"),
     }
     .to_owned()
 }
 
 fn on_off(value: bool) -> String {
     if value {
-        "开".to_owned()
+        pholix_ui::t!("settings.on").to_owned()
     } else {
-        "关".to_owned()
+        pholix_ui::t!("settings.off").to_owned()
     }
 }
 
@@ -2413,9 +2518,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn language_row_cycles_preferences() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(42));
+        assert_eq!(state.settings().language, "");
+        assert!(state.activate());
+        assert_eq!(state.settings().language, "zh-Hans");
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().language, "zh-Hant");
+        assert!(state.cycle(-1));
+        assert_eq!(state.settings().language, "zh-Hans");
+        assert!(!state.select(43), "越界选择被拒绝");
+    }
+
+    #[test]
     fn subtitle_font_row_picks_and_resets_the_font() {
         let mut state = SettingsState::new(Settings::default());
-        assert_eq!(font_summary(&state.settings().subtitle_font_file), "默认");
+        assert_eq!(
+            font_summary(&state.settings().subtitle_font_file),
+            pholix_ui::t!("settings.default")
+        );
         assert!(state.select(36));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleFont));
@@ -2469,10 +2592,16 @@ mod tests {
         assert_eq!(state.take_action(), Some(SettingsAction::UserAgent));
         state.set_user_agent("Custom/1.0".to_owned());
         assert_eq!(state.user_agent(), "Custom/1.0");
-        assert_eq!(ua_summary(&state.settings()), "已自定义");
+        assert_eq!(
+            ua_summary(&state.settings()),
+            pholix_ui::t!("settings.custom")
+        );
         state.set_user_agent("  ".to_owned());
         assert_eq!(state.user_agent(), "");
-        assert_eq!(ua_summary(&state.settings()), "默认");
+        assert_eq!(
+            ua_summary(&state.settings()),
+            pholix_ui::t!("settings.default")
+        );
     }
 
     #[test]
@@ -2597,7 +2726,13 @@ mod tests {
         assert_eq!(state.take_action(), Some(SettingsAction::ConfigUrl));
         assert_eq!(config_summary(&state.settings()), "");
         state.set_config_url("https://example.com/config.json".to_owned());
-        assert_eq!(config_summary(&state.settings()), "已配置 example.com");
+        assert_eq!(
+            config_summary(&state.settings()),
+            pholix_ui::i18n::format(
+                pholix_ui::i18n::key("settings.configured"),
+                &[("host", &"example.com")]
+            )
+        );
         let editor = TextSettingState::config_url("  https://example.com/a.json ");
         assert_eq!(editor.kind(), TextSettingKind::ConfigUrl);
         assert_eq!(editor.value(), "https://example.com/a.json");
@@ -2898,7 +3033,13 @@ mod tests {
     #[test]
     fn subtitle_services_row_opens_the_page() {
         let mut state = SettingsState::new(Settings::default());
-        assert_eq!(subtitle_services_summary(&Settings::default()), "5/9 可用");
+        assert_eq!(
+            subtitle_services_summary(&Settings::default()),
+            pholix_ui::i18n::format(
+                pholix_ui::i18n::key("settings.available"),
+                &[("ready", &5), ("total", &9)]
+            )
+        );
         assert!(state.select(35));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleServices));
@@ -2908,7 +3049,13 @@ mod tests {
     fn translation_services_default_to_free_services_and_order_like_tv() {
         use pholix_subtitle::translate::Service;
         let mut settings = Settings::default();
-        assert_eq!(translation_services_summary(&settings), "3/12 可用");
+        assert_eq!(
+            translation_services_summary(&settings),
+            pholix_ui::i18n::format(
+                pholix_ui::i18n::key("settings.available"),
+                &[("ready", &3), ("total", &12)]
+            )
+        );
         assert!(settings.translation_service_ready(Service::GoogleGtx));
         assert!(settings.translation_service_ready(Service::IndexTranslate));
         assert!(settings.translation_service_ready(Service::MyMemory));

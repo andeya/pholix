@@ -4597,6 +4597,7 @@ fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
+        pholix_ui::i18n::apply_language(&prefs.language);
         let pending_subtitle_font = load_subtitle_font(&prefs.subtitle_font_file);
         let pending_danmaku_font = load_subtitle_font(&prefs.danmaku_font_file);
         if !prefs.user_agent.trim().is_empty() {
@@ -11185,6 +11186,7 @@ impl AppState {
                 if prefs.danmaku_font_file.is_empty() {
                     self.danmaku_font_family = None;
                 }
+                pholix_ui::i18n::apply_language(&prefs.language);
                 save_settings(prefs);
                 self.sync_cast_receive();
                 self.pump_cast_receive();
@@ -15892,6 +15894,31 @@ mod tests {
         assert!((state.settings.settings().speed - 1.25).abs() < f32::EPSILON);
         assert!(state.back());
         assert_eq!(state.screen, Screen::Home);
+    }
+
+    #[test]
+    fn language_row_switches_locale_and_persists_preference() {
+        let mut state = AppState {
+            screen: Screen::Settings,
+            ..AppState::default()
+        };
+        assert!(state.settings.select(42));
+        assert!(state.settings.activate());
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "zh-Hans");
+        assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hans");
+        assert_eq!(
+            pholix_ui::i18n::language_label(&state.settings.settings().language),
+            "简体中文"
+        );
+        assert!(state.settings.cycle(1));
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "zh-Hant");
+        assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hant");
+        assert!(state.settings.cycle(1));
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "en");
+        assert_eq!(pholix_ui::i18n::current_locale(), "en");
     }
 
     #[test]
