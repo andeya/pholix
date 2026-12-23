@@ -177,6 +177,7 @@
 | 4.1e | 插件安装与缓存 | 完成（桌面/Android/iOS 构建） | 插件源码落盘 `<data>/spider/<sha256(api)>/source.js` + `manifest.json`（url/siteKey/sha256/size/fetchedAt），读取重算哈希，24 小时 TTL，网络失败回退旧副本；加载失败/实例中毒追加 `spider/spider-crash.log`；quickjs 运行时堆上限 128 MiB；`plugin_cache_round_trips_and_checks_the_hash` |
 | 4.1f | 插件管理页 | 完成（无真机 E2E） | 设置页新增「插件管理」：`pholix-feature-plugins` 列出配置里的 type 3 站点、缓存状态（已缓存/待更新/未缓存）、`source.js` 大小与源码地址；Enter/Delete 或「清除选中缓存」删除磁盘目录与进程内实例，下次进入站点自动重下；底部展示 `spider-crash.log` 最近 4 条；`catalog::{plugin_cache,clear_plugin,plugin_crashes}` 在 Web 返回空状态；2 个 feature 测试 + 1 个根测试 + 设置行动作测试；headless `plugins` 场景截图 `docs/evidence/plugins-dark.png`，行/按钮均在 600pt 首屏（行 y=56，按钮 y=107） |
 | 4.2 | 插件代理通道（`/proxy`） | 完成（回环地址） | `pholix-server` 回环 HTTP 服务：请求解析（查询串/头/正文）、响应写回（透传插件头，过滤 Content-Length/Transfer-Encoding/Connection 与 CRLF 注入）、3 个测试；宿主 `setup` 启动后把基址交给 `pholix-js`，`proxyUrl` 生成 `http://127.0.0.1:<port>/proxy?do=js&siteKey=…`；`catalog::proxy` 按 `siteKey` 查找 type 3 站点，调用插件 `proxy(params)` 并解析 `[status, mime, body, headers]`（字符串或字节数组）；根测试覆盖插件代理数组解析与 `/proxy` 路由（含 `X-TV-Proxy-Error` 标记）；代理服务监听 `0.0.0.0`，`proxyUrl(params, local=false)` 返回局域网地址、`true` 返回 `127.0.0.1` |
+| 4.2a | 本地文件服务（`/file`）与 `UrlUtil.convert` | 完成（桌面单测） | 复刻 TV `Local.java`、Nano 静态资源与 `UrlUtil.convert`：`pholix-server::local::LocalService` 以数据目录为根，`/file`、`/file/<path>` 流式返回文件（ETag CRC32、`If-None-Match`→304、`Range`/`If-Range`→206/416、`Accept-Ranges`、按扩展名 MIME），目录返回 `{parent, files:[{name,path,time,dir}]}`（目录优先、名字不区分大小写排序、跳过 `.tv-downloads`、本地时间 `yyyy/MM/dd HH:mm:ss`）；`/newFolder`、`/delFolder`、`/delFile`、`/rename`（POST）、`/move`（POST）、`/upload`（multipart；`.zip` 解压，4096 项/512 MiB 上限并拒绝越界条目）；全部路径限制在根目录（含符号链接解析，删除/移动根目录 403、目标已存在 409、移入自身 400）；`StaticAssets` 兜底 `/`→`index.html` 与缺失 404 HTML，宿主注入 `pholix_js::embedded_assets()` 的 `js/lib/*.js`；`pholix-server::url::convert` 改写 `assets://`→静态资源、`proxy://`→`/proxy?`、`file://`→`/file/`，接入普通站点 `api`/`ext`、JS 插件下载与 `init`/`url`（缓存键仍用原地址）、`parse.url`、直播源/直播地址/EPG 与封面台标；`Response` 增 `FileBody` 流式正文与 `HEAD` 不发正文；6 个 local 测试 + 2 个 url 测试 + 1 个 TCP 流式/HEAD 测试；wasm check、clippy、arch-check 通过 |
 | 4.3 | 投屏（DLNA 发送） | 完成（发送端） | `pholix-dlna`：SSDP 搜索（渲染器 ST，2s）、`LOCATION`/`USN` 解析去重、设备描述 `friendlyName`、按服务类型解析 `AVTransport`/`RenderingControl` 控制地址（相对路径补全）、`SetAVTransportURI`/`Play`/`Pause`/`Stop`/`Seek` 与 `GetVolume`/`SetVolume` 信封、参数转义、Fault 描述提取；27 个 crate 测试；设置页「投屏到设备」→ 后台发现 → 投屏页设备列表（可点击）→ 点击发送当前剧集并读取初始音量，投屏页每 2s 轮询远端 `GetPositionInfo` 显示进度，±10 秒跳转以远端进度为基准并夹在总时长内；投屏地址经本地 `MediaProxy` 注入 `Referer`/`Cookie` 等起播请求头，支持 `Range`/`HEAD` 按块转发；Android 模拟器实测设置页→投屏页（无渲染器时显示「没有找到可投屏的设备」，截图 `docs/evidence/android-cast.png`）；接收端见 4.3c；插件自定义输入流见 `crates/pholix-dlna/PORTING.md` |
 | 4.3a | DLNA 接收端协议层 | 完成（协议层） | `pholix-dlna::renderer`：MediaRenderer 描述、三份 SCPD、SSDP 响应/通告、`SOAPACTION` 解析、传输/音量状态机、`GetTransportInfo`/`GetPositionInfo`/`GetMediaInfo`/`GetProtocolInfo`/`GetVolume`/`GetMute` 与 UPnP Fault；14 个 crate 测试；入站 HTTP/UDP 与播放器事件待接 |
 | 4.3b | DLNA 接收端宿主 | 完成（HTTP/SSDP 层） | `pholix-dlna::host`：`HostConfig`/`handle` 分派描述、SCPD、SOAP 控制与事件订阅（Fault 500、缺头 400、未知 404）；`start` 绑定 HTTP、`local_ipv4`、SSDP 线程响应 M-SEARCH 并发 `alive`/`byebye`；`pholix-server` 新增 `serve_on`/`serve_listener`；6 个宿主测试（含真实 TCP 描述请求）；设置页开关与播放器命令消费待接 |
@@ -220,10 +221,9 @@
 
 ### 可推进（按建议优先级）
 
-1. `pholix-server` Local 文件服务：TV `Local.java` 的 `/file/`、静态页面、Range/206、`/local` 列表；同时补 `UrlUtil.convert` 的 `assets:`/`proxy:`/`file:` 改写。
-2. 字幕：zip 包多条字幕选择（当前只取最大一条）；字幕导出/外部字体；OpenSubtitles 限流与 token 刷新；用户启用/排序偏好。
-3. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
-4. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
-5. JS 插件：回调式 `onDialogAction`、按插件配额；`pholix-danmaku` 播放页内弹幕搜索对话框。
-6. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
-7. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）。
+1. 字幕：zip 包多条字幕选择（当前只取最大一条）；字幕导出/外部字体；OpenSubtitles 限流与 token 刷新；用户启用/排序偏好。
+2. 播放：多音轨（需 Rune 媒体轨道 API）；YouTube/迅雷/TVBUS 宿主；外部播放器。
+3. 遥控：`/remote` 与 `/remote/key` 的 POST 兼容形态；配对码/多用户鉴权；WebSocket 推送（当前 2s 轮询）。
+4. JS 插件：回调式 `onDialogAction`、按插件配额；`pholix-danmaku` 播放页内弹幕搜索对话框。
+5. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）。
+6. 其他：i18n、深链/分享/更新器、Python/Node/JAR 插件运行时（当前空壳）；`pholix-server` 其余路由（`/media`、`/image`、`/action`、`/parse`、`/screenshot`、`/ocr`、`/spider`、`/fetch`、分块上传 `/upload/start|chunk|finish`）。
