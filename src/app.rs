@@ -3251,6 +3251,9 @@ impl AppState {
     /// 把网页按键映射成宿主按键，并把播放状态写给轮询页。
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_remote(&mut self, tx: &mut Tx) -> bool {
+        for line in pholix_js::take_plugin_logs() {
+            self.push_log(format!("插件：{line}"));
+        }
         if self.remote.is_none() {
             return false;
         }
