@@ -1584,15 +1584,17 @@ impl LocalDb {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
-        self.0.as_ref()?.histories(0, 0).ok()
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
+        self.0.as_ref()?.histories(0, since).ok()
     }
 
     #[cfg(target_arch = "wasm32")]
     fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
         let mut records: Vec<_> =
             web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
                 .into_iter()
-                .filter(|record| record.cid == 0)
+                .filter(|record| record.cid == 0 && record.create_time >= since)
                 .collect();
         records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
         records.truncate(60);
@@ -1796,6 +1798,9 @@ fn new_renderer_uuid() -> String {
 }
 
 /// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
+/// TV `Constant.HISTORY_TIME`：历史页只展示最近 60 天。
+const HISTORY_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1000;
+
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -10841,6 +10846,30 @@ mod tests {
     }
 
     #[test]
+    fn history_hides_records_older_than_sixty_days() {
+        use pholix_store::model::HistoryRecord;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        for (key, create_time) in [("site@@@1@@@0", 0), ("site@@@2@@@0", now_millis())] {
+            database
+                .save_history(&HistoryRecord {
+                    key: key.to_owned(),
+                    vod_name: Some(key.to_owned()),
+                    create_time,
+                    ..HistoryRecord::default()
+                })
+                .unwrap();
+        }
+        let mut state = AppState {
+            history_db: LocalDb(Some(database)),
+            ..AppState::default()
+        };
+        assert!(state.open_history());
+        let records = &state.history_state.as_ref().unwrap().records;
+        assert_eq!(records.len(), 1, "超过 60 天的历史不再展示");
+        assert_eq!(records[0].key, "site@@@2@@@0");
+    }
+
+    #[test]
     fn history_screen_plays_the_selected_record() {
         use pholix_store::model::HistoryRecord;
         let database = pholix_store::Database::open_in_memory().unwrap();
@@ -10850,6 +10879,7 @@ mod tests {
                 vod_name: Some("测试电影".to_owned()),
                 episode_url: Some("https://example.com/1.m3u8".to_owned()),
                 position: 30,
+                create_time: now_millis(),
                 ..HistoryRecord::default()
             })
             .unwrap();
@@ -11184,6 +11214,7 @@ mod tests {
                 .save_history(&HistoryRecord {
                     key: key.to_owned(),
                     vod_name: Some(key.to_owned()),
+                    create_time: now_millis(),
                     ..HistoryRecord::default()
                 })
                 .unwrap();
