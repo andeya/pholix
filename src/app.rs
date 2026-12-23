@@ -2964,7 +2964,9 @@ fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
-        apply_user_agent(&prefs.user_agent);
+        if !prefs.user_agent.trim().is_empty() {
+            apply_user_agent(&prefs.user_agent);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let (dialog_tx, dialog_rx) = mpsc::channel();
         #[cfg(target_arch = "wasm32")]
@@ -4463,7 +4465,11 @@ fn read_config_file(value: &str) -> Option<String> {
 }
 
 fn load_config() -> ConfigDocument {
-    load_config_preferring(&load_settings().config_url)
+    let prefs = load_settings();
+    if !prefs.user_agent.trim().is_empty() {
+        apply_user_agent(&prefs.user_agent);
+    }
+    load_config_preferring(&prefs.config_url)
 }
 
 /// 按给定地址优先加载配置；`PHOLIX_CONFIG` 仍然最优先。
