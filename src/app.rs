@@ -1937,6 +1937,8 @@ pub struct AppState {
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
+    /// 单集循环：播完自动从头重播，不再自动下一集。
+    repeat_one: bool,
     /// 当前自动换源阶段；为空表示没有在搜索/拉详情。
     fallback_stage: Option<FallbackStage>,
     /// 自动换源搜索结果（已过滤），按顺序尝试。
@@ -3046,6 +3048,7 @@ impl AppState {
             skip_ending: pholix_playback::skip::TIME_UNSET,
             result_position_ms: 0,
             playback_failed: false,
+            repeat_one: false,
             fallback_stage: None,
             fallback_hits: Vec::new(),
             fallback_failed: std::collections::BTreeSet::new(),
@@ -3386,6 +3389,14 @@ impl AppState {
                 }
                 continue;
             }
+            if let pholix_remote::Command::Repeat(on) = command {
+                dirty |= self.set_repeat_one(on);
+                continue;
+            }
+            if matches!(command, pholix_remote::Command::ToggleRepeat) {
+                dirty |= self.set_repeat_one(!self.repeat_one);
+                continue;
+            }
             if matches!(command, pholix_remote::Command::NextSubtitle) {
                 dirty |= self.cycle_subtitle();
                 continue;
@@ -3427,6 +3438,8 @@ impl AppState {
                 pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
                 pholix_remote::Command::Subtitle(_)
                 | pholix_remote::Command::Danmaku(_)
+                | pholix_remote::Command::Repeat(_)
+                | pholix_remote::Command::ToggleRepeat
                 | pholix_remote::Command::Scale(_)
                 | pholix_remote::Command::NextSubtitle
                 | pholix_remote::Command::NextDanmaku => continue,
@@ -3505,6 +3518,7 @@ impl AppState {
                 .map_or(1.0, |clip| f64::from(clip.rate())),
             subtitle: self.subtitle_on,
             danmaku: self.danmaku_on,
+            repeat_one: self.repeat_one,
             scale: self.settings.scale_mode(),
             subtitle_track: self.subtitle_track_label().unwrap_or_default(),
             danmaku_track: self.danmaku_track_label().unwrap_or_default(),
@@ -4368,8 +4382,16 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             dirty = true;
         }
         state.save_history(time, duration, ended, now);
-        if ended && state.play_next_episode() {
-            dirty = true;
+        if ended {
+            if state.repeat_one {
+                if let Some(clip) = state.media.as_ref() {
+                    clip.seek(0.0);
+                    clip.play();
+                }
+                dirty = true;
+            } else if state.play_next_episode() {
+                dirty = true;
+            }
         }
         if let Some(rune::PlayerState::Failed(message)) =
             state.media.as_ref().map(|clip| clip.state())
@@ -5762,6 +5784,7 @@ impl AppState {
         clip.set_muted(false);
         clip.set_rate(self.play_rate);
         clip.set_volume(f32::from(self.settings.volume()) / 100.0);
+        clip.set_looping(self.repeat_one);
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
@@ -6248,6 +6271,19 @@ impl AppState {
             }
             pholix_remote::Action::Danmaku(payload) => self.inject_danmaku(&payload),
         }
+    }
+
+    /// 开关单集循环；同步到当前播放器，下一集起播沿用该状态。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn set_repeat_one(&mut self, on: bool) -> bool {
+        if self.repeat_one == on {
+            return false;
+        }
+        self.repeat_one = on;
+        if let Some(clip) = self.media.as_ref() {
+            clip.set_looping(on);
+        }
+        true
     }
 
     /// 把遥控端发来的弹幕立即插入当前播放时间；没有播放器或不在播放页时忽略。
@@ -11438,6 +11474,16 @@ mod tests {
             state.search.as_ref().map(SearchState::keyword),
             Some("漫长的季节")
         );
+    }
+
+    #[test]
+    fn repeat_one_toggles_once_per_state_change() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(state.set_repeat_one(true));
+        assert!(state.repeat_one);
+        assert!(!state.set_repeat_one(true));
+        assert!(state.set_repeat_one(false));
+        assert!(!state.repeat_one);
     }
 
     #[test]
