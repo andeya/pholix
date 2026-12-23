@@ -2,7 +2,7 @@
 
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 /// 跨会话保留的播放偏好。
@@ -230,6 +230,29 @@ impl Settings {
             .iter()
             .map(|service| service.name().to_owned())
             .collect();
+    }
+
+    /// 把服务在展示顺序中上移/下移一位（`delta` 为 -1/+1），记录完整顺序；
+    /// 越界或位置不变时返回 `false`。
+    pub fn move_translation_service(
+        &mut self,
+        service: pholix_subtitle::translate::Service,
+        delta: isize,
+    ) -> bool {
+        let mut order = self.translation_service_order();
+        let Some(from) = order.iter().position(|candidate| *candidate == service) else {
+            return false;
+        };
+        let Some(to) = from.checked_add_signed(delta) else {
+            return false;
+        };
+        if to == from || to >= order.len() {
+            return false;
+        }
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        self.set_translation_priority(&order);
+        true
     }
 
     /// 按测速结果重排：测速成功的可用服务按耗时升序在前，其余保持当前顺序。
@@ -1514,6 +1537,24 @@ impl TranslationServicesState {
         self.toggle_selected()
     }
 
+    /// 把当前选中服务上移/下移一位，光标跟随该服务；测速中不重排。
+    pub fn move_selected(&mut self, delta: isize) -> bool {
+        if self.sorting {
+            return false;
+        }
+        let Some(service) = self.selected_service() else {
+            return false;
+        };
+        if !self.settings.move_translation_service(service, delta) {
+            return false;
+        }
+        let index = self.cursor.index();
+        self.cursor
+            .select(index.checked_add_signed(delta).unwrap_or(index));
+        self.action = Some(TranslationServicesAction::Changed);
+        true
+    }
+
     /// Enter：有地址/密钥/模型的服务进入编辑，其余切换开关。
     pub fn activate(&mut self) -> bool {
         let Some(service) = self.selected_service() else {
@@ -1532,7 +1573,7 @@ impl TranslationServicesState {
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
-            text("字幕翻译按列表顺序尝试；自动排序会测速可用服务并把最快的排在前面。")
+            text("字幕翻译按列表顺序尝试；上移/下移可手动调整，自动排序会测速可用服务并把最快的排在前面。")
                 .key("translation-services-help")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -1557,13 +1598,31 @@ impl TranslationServicesState {
                     .color(t.text_secondary),
             );
         } else {
-            body = body.child(pholix_ui::tap_button(
-                "自动排序",
-                "translation-autosort".to_owned(),
-                dark,
-                taps,
-                pholix_ui::Tap::TranslationAutoSort,
-            ));
+            body = body.child(
+                row()
+                    .gap(8.0)
+                    .child(pholix_ui::tap_button(
+                        "上移",
+                        "translation-move-up".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::TranslationMoveUp,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "下移",
+                        "translation-move-down".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::TranslationMoveDown,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        "自动排序",
+                        "translation-autosort".to_owned(),
+                        dark,
+                        taps,
+                        pholix_ui::Tap::TranslationAutoSort,
+                    )),
+            );
         }
         if !self.note.is_empty() {
             body = body.child(
@@ -1574,7 +1633,7 @@ impl TranslationServicesState {
             );
         }
         body = body.child(
-            text("↑↓ 选择 · ←→ 开关 · Enter 编辑 · Esc 返回")
+            text("↑↓ 选择 · ←→ 开关 · Shift+↑↓ 排序 · Enter 编辑 · Esc 返回")
                 .key("translation-services-footer")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -2697,6 +2756,41 @@ mod tests {
             settings.translation_priority_services(),
             vec![Service::MyMemory]
         );
+    }
+
+    #[test]
+    fn translation_service_move_reorders_priority_and_persists_order() {
+        use pholix_subtitle::translate::Service;
+        let mut settings = Settings::default();
+        assert!(!settings.move_translation_service(Service::DeepL, -1));
+        assert!(!settings.move_translation_service(Service::Custom, 1));
+
+        assert!(settings.move_translation_service(Service::Gemini, -1));
+        let order = settings.translation_service_order();
+        assert_eq!(order[0], Service::Gemini);
+        assert_eq!(order[1], Service::DeepL);
+        assert_eq!(settings.translation_priority_services(), order.as_slice());
+
+        assert!(settings.move_translation_service(Service::Gemini, 1));
+        assert_eq!(settings.translation_service_order()[0], Service::DeepL);
+        assert_eq!(settings.translation_service_order()[1], Service::Gemini);
+
+        // 列表页移动后光标跟随服务并触发保存。
+        let mut page = TranslationServicesState::new(settings);
+        assert!(page.select(1));
+        assert!(page.move_selected(-1));
+        assert_eq!(
+            page.selection_key().as_deref(),
+            Some("translation-service-0")
+        );
+        assert_eq!(page.ordered_services()[0], Service::Gemini);
+        assert!(matches!(
+            page.take_action(),
+            Some(TranslationServicesAction::Changed)
+        ));
+        assert!(!page.move_selected(-1));
+        page.set_sorting(true);
+        assert!(!page.move_selected(1));
     }
 
     #[test]

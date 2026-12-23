@@ -263,6 +263,10 @@ pub enum Tap {
     TranslationTest,
     /// 翻译服务列表页的「自动排序」按钮。
     TranslationAutoSort,
+    /// 翻译服务列表页的「上移」按钮。
+    TranslationMoveUp,
+    /// 翻译服务列表页的「下移」按钮。
+    TranslationMoveDown,
     /// 弹幕搜索页的「搜索」按钮。
     DanmakuSearchSubmit,
     /// 弹幕搜索页的「弹幕库地址」按钮。
