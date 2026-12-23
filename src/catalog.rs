@@ -1376,17 +1376,25 @@ pub fn proxy(
     parse_proxy(&json)
 }
 
-/// `/proxy` 路由：查询串/请求头合并后交给站点插件。
+/// `/proxy` 路由：查询串、表单正文与请求头合并后交给站点插件（TV `Proxy.doResponse`）。
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response {
     if request.path != "/proxy" {
         return pholix_server::Response::text(404, "text/plain", "not found");
     }
-    let Some(site_key) = request.query.get("siteKey").cloned() else {
+    let mut params = request.query.clone();
+    let is_form = request.headers.get("content-type").is_some_and(|value| {
+        value
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+    });
+    if request.method.eq_ignore_ascii_case("POST") && is_form {
+        params.extend(pholix_server::parse_form(&request.body));
+    }
+    let Some(site_key) = params.get("siteKey").cloned() else {
         return pholix_server::Response::text(400, "text/plain", "missing siteKey");
     };
-    let mut params = request.query.clone();
     params.extend(request.headers.clone());
     let mut response = match proxy(&site_key, &params) {
         Ok(response) => pholix_server::Response {
@@ -1711,6 +1719,17 @@ mod tests {
         let response = handle_proxy(&request);
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"p=abc");
+        let form = handle_proxy(&pholix_server::Request {
+            method: "POST".to_owned(),
+            headers: std::collections::BTreeMap::from([(
+                "content-type".to_owned(),
+                "application/x-www-form-urlencoded; charset=utf-8".to_owned(),
+            )]),
+            body: b"url=xyz%20x".to_vec(),
+            ..request.clone()
+        });
+        assert_eq!(form.status, 200);
+        assert_eq!(form.body, b"p=xyz x");
         assert_eq!(
             handle_proxy(&pholix_server::Request {
                 path: "/other".to_owned(),
