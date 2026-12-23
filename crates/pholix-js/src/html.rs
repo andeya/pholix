@@ -4,7 +4,8 @@
 //! 严格的 plan 校验、`maxRows` 上限、`all` 字段数组、文本保真（含 `script`/`style`
 //! 内容与原始空白）以及 1 MiB 输出上限。选择器主体由 `scraper` 解析（标准 CSS3）；
 //! Jsoup 常用的后缀伪类 `:contains`/`:containsOwn`/`:matches`/`:eq`/`:lt`/`:gt`
-//! 在这之后按 Jsoup 语义追加过滤。
+//! 在这之后按 Jsoup 语义追加过滤；`:not(...)`/`:has(...)` 内嵌这些伪类时递归解析，
+//! 例如 `.row:not(:contains(广告))`、`.row:has(a:contains(A))`。
 
 use std::collections::BTreeSet;
 
@@ -43,6 +44,10 @@ enum Filter {
     Eq(i64),
     Lt(i64),
     Gt(i64),
+    /// `:not(inner)`：内层选择器/伪类不命中时保留。
+    Not(Box<Matcher>),
+    /// `:has(inner)`：存在命中内层的后代时保留。
+    Has(Box<Matcher>),
 }
 
 /// 基础 CSS 选择器加 Jsoup 后缀过滤；`selector` 为空表示字段作用于行自身。
@@ -71,6 +76,18 @@ impl Matcher {
         let mut nodes: Vec<ElementRef<'a>> = document.select(selector).collect();
         self.apply(&mut nodes);
         nodes
+    }
+
+    /// 单个元素是否命中本匹配器（`selector` 为空时只看后缀过滤）。
+    fn matches(&self, node: ElementRef<'_>) -> bool {
+        if let Some(selector) = &self.selector
+            && !selector.matches(&node)
+        {
+            return false;
+        }
+        let mut nodes = vec![node];
+        self.apply(&mut nodes);
+        !nodes.is_empty()
     }
 
     fn apply<'a>(&self, nodes: &mut Vec<ElementRef<'a>>) {
@@ -106,6 +123,10 @@ impl Matcher {
                         index.saturating_add(1).min(nodes.len())
                     });
                     nodes.drain(..skip);
+                }
+                Filter::Not(inner) => nodes.retain(|node| !inner.matches(*node)),
+                Filter::Has(inner) => {
+                    nodes.retain(|node| !inner.select(*node, true).is_empty());
                 }
             }
         }
@@ -348,6 +369,20 @@ fn parse_filter(name: &str, argument: &str) -> Result<Filter, String> {
                 _ => Filter::Gt(index),
             })
         }
+        "not" | "has" => {
+            let inner = argument.trim();
+            if inner.is_empty() {
+                return Err(format!(
+                    "Invalid HTML query selector: :{name} needs a selector"
+                ));
+            }
+            let matcher = parse_matcher(inner.to_owned(), true)?;
+            Ok(if name == "not" {
+                Filter::Not(Box::new(matcher))
+            } else {
+                Filter::Has(Box::new(matcher))
+            })
+        }
         _ => Err(format!("Invalid HTML query selector: :{name}")),
     }
 }
@@ -406,7 +441,7 @@ fn jsoup_suffix(text: &str) -> Option<(String, String, String)> {
     let name = &head[colon + 1..];
     if !matches!(
         name,
-        "contains" | "containsOwn" | "matches" | "eq" | "lt" | "gt"
+        "contains" | "containsOwn" | "matches" | "eq" | "lt" | "gt" | "not" | "has"
     ) {
         return None;
     }
@@ -515,6 +550,48 @@ mod tests {
         let plan = plan(r#""q":{"selector":".box:containsOwn(outer)","fields":{"text":{}}}"#);
         let value: Value = serde_json::from_str(&query(html, &plan).unwrap()).unwrap();
         assert_eq!(value["q"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn supports_jsoup_pseudo_classes_inside_not_and_has() {
+        let html = r#"<ul>
+          <li class="row"><a>A</a><span>x</span></li>
+          <li class="row"><a>B</a></li>
+          <li class="row"><span>广告</span></li>
+        </ul>"#;
+        let not = plan(
+            r#""q":{"selector":".row:not(:contains(广告))","fields":{"text":{"selector":"a"}}}"#,
+        );
+        let value: Value = serde_json::from_str(&query(html, &not).unwrap()).unwrap();
+        assert_eq!(value["q"].as_array().unwrap().len(), 2);
+
+        let has = plan(
+            r#""q":{"selector":".row:has(span:contains(x))","fields":{"text":{"selector":"a"}}}"#,
+        );
+        let value: Value = serde_json::from_str(&query(html, &has).unwrap()).unwrap();
+        assert_eq!(value["q"].as_array().unwrap().len(), 1);
+        assert_eq!(value["q"][0]["text"], "A");
+
+        let not_has = plan(r#""q":{"selector":".row:not(:has(a))","fields":{"text":{}}}"#);
+        let value: Value = serde_json::from_str(&query(html, &not_has).unwrap()).unwrap();
+        assert_eq!(value["q"].as_array().unwrap().len(), 1);
+        assert_eq!(value["q"][0]["text"], "广告");
+
+        let chained = plan(
+            r#""q":{"selector":".row:not(:contains(广告)):has(span)","fields":{"text":{"selector":"a"}}}"#,
+        );
+        let value: Value = serde_json::from_str(&query(html, &chained).unwrap()).unwrap();
+        assert_eq!(value["q"].as_array().unwrap().len(), 1);
+        assert_eq!(value["q"][0]["text"], "A");
+
+        assert!(query(html, &plan(r#""q":{"selector":".row:not()","fields":{}}"#)).is_err());
+        assert!(
+            query(
+                html,
+                &plan(r#""q":{"selector":".row:has()","fields":{"a":{}}}"#)
+            )
+            .is_err()
+        );
     }
 
     #[test]
