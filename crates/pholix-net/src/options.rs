@@ -28,6 +28,16 @@ impl Default for RequestOptions {
     }
 }
 
+/// 按 `application/x-www-form-urlencoded` 编码字段（与 `postType: "form"` 同一套规则）。
+#[must_use]
+pub fn form_encode(pairs: &[(String, String)]) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in pairs {
+        query.append_pair(name, value);
+    }
+    query.finish()
+}
+
 /// `NetOptions` 解析失败。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionsError {
@@ -294,6 +304,18 @@ mod tests {
         .unwrap();
         assert_eq!(options.charset(), "GBK");
         assert_eq!(RequestOptions::default().charset(), "UTF-8");
+    }
+
+    #[test]
+    fn form_encode_escapes_names_and_values() {
+        let encoded = form_encode(&[
+            ("name".to_owned(), "a b&c".to_owned()),
+            ("targets".to_owned(), "[{\"key\":\"x\"}]".to_owned()),
+        ]);
+        assert_eq!(
+            encoded,
+            "name=a+b%26c&targets=%5B%7B%22key%22%3A%22x%22%7D%5D"
+        );
     }
 
     #[test]

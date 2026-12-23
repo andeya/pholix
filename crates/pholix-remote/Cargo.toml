@@ -10,6 +10,7 @@ pholix-server = { path = "../pholix-server" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pholix-net = { path = "../pholix-net" }
+serde_json = "1"
 
 [lints]
 workspace = true
