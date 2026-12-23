@@ -82,7 +82,9 @@ pub struct DeviceRecord {
 }
 
 /// `History`：播放历史。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+///
+/// 默认值与 TV `History` 构造函数一致：`speed = 1.0`，`scale = -1`（未设置）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HistoryRecord {
     pub key: String,
@@ -101,4 +103,27 @@ pub struct HistoryRecord {
     pub speed: f32,
     pub scale: i32,
     pub cid: i32,
+}
+
+impl Default for HistoryRecord {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            vod_pic: None,
+            vod_name: None,
+            vod_flag: None,
+            vod_remarks: None,
+            episode_url: None,
+            rev_sort: false,
+            rev_play: false,
+            create_time: 0,
+            opening: 0,
+            ending: 0,
+            position: 0,
+            duration: 0,
+            speed: 1.0,
+            scale: -1,
+            cid: 0,
+        }
+    }
 }

@@ -93,6 +93,12 @@ impl Database {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         } else if version > SCHEMA_VERSION {
             return Err(StoreError::UnsupportedVersion(version));
+        } else {
+            // 旧版本从未写过 per-history 速度/画面比例：两者都为 0 的行按 TV 约定记为未设置（-1）。
+            conn.execute(
+                "UPDATE History SET scale = -1 WHERE speed <= 0 AND scale = 0",
+                [],
+            )?;
         }
         Ok(Self { conn })
     }
@@ -695,6 +701,25 @@ mod tests {
         database.delete_keep(&record.key).unwrap();
         assert!(database.keep(&record.key).unwrap().is_none());
         assert!(database.keeps().unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_history_rows_get_unset_scale_on_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO History (`key`,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid) VALUES ('legacy',0,0,1,-9223372036854775808,-9223372036854775808,0,0,0.0,0,0)",
+            [],
+        )
+        .unwrap();
+        let database = Database::init(conn).unwrap();
+        let record = database.history("legacy").unwrap().unwrap();
+        assert_eq!(record.scale, -1);
+        assert_eq!(record.speed, 0.0);
+        assert_eq!(HistoryRecord::default().speed, 1.0);
+        assert_eq!(HistoryRecord::default().scale, -1);
     }
 
     #[test]

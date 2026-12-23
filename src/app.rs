@@ -2032,6 +2032,8 @@ pub struct AppState {
     /// 历史里的片头/片尾手写值；`TIME_UNSET` 表示自动。
     skip_opening: i64,
     skip_ending: i64,
+    /// 历史里的画面比例；`None` 表示用设置页的全局默认值。
+    history_scale: Option<u8>,
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
@@ -3144,6 +3146,7 @@ impl AppState {
             skip_segments: Vec::new(),
             skip_opening: pholix_playback::skip::TIME_UNSET,
             skip_ending: pholix_playback::skip::TIME_UNSET,
+            history_scale: None,
             result_position_ms: 0,
             playback_failed: false,
             repeat_one: false,
@@ -3457,6 +3460,8 @@ impl AppState {
                     let rate = f32::from(percent) / 100.0;
                     clip.set_rate(rate);
                     self.play_rate = rate;
+                    self.settings.set_speed(rate);
+                    self.record_speed(rate);
                     self.persist_play_prefs();
                     dirty = true;
                 }
@@ -3504,9 +3509,8 @@ impl AppState {
                 continue;
             }
             if let pholix_remote::Command::Scale(mode) = command {
-                if self.settings.scale_mode() != mode {
-                    self.settings.set_scale_mode(mode);
-                    save_settings(self.settings.settings());
+                if self.scale_mode() != mode.min(2) {
+                    self.set_scale(mode);
                     dirty = true;
                 }
                 continue;
@@ -5018,12 +5022,7 @@ impl AppState {
                 self.persist_play_prefs();
                 true
             }
-            (Screen::Player, pholix_ui::Tap::PlayerScale) => {
-                let next = (self.settings.scale_mode() + 1) % 3;
-                self.settings.set_scale_mode(next);
-                save_settings(self.settings.settings());
-                true
-            }
+            (Screen::Player, pholix_ui::Tap::PlayerScale) => self.cycle_scale(),
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
             (Screen::Player, pholix_ui::Tap::PlayerDanmakuTrack) => self.cycle_danmaku(),
@@ -5896,16 +5895,25 @@ impl AppState {
             old.pause();
         }
         clip.set_muted(false);
-        clip.set_rate(self.play_rate);
         clip.set_volume(f32::from(self.settings.volume()) / 100.0);
         clip.set_looping(self.repeat_one);
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
+        self.history_scale = None;
         let mut start = self.result_position_ms.max(0);
+        let mut rate = if self.player_from_live {
+            self.play_rate
+        } else {
+            self.settings.settings().speed
+        };
         if !self.player_from_live
             && let Some(record) = self.history_db.load(&self.history_key)
         {
+            if let Some(saved) = history_rate(record.speed) {
+                rate = saved;
+            }
+            self.history_scale = history_scale(record.scale);
             self.skip_opening = record.opening;
             self.skip_ending = record.ending;
             let resume = pholix_playback::history::resume_seconds(&record, &self.episode_url)
@@ -5917,6 +5925,8 @@ impl AppState {
                 start,
             );
         }
+        self.play_rate = rate;
+        clip.set_rate(rate);
         if start > 0 {
             clip.seek(start as f64 / 1000.0);
         }
@@ -6259,14 +6269,14 @@ impl AppState {
         self.history_db.save(&record);
     }
 
-    /// 手写片头/片尾是否可写：只在点播播放页且有历史键时。
-    fn can_edit_skip(&self) -> bool {
+    /// 当前播放是否可写历史：只在点播播放页且有历史键时。
+    fn can_record_history(&self) -> bool {
         self.screen == Screen::Player && !self.player_from_live && !self.history_key.is_empty()
     }
 
-    /// 把当前片头/片尾写回历史；无痕模式只改内存。
-    fn persist_skip_values(&mut self) {
-        if !self.can_edit_skip() || self.settings.settings().incognito {
+    /// 读改写当前历史记录；无痕模式只改内存，新记录补齐剧集信息。
+    fn persist_history(&mut self, update: impl FnOnce(&mut pholix_store::model::HistoryRecord)) {
+        if !self.can_record_history() || self.settings.settings().incognito {
             return;
         }
         let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
@@ -6283,9 +6293,51 @@ impl AppState {
             }
         }
         record.key.clone_from(&self.history_key);
-        record.opening = self.skip_opening;
-        record.ending = self.skip_ending;
+        update(&mut record);
         self.history_db.save(&record);
+    }
+
+    /// 把当前片头/片尾写回历史。
+    fn persist_skip_values(&mut self) {
+        let (opening, ending) = (self.skip_opening, self.skip_ending);
+        self.persist_history(|record| {
+            record.opening = opening;
+            record.ending = ending;
+        });
+    }
+
+    /// 当前画面比例：历史手写值优先，否则用设置页默认。
+    fn scale_mode(&self) -> u8 {
+        self.history_scale
+            .unwrap_or_else(|| self.settings.scale_mode())
+    }
+
+    /// 切换画面比例：点播有历史时写回该条历史，否则改全局默认。
+    fn cycle_scale(&mut self) -> bool {
+        let next = (self.scale_mode() + 1) % 3;
+        self.set_scale(next);
+        true
+    }
+
+    /// 写入画面比例（TV `VideoActivity.setScale`）。
+    fn set_scale(&mut self, mode: u8) -> bool {
+        let mode = mode.min(2);
+        if self.can_record_history() {
+            self.history_scale = Some(mode);
+            self.persist_history(|record| record.scale = i32::from(mode));
+        } else {
+            self.history_scale = None;
+            self.settings.set_scale_mode(mode);
+            save_settings(self.settings.settings());
+        }
+        true
+    }
+
+    /// 把当前倍速写回历史（TV `VodPlaybackController.setSpeed`）。
+    fn record_speed(&mut self, rate: f32) {
+        if self.can_record_history() {
+            self.persist_history(|record| record.speed = rate);
+        }
     }
 
     /// 把当前播放位置设为片头（TV `onOpening`）。
@@ -6303,7 +6355,7 @@ impl AppState {
 
     /// 校验并写入片头手写值；超出 TV 限制时提示并拒绝。
     fn set_opening(&mut self, position_ms: i64, duration_ms: i64) -> bool {
-        if !self.can_edit_skip() {
+        if !self.can_record_history() {
             return false;
         }
         if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
@@ -6333,7 +6385,7 @@ impl AppState {
 
     /// 校验并写入片尾手写值（存距片尾的毫秒数）。
     fn set_ending(&mut self, position_ms: i64, duration_ms: i64) -> bool {
-        if !self.can_edit_skip() {
+        if !self.can_record_history() {
             return false;
         }
         if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
@@ -6351,7 +6403,7 @@ impl AppState {
 
     /// 片头恢复自动跳过（TV `onOpeningReset`）。
     fn reset_opening(&mut self) -> bool {
-        if !self.can_edit_skip() {
+        if !self.can_record_history() {
             return false;
         }
         self.skip_opening = pholix_playback::skip::AUTO_SKIP;
@@ -6363,7 +6415,7 @@ impl AppState {
 
     /// 片尾恢复自动跳过（TV `onEndingReset`）。
     fn reset_ending(&mut self) -> bool {
-        if !self.can_edit_skip() {
+        if !self.can_record_history() {
             return false;
         }
         self.skip_ending = pholix_playback::skip::AUTO_SKIP;
@@ -6409,6 +6461,8 @@ impl AppState {
         let rate = (clip.rate() + delta).clamp(0.25, 4.0);
         clip.set_rate(rate);
         self.play_rate = rate;
+        self.settings.set_speed(rate);
+        self.record_speed(rate);
         self.persist_play_prefs();
         true
     }
@@ -6432,10 +6486,9 @@ impl AppState {
         save_settings(self.settings.settings());
     }
 
-    /// 把播放页的开关与倍速写回偏好文件。
+    /// 把播放页的开关写回偏好文件（倍速由 `change_rate`/遥控命令单独落盘）。
     fn persist_play_prefs(&mut self) {
         self.settings.set_playing(self.danmaku_on, self.subtitle_on);
-        self.settings.set_speed(self.play_rate);
         save_settings(self.settings.settings());
     }
 
@@ -8457,6 +8510,16 @@ fn skip_label(prefix: &str, value_ms: i64) -> String {
     }
 }
 
+/// 历史里的倍速：0 或越界视为未设置（旧记录），回退全局默认。
+fn history_rate(speed: f32) -> Option<f32> {
+    (speed.is_finite() && (0.25..=4.0).contains(&speed)).then_some(speed)
+}
+
+/// 历史里的画面比例：只有 0..=2 才算手写值，`-1`/越界回退全局默认。
+fn history_scale(scale: i32) -> Option<u8> {
+    (0..=2).contains(&scale).then_some(scale as u8)
+}
+
 /// TV `scale` 三种模式到 Rune 画面适配的映射。
 fn player_fit(mode: u8) -> SurfaceFit {
     match mode {
@@ -8515,7 +8578,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         status
     };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
-    let fit = player_fit(state.settings.scale_mode());
+    let fit = player_fit(state.scale_mode());
     let subtitle_style = subtitle_style(state.settings.subtitle_size());
     let subtitle_top = (PLAYER_STAGE_HEIGHT
         - f32::from(state.settings.subtitle_bottom())
@@ -8698,7 +8761,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerDanmaku,
                 ))
                 .child(pholix_ui::tap_button(
-                    &format!("画面{}", scale_name(state.settings.scale_mode())),
+                    &format!("画面{}", scale_name(state.scale_mode())),
                     "player-scale-toggle".to_owned(),
                     dark,
                     &state.taps,
@@ -9222,10 +9285,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, _tx: &mut Tx) -> bool {
             true
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("a") => {
-            let next = (state.settings.scale_mode() + 1) % 3;
-            state.settings.set_scale_mode(next);
-            save_settings(state.settings.settings());
-            true
+            state.cycle_scale()
         }
         Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("p") => {
             state.toggle_picture_in_picture()
@@ -10356,6 +10416,109 @@ mod tests {
         assert!(state.step_episode(true), "PageDown 应切到下一集");
         assert_eq!(state.screen, Screen::Player);
         assert_eq!(state.episode_url, "https://example.com/2.m3u8");
+    }
+
+    #[test]
+    fn history_speed_and_scale_restore_on_play() {
+        use pholix_core::model::Vod;
+        use pholix_store::model::HistoryRecord;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_history(&HistoryRecord {
+                key: "site@@@100@@@0".to_owned(),
+                episode_url: Some("https://example.com/1.m3u8".to_owned()),
+                speed: 1.5,
+                scale: 2,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        let mut state = AppState {
+            screen: Screen::Detail,
+            current_site: Some(site("site", "测试站")),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                ..Vod::default()
+            })),
+            history_db: LocalDb(Some(database)),
+            settings: SettingsState::new(Settings {
+                speed: 1.25,
+                scale_mode: 0,
+                ..Settings::default()
+            }),
+            ..AppState::default()
+        };
+        assert!(state.play_selected());
+        assert!((state.play_rate - 1.5).abs() < f32::EPSILON);
+        assert_eq!(state.scale_mode(), 2);
+        assert!(
+            (state.media.as_ref().unwrap().rate() - 1.5).abs() < f32::EPSILON,
+            "播放器必须应用历史倍速"
+        );
+    }
+
+    #[test]
+    fn new_playback_uses_global_defaults_when_history_is_unset() {
+        use pholix_core::model::Vod;
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Detail,
+            current_site: Some(site("site", "测试站")),
+            detail: Some(DetailState::new(Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+                ..Vod::default()
+            })),
+            history_db: LocalDb(Some(database)),
+            settings: SettingsState::new(Settings {
+                speed: 1.5,
+                scale_mode: 2,
+                ..Settings::default()
+            }),
+            ..AppState::default()
+        };
+        assert!(state.play_selected());
+        assert!((state.play_rate - 1.5).abs() < f32::EPSILON);
+        assert_eq!(state.scale_mode(), 2);
+        assert_eq!(state.history_scale, None);
+    }
+
+    #[test]
+    fn speed_and_scale_changes_persist_to_history() {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        let mut state = AppState {
+            screen: Screen::Player,
+            history_db: LocalDb(Some(database)),
+            history_key: "site@@@100@@@0".to_owned(),
+            ..AppState::default()
+        };
+        state.ensure_media();
+        assert!(state.change_rate(0.25));
+        assert_eq!(state.history_db.load("site@@@100@@@0").unwrap().speed, 1.25);
+        assert!(state.cycle_scale());
+        assert_eq!(state.scale_mode(), 1);
+        assert_eq!(state.history_db.load("site@@@100@@@0").unwrap().scale, 1);
+        assert_eq!(
+            state.settings.scale_mode(),
+            0,
+            "历史级画面比例不应改全局默认"
+        );
+    }
+
+    #[test]
+    fn history_rate_and_scale_ignore_unset_values() {
+        assert_eq!(history_rate(0.0), None);
+        assert_eq!(history_rate(f32::NAN), None);
+        assert_eq!(history_rate(5.0), None);
+        assert_eq!(history_rate(1.5), Some(1.5));
+        assert_eq!(history_scale(-1), None);
+        assert_eq!(history_scale(3), None);
+        assert_eq!(history_scale(0), Some(0));
+        assert_eq!(history_scale(2), Some(2));
     }
 
     #[test]
