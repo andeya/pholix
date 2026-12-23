@@ -807,6 +807,24 @@ pub fn open_subtitles_download_request(api_key: &str, file_id: u64) -> Request {
     }
 }
 
+/// 未解析的 OpenSubtitles 条目占位地址前缀：`opensubtitles:<file_id>`。
+pub const OPEN_SUBTITLES_PREFIX: &str = "opensubtitles:";
+
+/// OpenSubtitles 搜索结果只有 `file_id`：先记占位地址，选中字幕轨时再换真实链接。
+#[must_use]
+pub fn open_subtitles_placeholder(file_id: u64) -> String {
+    format!("{OPEN_SUBTITLES_PREFIX}{file_id}")
+}
+
+/// 从占位地址取回 `file_id`；不是占位地址返回 `None`。
+#[must_use]
+pub fn open_subtitles_file_id(url: &str) -> Option<u64> {
+    url.strip_prefix(OPEN_SUBTITLES_PREFIX)?
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id > 0)
+}
+
 /// 把 OpenSubtitles 下载响应里的 `link` 填回条目。
 ///
 /// # Errors
@@ -944,10 +962,10 @@ fn sub_source_request(api_key: &str, url: Url) -> Request {
 /// # Errors
 /// 状态码非 2xx。
 pub(crate) fn check(status: u16) -> Result<(), String> {
-    if (200..300).contains(&status) {
-        Ok(())
-    } else {
-        Err(format!("HTTP {status}"))
+    match status {
+        200..=299 => Ok(()),
+        429 => Err("HTTP 429 请求过于频繁或超出配额".to_owned()),
+        _ => Err(format!("HTTP {status}")),
     }
 }
 
@@ -1298,6 +1316,13 @@ mod tests {
         assert_eq!(download.url, "https://dl.opensubtitles.com/a.srt");
         assert_eq!(download.name, "a.srt");
         assert!(parse_open_subtitles_file(200, r#"{"link":"http://x/a.srt"}"#, item).is_err());
+        let placeholder = open_subtitles_placeholder(5);
+        assert_eq!(placeholder, "opensubtitles:5");
+        assert_eq!(open_subtitles_file_id(&placeholder), Some(5));
+        assert_eq!(open_subtitles_file_id("opensubtitles:0"), None);
+        assert_eq!(open_subtitles_file_id("https://a.srt"), None);
+        let error = parse_open_subtitles_file(429, "{}", item).unwrap_err();
+        assert!(error.contains("429"), "{error}");
     }
 
     #[test]

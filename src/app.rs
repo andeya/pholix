@@ -123,6 +123,16 @@ fn playable_media_url(url: &str) -> bool {
 }
 
 fn track_format(sub: &pholix_core::model::Sub) -> Option<pholix_subtitle::Format> {
+    if pholix_subtitle::service::open_subtitles_file_id(&sub.url).is_some() {
+        return Some(
+            pholix_subtitle::Format::detect(if sub.format.is_empty() {
+                "srt"
+            } else {
+                &sub.format
+            })
+            .unwrap_or(pholix_subtitle::Format::Srt),
+        );
+    }
     if !(sub.url.starts_with("http://")
         || sub.url.starts_with("https://")
         || sub.url.starts_with("local:"))
@@ -761,10 +771,17 @@ type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String
 /// 单条字幕轨拉取结果；zip 包返回包内全部文本轨，由宿主展开成多条轨道。
 enum SubtitlePayload {
     Cues(Vec<pholix_subtitle::Cue>),
+    /// OpenSubtitles 占位轨：解析出真实链接后顺带缓存，下次切换不再消耗下载配额。
+    Resolved {
+        placeholder: String,
+        link: String,
+        cues: Vec<pholix_subtitle::Cue>,
+    },
     Archive {
         url: String,
         entries: Vec<pholix_subtitle::archive::Extracted>,
     },
+    Failed(String),
 }
 
 /// 其它站点只有一页；统一成「条目 + 下一页 offset」。
@@ -895,10 +912,11 @@ fn fetch_online_subtitles(
                     });
                 }
                 for item in items {
-                    if item.url.is_empty() || !seen.insert(item.url.clone()) {
+                    let sub = sub_from_item(item);
+                    if sub.url.is_empty() || !seen.insert(sub.url.clone()) {
                         continue;
                     }
-                    found.push(sub_from_item(item));
+                    found.push(sub);
                 }
             }
             Err(error) => errors.push(format!("{name}：{error}")),
@@ -1379,18 +1397,25 @@ fn search_open_subtitles(
     let client = subtitle_client()?;
     let (status, text) =
         send_subtitle_request(&client, &service::open_subtitles_request(key, query))?;
-    let page = service::parse_open_subtitles(status, &text, query)?;
-    let mut items = Vec::new();
-    for item in page.items.into_iter().take(10) {
-        let (status, text) = send_subtitle_request(
-            &client,
-            &service::open_subtitles_download_request(key, item.id),
-        )?;
-        if let Ok(item) = service::parse_open_subtitles_file(status, &text, &item) {
-            items.push(item);
-        }
-    }
-    Ok(items)
+    Ok(service::parse_open_subtitles(status, &text, query)?.items)
+}
+
+/// OpenSubtitles 下载接口：`file_id` → 真实 https 链接（TV `resolveOpenSubtitles`）。
+fn resolve_open_subtitles_link(file_id: u64, key: &str, name: &str) -> Result<String, String> {
+    use pholix_subtitle::service;
+    let client = subtitle_client()?;
+    let (status, text) = send_subtitle_request(
+        &client,
+        &service::open_subtitles_download_request(key, file_id),
+    )?;
+    let item = service::Item {
+        id: file_id,
+        name: name.to_owned(),
+        url: String::new(),
+        language: String::new(),
+        service: service::Service::OpenSubtitles,
+    };
+    Ok(service::parse_open_subtitles_file(status, &text, &item)?.url)
 }
 
 fn search_subtis(
@@ -1446,16 +1471,19 @@ fn send_subtitle_request(
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
     let format = pholix_subtitle::Format::detect(&item.name)
         .or_else(|| pholix_subtitle::Format::detect(&item.url))
-        .map(|format| match format {
-            pholix_subtitle::Format::Srt => "srt",
-            pholix_subtitle::Format::Vtt => "vtt",
-            pholix_subtitle::Format::Ass => "ass",
-            pholix_subtitle::Format::Ttml => "ttml",
-        })
+        .map(format_name)
         .unwrap_or_default()
         .to_owned();
+    let url = if item.url.is_empty()
+        && item.service == pholix_subtitle::service::Service::OpenSubtitles
+        && item.id > 0
+    {
+        pholix_subtitle::service::open_subtitles_placeholder(item.id)
+    } else {
+        item.url
+    };
     pholix_core::model::Sub {
-        url: item.url,
+        url,
         name: item.name,
         lang: item.language,
         format,
@@ -2080,6 +2108,8 @@ pub struct AppState {
     subtitle_note: String,
     /// 本地载入的字幕：文件名与解析结果，供轨道切换复用。
     local_subtitles: std::collections::BTreeMap<String, Vec<pholix_subtitle::Cue>>,
+    /// OpenSubtitles 占位地址 → 已解析的下载链接；同一字幕轨切换回来不再消耗下载配额。
+    resolved_subtitles: std::collections::BTreeMap<String, String>,
     /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
     subtitle_delay: f64,
     subtitle_on: bool,
@@ -3224,6 +3254,7 @@ impl AppState {
             subtitle_more: None,
             subtitle_note: String::new(),
             local_subtitles: std::collections::BTreeMap::new(),
+            resolved_subtitles: std::collections::BTreeMap::new(),
             subtitle_delay: 0.0,
             subtitle_on: prefs.subtitle,
             playback_report: None,
@@ -4517,15 +4548,7 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(rx) = state.subtitle_pending.take() {
         match rx.try_recv() {
-            Ok(SubtitlePayload::Cues(cues)) => {
-                state.subtitles = cues;
-                dirty = true;
-            }
-            Ok(SubtitlePayload::Archive { url, entries }) => {
-                if state.apply_archive_subtitles(&url, entries) {
-                    dirty = true;
-                }
-            }
+            Ok(payload) => dirty |= state.apply_subtitle_payload(payload),
             Err(std::sync::mpsc::TryRecvError::Empty) => state.subtitle_pending = Some(rx),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
@@ -5731,6 +5754,7 @@ impl AppState {
     /// 记录播放载荷里的字幕轨，并拉取第一条受支持的；失败静默。
     fn load_subtitles(&mut self, subs: &[pholix_core::model::Sub]) {
         self.local_subtitles.clear();
+        self.resolved_subtitles.clear();
         self.sub_tracks = subs.to_vec();
         self.sub_index = self
             .sub_tracks
@@ -5897,6 +5921,17 @@ impl AppState {
         if sub.url.starts_with("local:") {
             if let Some(cues) = self.local_subtitles.get(&sub.url) {
                 self.subtitles = cues.clone();
+            }
+            return;
+        }
+        if let Some(file_id) = pholix_subtitle::service::open_subtitles_file_id(&sub.url) {
+            if let Some(link) = self.resolved_subtitles.get(&sub.url).cloned() {
+                self.fetch_subtitle_text(link, pholix_subtitle::Format::Srt);
+            } else {
+                let key = self.settings.settings().opensubtitles_key.trim().to_owned();
+                let placeholder = sub.url.clone();
+                let name = sub.name.clone();
+                self.fetch_open_subtitles_subtitle(placeholder, file_id, key, name);
             }
             return;
         }
@@ -6205,6 +6240,103 @@ impl AppState {
             entries,
         });
         self.subtitle_pending = Some(rx);
+    }
+
+    /// OpenSubtitles 占位轨：先用下载接口换链接再取正文；解析结果连同链接交给 `poll` 缓存。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_open_subtitles_subtitle(
+        &mut self,
+        placeholder: String,
+        file_id: u64,
+        key: String,
+        name: String,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let payload = match resolve_open_subtitles_link(file_id, &key, &name) {
+                Ok(link) => {
+                    let cues = fetch_subtitle_bytes(&link, "")
+                        .and_then(|bytes| {
+                            pholix_subtitle::parse(
+                                &pholix_subtitle::decode(&bytes),
+                                pholix_subtitle::Format::Srt,
+                            )
+                            .map_err(|error| error.to_string())
+                        })
+                        .unwrap_or_default();
+                    SubtitlePayload::Resolved {
+                        placeholder,
+                        link,
+                        cues,
+                    }
+                }
+                Err(message) => SubtitlePayload::Failed(message),
+            };
+            let _ = tx.send(payload);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_pending = Some(rx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn fetch_open_subtitles_subtitle(
+        &mut self,
+        placeholder: String,
+        file_id: u64,
+        key: String,
+        name: String,
+    ) {
+        let payload = match resolve_open_subtitles_link(file_id, &key, &name) {
+            Ok(link) => {
+                let cues = fetch_subtitle_bytes(&link, "")
+                    .and_then(|bytes| {
+                        pholix_subtitle::parse(
+                            &pholix_subtitle::decode(&bytes),
+                            pholix_subtitle::Format::Srt,
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+                    .unwrap_or_default();
+                SubtitlePayload::Resolved {
+                    placeholder,
+                    link,
+                    cues,
+                }
+            }
+            Err(message) => SubtitlePayload::Failed(message),
+        };
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(payload);
+        self.subtitle_pending = Some(rx);
+    }
+
+    /// 收下一份字幕拉取结果；返回状态是否变化。
+    fn apply_subtitle_payload(&mut self, payload: SubtitlePayload) -> bool {
+        match payload {
+            SubtitlePayload::Cues(cues) => {
+                self.subtitles = cues;
+                true
+            }
+            SubtitlePayload::Resolved {
+                placeholder,
+                link,
+                cues,
+            } => {
+                self.resolved_subtitles.insert(placeholder, link);
+                self.subtitles = cues;
+                true
+            }
+            SubtitlePayload::Archive { url, entries } => {
+                self.apply_archive_subtitles(&url, entries)
+            }
+            SubtitlePayload::Failed(message) => {
+                self.subtitle_note = message;
+                true
+            }
+        }
     }
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
@@ -8314,6 +8446,7 @@ impl AppState {
         self.player_back = Screen::Live;
         // 直播不复用上一部影片的字幕轨与插件弹幕源。
         self.sub_tracks.clear();
+        self.resolved_subtitles.clear();
         self.subtitles.clear();
         self.sub_index = 0;
         self.danmaku_sources.clear();
@@ -13331,6 +13464,97 @@ mod tests {
         assert_eq!(track_format(&sub), Some(pholix_subtitle::Format::Srt));
         sub.url = "https://s/a.bin".to_owned();
         assert_eq!(track_format(&sub), None);
+        sub.url = "opensubtitles:5".to_owned();
+        sub.format.clear();
+        assert_eq!(track_format(&sub), Some(pholix_subtitle::Format::Srt));
+        sub.url = "opensubtitles:0".to_owned();
+        assert_eq!(track_format(&sub), None);
+    }
+
+    #[test]
+    fn open_subtitles_items_use_lazy_placeholders() {
+        use pholix_subtitle::service::{Item, Service};
+        let item = Item {
+            id: 5,
+            name: "Show.srt".to_owned(),
+            url: String::new(),
+            language: "en".to_owned(),
+            service: Service::OpenSubtitles,
+        };
+        let sub = sub_from_item(item);
+        assert_eq!(sub.url, "opensubtitles:5");
+        assert_eq!(sub.format, "srt");
+        assert_eq!(sub.lang, "en");
+        let other = Item {
+            id: 7,
+            name: "a.srt".to_owned(),
+            url: String::new(),
+            language: "en".to_owned(),
+            service: Service::Subdl,
+        };
+        assert!(sub_from_item(other).url.is_empty());
+    }
+
+    #[test]
+    fn apply_subtitle_payload_caches_resolved_links_and_reports_failures() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        assert!(state.apply_subtitle_payload(SubtitlePayload::Resolved {
+            placeholder: "opensubtitles:5".to_owned(),
+            link: "https://dl.example/a.srt".to_owned(),
+            cues: vec![pholix_subtitle::Cue {
+                start: 0.0,
+                end: 1.0,
+                text: "hi".to_owned(),
+            }],
+        }));
+        assert_eq!(
+            state
+                .resolved_subtitles
+                .get("opensubtitles:5")
+                .map(String::as_str),
+            Some("https://dl.example/a.srt")
+        );
+        assert_eq!(state.subtitles.len(), 1);
+        assert!(state.apply_subtitle_payload(SubtitlePayload::Failed(
+            "HTTP 429 请求过于频繁或超出配额".to_owned()
+        )));
+        assert!(state.subtitle_note.contains("429"));
+    }
+
+    #[test]
+    fn open_subtitles_tracks_reuse_the_cached_link() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 1024];
+            let _ = socket.read(&mut buffer);
+            let body = "1\n00:00:01,000 --> 00:00:02,000\n你好\n";
+            let _ = socket.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        });
+        let placeholder = pholix_subtitle::service::open_subtitles_placeholder(5);
+        let link = format!("http://{address}/a.srt");
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.sub_tracks = vec![pholix_core::model::Sub {
+            url: placeholder.clone(),
+            name: "Show.srt".to_owned(),
+            format: "srt".to_owned(),
+            ..pholix_core::model::Sub::default()
+        }];
+        state.resolved_subtitles.insert(placeholder, link);
+        state.fetch_subtitle();
+        let payload = state.subtitle_pending.take().unwrap().recv().unwrap();
+        server.join().unwrap();
+        assert!(state.apply_subtitle_payload(payload));
+        assert_eq!(state.subtitles.len(), 1);
+        assert!(state.subtitles[0].text.contains("你好"));
     }
 
     #[test]
