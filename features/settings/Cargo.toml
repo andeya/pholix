@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+pholix-core = { path = "../../crates/pholix-core" }
 pholix-subtitle = { path = "../../crates/pholix-subtitle" }
 pholix-ui = { path = "../../crates/pholix-ui" }
 rune = { workspace = true }
