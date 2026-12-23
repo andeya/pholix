@@ -7,6 +7,8 @@ pub mod plain;
 
 use std::collections::BTreeMap;
 
+use pholix_core::model::{Category, Result as VodResult, Site};
+
 /// 爬虫方法失败；消息进入 UI 错误提示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpiderError {
@@ -163,6 +165,38 @@ impl SpiderKind {
     }
 }
 
+/// TV `SiteApi.setTypes`：把 `result.filters` 挂到对应分类，再按站点 `categories` 过滤并排序分类。
+///
+/// `categories` 为空或没有任何分类名命中时保留原分类列表。
+pub fn set_types(site: &Site, result: &mut VodResult) {
+    for category in &mut result.categories {
+        if let Some(filters) = result.filters.get(&category.type_id) {
+            category.filters.clone_from(filters);
+        }
+    }
+    if site.categories.is_empty() {
+        return;
+    }
+    let types: Vec<Category> = {
+        let by_name: BTreeMap<&str, &Category> = result
+            .categories
+            .iter()
+            .map(|category| (category.type_name.as_str(), category))
+            .collect();
+        site.categories
+            .iter()
+            .filter_map(|name| {
+                by_name
+                    .get(name.as_str())
+                    .map(|category| (*category).clone())
+            })
+            .collect()
+    };
+    if !types.is_empty() {
+        result.categories = types;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -197,6 +231,58 @@ mod tests {
         assert_eq!(spider.proxy(&BTreeMap::new()).unwrap(), "");
         assert!(!spider.manual_video_check().unwrap());
         assert!(!spider.is_video_format("u").unwrap());
+    }
+
+    #[test]
+    fn set_types_attaches_filters_and_filters_site_categories() {
+        use pholix_core::model::Filter;
+
+        let mut result = VodResult {
+            categories: vec![
+                Category {
+                    type_id: "1".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+                Category {
+                    type_id: "2".to_owned(),
+                    type_name: "剧集".to_owned(),
+                    ..Category::default()
+                },
+            ],
+            ..VodResult::default()
+        };
+        result.filters.insert(
+            "1".to_owned(),
+            vec![Filter {
+                key: "area".to_owned(),
+                ..Filter::default()
+            }],
+        );
+
+        let mut site = Site::default();
+        set_types(&site, &mut result);
+        assert_eq!(result.categories.len(), 2);
+        assert_eq!(result.categories[0].filters[0].key, "area");
+        assert!(result.categories[1].filters.is_empty());
+
+        site.categories = vec!["剧集".to_owned(), "不存在".to_owned(), "电影".to_owned()];
+        set_types(&site, &mut result);
+        assert_eq!(result.categories.len(), 2);
+        assert_eq!(result.categories[0].type_name, "剧集");
+        assert_eq!(result.categories[1].type_name, "电影");
+        assert_eq!(result.categories[1].filters[0].key, "area");
+
+        let mut unmatched = VodResult {
+            categories: result.categories.clone(),
+            ..VodResult::default()
+        };
+        let missing = Site {
+            categories: vec!["动画".to_owned()],
+            ..Site::default()
+        };
+        set_types(&missing, &mut unmatched);
+        assert_eq!(unmatched.categories.len(), 2);
     }
 
     #[test]
