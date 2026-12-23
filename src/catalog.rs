@@ -842,7 +842,17 @@ mod js_spider {
     }
 
     pub fn home(site: &Site) -> Result<VodResult, SpiderError> {
-        run(site, |spider| spider.home_content(true)).and_then(parse)
+        let (home, video) = run(site, |spider| {
+            let home = spider.home_content(true)?;
+            let video = spider.home_video_content().unwrap_or_default();
+            Ok((home, video))
+        })?;
+        let mut result = parse(home)?;
+        let list = parse(video).map(|video| video.list).unwrap_or_default();
+        if !list.is_empty() {
+            result.list = list;
+        }
+        Ok(result)
     }
 
     pub fn category(
@@ -1457,7 +1467,7 @@ mod tests {
         function proxy(params) { return [200, "text/plain", "p=" + (params.url || "")]; }
     "#;
 
-    fn serve_plugin() -> String {
+    fn serve_source(source: &'static str) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -1467,7 +1477,7 @@ mod tests {
                 };
                 let mut buffer = [0_u8; 2048];
                 let _ = socket.read(&mut buffer);
-                let body = PLUGIN.as_bytes();
+                let body = source.as_bytes();
                 let _ = socket.write_all(
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1479,6 +1489,10 @@ mod tests {
             }
         });
         format!("http://{address}/spider.js")
+    }
+
+    fn serve_plugin() -> String {
+        serve_source(PLUGIN)
     }
 
     fn site(api: String) -> Site {
@@ -1563,6 +1577,23 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(play.url.unwrap().values[0].v, "http://x/a.mp4");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn type3_home_prefers_non_empty_video_content() {
+        const VIDEO_PLUGIN: &str = r#"
+            function homeContent(filter) {
+                return { class: [{ type_id: "v", type_name: "视频分类" }], list: [{ vod_id: "1", vod_name: "首页" }] };
+            }
+            function homeVideoContent() { return { list: [{ vod_id: "2", vod_name: "视频" }] }; }
+        "#;
+        let mut site = site(serve_source(VIDEO_PLUGIN));
+        site.key = "js-video-test".to_owned();
+        let home_page = page(home(site, None).unwrap());
+        assert_eq!(home_page.list.len(), 1);
+        assert_eq!(home_page.list[0].vod_name, "视频");
+        assert_eq!(home_page.categories[0].type_name, "视频分类");
     }
 
     #[cfg(not(target_arch = "wasm32"))]
