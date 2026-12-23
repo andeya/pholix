@@ -216,7 +216,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
     Ok(Some(Request {
         method,
         path: path.to_owned(),
-        query: parse_query(query),
+        query: pholix_core::query::parse_query(query),
         headers,
         body,
     }))
@@ -225,46 +225,10 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
 /// 解析 `application/x-www-form-urlencoded` 正文；编码规则与查询串一致。
 #[must_use]
 pub fn parse_form(body: &[u8]) -> BTreeMap<String, String> {
-    parse_query(&String::from_utf8_lossy(body))
+    pholix_core::query::parse_query(&String::from_utf8_lossy(body))
 }
 
-fn parse_query(query: &str) -> BTreeMap<String, String> {
-    query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| pair.split_once('='))
-        .map(|(name, value)| (decode(name), decode(value)))
-        .collect()
-}
-
-pub(crate) fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' if index + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
-                if let Some(byte) = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                    out.push(byte);
-                    index += 3;
-                } else {
-                    out.push(bytes[index]);
-                    index += 1;
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            byte => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
+pub(crate) use pholix_core::query::decode;
 
 fn write_response(
     stream: &mut TcpStream,

@@ -1787,6 +1787,7 @@ name = "pholix-server"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "pholix-core",
  "pholix-net",
  "serde_json",
  "sha2",
