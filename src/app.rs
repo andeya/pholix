@@ -901,6 +901,11 @@ enum SubtitlePayload {
         url: String,
         entries: Vec<pholix_subtitle::archive::Extracted>,
     },
+    /// 翻译完成的字幕轨：目标语言与逐条译文（时间轴与原文一致）。
+    Translated {
+        target: String,
+        cues: Vec<pholix_subtitle::Cue>,
+    },
     Failed(String),
 }
 
@@ -1298,6 +1303,16 @@ fn subtitle_client() -> Result<pholix_net::http::HttpClient, String> {
         .map_err(|error| format!("字幕搜索失败：{error}"))
 }
 
+/// 字幕翻译目标语言；空白回退简体中文。
+fn subtitle_translate_language(settings: &Settings) -> String {
+    let language = settings.subtitle_translate_lang.trim();
+    if language.is_empty() {
+        "zh-CN".to_owned()
+    } else {
+        language.to_owned()
+    }
+}
+
 fn search_shooter(
     query: &pholix_subtitle::service::Query,
 ) -> Result<Vec<pholix_subtitle::service::Item>, String> {
@@ -1571,6 +1586,77 @@ fn send_subtitle_request(
         })
         .map_err(|error| error.to_string())?;
     Ok((response.status, response.text()))
+}
+
+/// 逐条翻译字幕；空文本原样保留，任一条失败即中止。
+fn translate_cues_with<F>(
+    cues: &[pholix_subtitle::Cue],
+    mut translate: F,
+) -> Result<Vec<pholix_subtitle::Cue>, String>
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let mut translated = Vec::with_capacity(cues.len());
+    for cue in cues {
+        if cue.text.trim().is_empty() {
+            translated.push(cue.clone());
+            continue;
+        }
+        let text = translate(&cue.text)?;
+        translated.push(pholix_subtitle::Cue {
+            start: cue.start,
+            end: cue.end,
+            text,
+        });
+    }
+    Ok(translated)
+}
+
+/// 翻译整份字幕：优先 Google gtx，失败再试 MyMemory。
+fn translate_cues(
+    cues: &[pholix_subtitle::Cue],
+    language: &str,
+) -> Result<Vec<pholix_subtitle::Cue>, String> {
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| format!("翻译失败：{error}"))?;
+    translate_cues_with(cues, |text| translate_cue(&client, text, language))
+}
+
+/// 翻译单句字幕；按 Google gtx → MyMemory 顺序尝试，全部失败返回最后一个错误。
+fn translate_cue(
+    client: &pholix_net::http::HttpClient,
+    text: &str,
+    language: &str,
+) -> Result<String, String> {
+    use pholix_subtitle::translate::{self, Service};
+
+    let mut last_error = "没有可用的翻译服务".to_owned();
+    for service in [Service::GoogleGtx, Service::MyMemory] {
+        let request = match translate::request(service, text, language) {
+            Ok(request) => request,
+            Err(error) => {
+                last_error = error.to_string();
+                continue;
+            }
+        };
+        let (status, body) = match send_subtitle_request(client, &request) {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+        if !(200..300).contains(&status) {
+            last_error = format!("翻译 HTTP {status}");
+            continue;
+        }
+        match translate::parse(service, &body) {
+            Ok(translated) if !translated.trim().is_empty() => return Ok(translated),
+            Ok(_) => last_error = "翻译结果为空".to_owned(),
+            Err(error) => last_error = error.to_string(),
+        }
+    }
+    Err(last_error)
 }
 
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
@@ -5942,6 +6028,10 @@ impl AppState {
             (Screen::Player, pholix_ui::Tap::PlayerScale) => self.cycle_scale(),
             (Screen::Player, pholix_ui::Tap::PlayerSlower) => self.change_rate(-0.25),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleTrack) => self.cycle_subtitle(),
+            (Screen::Player, pholix_ui::Tap::PlayerSubtitleTranslate) => {
+                self.translate_subtitles();
+                true
+            }
             (Screen::Player, pholix_ui::Tap::PlayerDanmakuTrack) => self.cycle_danmaku(),
             (Screen::Player, pholix_ui::Tap::PlayerDanmakuSearch) => self.open_danmaku_search(),
             (Screen::Player, pholix_ui::Tap::PlayerSubtitleEarlier) => {
@@ -6980,6 +7070,55 @@ impl AppState {
         self.subtitle_pending = Some(rx);
     }
 
+    /// 翻译当前字幕轨：目标语言取自设置；结果由 `poll` 追加为本地轨道。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn translate_subtitles(&mut self) {
+        if self.subtitles.is_empty() {
+            self.subtitle_note = "当前没有可翻译的字幕".to_owned();
+            return;
+        }
+        let cues = self.subtitles.clone();
+        let language = subtitle_translate_language(&self.settings.settings());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self.wake.0.clone();
+        std::thread::spawn(move || {
+            let payload = match translate_cues(&cues, &language) {
+                Ok(cues) => SubtitlePayload::Translated {
+                    target: language,
+                    cues,
+                },
+                Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
+            };
+            let _ = tx.send(payload);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        self.subtitle_pending = Some(rx);
+        self.subtitle_note = "正在翻译字幕…".to_owned();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn translate_subtitles(&mut self) {
+        if self.subtitles.is_empty() {
+            self.subtitle_note = "当前没有可翻译的字幕".to_owned();
+            return;
+        }
+        let cues = self.subtitles.clone();
+        let language = subtitle_translate_language(&self.settings.settings());
+        let payload = match translate_cues(&cues, &language) {
+            Ok(cues) => SubtitlePayload::Translated {
+                target: language,
+                cues,
+            },
+            Err(message) => SubtitlePayload::Failed(format!("翻译失败：{message}")),
+        };
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(payload);
+        self.subtitle_pending = Some(rx);
+        self.subtitle_note = "正在翻译字幕…".to_owned();
+    }
+
     /// 选中 zip 字幕时下载整包，解压全部文本轨交给 `apply_archive_subtitles` 展开。
     #[cfg(not(target_arch = "wasm32"))]
     fn fetch_subtitle_zip(&mut self, url: String) {
@@ -7107,11 +7246,41 @@ impl AppState {
             SubtitlePayload::Archive { url, entries } => {
                 self.apply_archive_subtitles(&url, entries)
             }
+            SubtitlePayload::Translated { target, cues } => {
+                self.apply_translated_subtitle(&target, cues)
+            }
             SubtitlePayload::Failed(message) => {
                 self.subtitle_note = message;
                 true
             }
         }
+    }
+
+    /// 把译文追加为一条本地字幕轨并选中；保留其它本地轨。
+    fn apply_translated_subtitle(&mut self, target: &str, cues: Vec<pholix_subtitle::Cue>) -> bool {
+        if cues.is_empty() {
+            self.subtitle_pending = None;
+            self.subtitle_note = "翻译结果为空".to_owned();
+            return true;
+        }
+        let name = format!("翻译（{target}）");
+        let url = format!("local:translate-{target}.srt");
+        self.sub_tracks.retain(|sub| sub.url != url);
+        self.sub_tracks.push(pholix_core::model::Sub {
+            url: url.clone(),
+            name,
+            format: "srt".to_owned(),
+            ..Default::default()
+        });
+        self.sub_index = self.sub_tracks.len() - 1;
+        self.local_subtitles.insert(url, cues.clone());
+        self.subtitles = cues;
+        self.subtitle_pending = None;
+        self.subtitle_on = true;
+        self.subtitle_delay = 0.0;
+        self.subtitle_note = format!("已翻译字幕（{target}）");
+        self.persist_play_prefs();
+        true
     }
 
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
@@ -10715,6 +10884,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     pholix_ui::Tap::PlayerSubtitleExport,
                 ))
                 .child(pholix_ui::tap_button(
+                    "翻译字幕",
+                    "player-subtitle-translate".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerSubtitleTranslate,
+                ))
+                .child(pholix_ui::tap_button(
                     "字幕 −0.5s",
                     "player-subtitle-earlier".to_owned(),
                     dark,
@@ -14125,6 +14301,7 @@ mod tests {
             "player-subtitle-controls",
             "player-local-subtitle",
             "player-subtitle-export",
+            "player-subtitle-translate",
             "player-subtitle-earlier",
             "player-subtitle-later",
             "player-skip-controls",
@@ -15071,6 +15248,92 @@ mod tests {
             "HTTP 429 请求过于频繁或超出配额".to_owned()
         )));
         assert!(state.subtitle_note.contains("429"));
+    }
+
+    #[test]
+    fn translated_subtitle_appends_a_local_track_and_keeps_existing_ones() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.sub_tracks = vec![pholix_core::model::Sub {
+            url: "local:旧字幕.srt".to_owned(),
+            name: "旧字幕.srt".to_owned(),
+            ..Default::default()
+        }];
+        state
+            .local_subtitles
+            .insert("local:旧字幕.srt".to_owned(), Vec::new());
+        state.subtitle_on = false;
+        state.subtitle_delay = 2.0;
+        assert!(state.apply_subtitle_payload(SubtitlePayload::Translated {
+            target: "zh-CN".to_owned(),
+            cues: vec![pholix_subtitle::Cue {
+                start: 1.0,
+                end: 2.0,
+                text: "你好".to_owned(),
+            }],
+        }));
+        assert_eq!(state.sub_tracks.len(), 2);
+        assert_eq!(state.sub_index, 1);
+        assert_eq!(state.sub_tracks[1].url, "local:translate-zh-CN.srt");
+        assert_eq!(state.sub_tracks[1].name, "翻译（zh-CN）");
+        assert_eq!(
+            track_format(&state.sub_tracks[1]),
+            Some(pholix_subtitle::Format::Srt)
+        );
+        assert!(state.local_subtitles.contains_key("local:旧字幕.srt"));
+        assert!(
+            state
+                .local_subtitles
+                .contains_key("local:translate-zh-CN.srt")
+        );
+        assert!(state.subtitle_on);
+        assert!((state.subtitle_delay).abs() < f64::EPSILON);
+        assert_eq!(state.subtitles[0].text, "你好");
+        assert_eq!(state.subtitle_note, "已翻译字幕（zh-CN）");
+        assert!(state.subtitle_pending.is_none());
+    }
+
+    #[test]
+    fn translate_cues_keeps_blank_cues_and_preserves_timing() {
+        let cues = vec![
+            pholix_subtitle::Cue {
+                start: 0.0,
+                end: 1.0,
+                text: "hello".to_owned(),
+            },
+            pholix_subtitle::Cue {
+                start: 1.0,
+                end: 2.0,
+                text: "  ".to_owned(),
+            },
+        ];
+        let mut seen = Vec::new();
+        let translated = translate_cues_with(&cues, |text| {
+            seen.push(text.to_owned());
+            Ok(format!("[{text}]"))
+        })
+        .unwrap();
+        assert_eq!(seen, vec!["hello".to_owned()]);
+        assert_eq!(translated[0].text, "[hello]");
+        assert_eq!(translated[0].start, 0.0);
+        assert_eq!(translated[0].end, 1.0);
+        assert_eq!(translated[1].text, "  ");
+        assert_eq!(translated[1].start, 1.0);
+        assert_eq!(translated[1].end, 2.0);
+        let error = translate_cues_with(&cues, |_| Err("boom".to_owned())).unwrap_err();
+        assert_eq!(error, "boom");
+    }
+
+    #[test]
+    fn translate_subtitles_without_subtitles_explains_and_defaults_language() {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.translate_subtitles();
+        assert_eq!(state.subtitle_note, "当前没有可翻译的字幕");
+        let mut settings = Settings::default();
+        assert_eq!(subtitle_translate_language(&settings), "zh-CN");
+        settings.subtitle_translate_lang = "  ".to_owned();
+        assert_eq!(subtitle_translate_language(&settings), "zh-CN");
+        settings.subtitle_translate_lang = "en".to_owned();
+        assert_eq!(subtitle_translate_language(&settings), "en");
     }
 
     #[test]

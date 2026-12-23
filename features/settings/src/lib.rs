@@ -79,6 +79,8 @@ pub struct Settings {
     pub subtitle_font_file: String,
     /// 外部弹幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
     pub danmaku_font_file: String,
+    /// 字幕翻译目标语言（MyMemory/Google 语言代码，默认 `zh-CN`）。
+    pub subtitle_translate_lang: String,
 }
 
 impl Settings {
@@ -160,6 +162,7 @@ impl Default for Settings {
             subtitle_services: std::collections::BTreeMap::new(),
             subtitle_font_file: String::new(),
             danmaku_font_file: String::new(),
+            subtitle_translate_lang: "zh-CN".to_owned(),
         }
     }
 }
@@ -197,12 +200,13 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 40;
+const ROWS: usize = 41;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
 const DANMAKU_ALPHAS: [u8; 4] = [40, 60, 80, 100];
 const DANMAKU_SECONDS: [u8; 5] = [4, 6, 8, 10, 12];
+const TRANSLATE_LANGS: [&str; 4] = ["zh-CN", "en", "ja", "ko"];
 
 /// 设置页状态。
 #[derive(Debug)]
@@ -568,6 +572,7 @@ impl SettingsState {
                 }
                 true
             }
+            40 => self.cycle_translate_lang(1),
             _ => false,
         }
     }
@@ -586,6 +591,7 @@ impl SettingsState {
             19 => self.cycle_danmaku_alpha(step),
             20 => self.cycle_danmaku_seconds(step),
             24 => self.cycle_theme(step),
+            40 => self.cycle_translate_lang(step),
             _ => false,
         }
     }
@@ -651,6 +657,17 @@ impl SettingsState {
 
     fn cycle_danmaku_alpha(&mut self, step: i32) -> bool {
         self.settings.danmaku_alpha = cycle(&DANMAKU_ALPHAS, self.settings.danmaku_alpha, step);
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_translate_lang(&mut self, step: i32) -> bool {
+        let current = TRANSLATE_LANGS
+            .iter()
+            .position(|lang| *lang == self.settings.subtitle_translate_lang)
+            .unwrap_or(0);
+        let next = (current as i32 + step).rem_euclid(TRANSLATE_LANGS.len() as i32) as usize;
+        self.settings.subtitle_translate_lang = TRANSLATE_LANGS[next].to_owned();
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -739,6 +756,10 @@ impl SettingsState {
             ("恢复默认字体", String::new()),
             ("弹幕字体", font_summary(&self.settings.danmaku_font_file)),
             ("恢复默认弹幕字体", String::new()),
+            (
+                "字幕翻译语言",
+                translate_lang_label(&self.settings.subtitle_translate_lang).to_owned(),
+            ),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -772,6 +793,16 @@ impl SettingsState {
             );
         }
         pholix_ui::page("设置", dark, body)
+    }
+}
+
+/// 字幕翻译目标语言的中文名。
+fn translate_lang_label(lang: &str) -> &'static str {
+    match lang {
+        "en" => "English",
+        "ja" => "日本語",
+        "ko" => "한국어",
+        _ => "简体中文",
     }
 }
 
@@ -1682,6 +1713,26 @@ mod tests {
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ClearFavorites));
     }
+    #[test]
+    fn translate_language_row_cycles_targets() {
+        let mut state = SettingsState::new(Settings::default());
+        assert_eq!(state.settings().subtitle_translate_lang, "zh-CN");
+        assert!(state.select(40));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert_eq!(state.settings().subtitle_translate_lang, "en");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "ja");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "ko");
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_translate_lang, "zh-CN");
+        assert!(state.cycle(-1));
+        assert_eq!(state.settings().subtitle_translate_lang, "ko");
+        assert_eq!(translate_lang_label("en"), "English");
+        assert_eq!(translate_lang_label("zh-CN"), "简体中文");
+    }
+
     #[test]
     fn subtitle_service_defaults_follow_tv_token_rules() {
         use pholix_subtitle::service::Service;
