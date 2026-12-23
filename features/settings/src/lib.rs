@@ -75,6 +75,8 @@ pub struct Settings {
     /// 字幕站启用覆盖（`Service::key` → 是否启用）；未设置的站按 TV 默认：
     /// 免密站启用，付费站配置了有效 token 才启用。
     pub subtitle_services: std::collections::BTreeMap<String, bool>,
+    /// 外部字幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
+    pub subtitle_font_file: String,
 }
 
 impl Settings {
@@ -154,6 +156,7 @@ impl Default for Settings {
             danmaku_spider_first: false,
             danmaku_api_url: String::new(),
             subtitle_services: std::collections::BTreeMap::new(),
+            subtitle_font_file: String::new(),
         }
     }
 }
@@ -184,10 +187,12 @@ pub enum SettingsAction {
     DanmakuApiUrl,
     /// 启用/停用各字幕站。
     SubtitleServices,
+    /// 选择外部字幕字体文件。
+    SubtitleFont,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 36;
+const ROWS: usize = 38;
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -532,6 +537,19 @@ impl SettingsState {
                 self.action = Some(SettingsAction::SubtitleServices);
                 true
             }
+            36 => {
+                self.action = Some(SettingsAction::SubtitleFont);
+                true
+            }
+            37 => {
+                if self.settings.subtitle_font_file.is_empty() {
+                    self.note = "当前已是默认字体".to_owned();
+                } else {
+                    self.settings.subtitle_font_file.clear();
+                    self.action = Some(SettingsAction::Changed);
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -699,6 +717,8 @@ impl SettingsState {
             ("插件弹幕优先", on_off(self.settings.danmaku_spider_first)),
             ("弹幕库地址", api_summary(&self.settings)),
             ("字幕站点", subtitle_services_summary(&self.settings)),
+            ("字幕字体", font_summary(&self.settings)),
+            ("恢复默认字体", String::new()),
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -732,6 +752,16 @@ impl SettingsState {
             );
         }
         pholix_ui::page("设置", dark, body)
+    }
+}
+
+/// 字幕字体摘要：显示所选字体文件名，未选时为「默认」。
+fn font_summary(settings: &Settings) -> String {
+    let file = settings.subtitle_font_file.trim();
+    if file.is_empty() {
+        "默认".to_owned()
+    } else {
+        file.to_owned()
     }
 }
 
@@ -1210,6 +1240,25 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn subtitle_font_row_picks_and_resets_the_font() {
+        let mut state = SettingsState::new(Settings::default());
+        assert_eq!(font_summary(&state.settings()), "默认");
+        assert!(state.select(36));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::SubtitleFont));
+        let mut settings = state.settings();
+        settings.subtitle_font_file = "思源黑体.ttf".to_owned();
+        state.replace_settings(settings);
+        assert_eq!(font_summary(&state.settings()), "思源黑体.ttf");
+        assert!(state.select(37));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert_eq!(state.settings().subtitle_font_file, "");
+        assert!(state.activate());
+        assert_eq!(state.take_action(), None);
+    }
 
     #[test]
     fn plugin_row_opens_the_manager() {

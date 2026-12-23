@@ -160,9 +160,12 @@ fn format_name(format: pholix_subtitle::Format) -> &'static str {
 /// 本地字幕上限；超过视为误选文件。
 const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
 
-/// 导出字幕的默认文件名（不含扩展名）：去掉路径分隔符、Windows 保留字符与控制字符。
-fn subtitle_export_stem(title: &str) -> String {
-    let cleaned: String = title
+/// 外部字幕字体上限；超过视为误选文件。
+const MAX_SUBTITLE_FONT_BYTES: usize = 32 * 1024 * 1024;
+
+/// 文件名清洗：去掉路径分隔符、Windows 保留字符与控制字符；空则用 `fallback`。
+fn sanitize_file_stem(text: &str, fallback: &str) -> String {
+    let cleaned: String = text
         .chars()
         .filter(|ch| {
             !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !ch.is_control()
@@ -170,9 +173,94 @@ fn subtitle_export_stem(title: &str) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').trim();
     if cleaned.is_empty() {
-        "subtitle".to_owned()
+        fallback.to_owned()
     } else {
         cleaned.to_owned()
+    }
+}
+
+/// 导出字幕的默认文件名（不含扩展名）。
+fn subtitle_export_stem(title: &str) -> String {
+    sanitize_file_stem(title, "subtitle")
+}
+
+/// 字体扩展名是否受支持（TTF/OTF/TTC/OTC）。
+fn is_font_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".ttf", ".otf", ".ttc", ".otc"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// 落盘字体文件名：清洗主名、限制 48 字符，保留受支持的扩展名（未知按 `.ttf`）。
+fn subtitle_font_file_name(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let lower = name.to_ascii_lowercase();
+    let extension = [".ttf", ".otf", ".ttc", ".otc"]
+        .iter()
+        .find(|ext| lower.ends_with(*ext))
+        .copied()
+        .unwrap_or(".ttf");
+    let stem: String = name[..name.len() - extension.len()]
+        .chars()
+        .take(48)
+        .collect();
+    format!("{}{extension}", sanitize_file_stem(&stem, "font"))
+}
+
+/// 字幕字体目录：数据目录下的 `fonts/`。
+#[cfg(not(target_arch = "wasm32"))]
+fn subtitle_font_dir() -> Option<std::path::PathBuf> {
+    catalog::data_dir().map(|dir| dir.join("fonts"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn subtitle_font_dir() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// 读取已保存的字幕字体字节；未设置、文件缺失或超限时返回 `None`。
+#[cfg(not(target_arch = "wasm32"))]
+fn load_subtitle_font(file: &str) -> Option<Vec<u8>> {
+    read_subtitle_font(&subtitle_font_dir()?, file)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_subtitle_font(_file: &str) -> Option<Vec<u8>> {
+    None
+}
+
+/// 从指定目录读取字体文件；文件名必须是受支持的字体扩展名。
+#[cfg(not(target_arch = "wasm32"))]
+fn read_subtitle_font(dir: &std::path::Path, file: &str) -> Option<Vec<u8>> {
+    let file = file.trim();
+    if file.is_empty() || !is_font_file(file) {
+        return None;
+    }
+    let path = dir.join(file);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SUBTITLE_FONT_BYTES as u64 {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// 把字体字节写入 `dir` 下的 `file`（覆盖同名）。
+fn save_subtitle_font(
+    dir: Option<&std::path::Path>,
+    file: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = dir.ok_or_else(|| "没有可用的数据目录".to_owned())?;
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        std::fs::write(dir.join(file), bytes).map_err(|error| error.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dir, file, bytes);
+        Err("当前平台不支持保存字幕字体".to_owned())
     }
 }
 
@@ -2130,6 +2218,12 @@ pub struct AppState {
     /// 字幕显示延迟（秒）：正数表示字幕更晚出现。
     subtitle_delay: f64,
     subtitle_on: bool,
+    /// 外部字幕字体的字体族名（已注册到 Rune）；`None` 用内置字体。
+    subtitle_font_family: Option<String>,
+    /// 待注册的字体字节：启动时从数据目录读入，在 `poll` 里交给 Rune。
+    pending_font: Option<Vec<u8>>,
+    /// 设置页请求选择字体文件；`poll` 拿到 `Tx` 后弹出选择器。
+    pending_font_pick: bool,
     playback_report: Option<report::Reporter>,
     report_item: Option<serde_json::Value>,
     report_site: Option<Site>,
@@ -3670,6 +3764,7 @@ fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -
 impl AppState {
     fn with_home(home: HomeState) -> Self {
         let prefs = load_settings();
+        let pending_font = load_subtitle_font(&prefs.subtitle_font_file);
         if !prefs.user_agent.trim().is_empty() {
             apply_user_agent(&prefs.user_agent);
         }
@@ -3728,6 +3823,9 @@ impl AppState {
             subtitle_search: None,
             subtitle_more: None,
             subtitle_note: String::new(),
+            subtitle_font_family: None,
+            pending_font,
+            pending_font_pick: false,
             local_subtitles: std::collections::BTreeMap::new(),
             resolved_subtitles: std::collections::BTreeMap::new(),
             subtitle_delay: 0.0,
@@ -4972,6 +5070,18 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         } else {
             dirty |= state.apply_tap(tap);
         }
+    }
+    if let Some(bytes) = state.pending_font.take() {
+        let families = tx.add_font(bytes);
+        match families.first().cloned() {
+            Some(family) => state.subtitle_font_family = Some(family),
+            None => state.push_log("字幕字体无法注册，已回退默认字体".to_owned()),
+        }
+        dirty = true;
+    }
+    if state.pending_font_pick {
+        state.pending_font_pick = false;
+        state.pick_subtitle_font(tx);
     }
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_depot();
@@ -6295,6 +6405,75 @@ impl AppState {
             .map_or(0, |position| (position + 1) % supported.len());
         self.sub_index = supported[next];
         self.fetch_subtitle();
+        true
+    }
+
+    /// 选择外部字幕字体：读取字体文件后注册并落盘。
+    fn pick_subtitle_font(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "选择字幕字体".to_owned(),
+            ..Default::default()
+        }
+        .filter("字体", &["ttf", "otf", "ttc", "otc"]);
+        tx.pick_file(options, |state: &mut Self, result, tx: &mut Tx| {
+            let handle = match result {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return,
+                Err(error) => {
+                    state.set_error(format!("无法打开文件选择器：{error}"));
+                    return;
+                }
+            };
+            let name = handle.name().to_owned();
+            if !is_font_file(&name) {
+                state.set_error("不支持的字体文件（TTF/OTF/TTC/OTC）");
+                return;
+            }
+            let bytes = match handle.read_bytes() {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    state.set_error(format!("读取字体失败：{error}"));
+                    return;
+                }
+            };
+            let dir = subtitle_font_dir();
+            state.apply_subtitle_font(tx, &name, &bytes, dir.as_deref());
+        });
+    }
+
+    /// 校验并注册外部字幕字体：注册到 Rune、复制到 `dir` 并写入偏好。
+    fn apply_subtitle_font(
+        &mut self,
+        tx: &mut Tx,
+        name: &str,
+        bytes: &[u8],
+        dir: Option<&std::path::Path>,
+    ) -> bool {
+        if !is_font_file(name) {
+            self.set_error("不支持的字体文件（TTF/OTF/TTC/OTC）");
+            return false;
+        }
+        if bytes.is_empty() || bytes.len() > MAX_SUBTITLE_FONT_BYTES {
+            self.set_error("字体文件为空或超过 32 MiB");
+            return false;
+        }
+        let Some(family) = tx.add_font(bytes.to_vec()).first().cloned() else {
+            self.set_error("字体文件无法识别");
+            return false;
+        };
+        let file = subtitle_font_file_name(name);
+        if let Err(error) = save_subtitle_font(dir, &file, bytes) {
+            self.set_error(format!("保存字体失败：{error}"));
+            return false;
+        }
+        let mut prefs = self.settings.settings();
+        prefs.subtitle_font_file = file.clone();
+        self.settings.replace_settings(prefs.clone());
+        save_settings(prefs);
+        self.subtitle_font_family = Some(family);
+        let note = format!("已设置字幕字体 {file}");
+        self.settings.set_note(note.clone());
+        self.push_log(note);
         true
     }
 
@@ -8658,6 +8837,9 @@ impl AppState {
                 }
                 self.danmaku_lanes =
                     danmaku_lane_plan(&self.danmaku, f64::from(prefs.danmaku_seconds));
+                if prefs.subtitle_font_file.is_empty() {
+                    self.subtitle_font_family = None;
+                }
                 save_settings(prefs);
                 self.sync_cast_receive();
                 self.pump_cast_receive();
@@ -8702,6 +8884,9 @@ impl AppState {
                 self.text_edit = Some(TextSettingState::danmaku_api_url(
                     &self.settings.settings().danmaku_api_url,
                 ));
+            }
+            SettingsAction::SubtitleFont => {
+                self.pending_font_pick = true;
             }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
@@ -10043,9 +10228,14 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
 }
 
 /// 字幕字号百分比到 Rune 文本样式；TV `SubtitleSetting` 的缩放档位。
-fn subtitle_style(size: u8) -> TextStyle {
+///
+/// `family` 为已注册的外部字体族名；`None` 用内置字体。
+fn subtitle_style(size: u8, family: Option<&str>) -> TextStyle {
     let mut style = type_::BODY;
     style.size *= f32::from(size.clamp(50, 200)) / 100.0;
+    if let Some(family) = family {
+        style = style.family(tok::Family::intern(family));
+    }
     style
 }
 
@@ -10142,7 +10332,10 @@ fn player_view(state: &AppState, dark: bool) -> El {
     };
     let subtitle = state.subtitle_at(clip.time()).to_owned();
     let fit = player_fit(state.scale_mode());
-    let subtitle_style = subtitle_style(state.settings.subtitle_size());
+    let subtitle_style = subtitle_style(
+        state.settings.subtitle_size(),
+        state.subtitle_font_family.as_deref(),
+    );
     let subtitle_top = (PLAYER_STAGE_HEIGHT
         - f32::from(state.settings.subtitle_bottom())
         - subtitle_style.line_px())
@@ -12724,13 +12917,16 @@ mod tests {
 
     #[test]
     fn subtitle_style_follows_the_size_setting() {
-        let normal = subtitle_style(100);
+        let normal = subtitle_style(100, None);
         assert!((normal.size - type_::BODY.size).abs() < f32::EPSILON);
-        let large = subtitle_style(175);
+        assert_eq!(normal.family, tok::Family::Sans);
+        let large = subtitle_style(175, None);
         assert!((large.size - type_::BODY.size * 1.75).abs() < 1e-6);
-        assert!((subtitle_style(200).size - type_::BODY.size * 2.0).abs() < 1e-6);
-        assert!((subtitle_style(0).size - type_::BODY.size * 0.5).abs() < 1e-6);
+        assert!((subtitle_style(200, None).size - type_::BODY.size * 2.0).abs() < 1e-6);
+        assert!((subtitle_style(0, None).size - type_::BODY.size * 0.5).abs() < 1e-6);
         assert_eq!(large.weight, type_::BODY.weight);
+        let custom = subtitle_style(100, Some("思源黑体"));
+        assert_eq!(custom.family, tok::Family::Named("思源黑体"));
     }
 
     #[test]
@@ -14125,6 +14321,110 @@ mod tests {
         assert_eq!(subtitle_export_stem(".."), "subtitle");
         assert_eq!(subtitle_export_stem("a\nb"), "ab");
         assert_eq!(subtitle_export_stem(""), "subtitle");
+    }
+
+    #[test]
+    fn subtitle_font_file_name_keeps_supported_extension_and_sanitizes() {
+        assert!(is_font_file("思源黑体.TTF"));
+        assert!(is_font_file("a.otc"));
+        assert!(!is_font_file("notes.txt"));
+        assert_eq!(
+            subtitle_font_file_name("C:\\字体\\思源 黑体.OTF"),
+            "思源 黑体.otf"
+        );
+        assert_eq!(subtitle_font_file_name("..ttf"), "font.ttf");
+        let long = format!("{}.ttf", "字".repeat(60));
+        let cleaned = subtitle_font_file_name(&long);
+        assert_eq!(cleaned.chars().count(), 48 + 4);
+    }
+
+    #[test]
+    fn subtitle_font_bytes_are_read_from_the_font_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-font-read-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.ttf"), b"font-bytes").unwrap();
+        assert_eq!(
+            read_subtitle_font(&dir, "a.ttf").as_deref(),
+            Some(b"font-bytes".as_slice())
+        );
+        assert!(read_subtitle_font(&dir, "missing.ttf").is_none());
+        assert!(read_subtitle_font(&dir, "a.txt").is_none());
+        assert!(read_subtitle_font(&dir, " ").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applying_a_subtitle_font_registers_and_persists_it() {
+        let Some(bytes) = [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok()) else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-font-apply-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let state = AppState::with_home(HomeState::new(Vec::new()));
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let mut applied = false;
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            applied = state.apply_subtitle_font(tx, "测试 字体.ttf", &bytes, Some(&dir));
+        });
+        assert!(applied);
+        let family = rt.state.subtitle_font_family.clone().unwrap();
+        assert!(!family.is_empty(), "注册字体后应得到字体族名");
+        assert_eq!(
+            rt.state.settings.settings().subtitle_font_file,
+            "测试 字体.ttf"
+        );
+        assert_eq!(std::fs::read(dir.join("测试 字体.ttf")).unwrap(), bytes);
+        assert!(
+            rt.state
+                .logs
+                .iter()
+                .any(|line| line.contains("已设置字幕字体")),
+            "设置成功要写日志"
+        );
+        assert!(rt.state.settings.select(37));
+        assert!(rt.state.settings.activate());
+        assert!(rt.state.handle_settings_action());
+        assert!(rt.state.subtitle_font_family.is_none());
+        assert_eq!(rt.state.settings.settings().subtitle_font_file, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picking_a_subtitle_font_rejects_non_font_files() {
+        let mut state = AppState {
+            screen: Screen::Settings,
+            ..AppState::default()
+        };
+        state.pending_font_pick = true;
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert!(rt.file_dialog_handles(), "必须弹出字体选择器");
+        rt.resolve_file_dialog_handle(Some(rune::FileHandle::from_bytes(
+            "notes.txt",
+            b"x".to_vec(),
+        )))
+        .unwrap();
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.error.as_deref(),
+            Some("不支持的字体文件（TTF/OTF/TTC/OTC）")
+        );
+        assert!(rt.state.subtitle_font_family.is_none());
     }
 
     #[test]
