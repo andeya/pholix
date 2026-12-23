@@ -43,6 +43,7 @@ cargo clippy -p pholix-spider --all-targets -- -D warnings
 | `SiteApi.categoryContent` | `category_query`（type 1 发 `f=<json>`，type 4 发 `ext=<base64url json>`，再追加 `extend`） |
 | `SiteApi.detailContent` | `detail_query`（`ac=detail&ids=`，再追加 `extend`） |
 | `SiteApi.searchContent` | `search_query`（`wd/quick/extend`，`page != 1` 才发 `pg`；`extend` 取 `site.ext`） |
+| `SiteApi.setTypes` | `pholix_spider::set_types`（把 `result.filters` 挂到同 `type_id` 分类；站点 `categories` 非空且有命中时按其顺序过滤分类，无命中保留原列表） |
 | `parseResult` | `fetch_result`（`serde_json` → `model::Result`） |
 
 有意差异：
