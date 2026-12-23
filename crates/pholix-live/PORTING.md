@@ -10,6 +10,7 @@
 | `bean/Group.java` | `model::Group` | `name_pass` 拆隐藏分组、按名字合并 |
 | `bean/Channel.java` | `model::Channel` | JSON 字段名保持 `tvgId`/`tvgName` 等；`same_as` 复刻 `equals` |
 | `bean/Catchup.java` | `model::Catchup` | token 展开、`default`/`append`、`replace` |
+| `bean/Drm.java` / `bean/Timeshift.java` | `pholix-core::model::{Drm, Timeshift}` | `Channel.drm`/`Channel.timeshift` 字段与 JSON 形状 |
 
 ## 已实现
 
@@ -35,8 +36,10 @@
 
 ## 有意差异
 
-- **DRM**：只保留 `license_key`/`license_type` 的原始字符串；`ClearKey` 本地
-  key 的 UUID 归一在播放层做，解析阶段不引入 Android/Media3。
+- **DRM**：`KODIPROP` 的 `license_key`/`license_type`、`drm_legacy`、
+  `forceKey`、`stream_headers` 与 `license_key` 的 `|` 请求头都写入 `Channel.drm`；
+  `ClearKey` 本地 key 保留原始字符串（TV 在 `localKey` 归一成 UUID，留给播放层），
+  解析阶段不引入 Android/Media3。
 - **翻译**：`Channel.trans`/`Group.trans` 不在此层；简繁转换由 UI 层统一决定。
 - **时间格式**：TV 用 Java `DateTimeFormatter`；这里把常用的
   `yyyy/yy/MM/dd/HH/mm/ss` 映射到 chrono，未覆盖的字母原样输出。
