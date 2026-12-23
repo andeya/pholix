@@ -33,6 +33,7 @@
 - `Channel.same_as`：名字优先、编号兜底，合并 URL。
 - `Catchup::format`：`{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`、
   `timestamp`、`|UTC`；`append` 支持逗号分隔的 `from,to` 正则替换。
+- `Catchup::pltv`/`Catchup::matches`：复刻 `Catchup.PLTV()` 与 `match`（字面量包含或正则搜索，非法正则回退字面量）；app 的 `live_catchup` 复刻 `Channel.hasCatchup`，无时移配置且线路含 `/PLTV/` 时自动用 PLTV 预设，配置 `regex` 时仅匹配当前线路才可用。
 
 ## 有意差异
 
