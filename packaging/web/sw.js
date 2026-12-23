@@ -17,11 +17,20 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// 只缓存静态产物；/proxy、/cache、/remote 等接口与媒体流必须直连。
+function isStatic(request, url) {
+  if (request.mode === "navigate") return true;
+  return /\.(?:js|mjs|wasm|css|html|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|webmanifest)$/i.test(
+    url.pathname,
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (!isStatic(request, url)) return;
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(request);
