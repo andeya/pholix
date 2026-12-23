@@ -52,6 +52,22 @@ impl Service {
         }
     }
 
+    /// TV `SubtitleServiceSetting.Service` 枚举名；配置 `service.subtitle` 的键按它匹配。
+    #[must_use]
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            Self::Xunlei => "XUNLEI",
+            Self::Shooter => "SHOOTER",
+            Self::Assrt => "ASSRT",
+            Self::SubtitleDb => "SUBTITLEDB",
+            Self::Gestdown => "GESTDOWN",
+            Self::Subtis => "SUBTIS",
+            Self::Subdl => "SUBDL",
+            Self::OpenSubtitles => "OPENSUBTITLES",
+            Self::SubSource => "SUBSOURCE",
+        }
+    }
+
     /// 是否需要 API key。
     #[must_use]
     pub const fn needs_token(self) -> bool {

@@ -75,6 +75,10 @@ pub struct Settings {
     /// 字幕站启用覆盖（`Service::key` → 是否启用）；未设置的站按 TV 默认：
     /// 免密站启用，付费站配置了有效 token 才启用。
     pub subtitle_services: std::collections::BTreeMap<String, bool>,
+    /// 配置下发的字幕站密钥（TV `Service.getSubtitleToken`，大写站名 → token）；
+    /// 运行时字段，不写入 `settings.json`。
+    #[serde(skip)]
+    pub config_subtitle_tokens: std::collections::BTreeMap<String, String>,
     /// 外部字幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
     pub subtitle_font_file: String,
     /// 外部弹幕字体文件名（数据目录 `fonts/` 下）；空串使用内置字体。
@@ -113,17 +117,25 @@ impl Default for TranslationServiceSetting {
 }
 
 impl Settings {
-    /// 字幕站对应的 API key/token。
+    /// 字幕站生效的 API key/token：本地设置非空优先，否则回退配置下发的 token
+    /// （TV `SubtitleServiceSetting.getEffectiveToken`）。
     #[must_use]
     pub fn subtitle_token(&self, service: pholix_subtitle::service::Service) -> &str {
         use pholix_subtitle::service::Service;
-        match service {
+        let local = match service {
             Service::Subdl => &self.subdl_key,
             Service::OpenSubtitles => &self.opensubtitles_key,
             Service::SubSource => &self.subsource_key,
             Service::Assrt => &self.assrt_token,
             _ => "",
+        };
+        let local = local.trim();
+        if !local.is_empty() {
+            return local;
         }
+        self.config_subtitle_tokens
+            .get(service.config_name())
+            .map_or("", String::as_str)
     }
 
     /// 字幕站是否启用：未单独设置时按 TV 默认（`isTokenValid`）。
@@ -381,6 +393,7 @@ impl Default for Settings {
             danmaku_spider_first: false,
             danmaku_api_url: String::new(),
             subtitle_services: std::collections::BTreeMap::new(),
+            config_subtitle_tokens: std::collections::BTreeMap::new(),
             subtitle_font_file: String::new(),
             danmaku_font_file: String::new(),
             subtitle_translate_lang: "zh-CN".to_owned(),
@@ -472,6 +485,14 @@ impl SettingsState {
     /// 用外部页面的最新设置覆盖本页副本（字幕站开关页返回时同步）。
     pub fn replace_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    /// 记录配置下发的字幕站密钥（不落盘）。
+    pub fn set_config_subtitle_tokens(
+        &mut self,
+        tokens: std::collections::BTreeMap<String, String>,
+    ) {
+        self.settings.config_subtitle_tokens = tokens;
     }
 
     /// 保存字幕站密钥；空串表示停用该站。
@@ -2944,6 +2965,34 @@ mod tests {
         state.set_dlna_uuid("uuid:abc");
         assert_eq!(state.dlna_uuid(), "uuid:abc");
         assert_eq!(state.settings().dlna_uuid, "uuid:abc");
+    }
+
+    #[test]
+    fn config_tokens_fill_missing_local_tokens() {
+        use pholix_subtitle::service::Service;
+
+        let mut settings = Settings {
+            config_subtitle_tokens: std::collections::BTreeMap::from([
+                ("ASSRT".to_owned(), "config-token".to_owned()),
+                ("SUBDL".to_owned(), "config-subdl".to_owned()),
+            ]),
+            ..Settings::default()
+        };
+        assert_eq!(settings.subtitle_token(Service::Assrt), "config-token");
+        assert_eq!(settings.subtitle_token(Service::Subdl), "config-subdl");
+        assert!(settings.subtitle_service_enabled(Service::Assrt));
+        assert!(settings.subtitle_service_ready(Service::Assrt));
+        assert!(settings.subtitle_service_ready(Service::Subdl));
+        assert!(!settings.subtitle_service_enabled(Service::OpenSubtitles));
+
+        settings.assrt_token = " local-token ".to_owned();
+        assert_eq!(settings.subtitle_token(Service::Assrt), "local-token");
+
+        let encoded = serde_json::to_string(&settings).unwrap();
+        assert!(!encoded.contains("config-token"));
+        let decoded: Settings = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.config_subtitle_tokens.is_empty());
+        assert_eq!(decoded.assrt_token, " local-token ");
     }
 
     #[test]

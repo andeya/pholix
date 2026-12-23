@@ -5,7 +5,7 @@
 //! 并按 key/name 去重；`Rule` 可预编译为正则匹配器供嗅探复用。
 //! `assets:`/`proxy:`/`file:` 的地址改写与远程子配置展开属于平台宿主阶段。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use regex::Regex;
@@ -66,6 +66,196 @@ pub struct VodConfig {
     pub notice: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub danmaku: String,
+    #[serde(skip_serializing_if = "ServiceConfig::is_empty")]
+    pub service: ServiceConfig,
+}
+
+/// TV `bean/Service`：配置下发的字幕站密钥与翻译服务默认值。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ServiceConfig {
+    #[serde(rename = "subtitle", skip_serializing_if = "BTreeMap::is_empty")]
+    pub subtitle_tokens: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "TranslationServiceConfig::is_empty")]
+    pub translation: TranslationServiceConfig,
+}
+
+impl ServiceConfig {
+    /// 解析 `service` 字段；非对象返回空配置（TV `Service.objectFrom`）。
+    ///
+    /// 字幕密钥与翻译服务名统一转大写并去空白；空密钥、非对象服务项忽略。
+    #[must_use]
+    pub fn from_value(value: Option<&Value>) -> Self {
+        let Some(object) = value.and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let subtitle_tokens = object
+            .get("subtitle")
+            .and_then(Value::as_object)
+            .map(|tokens| {
+                tokens
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        let token = value.as_str().map(str::trim).unwrap_or_default();
+                        (!token.is_empty()).then(|| (name.to_ascii_uppercase(), token.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let translation = object
+            .get("translation")
+            .and_then(Value::as_object)
+            .map(|groups| TranslationServiceConfig {
+                subtitle: groups
+                    .get("subtitle")
+                    .and_then(TranslationGroup::from_value)
+                    .unwrap_or_default(),
+                audio: groups
+                    .get("audio")
+                    .and_then(TranslationGroup::from_value)
+                    .unwrap_or_default(),
+            })
+            .unwrap_or_default();
+        Self {
+            subtitle_tokens,
+            translation,
+        }
+    }
+
+    /// 是否没有任何配置。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.subtitle_tokens.is_empty() && self.translation.is_empty()
+    }
+}
+
+impl<'de> Deserialize<'de> for ServiceConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Ok(Self::from_value(Some(&value)))
+    }
+}
+
+/// TV `Service.translation`：字幕与音频翻译的默认分组。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct TranslationServiceConfig {
+    #[serde(skip_serializing_if = "TranslationGroup::is_empty")]
+    pub subtitle: TranslationGroup,
+    #[serde(skip_serializing_if = "TranslationGroup::is_empty")]
+    pub audio: TranslationGroup,
+}
+
+impl TranslationServiceConfig {
+    /// 是否没有字幕/音频翻译分组。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.subtitle.is_empty() && self.audio.is_empty()
+    }
+}
+
+/// TV `Service.Group`：目标语言、服务优先级与各服务默认配置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct TranslationGroup {
+    #[serde(rename = "targetLanguage", skip_serializing_if = "String::is_empty")]
+    pub target_language: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub priority: Vec<String>,
+    #[serde(flatten)]
+    pub providers: BTreeMap<String, TranslationProvider>,
+}
+
+impl TranslationGroup {
+    fn from_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let target_language = object
+            .get("targetLanguage")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let priority = object
+            .get("priority")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_ascii_uppercase)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let providers = object
+            .iter()
+            .filter(|(name, _)| name.as_str() != "targetLanguage" && name.as_str() != "priority")
+            .filter_map(|(name, value)| {
+                let provider = TranslationProvider::from_value(value)?;
+                Some((name.to_ascii_uppercase(), provider))
+            })
+            .collect();
+        Some(Self {
+            target_language,
+            priority,
+            providers,
+        })
+    }
+
+    /// 是否没有任何字段。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.target_language.is_empty() && self.priority.is_empty() && self.providers.is_empty()
+    }
+}
+
+/// TV `Service.Provider`：单个翻译服务的默认地址/密钥/模型。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TranslationProvider {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
+    #[serde(rename = "accountId", skip_serializing_if = "String::is_empty")]
+    pub account_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(rename = "customVocabulary", skip_serializing_if = "Vec::is_empty")]
+    pub custom_vocabulary: Vec<String>,
+}
+
+impl TranslationProvider {
+    fn from_value(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let text = |name: &str| {
+            object
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let mut custom_vocabulary: Vec<String> = Vec::new();
+        if let Some(items) = object.get("customVocabulary").and_then(Value::as_array) {
+            for item in items.iter().filter_map(Value::as_str) {
+                let term = item.trim();
+                if !term.is_empty()
+                    && custom_vocabulary.len() < 1000
+                    && !custom_vocabulary.iter().any(|existing| existing == term)
+                {
+                    custom_vocabulary.push(term.to_owned());
+                }
+            }
+        }
+        Some(Self {
+            key: text("key"),
+            endpoint: text("endpoint"),
+            account_id: text("accountId"),
+            model: text("model"),
+            custom_vocabulary,
+        })
+    }
 }
 
 /// TV `catvod/bean/Header`：按 host 注入的请求头。
@@ -339,6 +529,7 @@ impl VodConfig {
             logo: safe_string(object, "logo"),
             notice: safe_string(object, "notice"),
             danmaku: safe_string(object, "danmaku"),
+            service: ServiceConfig::from_value(object.get("service")),
         }
     }
 
@@ -447,6 +638,67 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn parses_service_subtitle_tokens_and_translation_defaults() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "sites": [],
+                "service": {
+                    "subtitle": {"assrt": " tok ", "subdl": "  ", "openSubtitles": " key "},
+                    "translation": {
+                        "subtitle": {
+                            "targetLanguage": " en ",
+                            "priority": ["openai", "myMemory", "OPENAI", " "],
+                            "openAI": {
+                                "key": " k ",
+                                "endpoint": " u ",
+                                "accountId": " acc ",
+                                "model": " m ",
+                                "customVocabulary": [" a ", "b", "a", "", 7]
+                            },
+                            "gemini": {"endpoint": "https://g"},
+                            "broken": "x"
+                        },
+                        "audio": {"priority": ["deepl"]}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let ConfigDocument::Vod(config) = parse(&value).unwrap() else {
+            panic!("expected vod config");
+        };
+        let service = &config.service;
+        assert_eq!(service.subtitle_tokens.get("ASSRT").unwrap(), "tok");
+        assert_eq!(service.subtitle_tokens.get("OPENSUBTITLES").unwrap(), "key");
+        assert!(!service.subtitle_tokens.contains_key("SUBDL"));
+        let group = &service.translation.subtitle;
+        assert_eq!(group.target_language, "en");
+        assert_eq!(group.priority, ["OPENAI", "MYMEMORY", "OPENAI"]);
+        assert_eq!(group.providers.len(), 2);
+        let openai = group.providers.get("OPENAI").unwrap();
+        assert_eq!(openai.key, "k");
+        assert_eq!(openai.endpoint, "u");
+        assert_eq!(openai.account_id, "acc");
+        assert_eq!(openai.model, "m");
+        assert_eq!(openai.custom_vocabulary, ["a", "b"]);
+        assert_eq!(group.providers.get("GEMINI").unwrap().endpoint, "https://g");
+        assert_eq!(service.translation.audio.priority, ["DEEPL"]);
+
+        let encoded = serde_json::to_string(&config).unwrap();
+        let round_trip: VodConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(round_trip.service, config.service);
+    }
+
+    #[test]
+    fn missing_or_invalid_service_defaults_to_empty() {
+        let value: Value = serde_json::from_str(r#"{"sites":[],"service":[]}"#).unwrap();
+        let ConfigDocument::Vod(config) = parse(&value).unwrap() else {
+            panic!("expected vod config");
+        };
+        assert!(config.service.is_empty());
+    }
 
     #[test]
     fn vod_config_dedups_sites_by_key_and_defaults_jar() {
