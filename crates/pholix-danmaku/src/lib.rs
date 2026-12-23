@@ -17,7 +17,7 @@ pub use source::{Source, segment_count};
 pub struct Entry {
     /// 出现时间（秒）。
     pub time: f64,
-    /// 显示模式（1 滚动，4 底部，5 顶部）。
+    /// 显示模式（1 滚动，4 底部，5 顶部，6 反向滚动）。
     pub mode: u8,
     /// 字号（像素）。
     pub size: f32,
@@ -25,6 +25,73 @@ pub struct Entry {
     pub color: u32,
     /// 文本。
     pub text: String,
+}
+
+/// 解析遥控端发来的即时弹幕：`[时间,模式,字号,颜色]文本`。
+///
+/// 前缀缺失或数值不合法时整串当作普通滚动弹幕；前缀合法但正文为空返回 `None`。
+#[must_use]
+pub fn parse_inline(payload: &str) -> Option<Entry> {
+    let payload = payload.trim();
+    if payload.is_empty() {
+        return None;
+    }
+    if let Some(rest) = payload.strip_prefix('[')
+        && let Some((head, body)) = rest.split_once(']')
+        && let Some((time, mode, size, color)) = inline_style(head)
+    {
+        let body = body.trim();
+        if body.is_empty() {
+            return None;
+        }
+        return Some(Entry {
+            time,
+            mode,
+            size,
+            color,
+            text: body.to_owned(),
+        });
+    }
+    Some(Entry {
+        time: 0.0,
+        mode: 1,
+        size: 25.0,
+        color: 0x00ff_ffff,
+        text: payload.to_owned(),
+    })
+}
+
+/// 即时弹幕前缀：时间（非负有限秒）、模式（1/4/5/6）、字号（1..=96）、24 位颜色。
+fn inline_style(head: &str) -> Option<(f64, u8, f32, u32)> {
+    let mut parts = head.split(',');
+    let time = parts
+        .next()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|time| time.is_finite() && *time >= 0.0)?;
+    let mode = parts
+        .next()?
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|mode| matches!(mode, 1 | 4 | 5 | 6))?;
+    let size = parts
+        .next()?
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|size| (1.0..=96.0).contains(size))?;
+    let color = parts
+        .next()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|color| *color <= 0x00ff_ffff)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((time, mode, size, color))
 }
 
 /// B 站页面评论接口；`%s` 为 `cid`。
@@ -180,6 +247,29 @@ mod tests {
         assert_eq!(entries[0].size, 18.0);
         assert_eq!(entries[1].time, 5.5);
         assert_eq!(entries[1].color, 0x00ff_ffff);
+    }
+
+    #[test]
+    fn inline_danmaku_parses_style_prefix_and_falls_back_to_plain_text() {
+        let entry = parse_inline(" [0.0,5,36,255] 顶部弹幕 ").unwrap();
+        assert_eq!(
+            (entry.time, entry.mode, entry.size, entry.color),
+            (0.0, 5, 36.0, 255)
+        );
+        assert_eq!(entry.text, "顶部弹幕");
+        let plain = parse_inline("普通弹幕").unwrap();
+        assert_eq!(
+            (plain.mode, plain.size, plain.color),
+            (1, 25.0, 0x00ff_ffff)
+        );
+        assert_eq!(plain.text, "普通弹幕");
+        assert_eq!(parse_inline("[笑] 你好").unwrap().text, "[笑] 你好");
+        assert_eq!(
+            parse_inline("[0.0,9,25,16777215]坏模式").unwrap().text,
+            "[0.0,9,25,16777215]坏模式"
+        );
+        assert!(parse_inline("   ").is_none());
+        assert!(parse_inline("[0.0,1,25,16777215]  ").is_none());
     }
 
     #[test]
