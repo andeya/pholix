@@ -32,6 +32,11 @@
 3. 备份已实现 JSON/gzip 编解码、整库 `snapshot`/`restore` 与 `backup_file` 文件层：`yyyy-MM-dd.tv` 命名、原子写入、保留 7 份、旧 `tv-<date>.bk.gz` 迁移；设置页提供「导出备份 / 从最新备份恢复」，恢复前迁移旧文件并取 mtime 最新一份。
 4. Web 目标只有 `model`，`IndexedDB` 与 wasm 备份实现在 M6 补。
 
+## JSON 字段兼容（2026-12-23）
+
+- `KeepRecord`/`TrackRecord`/`ConfigRecord`/`DeviceRecord` 的 `kind` 在 JSON 中序列化为 TV 的 `type`（`#[serde(rename = "type", alias = "kind")]`），读取同时接受旧的 `kind`；`LiveRecord.boot`/`pass` 改为布尔值以匹配 TV `Live` Bean 的 `boot`/`pass`。此前备份 JSON 写 `kind`/整数，TV 恢复时会丢失收藏/站点类型或反序列化失败。
+- 新增 `Database::sync_history`/`sync_keeps`：局域网同步按主键 upsert（历史只保留 `createTime` 不早于本地的记录，`cid` 统一写 0），`force` 先清空对应表。
+
 ## 备份文件（`backup_file`）
 
 | TV | Rust | 行为 |

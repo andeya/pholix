@@ -264,6 +264,49 @@ impl Database {
         Ok(())
     }
 
+    /// 局域网同步历史：按主键 upsert，保留 `createTime` 较新的记录；`force` 先清空全部。
+    ///
+    /// # Errors
+    /// 清空或写入失败。
+    pub fn sync_history(&self, records: &[HistoryRecord], force: bool) -> Result<()> {
+        if force {
+            self.clear_history()?;
+        }
+        for record in records {
+            if record.key.is_empty() {
+                continue;
+            }
+            let mut record = record.clone();
+            record.cid = 0;
+            if let Some(existing) = self.history(&record.key)?
+                && existing.create_time > record.create_time
+            {
+                continue;
+            }
+            self.save_history(&record)?;
+        }
+        Ok(())
+    }
+
+    /// 局域网同步收藏：按主键 upsert（`cid` 统一为 0）；`force` 先清空全部。
+    ///
+    /// # Errors
+    /// 清空或写入失败。
+    pub fn sync_keeps(&self, records: &[KeepRecord], force: bool) -> Result<()> {
+        if force {
+            self.clear_keeps()?;
+        }
+        for record in records {
+            if record.key.is_empty() {
+                continue;
+            }
+            let mut record = record.clone();
+            record.cid = 0;
+            self.save_keep(&record)?;
+        }
+        Ok(())
+    }
+
     /// 清空全部观看历史（所有 `cid`）。
     ///
     /// # Errors
@@ -710,8 +753,8 @@ mod tests {
 
         let live = LiveRecord {
             name: "L".into(),
-            boot: 1,
-            pass: 0,
+            boot: true,
+            pass: false,
             ..LiveRecord::default()
         };
         database.save_live(&live).unwrap();
@@ -737,6 +780,79 @@ mod tests {
         database.save_track(&track).unwrap();
         assert_eq!(database.tracks().unwrap().len(), 1);
         assert!(database.tracks().unwrap()[0].selected);
+    }
+
+    #[test]
+    fn sync_history_merges_newer_records_and_force_replaces() {
+        let database = database();
+        let old = HistoryRecord {
+            key: "a".into(),
+            vod_name: Some("旧".into()),
+            create_time: 10,
+            cid: 3,
+            ..HistoryRecord::default()
+        };
+        database.save_history(&old).unwrap();
+        let newer = HistoryRecord {
+            key: "a".into(),
+            vod_name: Some("新".into()),
+            create_time: 20,
+            cid: 5,
+            ..HistoryRecord::default()
+        };
+        let stale = HistoryRecord {
+            key: "a".into(),
+            vod_name: Some("过期".into()),
+            create_time: 5,
+            cid: 5,
+            ..HistoryRecord::default()
+        };
+        let added = HistoryRecord {
+            key: "b".into(),
+            create_time: 1,
+            cid: 9,
+            ..HistoryRecord::default()
+        };
+        database
+            .sync_history(&[stale, newer, added], false)
+            .unwrap();
+        assert_eq!(
+            database.history("a").unwrap().unwrap().vod_name,
+            Some("新".into())
+        );
+        assert_eq!(database.history("a").unwrap().unwrap().cid, 0);
+        assert_eq!(database.history("b").unwrap().unwrap().cid, 0);
+        database.sync_history(&[old], true).unwrap();
+        assert_eq!(database.histories(0, 0).unwrap().len(), 1);
+        assert_eq!(
+            database.history("a").unwrap().unwrap().vod_name,
+            Some("旧".into())
+        );
+    }
+
+    #[test]
+    fn sync_keeps_upserts_and_force_clears() {
+        let database = database();
+        let keep = KeepRecord {
+            key: "k".into(),
+            vod_name: Some("剧".into()),
+            kind: 1,
+            cid: 4,
+            ..KeepRecord::default()
+        };
+        database
+            .sync_keeps(std::slice::from_ref(&keep), false)
+            .unwrap();
+        let stored = database.keep("k").unwrap().unwrap();
+        assert_eq!(stored.kind, 1);
+        assert_eq!(stored.cid, 0);
+        let other = KeepRecord {
+            key: "other".into(),
+            ..KeepRecord::default()
+        };
+        database.sync_keeps(&[other], true).unwrap();
+        assert!(database.keep("k").unwrap().is_none());
+        assert!(database.keep("other").unwrap().is_some());
     }
 
     #[test]

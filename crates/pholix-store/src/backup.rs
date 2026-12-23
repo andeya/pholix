@@ -188,8 +188,8 @@ mod tests {
         db.save_live(&LiveRecord {
             name: "央视".to_owned(),
             keep: Some("http://live.example/list.m3u".to_owned()),
-            boot: 1,
-            pass: 0,
+            boot: true,
+            pass: false,
         })
         .unwrap();
         db.save_keep(&KeepRecord {
@@ -287,6 +287,48 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|site| site.key != "old")
+        );
+    }
+    #[test]
+    fn record_json_uses_tv_field_names() {
+        let keep = KeepRecord {
+            key: "k".to_owned(),
+            kind: 1,
+            ..KeepRecord::default()
+        };
+        let json = serde_json::to_string(&keep).unwrap();
+        assert!(json.contains("\"type\":1"), "{json}");
+        assert!(!json.contains("\"kind\""), "{json}");
+        let parsed: KeepRecord = serde_json::from_str(r#"{"key":"k","type":1}"#).unwrap();
+        assert_eq!(parsed.kind, 1);
+        let legacy: KeepRecord = serde_json::from_str(r#"{"key":"k","kind":1}"#).unwrap();
+        assert_eq!(legacy.kind, 1);
+        let live = LiveRecord {
+            name: "live".to_owned(),
+            boot: true,
+            pass: false,
+            ..LiveRecord::default()
+        };
+        let json = serde_json::to_string(&live).unwrap();
+        assert!(json.contains("\"boot\":true"), "{json}");
+        assert!(json.contains("\"pass\":false"), "{json}");
+        let config = ConfigRecord {
+            kind: 1,
+            ..ConfigRecord::default()
+        };
+        assert!(
+            serde_json::to_string(&config)
+                .unwrap()
+                .contains("\"type\":1")
+        );
+        let device = crate::model::DeviceRecord {
+            kind: 2,
+            ..crate::model::DeviceRecord::default()
+        };
+        assert!(
+            serde_json::to_string(&device)
+                .unwrap()
+                .contains("\"type\":2")
         );
     }
 }
