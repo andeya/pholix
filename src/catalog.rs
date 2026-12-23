@@ -861,7 +861,8 @@ mod js_spider {
     }
 
     pub fn search(site: &Site, keyword: &str) -> Result<VodResult, SpiderError> {
-        run(site, |spider| spider.search_content(keyword, false, "1")).and_then(parse)
+        let keyword = pholix_core::trans::for_lang(keyword, &site.lang);
+        run(site, |spider| spider.search_content(&keyword, false, "1")).and_then(parse)
     }
 
     pub fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
@@ -1526,6 +1527,19 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(hits[0].vod.vod_name, "搜索:关键词");
+
+        let mut traditional = site.clone();
+        traditional.lang = "zh-tw".to_owned();
+        let hits = match search_all(vec![traditional], "关键词".to_owned(), None)
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Loaded::Search(hits) => hits,
+            Loaded::Failed(error) => panic!("{error}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(hits[0].vod.vod_name, "搜索:關鍵詞");
 
         let detail = match detail(site.clone(), "200".to_owned(), None)
             .unwrap()
