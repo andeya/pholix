@@ -247,6 +247,8 @@ pub enum Tap {
     CastSeekForward,
     /// 投屏控制：停止播放。
     CastStop,
+    /// 插件对话框的「复制」按钮（复制消息正文）。
+    DialogCopy,
     /// 插件对话框里第几个输入项（文本聚焦或下拉切值）。
     DialogField(usize),
     /// 插件对话框里第几个按钮。
