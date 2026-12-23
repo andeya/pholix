@@ -109,6 +109,7 @@ impl JsEngine {
             module::ModuleResolver,
             module::ModuleLoader::new(modules.clone()),
         );
+        runtime.set_memory_limit(128 * 1024 * 1024);
         let deadline = Arc::new(AtomicU64::new(0));
         let watch = Arc::clone(&deadline);
         let dialog_deadline = Arc::clone(&deadline);

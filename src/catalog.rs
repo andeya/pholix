@@ -396,8 +396,10 @@ mod js_spider {
 ))]
 mod js_spider {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, OnceLock};
+
+    use sha2::{Digest, Sha256};
 
     use pholix_core::model::{Result as VodResult, Site};
     use pholix_js::spider::{JsSpider, JsSpiderOptions};
@@ -438,6 +440,149 @@ mod js_spider {
         }
     }
 
+    fn hex(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        }
+        out
+    }
+
+    fn sha256_hex(text: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        hex(&hasher.finalize())
+    }
+
+    fn now_secs() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs())
+    }
+
+    /// 插件安装根目录：`<data>/spider/`。
+    pub(super) fn plugin_root() -> Option<PathBuf> {
+        storage_dir().map(|dir| dir.join("spider"))
+    }
+
+    fn plugin_dir(root: &Path, api: &str) -> PathBuf {
+        root.join(sha256_hex(api))
+    }
+
+    /// 磁盘缓存命中时同时给出是否在 24 小时有效期内。
+    pub(super) struct CachedPlugin {
+        pub(super) source: String,
+        pub(super) fresh: bool,
+    }
+
+    /// 读取 `source.js` 与 `manifest.json`；哈希不符或清单缺字段都视为未缓存。
+    pub(super) fn read_plugin_cache(root: &Path, api: &str) -> Option<CachedPlugin> {
+        let dir = plugin_dir(root, api);
+        let source = std::fs::read_to_string(dir.join("source.js")).ok()?;
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).ok()?).ok()?;
+        if manifest.get("url").and_then(serde_json::Value::as_str) != Some(api)
+            || manifest.get("sha256").and_then(serde_json::Value::as_str)
+                != Some(&sha256_hex(&source))
+        {
+            return None;
+        }
+        let fetched_at = manifest
+            .get("fetchedAt")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        Some(CachedPlugin {
+            fresh: now_secs().saturating_sub(fetched_at) < 86_400,
+            source,
+        })
+    }
+
+    /// 原子写入插件源码与清单；同一 URL 只保留最新哈希目录。
+    pub(super) fn write_plugin_cache(
+        root: &Path,
+        api: &str,
+        site_key: &str,
+        source: &str,
+    ) -> std::io::Result<()> {
+        let dir = plugin_dir(root, api);
+        std::fs::create_dir_all(&dir)?;
+        let hash = sha256_hex(source);
+        atomic_write(&dir.join("source.js"), source.as_bytes())?;
+        let manifest = serde_json::json!({
+            "url": api,
+            "siteKey": site_key,
+            "sha256": hash,
+            "size": source.len(),
+            "fetchedAt": now_secs(),
+        });
+        atomic_write(&dir.join("manifest.json"), manifest.to_string().as_bytes())
+    }
+
+    fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, bytes)?;
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&temp, path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
+    }
+
+    /// 插件加载/调用失败追加到 `<data>/spider/spider-crash.log`。
+    pub(super) fn append_crash_log(root: &Path, api: &str, message: &str) {
+        use std::io::Write;
+        let _ = std::fs::create_dir_all(root);
+        let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("spider-crash.log"))
+        else {
+            return;
+        };
+        let _ = writeln!(file, "{} {api} {message}", now_secs());
+    }
+
+    fn source_text(site: &Site, key: &str) -> Result<String, SpiderError> {
+        let cached = sources()
+            .lock()
+            .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
+            .get(&site.api)
+            .cloned();
+        if let Some(source) = cached {
+            return Ok(source);
+        }
+        let root = plugin_root();
+        let disk = root
+            .as_deref()
+            .and_then(|root| read_plugin_cache(root, &site.api));
+        if let Some(cached) = disk.as_ref().filter(|cached| cached.fresh) {
+            return Ok(cached.source.clone());
+        }
+        let source = match super::with_client(|client| {
+            client
+                .get_text(&site.api)
+                .map_err(|error| SpiderError::new(error.to_string()))
+        }) {
+            Ok(source) => {
+                if let Some(root) = root.as_deref() {
+                    let _ = write_plugin_cache(root, &site.api, key, &source);
+                }
+                source
+            }
+            Err(error) => match disk {
+                Some(cached) => cached.source,
+                None => return Err(error),
+            },
+        };
+        sources()
+            .lock()
+            .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
+            .insert(site.api.clone(), source.clone());
+        Ok(source)
+    }
+
     fn instance(site: &Site) -> Result<Shared, SpiderError> {
         let key = site_key(site);
         if let Some(spider) = instances()
@@ -447,26 +592,7 @@ mod js_spider {
         {
             return Ok(Arc::clone(spider));
         }
-        let cached = sources()
-            .lock()
-            .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
-            .get(&site.api)
-            .cloned();
-        let source = match cached {
-            Some(source) => source,
-            None => {
-                let source = super::with_client(|client| {
-                    client
-                        .get_text(&site.api)
-                        .map_err(|error| SpiderError::new(error.to_string()))
-                })?;
-                sources()
-                    .lock()
-                    .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
-                    .insert(site.api.clone(), source.clone());
-                source
-            }
-        };
+        let source = source_text(site, &key)?;
         let spider = JsSpider::spawn(
             &source,
             JsSpiderOptions {
@@ -477,7 +603,12 @@ mod js_spider {
                 timeout: pholix_js::spider::DEFAULT_TIMEOUT,
             },
         )
-        .map_err(|error| SpiderError::new(format!("JS 插件加载失败：{error}")))?;
+        .map_err(|error| {
+            if let Some(root) = plugin_root() {
+                append_crash_log(&root, &site.api, &error.to_string());
+            }
+            SpiderError::new(format!("JS 插件加载失败：{error}"))
+        })?;
         let shared = Arc::new(Mutex::new(spider));
         instances()
             .lock()
@@ -504,6 +635,14 @@ mod js_spider {
         drop(guard);
         if poisoned {
             let key = site_key(site);
+            if let Some(root) = plugin_root() {
+                let message = result
+                    .as_ref()
+                    .err()
+                    .map(std::string::ToString::to_string)
+                    .unwrap_or_default();
+                append_crash_log(&root, &site.api, &message);
+            }
             if let Ok(mut map) = instances().lock() {
                 map.remove(&key);
             }
@@ -1173,6 +1312,41 @@ mod tests {
             missing.headers.get("X-TV-Proxy-Error").map(String::as_str),
             Some("1")
         );
+    }
+
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "android",
+            target_os = "ios"
+        )
+    ))]
+    #[test]
+    fn plugin_cache_round_trips_and_checks_the_hash() {
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-plugin-cache-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let api = "https://example.com/spider.js";
+        js_spider::write_plugin_cache(&dir, api, "demo", "export default class {}").unwrap();
+        let cached = js_spider::read_plugin_cache(&dir, api).unwrap();
+        assert!(cached.fresh);
+        assert_eq!(cached.source, "export default class {}");
+        assert!(js_spider::read_plugin_cache(&dir, "https://example.com/other.js").is_none());
+        let hash_dir = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.join("source.js").exists())
+            .unwrap();
+        std::fs::write(hash_dir.join("source.js"), "tampered").unwrap();
+        assert!(js_spider::read_plugin_cache(&dir, api).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
