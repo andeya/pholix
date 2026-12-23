@@ -602,11 +602,19 @@ impl JsEngine {
                             try { local.set("__pholix_net_cache", load()); } catch {}
                         };
                         const scope = (key, id) => (id == null ? "" : String(id) + "\u0000") + String(key);
+                        const CAPACITY = 64, MAX_BYTES = 16 * 1024 * 1024;
                         const prune = () => {
-                            const keys = Object.keys(load());
-                            if (keys.length <= 128) return;
-                            keys.sort((a, b) => (load()[a].at || 0) - (load()[b].at || 0));
-                            for (const key of keys.slice(0, keys.length - 128)) delete load()[key];
+                            const store = load();
+                            const keys = Object.keys(store).sort((a, b) => (store[a].at || 0) - (store[b].at || 0));
+                            let bytes = 0;
+                            for (const key of keys) bytes += String(store[key].json || "").length * 2;
+                            let count = keys.length;
+                            for (const key of keys) {
+                                if (count <= CAPACITY && bytes <= MAX_BYTES) break;
+                                bytes -= String(store[key].json || "").length * 2;
+                                count--;
+                                delete store[key];
+                            }
                         };
                         const start = (key, loader, complete, background, persist) => {
                             const ticket = ++next;
@@ -1313,6 +1321,9 @@ fn settle<'js>(ctx: &rquickjs::Ctx<'js>, value: Value<'js>) -> Result<Value<'js>
     Ok(value)
 }
 
+/// 每个插件 `local` 文件的落盘上限（TV `NetStore` 每站点 16 MiB）。
+const MAX_LOCAL_BYTES: usize = 16 * 1024 * 1024;
+
 /// CatVod `Local`：按站点隔离的 JSON 值存储，写盘后下次启动仍可读。
 #[derive(Debug)]
 struct LocalStore {
@@ -1352,19 +1363,34 @@ impl LocalStore {
             },
             "set" => match serde_json::from_str::<serde_json::Value>(value) {
                 Ok(parsed) => {
-                    self.values.insert(key.to_owned(), parsed);
+                    let previous = self.values.insert(key.to_owned(), parsed);
                     match self.save() {
                         Ok(()) => serde_json::json!({}),
-                        Err(error) => serde_json::json!({ "error": error }),
+                        Err(error) => {
+                            match previous {
+                                Some(previous) => {
+                                    self.values.insert(key.to_owned(), previous);
+                                }
+                                None => {
+                                    self.values.remove(key);
+                                }
+                            }
+                            serde_json::json!({ "error": error })
+                        }
                     }
                 }
                 Err(error) => serde_json::json!({ "error": error.to_string() }),
             },
             "delete" => {
-                self.values.remove(key);
+                let previous = self.values.remove(key);
                 match self.save() {
                     Ok(()) => serde_json::json!({}),
-                    Err(error) => serde_json::json!({ "error": error }),
+                    Err(error) => {
+                        if let Some(previous) = previous {
+                            self.values.insert(key.to_owned(), previous);
+                        }
+                        serde_json::json!({ "error": error })
+                    }
                 }
             }
             _ => serde_json::json!({ "error": format!("非法 local 操作：{operation}") }),
@@ -1373,6 +1399,13 @@ impl LocalStore {
     }
 
     fn save(&self) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&self.values).map_err(|error| error.to_string())?;
+        if bytes.len() > MAX_LOCAL_BYTES {
+            return Err(format!(
+                "local 存储超出每插件配额（{} MiB）",
+                MAX_LOCAL_BYTES / (1024 * 1024)
+            ));
+        }
         let Some(path) = &self.path else {
             return Ok(());
         };
@@ -1381,7 +1414,6 @@ impl LocalStore {
         {
             return Err(format!("创建 {} 失败：{error}", parent.display()));
         }
-        let bytes = serde_json::to_vec(&self.values).map_err(|error| error.to_string())?;
         let temporary = path.with_extension("json.tmp");
         std::fs::write(&temporary, bytes)
             .map_err(|error| format!("写入 {} 失败：{error}", temporary.display()))?;
@@ -2142,6 +2174,54 @@ mod tests {
             engine.call_json("cacheRun", "[]").unwrap(),
             r#"{"first":{"value":1},"second":{"value":1},"peeked":{"value":1},"third":{"value":2},"calls":2}"#
         );
+    }
+
+    #[test]
+    fn net_cache_evicts_past_the_per_plugin_quota() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import {net} from "catvod";
+                globalThis.cacheCapacity = async () => {
+                    for (let i = 0; i < 70; i++) await net.cached("k" + i, { ttl: 60000 }, async () => ({ i }));
+                    return { first: net.peek("k0"), last: net.peek("k69") };
+                };
+                globalThis.cacheBytes = async () => {
+                    for (let i = 0; i < 17; i++) await net.cached("big" + i, { ttl: 60000 }, async () => ({ v: "x".repeat(500 * 1024) }));
+                    return { first: net.peek("big0"), last: net.peek("big16") === null ? null : net.peek("big16").v.length };
+                }"#,
+                "cache-quota",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("cacheCapacity", "[]").unwrap(),
+            r#"{"first":null,"last":{"i":69}}"#
+        );
+        assert_eq!(
+            engine.call_json("cacheBytes", "[]").unwrap(),
+            r#"{"first":null,"last":512000}"#
+        );
+    }
+
+    #[test]
+    fn local_store_rejects_writes_past_the_per_plugin_quota() {
+        let dir = std::env::temp_dir().join(format!(
+            "pholix-js-local-quota-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let engine = JsEngine::open("quota-test", &dir).unwrap();
+        engine
+            .eval_json(
+                r#"globalThis.setBig = () => { local.set("big", "x".repeat(17 * 1024 * 1024)); return 1; }"#,
+            )
+            .unwrap();
+        let error = engine.call_json("setBig", "[]").unwrap_err();
+        assert!(error.to_string().contains("配额"), "{error}");
+        engine.eval_json(r#"local.set("ok", 1)"#).unwrap();
+        let reopened = JsEngine::open("quota-test", &dir).unwrap();
+        assert_eq!(reopened.eval_json(r#"local.get("ok")"#).unwrap(), "1");
+        assert_eq!(reopened.eval_json(r#"local.get("big")"#).unwrap(), "null");
     }
 
     #[test]
