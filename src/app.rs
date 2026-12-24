@@ -3114,6 +3114,10 @@ pub struct AppState {
     home_menu: Option<usize>,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
+    /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
+    web_parse: Option<crate::webparse::WebParse>,
+    /// 网页解析结果的请求头（沿用播放载荷的 `header`）。
+    web_parse_header: std::collections::BTreeMap<String, String>,
     /// 配置 `flags`：这些线路的播放地址必须再走解析服务。
     config_flags: Vec<String>,
     /// 配置 `danmaku`：弹幕库搜索地址模板，设置页填写优先。
@@ -3149,7 +3153,7 @@ pub struct AppState {
     player_artwork: String,
     player_from_live: bool,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
-    pending_external_play: Option<String>,
+    pending_external_playpending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
     #[cfg(not(target_arch = "wasm32"))]
     media_key: String,
@@ -4801,7 +4805,7 @@ impl Default for AppState {
 
 /// 播放地址预热：`thunder://` 解成直链；无法本地播放的 scheme 交给外部应用。
 ///
-/// 返回 `None` 表示本次起播由外部应用接管（地址放进 `pending_external_play`）。
+/// 返回 `None` 表示本次起播由外部应用接管（地址放进 `pending_external_playpending_external_play`）。
 fn resolve_play_source(url: &str) -> (Option<String>, Option<String>) {
     let trimmed = url.trim();
     if let Some(inner) = pholix_core::thunder::decode(trimmed) {
@@ -4858,6 +4862,8 @@ impl AppState {
             home_menu: None,
             depot: None,
             parses: Vec::new(),
+            web_parse: None,
+            web_parse_header: std::collections::BTreeMap::new(),
             config_flags: Vec::new(),
             config_danmaku: String::new(),
             browse: BrowseState::default(),
@@ -4884,7 +4890,7 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
-            pending_external_play: None,
+            pending_external_playpending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),
             epg: Vec::new(),
@@ -6182,16 +6188,21 @@ impl AppState {
                         })
                         .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
                         .cloned();
-                    let Some(parse) = parse else {
+                    if let Some(parse) = parse {
+                        self.pending = catalog::parse_json(
+                            parse,
+                            source,
+                            play.header.clone(),
+                            self.wake.0.clone(),
+                        );
+                        return true;
+                    }
+                    // 没有 type 1 的 JSON 服务：type 0/2/3/4 走系统 WebView 的解析页。
+                    let Some(jxs) = web_jxs(&self.parses, &play.jx_from) else {
                         self.set_error(pholix_ui::t!("config.no_parse"));
                         return true;
                     };
-                    self.pending = catalog::parse_json(
-                        parse,
-                        source,
-                        play.header.clone(),
-                        self.wake.0.clone(),
-                    );
+                    self.start_web_parse(&jxs, &source, &play);
                     return true;
                 }
                 self.apply_play_metadata(&play);
@@ -6240,7 +6251,7 @@ impl AppState {
 
 fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
-    if let Some(url) = state.pending_external_play.take() {
+    if let Some(url) = state.pending_external_playpending_external_play.take() {
         let result = match pholix_platform::open_external(&url) {
             Ok(()) => Ok(()),
             Err(_) => tx.open_url(&url).map_err(|error| format!("{error}")),
@@ -6310,6 +6321,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_spider_play();
     dirty |= state.poll_dialog();
     dirty |= state.poll_source_fallback();
+    dirty |= state.poll_web_parse();
+    if state.screen != Screen::Player && state.web_parse.is_some() {
+        state.close_web_parse();
+        dirty = true;
+    }
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -9227,6 +9243,49 @@ impl AppState {
         true
     }
 
+    /// 开网页解析：只在没有 type 1 服务、且配置里有 jxs 解析站时走到这里。
+    fn start_web_parse(&mut self, jxs: &str, source: &str, play: &VodResult) {
+        self.close_web_parse();
+        match crate::webparse::WebParse::start(jxs, source) {
+            Ok(job) => {
+                self.web_parse = Some(job);
+                self.web_parse_header = play.header.clone();
+                self.apply_play_metadata(play);
+            }
+            Err(error) => self.set_error(pholix_ui::tf!(
+                "player.parse_unavailable",
+                ("reason", &error.to_string())
+            )),
+        }
+    }
+
+    /// 每帧取一次网页解析结果：命中播放地址起播，超时关掉并提示。
+    fn poll_web_parse(&mut self) -> bool {
+        let Some(job) = self.web_parse.as_mut() else {
+            return false;
+        };
+        if let Some(url) = job.poll() {
+            let header = std::mem::take(&mut self.web_parse_header);
+            self.close_web_parse();
+            self.start_player(&url, &header, false);
+            return true;
+        }
+        if job.expired() {
+            self.close_web_parse();
+            self.set_error(pholix_ui::t!("player.parse_timeout"));
+            return true;
+        }
+        false
+    }
+
+    /// 关掉网页解析（用户返回、超时或已拿到结果）。
+    fn close_web_parse(&mut self) {
+        if let Some(mut job) = self.web_parse.take() {
+            job.close();
+        }
+        self.web_parse_header.clear();
+    }
+
     /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
     fn start_player(
         &mut self,
@@ -9236,7 +9295,7 @@ impl AppState {
     ) {
         let (source, external) = resolve_play_source(source);
         if let Some(url) = external {
-            self.pending_external_play = Some(url);
+            self.pending_external_playpending_external_play = Some(url);
             return;
         }
         let Some(source) = source else {
@@ -13190,7 +13249,12 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             },
             |dialog| dialog.view(dark, &state.taps),
         ),
-        Screen::Player => return player_view(state, dark),
+        Screen::Player => {
+            return match &state.web_parse {
+                Some(job) => parse_view(job, dark),
+                None => player_view(state, dark),
+            };
+        }
         Screen::Update => return update_view(state, dark),
         Screen::DanmakuSearch => {
             if let Some(edit) = &state.text_edit {
@@ -13666,6 +13730,29 @@ fn needs_parse(play: &VodResult, flags: &[String]) -> bool {
         || (play.play_url.is_empty() && flags.iter().any(|flag| flag == &play.flag))
 }
 
+/// 网页解析的 jxs：配置里所有非 type 1 的解析站地址，`;` 连接（TV 的 `Parse.getJxs`）。
+///
+/// 播放载荷点名了某个解析站（`jx_from`）时先取同名站；没有同名站再退回全部，
+/// 与 type 1 服务的回落规则一致。
+fn web_jxs(parses: &[Parse], jx_from: &str) -> Option<String> {
+    let candidates = |named: bool| {
+        parses
+            .iter()
+            .filter(|parse| parse.kind != Some(1))
+            .filter(|parse| !parse.url.trim().is_empty())
+            .filter(move |parse| !named || parse.name == jx_from)
+            .map(|parse| parse.url.trim())
+            .collect::<Vec<_>>()
+    };
+    let named = candidates(true);
+    let urls = if named.is_empty() {
+        candidates(false)
+    } else {
+        named
+    };
+    (!urls.is_empty()).then(|| urls.join(";"))
+}
+
 fn scale_label(mode: u8) -> &'static str {
     match mode {
         1 => pholix_ui::t!("player.scale_stretch"),
@@ -13856,6 +13943,33 @@ fn update_view(state: &AppState, dark: bool) -> El {
     ));
     body = body.child(buttons);
     pholix_ui::page(&title, dark, body)
+}
+
+/// 网页解析进行中的播放页：系统 WebView 铺满内容区，上面只有一行状态。
+fn parse_view(job: &crate::webparse::WebParse, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let mut page = col()
+        .key("parse-page")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .gap(8.0)
+        .px(16.0)
+        .py(16.0)
+        .child(
+            text(pholix_ui::t!("player.parsing").to_owned())
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    if let Some(overlay) = job.overlay() {
+        page = page.child(
+            el().key("parse-webview-host")
+                .w_full()
+                .h_full()
+                .child(overlay),
+        );
+    }
+    page
 }
 
 fn player_view(state: &AppState, dark: bool) -> El {
@@ -17748,6 +17862,42 @@ mod tests {
         assert!(state.apply_loaded(Loaded::Play(Box::new(play))));
         assert!(state.media.is_some(), "playerContent 的地址应起播");
         assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn web_jxs_prefers_the_named_parse_site() {
+        let parses = vec![
+            Parse {
+                name: "官方".to_owned(),
+                kind: Some(0),
+                url: "https://jx.example/?u=".to_owned(),
+                ..Parse::default()
+            },
+            Parse {
+                name: "备用".to_owned(),
+                kind: Some(3),
+                url: "https://jx2.example/?u=".to_owned(),
+                ..Parse::default()
+            },
+            Parse {
+                name: "服务".to_owned(),
+                kind: Some(1),
+                url: "https://json.example/j?url=".to_owned(),
+                ..Parse::default()
+            },
+        ];
+        assert_eq!(
+            web_jxs(&parses, "备用").as_deref(),
+            Some("https://jx2.example/?u="),
+            "点名解析站时只取该站，且跳过 type 1"
+        );
+        assert_eq!(
+            web_jxs(&parses, "不存在").as_deref(),
+            Some("https://jx.example/?u=;https://jx2.example/?u="),
+            "没有同名站时退回全部网页解析站"
+        );
+        assert_eq!(web_jxs(&parses[2..], ""), None, "只有 type 1 时没有 jxs");
+        assert_eq!(web_jxs(&[], ""), None);
     }
 
     #[test]

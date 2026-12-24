@@ -494,6 +494,12 @@ pub trait WebViewHost {
 
 Android 用独立 `WebViewActivity`（JNI 启动，`evaluateJavascript` 回传）；iOS/macOS WKWebView；Windows WebView2；Linux WebKitGTK；Web 用隐藏 iframe + `postMessage`，跨域页面只能走“新标签打开 + 手动回填 Cookie”。JX 嗅探注入脚本、PoToken 流程、登录 Cookie 回传都经此接口。
 
+实现现状（2026-12-24）：
+
+- `crates/pholix-webview` 提供 `WebViewHost::{load,eval,poll,close}`、`parse_page_url`、`is_media_url`/`sniff_play_url`，与 Rune 无关。
+- macOS/Windows 用 `wry 0.53` 的 `WebViewBuilder::build_as_child` 挂到 `rune::NativeView`：`with_navigation_handler` 拦下 `m3u8/mp4/…` 的 iframe 导航当作解析结果，`with_ipc_handler` 收页面脚本回传；会话状态机在 `src/webparse.rs`（20 s 超时），播放页用 `El::native_view` 铺满内容区。
+- iOS、Android、Web 返回 `WebViewError::Unsupported`：wry 的 `build_as_child` 不支持 iOS；Android 拦 iframe 导航必须写 Java `WebViewClient` 子类（违反 §1），`document.title` 轮询读不到跨域 iframe 的最终地址；浏览器受同源策略限制。三条路径的降级是「提示换线路或手动打开解析页」，后续若要补齐，iOS/macOS 需手写 `WKWebView` 的 `objc2` 挂载，Android 需在 Rune 上游宿主里加 WebView 桥。
+
 ### 6.8 服务与 DLNA
 
 - `pholix-server`：axum 路由表与 TV `server/` 一一对应；鉴权用局域网 token + 只读开关；上传限制 2GB/类型白名单；`/proxy` 做 SSRF 防护（禁止私网回环、限制重定向）。

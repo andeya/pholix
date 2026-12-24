@@ -3,6 +3,7 @@
 pub mod android;
 pub mod notify;
 pub mod update;
+pub mod webview;
 
 pub use android::install_package;
 

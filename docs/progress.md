@@ -115,7 +115,7 @@
 | 3.1a | iOS 媒体播放 | 阻塞 | iOS 16.2 模拟器详情页起播报 `video playback isn't supported on this platform yet`（Rune 媒体后端暂无 iOS 实现）；页面/JS/详情链路不受影响 |
 | 3.2 | 直播频道起播 | 完成 | 直播页 Enter → `Player::request`（带频道 header/UA）；播放页标题带当前节目（`player_title · player_artist`，有 EPG 时取 `now_label`），网页遥控 `title` 同步带节目；播放页 Esc 回直播页；Android 模拟器 `Ready 1s / 1s`，截图 `docs/evidence/android-live-player.png`；9 个根测试 |
 | 3.3 | `playerContent`（type 4 JSON 站点） | 完成 | 详情 Enter 后台请求 `api?play=&flag=`，解析字符串/数组/对象三种 `url` 形态并带 `header` 起播；Android 模拟器请求命中 mock，`Playing 0s / 1s`，截图 `docs/evidence/android-play-content.png` |
-| 3.4 | JX/网页解析与引擎选择 | 完成（type 1 与 type 3；网页解析阻塞） | `parse=1` 走 JX 服务；type 3 插件站点由 `catalog::player` 调 `playerContent`；type 0/2/4 网页解析仍见 3.4b |
+| 3.4 | JX/网页解析与引擎选择 | 完成（type 1/3 + macOS/Windows 网页解析） | `parse=1` 走 JX 服务；type 3 插件站点由 `catalog::player` 调 `playerContent`；type 0/2/4 走系统 WebView（见 3.4b），iOS/Android/Web 降级为提示 |
 | 3.5a | 点播请求/状态/预取纯逻辑 | 完成 | `pholix-playback::{request,state,preload}`：`Request` 匹配/换集/回放/线路兼容与 YouTube 画质选择；`State` 失败集合、线路/剧集选择与夹取、请求转移、详情请求、预取条目与内置/解析/自动回退开关；`Preloader` 累计播放 15 秒（暂停不计）与按指定线路取下一集（越界夹取、选中/已解析地址跳过）；38 个 crate 测试；媒体句柄与 SABR 播放未移植 |
 | 3.5b | 画面特效预设与参数 | 完成（纯参数；未录制） | rust-anything analyze 推荐的首个 ready 单元 `player/effect/video/`：`pholix-playback::effect` 复刻 `VideoEffectPreset` 编号/夹取与 `VideoEffectProfile` 12 个预设、`custom`/`off`、红蓝增益与 `VideoAdjustment` 同字段结构；3 个 crate 测试；本机缺 `java`/`javac` 且依赖 Media3，按 `AGENTS.md` §6.2 不建 bridge、不录制 |
 | 3.7ba | 字幕偏移工具 | 完成 | 复刻 TV `utils/SubtitleOffsetUtil`：`pholix-subtitle::offset` 提供 `MAX_OFFSET_MS`（300s）、`MAX_AUDIO_TRANSLATION_OFFSET_MS`（5s）、`shift`（checked_add + 范围判断）与 `shift_tracks`（主/副开关）；app 字幕延迟上限从 ±30s 改为 `MAX_OFFSET_MS`（±300s）；2 个 crate 测试 + 扩展 1 个根测试 |
@@ -228,7 +228,7 @@
 | 3.7j | TTML/DFXP 字幕 | 完成 | `pholix-subtitle::Format::Ttml`：`quick-xml` 解析 `<p begin/end/dur>`、`<br/>` 换行、嵌套 span 取文本；时间支持时钟式与 `s`/`ms`/`m`/`h` 偏移；`ttml`/`dfxp`/`xml` 扩展名识别，ZIP 包排序在 VTT 后；播放页字幕轨格式名 `ttml`；1 个解析/边界测试 |
 | 3.7a | 弹幕（B 站/腾讯/优酷/芒果/爱奇艺） | 完成（渲染层另列） | `pholix-danmaku`：B 站 `<d p>`、腾讯 `barrage_list`、芒果 `cdn_list`/`opbarrage`、优酷 mtop 签名、爱奇艺 Brotli+protobuf；按播放地址 host 识别平台；播放页叠加滚动/顶部/底部弹幕、7 轨道、原色与字号、30fps 重绘、`D` 开关；16 个 crate 测试；腾讯/芒果/爱奇艺真实网络实测，优酷服务端 2026-12-22 起间歇返回 `FAIL_SYS_API_NOT_FOUNDED`（签名与成功样例一致） |
 | 3.7b | 插件弹幕源选择 | 完成 | `danmaku_target` 在插件下发的多条弹幕源中取第一条可识别平台（未知地址不再遮住后续可识别项），全部未知时回落到播放地址；`danmaku_target_skips_unrecognized_plugin_sources` |
-| 3.4b | 网页解析（JX type 0/2/3/4） | 阻塞 | Rune 全仓无 WebView 能力（`pholix-webview` 需宿主 Kotlin/Swift/WebView2/WebKitGTK）；矩阵已标注，替代路径：Android 宿主 WebView 桥 / 外部浏览器手动回填；不影响 type 1 与直链 |
+| 3.4b | 网页解析（JX type 0/2/3/4） | 完成（macOS/Windows；iOS/Android/Web 降级为提示） | `pholix-webview` 定义 `WebViewHost::{load,eval,poll,close}`、`parse_page_url`（`<base>/parse?jxs=&url=`，query 分量按 RFC 3986 转义）、`is_media_url`/`sniff_play_url`；`pholix-platform::webview::mount` 在 macOS/Windows 用 `wry 0.53` 的 `build_as_child` 挂到 `rune::NativeView`（`with_navigation_handler` 拦媒体地址、`with_ipc_handler` 收脚本回传）；`src/webparse.rs` 是 20 秒超时的会话状态机，播放页 `parse_view` 用 `El::native_view` 铺满内容区；`web_jxs` 优先取 `jx_from` 同名解析站、否则全部非 type 1 站，type 1 仍走 `parse_json`；iOS（wry 的 `build_as_child` 不支持）/Android（拦截导航需 Java `WebViewClient` 子类）/Web（跨域 iframe 不可读）返回 `Unsupported` 并提示换线路或手动打开解析页。证据：3 个 crate 测试 + 1 个根测试（`web_jxs_prefers_the_named_parse_site`）、workspace clippy、`wasm32`/`x86_64-apple-ios`/`aarch64-linux-android` 三种目标 `cargo check`；桌面 GUI 的点击实测未跑（无自动化窗口） |
 
 ## M4 任务表
 
@@ -332,7 +332,7 @@
 
 - `0.11` 桌面 GPU 媒体出画：本机 macOS 12 < Rune Metal 要求的 macOS 13，待 macOS 13+ 机器复测 `--scene media`。
 - `3.1a` iOS 媒体播放：AVFoundation 解码已在模拟器验证（`docs/evidence/ios-media-decode.log`）；出画受模拟器 Metal 限制（`MTLSimSharedEvent` 缺 `waitUntilSignaledValue:`，wgpu 路径不出帧），真机待验。
-- `3.4b` 网页解析（JX type 0/2/3/4）：Rune 全仓无 WebView，替代路径为宿主 WebView 桥或外部浏览器回填（`crates/pholix-webview` 仍为空壳）。
+- `3.4b` 网页解析的 iOS/Android/Web 后端：macOS/Windows 已用 `wry` 落地；iOS 需手写 `WKWebView` 的 `objc2` 挂载（wry 不支持 `build_as_child`），Android 需 Java `WebViewClient` 子类（违反 §1），Web 受同源策略限制，三平台当前提示用户换线路或手动打开解析页。
 - `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
 - 多音轨切换：Rune `Player` 只有文本轨 API（`add_text_track` 等），无内置音轨枚举/切换接口。
 - YouTube：SABR 传输与 fMP4 解封装未实现；迅雷/TVBUS/P2P 仍只做到「解直链 + 外部应用接管」（`pholix_platform::open_external`）。
