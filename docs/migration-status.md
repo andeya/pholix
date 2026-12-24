@@ -9,9 +9,13 @@
 
 剩余缺口集中在三块：
 
-1. 音频翻译/语音转写（TV 约 2,300 行）在 Pholix 中没有对应代码。
-2. Android/iOS 系统级集成（后台播放、媒体会话、Android Auto）没有对应代码。
+1. 音频翻译/语音转写：**分窗与字幕累积已落地**（`pholix-audio::{vad,windows,caption}`，
+   沿用 TV 切点常量）；网络协议与 PCM 源仍未接通。
+2. Android/iOS 系统级集成：逐项登记在 `docs/platform-matrix.md`（上游阻塞 / 需平台胶水，
+   各带降级路径）。
 3. 195 条任务中有 55 条“代码完成但没有真机或端到端验证”。
+
+技术方案见 `docs/gaps-plan.md`。
 
 `rust-anything map ../TV` 报 0/48 有 Rust 移植，不代表进度为零：它只识别自己 `bridge` 生成的录制，本项目按 `AGENTS.md` §6.2 手写移植。本报告改用源码规模和功能清单对照。
 
