@@ -10,6 +10,9 @@ pub mod extract;
 mod testing;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod request;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 
 #[cfg(not(target_arch = "wasm32"))]
