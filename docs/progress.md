@@ -450,7 +450,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | --- | --- | --- | --- |
 | P0.1 | 本地固定语料站点 | 完成 | `scripts/fixture-site/`（零第三方依赖的 `std::net` 服务）：`config.json`、type 0 XML 站（`/xml/api`）、type 4 JSON 站（`/json/api`，`t` 分类过滤）、封面、`media/clip.mp4`、`live.m3u`、`EPG`、`subtitle/en.srt`；请求写入日志供断言 |
 | P0.2 | 三端冒烟 | 完成 | `scripts/e2e.sh mac|android|web`：mac 走 `fixture_site_end_to_end`（真实点击 站点→分类→列表→详情，断言两条线路/多集/封面/起播与请求到达）+ headless 首屏；android 模拟器真机交互（`input keyevent` ↓/Enter 与 tap 均可打开站点并请求 `/json/api`）；web 产出 wasm 并校验产物。三端均 PASS |
-| P0.3 | 三端重新打包 | 完成 | Android `arm64-v8a` 125 MB + `armeabi-v7a` 96 MB（debug，双 ABI 均由 NDK 工具链与目标 bindgen 参数生成）；iOS `Pholix.xcframework` + `Pholix-ios.zip`（`MinimumOSVersion` 与库 `minos` 均为 16.0）；Web `dist/web` wasm+js；macOS `dist/mac/Pholix.app`（`LSMinimumSystemVersion` 与二进制 `minos` 均为 12.0）；`rune-pkg verify` 通过（测试 + `home` golden） |
+| P0.3 | 三端重新打包 | 完成 | Android `arm64-v8a` 125 MB + `armeabi-v7a` 96 MB（debug，双 ABI 均由 NDK 工具链与目标 bindgen 参数生成）；iOS `Pholix.xcframework` + `Pholix-ios.zip`（`MinimumOSVersion` 与库 `minos` 均为 16.0）；Web `dist/web` wasm+js；macOS `dist/mac/Pholix.app`（`LSMinimumSystemVersion` 与二进制 `minos` 均为 12.0，并在本机 macOS 12.6 上实际启动、渲染首页）；`rune-pkg verify` 通过（测试 + `home` golden） |
 
 ### P0 验收发现（2026-12-24）
 
