@@ -21647,4 +21647,164 @@ mod tests {
         assert!(rt.find("update-confirm").is_some());
         assert!(rt.find("update-cancel").is_some());
     }
+
+    /// 进程内的本地语料站点（`scripts/fixture-site/lib.rs`），只在测试下编译。
+    #[allow(dead_code, unused_imports)]
+    mod fixture_site {
+        include!("../scripts/fixture-site/lib.rs");
+    }
+
+    fn fixture_assets() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
+    }
+
+    /// 推进到 `pending` 清空或超时；返回是否清空。
+    fn settle(rt: &mut Runtime<AppState>, label: &str) -> bool {
+        for _ in 0..400 {
+            rt.frame(0.05);
+            if rt.state.pending.is_none() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        eprintln!("timed out waiting for {label}; error={:?}", rt.state.error);
+        false
+    }
+
+    /// P0 端到端：真实 HTTP 语料站点 → 配置 → 站点 → 分类 → 列表 → 详情 → 播放地址。
+    ///
+    /// 覆盖 type 0（XML）与 type 4（JSON）两条解析路径；每一步同时断言语料站点
+    /// 收到了对应请求，证明数据确实经过了网络而不是被场景注入。
+    #[test]
+    fn fixture_site_end_to_end() {
+        let site = fixture_site::FixtureSite::start(&fixture_assets());
+        let base = site.base_url();
+
+        // 配置地址是一个远端 Depot 条目；Enter 载入后两个语料站点进入首页。
+        let mut state = AppState {
+            depot: Some(DepotState::new(vec![Depot {
+                name: "语料".to_owned(),
+                url: format!("{base}/config.json"),
+            }])),
+            ..AppState::default()
+        };
+        assert!(state.open_depot(), "打开配置列表应发起下载");
+        for _ in 0..400 {
+            if state.poll_depot() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.depot.is_none(), "配置载入后应退出配置列表");
+        assert_eq!(state.home.sites().len(), 2, "语料配置应提供两个站点");
+        assert!(site.requested("/config.json"), "配置应从语料站点下载");
+
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+
+        // --- type 0（XML 站）---
+        assert!(rt.find("site-0").is_some(), "首页应渲染站点 0");
+        rt.click("site-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
+        assert!(settle(&mut rt, "XML 站首页"), "XML 站首页应加载完成");
+        assert!(site.requested("/xml/api"), "XML 站首页请求应到达语料站点");
+        assert!(rt.find("category-0").is_some(), "分类页应渲染语料分类");
+
+        rt.click("category-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::List, "点击分类应进入列表页");
+        assert!(settle(&mut rt, "XML 站列表"), "XML 站列表应加载完成");
+        assert!(rt.find("vod-0").is_some(), "列表页应渲染语料影片");
+
+        rt.click("vod-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Detail, "点击影片应进入详情页");
+        assert!(settle(&mut rt, "XML 站详情"), "XML 站详情应加载完成");
+        let detail = rt.state.detail.as_ref().expect("详情页应持有影片");
+        assert_eq!(detail.vod().vod_name, "语料电影一");
+        assert_eq!(detail.vod().vod_play_from, "线路A$$$线路B");
+        assert!(
+            rt.find("episode-0").is_some() && rt.find("flag-1").is_some(),
+            "详情页应渲染剧集与两条线路"
+        );
+        assert!(site.requested("/cover.png"), "详情页封面应从语料站点下载");
+
+        // 详情 Enter → 播放：type 0 直链直接交给播放器（无 playerContent 请求）。
+        assert!(rt.state.play_selected(), "详情页 Enter 应起播");
+        assert_eq!(rt.state.screen, Screen::Player);
+        assert!(rt.state.media.is_some(), "起播后应挂载播放器");
+
+        // --- type 4（JSON 站）---
+        // 按真实路径返回首页（Player → Detail → List → Browse → Home）。
+        for _ in 0..8 {
+            if rt.state.screen == Screen::Home {
+                break;
+            }
+            rt.state.back();
+        }
+        assert_eq!(rt.state.screen, Screen::Home, "应能返回首页");
+        rt.frame(0.1);
+        // 两张站点卡并排时第二张可能在 600pt 视口之外；`Runtime::find` 只能定位被绘制的
+        // 元素。像用户一样按一次 ↓：`on_key` 会把获得焦点的卡片滚进视口。
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(
+                on_key(
+                    state,
+                    &KeyEvent {
+                        key: Key::Down,
+                        mods: Default::default(),
+                    },
+                    tx,
+                ),
+                "↓ 键在首页应被处理"
+            );
+        });
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.home.cursor().selected(),
+            Some(1),
+            "↓ 键应把焦点移到站点 1"
+        );
+        assert!(rt.find("site-1").is_some(), "站点 1 应在获得焦点后滚进视口");
+        rt.click("site-1");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Browse);
+        assert!(settle(&mut rt, "JSON 站首页"), "JSON 站首页应加载完成");
+        rt.click("category-1");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::List);
+        assert!(settle(&mut rt, "JSON 站列表"), "JSON 站列表应加载完成");
+        rt.click("vod-0");
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Detail);
+        assert!(settle(&mut rt, "JSON 站详情"), "JSON 站详情应加载完成");
+        let detail = rt.state.detail.as_ref().expect("JSON 站详情");
+        assert_eq!(detail.vod().vod_name, "语料剧集一");
+        assert_eq!(
+            detail.vod().vod_play_from,
+            "线路A$$$线路B",
+            "JSON 站应解析出两条线路"
+        );
+        assert!(
+            rt.find("episode-1").is_some(),
+            "语料剧集一有两集，应渲染第二集"
+        );
+
+        assert!(rt.state.play_selected(), "JSON 站详情 Enter 应起播");
+        assert!(settle(&mut rt, "JSON 站 playerContent"));
+        assert!(
+            rt.state.error.is_none(),
+            "JSON 站起播不应报错: {:?}",
+            rt.state.error
+        );
+    }
 }
