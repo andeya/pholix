@@ -11,6 +11,7 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
 | `SabrConnection.request()`（POST、头、状态码、`vnd.yt-ump`） | `Transport::next` | `posts_protobuf_ump_and_returns_decoded_segments`、`http_failure_and_wrong_content_type_are_reported` |
 | `SabrConnection.decode`（gzip/brotli + 总量预算） | `decode_segments`/`decode_payload`/`read_all` | `decodes_plain_gzip_and_brotli_segments`、`unknown_compression_and_corrupt_payload_fail` |
 | `SabrConnection` 之后的按 itag 归组写盘 | `demux::tracks` | 3 个 demux 测试 |
+| NewPipe 的 `player` HTTP 请求（`YoutubeStreamExtractor`） | `request::{request_player, request_with, player_body, ANDROID, WEB}` | 3 个 request 测试（本地 mock：请求行/头/`videoId`/`androidSdkVersion`、正文回喂 `parse_player`、403 报错） |
 | `SabrConnection.open` → `request`/`read`/`advance` 的播放循环（TV `RuntimeEntry` 组装） | `session::Session::{open,next,formats}` + `Batch` | 2 个 session 测试（mock UMP 端点跑通 音频解码 + 视频字节；缺格式报 `NoFormats`） |
 | `YoutubeStreamExtractor` 的 `player` 字段解析与画质选择 | `extract::parse_player` / `Extraction::{select_video,select_audio,sabr_data}` | 6 个 extract 测试（`tests/fixtures/player.json`，**合成 fixture**） |
 | TV 的音频轨道解码（平台 MediaCodec） | `audio::decode_audio`（symphonia `aac`+`isomp4`） | 3 个 audio 测试（`assets/media/silence.m4a` 22.05 kHz 单声道、纯视频流报 `NoAudioTrack`、非媒体字节报 `Unsupported`） |
@@ -28,6 +29,13 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
   Android `MediaCodec`。
 - 错误收敛为 `TransportError`（端点/协议/网络/状态码/内容类型/压缩/超限），
   TV 用 `IOException` 与其子类。
+
+## `request` 的常量未校正
+
+`ANDROID` 的 `clientVersion`（`19.44.38`）与 `WEB` 的 `2.20241126.01.00` 是按 InnerTube 常见值
+填的，**未用真实响应校正**（本机到 `youtube.com` 不可达）。`request_player` 在 `403` 或
+`LOGIN_REQUIRED` 时回退 `WEB` 一次；真实校验要求「同一 video 用两个档位各请求一次，正文中
+`streamingData.serverAbrStreamingUrl` 与 `sabrContextSessions[].ustreamerConfig` 都存在」。
 
 ## `session` 的边界
 
