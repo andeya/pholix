@@ -12244,69 +12244,15 @@ impl AppState {
 
     /// 处理 ChatGPT 账号线程事件：打开浏览器、登录结果与退出吊销结果。
     fn poll_chatgpt(&mut self, tx: &mut Tx) -> bool {
-        let mut dirty = false;
-        if let Some(url) = self.pending_external_url.take() {
-            if let Err(error) = tx.open_url(&url)
-                && let Some(page) = self.chatgpt_page.as_mut()
-            {
-                page.set_note(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
-            }
-            dirty = true;
-        }
+        let mut dirty = self.poll_pending_external_url(tx);
         loop {
             let next = self.chatgpt_rx.as_ref().map(Receiver::try_recv);
             let Some(next) = next else {
                 break;
             };
             match next {
-                Ok(ChatGptEvent::Url(url)) => {
-                    if let Err(error) = tx.open_url(&url) {
-                        self.cancel_chatgpt_sign_in();
-                        if let Some(page) = self.chatgpt_page.as_mut() {
-                            page.set_note(pholix_ui::tf!(
-                                "app.open_browser_failed",
-                                ("error", &error)
-                            ));
-                        }
-                    }
-                    dirty = true;
-                }
-                Ok(ChatGptEvent::Done { account, result }) => {
-                    self.chatgpt_rx = None;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.chatgpt_cancel = None;
-                    }
-                    self.chatgpt_account = account;
-                    save_chatgpt_account(&self.chatgpt_account);
-                    self.sync_chatgpt_views();
-                    let label = chatgpt_active_label(&self.chatgpt_account);
-                    if let Some(page) = self.chatgpt_page.as_mut() {
-                        page.set_signing_in(false);
-                        page.set_note(match result {
-                            Ok(()) => pholix_ui::tf!(
-                                "chatgpt.signed_in",
-                                ("account", &label.unwrap_or_else(|| "ChatGPT".to_owned()))
-                            ),
-                            Err(message) => message,
-                        });
-                    }
-                    dirty = true;
-                }
-                Ok(ChatGptEvent::Revoked(revoked)) => {
-                    self.chatgpt_rx = None;
-                    if let Some(page) = self.chatgpt_page.as_mut() {
-                        page.set_signing_out(false);
-                        page.set_note(
-                            if revoked {
-                                pholix_ui::t!("chatgpt.signed_out")
-                            } else {
-                                pholix_ui::t!("chatgpt.signed_out_revoke_failed")
-                            }
-                            .to_owned(),
-                        );
-                    }
-                    dirty = true;
+                Ok(event) => {
+                    dirty |= self.apply_chatgpt_event(event, tx);
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -12317,6 +12263,85 @@ impl AppState {
             }
         }
         dirty
+    }
+
+    /// 待打开的外部地址（登录成功后的跳转）。
+    fn poll_pending_external_url(&mut self, tx: &mut Tx) -> bool {
+        let Some(url) = self.pending_external_url.take() else {
+            return false;
+        };
+        if let Err(error) = tx.open_url(&url)
+            && let Some(page) = self.chatgpt_page.as_mut()
+        {
+            page.set_note(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
+        }
+        true
+    }
+
+    /// 一条账号事件：可能带着新登录信息，也可能是撤销结果。
+    fn apply_chatgpt_event(&mut self, event: ChatGptEvent, tx: &mut Tx) -> bool {
+        match event {
+            ChatGptEvent::Url(url) => {
+                if let Err(error) = tx.open_url(&url) {
+                    self.cancel_chatgpt_sign_in();
+                    if let Some(page) = self.chatgpt_page.as_mut() {
+                        page.set_note(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
+                    }
+                }
+                true
+            }
+            ChatGptEvent::Done { account, result } => {
+                self.finish_chatgpt_sign_in(account, result);
+                true
+            }
+            ChatGptEvent::Revoked(revoked) => {
+                self.finish_chatgpt_revoke(revoked);
+                true
+            }
+        }
+    }
+
+    /// 登录结束：落盘账号、刷新各视图并给出结果提示。
+    fn finish_chatgpt_sign_in(
+        &mut self,
+        account: pholix_subtitle::translate::chatgpt::AccountState,
+        result: Result<(), String>,
+    ) {
+        self.chatgpt_rx = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.chatgpt_cancel = None;
+        }
+        self.chatgpt_account = account;
+        save_chatgpt_account(&self.chatgpt_account);
+        self.sync_chatgpt_views();
+        let label = chatgpt_active_label(&self.chatgpt_account);
+        if let Some(page) = self.chatgpt_page.as_mut() {
+            page.set_signing_in(false);
+            page.set_note(match result {
+                Ok(()) => pholix_ui::tf!(
+                    "chatgpt.signed_in",
+                    ("account", &label.unwrap_or_else(|| "ChatGPT".to_owned()))
+                ),
+                Err(message) => message,
+            });
+        }
+    }
+
+    /// 撤销结束：按是否真的撤销成功给出提示。
+    fn finish_chatgpt_revoke(&mut self, revoked: bool) {
+        self.chatgpt_rx = None;
+        if let Some(page) = self.chatgpt_page.as_mut() {
+            page.set_signing_out(false);
+            page.set_note(
+                if revoked {
+                    pholix_ui::t!("chatgpt.signed_out")
+                } else {
+                    pholix_ui::t!("chatgpt.signed_out_revoke_failed")
+                }
+                .to_owned(),
+            );
+        }
     }
 
     /// 取模型目录快照：先查内存缓存（按指纹），再查原生磁盘（按服务最近一次成功结果）。
