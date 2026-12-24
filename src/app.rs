@@ -14872,32 +14872,34 @@ fn parse_view(job: &crate::webparse::WebParse, dark: bool) -> El {
     page
 }
 
-fn player_view(state: &AppState, dark: bool) -> El {
-    let theme = pholix_ui::Theme::new(dark, &state.taps);
-    let t = tok::theme(dark);
-    let title = if state.player_title.is_empty() {
-        pholix_ui::t!("player.title").to_owned()
-    } else if state.player_artist.is_empty() || state.player_artist == state.player_title {
-        state.player_title.clone()
-    } else {
-        format!("{} · {}", state.player_title, state.player_artist)
-    };
-    if state.pending.is_some() {
-        return loading(&theme, pholix_ui::t!("player.title"));
+/// 播放页标题：曲名优先，有独立艺人时拼成「曲名 · 艺人」。
+fn player_title(state: &AppState) -> String {
+    if state.player_title.is_empty() {
+        return pholix_ui::t!("player.title").to_owned();
     }
-    let Some(clip) = state.media.as_ref() else {
-        let message = state
-            .error
-            .as_deref()
-            .unwrap_or(pholix_ui::t!("player.no_source"));
-        return status_page(
-            &theme,
-            pholix_ui::t!("player.title"),
-            message,
-            "player-error",
-        );
-    };
-    let status = format!(
+    if state.player_artist.is_empty() || state.player_artist == state.player_title {
+        return state.player_title.clone();
+    }
+    format!("{} · {}", state.player_title, state.player_artist)
+}
+
+/// 播放页状态行：媒体状态、进度、音量、倍速，再叠加字幕与拖动提示。
+fn player_status(state: &AppState, clip: &Player) -> String {
+    let mut status = player_status_base(clip);
+    if let Some(track) = player_subtitle_track(state) {
+        status.push_str(&track);
+    }
+    if !state.subtitle_note.is_empty() {
+        status.push_str(&format!(" · {}", state.subtitle_note));
+    }
+    if let Some(preview) = state.scrub_preview.or(state.seek_preview) {
+        status.push_str(&format!("  → {preview:.0}s"));
+    }
+    status
+}
+
+fn player_status_base(clip: &Player) -> String {
+    format!(
         "{:?}  {:.0}s / {}  {} {:.0}%  {:.2}x{}",
         clip.state(),
         clip.time(),
@@ -14913,39 +14915,95 @@ fn player_view(state: &AppState, dark: bool) -> El {
         } else {
             String::new()
         }
-    );
-    let subtitle_track = state
+    )
+}
+
+/// 当前字幕轨的名称与延迟，跟在状态行后面。
+fn player_subtitle_track(state: &AppState) -> Option<String> {
+    let sub = state
         .sub_tracks
         .get(state.sub_index)
-        .filter(|_| state.subtitle_on && !state.subtitles.is_empty())
-        .map(|sub| {
-            if state.subtitle_delay.abs() < f64::EPSILON {
-                format!(
-                    " · {}",
-                    pholix_ui::tf!("player.subtitle_track", ("name", &sub.name))
-                )
-            } else {
-                format!(
-                    " · {}",
-                    pholix_ui::tf!(
-                        "player.subtitle_delay",
-                        ("name", &sub.name),
-                        ("delay", &format!("{:+.1}s", state.subtitle_delay))
-                    )
-                )
-            }
-        });
-    let status = format!("{status}{}", subtitle_track.unwrap_or_default());
-    let status = if state.subtitle_note.is_empty() {
-        status
-    } else {
-        format!("{status} · {}", state.subtitle_note)
+        .filter(|_| state.subtitle_on && !state.subtitles.is_empty())?;
+    if state.subtitle_delay.abs() < f64::EPSILON {
+        return Some(format!(
+            " · {}",
+            pholix_ui::tf!("player.subtitle_track", ("name", &sub.name))
+        ));
+    }
+    Some(format!(
+        " · {}",
+        pholix_ui::tf!(
+            "player.subtitle_delay",
+            ("name", &sub.name),
+            ("delay", &format!("{:+.1}s", state.subtitle_delay))
+        )
+    ))
+}
+
+/// 选集/线路浮层入口；直播或非详情来源时没有。
+fn player_picker_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<El> {
+    (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail).then(
+        || {
+            row()
+                .key("player-picker-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("detail.picker_episode"),
+                    "player-episodes".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerEpisodes,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.lines"),
+                    "player-lines".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerLines,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.rev_sort {
+                        pholix_ui::t!("player.episodes_asc")
+                    } else {
+                        pholix_ui::t!("player.episodes_desc")
+                    },
+                    "player-rev-sort".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerRevSort,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.rev_play {
+                        pholix_ui::t!("player.play_asc")
+                    } else {
+                        pholix_ui::t!("player.play_desc")
+                    },
+                    "player-rev-play".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerRevPlay,
+                ))
+        },
+    )
+}
+fn player_view(state: &AppState, dark: bool) -> El {
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
+    let t = tok::theme(dark);
+    let title = player_title(state);
+    if state.pending.is_some() {
+        return loading(&theme, pholix_ui::t!("player.title"));
+    }
+    let Some(clip) = state.media.as_ref() else {
+        let message = state
+            .error
+            .as_deref()
+            .unwrap_or(pholix_ui::t!("player.no_source"));
+        return status_page(
+            &theme,
+            pholix_ui::t!("player.title"),
+            message,
+            "player-error",
+        );
     };
-    let status = if let Some(preview) = state.scrub_preview.or(state.seek_preview) {
-        format!("{status}  → {preview:.0}s")
-    } else {
-        status
-    };
+    let status = player_status(state, clip);
     let subtitle = state.subtitle_at(clip.time()).to_owned();
     let fit = player_fit(state.scale_mode());
     let subtitle_style = subtitle_style(
@@ -14956,47 +15014,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         - f32::from(state.settings.subtitle_bottom())
         - subtitle_style.line_px())
     .max(0.0);
-    let picker_controls =
-        (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail)
-            .then(|| {
-                row()
-                    .key("player-picker-controls")
-                    .flex_wrap()
-                    .w_full()
-                    .gap(8.0)
-                    .child(pholix_ui::tap_button(
-                        pholix_ui::t!("detail.picker_episode"),
-                        "player-episodes".to_owned(),
-                        &theme,
-                        pholix_ui::Tap::PlayerEpisodes,
-                    ))
-                    .child(pholix_ui::tap_button(
-                        pholix_ui::t!("player.lines"),
-                        "player-lines".to_owned(),
-                        &theme,
-                        pholix_ui::Tap::PlayerLines,
-                    ))
-                    .child(pholix_ui::tap_button(
-                        if state.rev_sort {
-                            pholix_ui::t!("player.episodes_asc")
-                        } else {
-                            pholix_ui::t!("player.episodes_desc")
-                        },
-                        "player-rev-sort".to_owned(),
-                        &theme,
-                        pholix_ui::Tap::PlayerRevSort,
-                    ))
-                    .child(pholix_ui::tap_button(
-                        if state.rev_play {
-                            pholix_ui::t!("player.play_asc")
-                        } else {
-                            pholix_ui::t!("player.play_desc")
-                        },
-                        "player-rev-play".to_owned(),
-                        &theme,
-                        pholix_ui::Tap::PlayerRevPlay,
-                    ))
-            });
+    let picker_controls = player_picker_controls(state, &theme);
     let mut body = col()
         .key("player")
         .gap(8.0)
