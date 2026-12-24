@@ -5,6 +5,8 @@ use rune::tok::type_;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
+pub mod audio;
+
 /// 跨会话保留的播放偏好。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +50,16 @@ pub struct Settings {
     pub theme: u8,
     /// 上次播放音量百分比（0–100）。
     pub volume: u8,
+    /// 音效预设（0 关闭、1–12 TV 预设、13 自定义），对应 TV `AudioEffectPreset`。
+    pub audio_preset: i32,
+    /// 自定义频段电平（毫贝，10 段，-1200..=1200）；空表示全 0。
+    pub audio_levels: Vec<i16>,
+    /// 预放（毫贝，-1200..=0）。
+    pub audio_preamp: i32,
+    /// 对话增强百分比（0–100）。
+    pub audio_dialogue: i32,
+    /// 声道模式：`stereo`/`mono`/`left`/`right`（`pholix_audio::ChannelMode::name`）。
+    pub audio_channel: String,
     /// 局域网网页遥控；关闭后旧地址立即拒绝命令。
     pub remote_enabled: bool,
     /// 用户填写的配置地址；空串表示按 `PHOLIX_CONFIG`/默认路径查找。
@@ -453,6 +465,11 @@ impl Default for Settings {
             danmaku_show_bottom: true,
             theme: 0,
             volume: 100,
+            audio_preset: 0,
+            audio_levels: Vec::new(),
+            audio_preamp: 0,
+            audio_dialogue: 0,
+            audio_channel: pholix_audio::ChannelMode::Stereo.name().to_owned(),
             remote_enabled: false,
             config_url: String::new(),
             dlna_uuid: String::new(),
@@ -658,6 +675,146 @@ impl SettingsState {
 
     pub fn set_volume(&mut self, volume: u8) {
         self.settings.volume = volume.min(100);
+    }
+
+    // ---- 音效（TV `AudioSetting`） ----
+
+    /// 音效预设，夹在 `PRESET_OFF..=PRESET_CUSTOM`。
+    #[must_use]
+    pub fn audio_preset(&self) -> i32 {
+        pholix_playback::audio_effect::clamp_preset(self.settings.audio_preset)
+    }
+
+    pub fn set_audio_preset(&mut self, preset: i32) {
+        self.settings.audio_preset = pholix_playback::audio_effect::clamp_preset(preset);
+    }
+
+    /// 预设循环切换（只在自定义预设下使用频段电平）。
+    pub fn cycle_audio_preset(&mut self, step: i32) -> bool {
+        let preset = (self.audio_preset() + step).clamp(
+            pholix_playback::audio_effect::PRESET_OFF,
+            pholix_playback::audio_effect::PRESET_CUSTOM,
+        );
+        self.settings.audio_preset = preset;
+        true
+    }
+
+    /// 频段数量（与 `Bands::standard()` 的 10 段一致）。
+    #[must_use]
+    pub fn audio_band_count(&self) -> usize {
+        pholix_playback::audio_effect::Bands::standard().count()
+    }
+
+    /// 逐频段电平（毫贝），长度固定等于频段数；存储缺失的段按 0 补齐。
+    #[must_use]
+    pub fn audio_levels(&self) -> Vec<i16> {
+        let bands = pholix_playback::audio_effect::Bands::standard();
+        let mut levels = vec![0; bands.count()];
+        for (slot, value) in levels.iter_mut().zip(self.settings.audio_levels.iter()) {
+            *slot = (*value).clamp(bands.min_level(), bands.max_level());
+        }
+        levels
+    }
+
+    /// 改单个频段电平（毫贝），越界夹到频段范围；不足的段按 0 补齐。
+    pub fn set_audio_level(&mut self, band: usize, level: i16) {
+        let bands = pholix_playback::audio_effect::Bands::standard();
+        if band >= bands.count() {
+            return;
+        }
+        let mut levels = self.audio_levels();
+        levels[band] = level.clamp(bands.min_level(), bands.max_level());
+        self.settings.audio_levels = levels;
+    }
+
+    /// 频段电平步进。
+    pub fn cycle_audio_band(&mut self, band: usize, step: i16) -> bool {
+        let levels = self.audio_levels();
+        let Some(current) = levels.get(band) else {
+            return false;
+        };
+        self.set_audio_level(band, current.saturating_add(step));
+        true
+    }
+
+    /// 预放（毫贝），夹在 `MIN_PREAMP..=MAX_PREAMP`。
+    #[must_use]
+    pub fn audio_preamp(&self) -> i32 {
+        self.settings.audio_preamp.clamp(
+            pholix_playback::audio_effect::MIN_PREAMP,
+            pholix_playback::audio_effect::MAX_PREAMP,
+        )
+    }
+
+    pub fn cycle_audio_preamp(&mut self, step: i32) -> bool {
+        self.settings.audio_preamp = (self.audio_preamp() + step).clamp(
+            pholix_playback::audio_effect::MIN_PREAMP,
+            pholix_playback::audio_effect::MAX_PREAMP,
+        );
+        true
+    }
+
+    /// 对话增强百分比，夹在 `MIN_DIALOGUE..=MAX_DIALOGUE`。
+    #[must_use]
+    pub fn audio_dialogue(&self) -> i32 {
+        self.settings.audio_dialogue.clamp(
+            pholix_playback::audio_effect::MIN_DIALOGUE,
+            pholix_playback::audio_effect::MAX_DIALOGUE,
+        )
+    }
+
+    pub fn cycle_audio_dialogue(&mut self, step: i32) -> bool {
+        self.settings.audio_dialogue = (self.audio_dialogue() + step).clamp(
+            pholix_playback::audio_effect::MIN_DIALOGUE,
+            pholix_playback::audio_effect::MAX_DIALOGUE,
+        );
+        true
+    }
+
+    /// 声道模式；存的是非法值时回退立体声。
+    #[must_use]
+    pub fn audio_channel_mode(&self) -> pholix_audio::ChannelMode {
+        pholix_audio::ChannelMode::from_name(&self.settings.audio_channel)
+            .unwrap_or(pholix_audio::ChannelMode::Stereo)
+    }
+
+    pub fn set_audio_channel_mode(&mut self, mode: pholix_audio::ChannelMode) {
+        self.settings.audio_channel = mode.name().to_owned();
+    }
+
+    /// 在四种声道模式之间循环。
+    pub fn cycle_audio_channel(&mut self, step: i32) -> bool {
+        const MODES: [pholix_audio::ChannelMode; 4] = [
+            pholix_audio::ChannelMode::Stereo,
+            pholix_audio::ChannelMode::Mono,
+            pholix_audio::ChannelMode::LeftOnly,
+            pholix_audio::ChannelMode::RightOnly,
+        ];
+        let current = MODES
+            .iter()
+            .position(|mode| *mode == self.audio_channel_mode())
+            .unwrap_or(0);
+        let next = (current as i32 + step).rem_euclid(MODES.len() as i32) as usize;
+        self.set_audio_channel_mode(MODES[next]);
+        true
+    }
+
+    /// 由设置组一条均衡链；采样率/声道数由播放路径给出。
+    #[must_use]
+    pub fn eq_chain(&self, sample_rate: u32, channels: u16) -> pholix_audio::EqChain {
+        let mut chain = pholix_audio::EqChain::new(
+            sample_rate,
+            channels,
+            pholix_playback::audio_effect::Bands::standard(),
+        );
+        chain.set_from_settings(
+            self.audio_preset(),
+            &self.audio_levels(),
+            self.audio_preamp(),
+            self.audio_channel_mode(),
+        );
+        chain.set_dialogue(self.audio_dialogue());
+        chain
     }
 
     /// 设置字幕字号；吸附到最近的档位。
@@ -2653,6 +2810,48 @@ mod tests {
         assert!(state.select(44));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::CheckUpdate));
+    }
+
+    #[test]
+    fn audio_settings_round_trip_and_clamp_stored_values() {
+        let settings = Settings {
+            audio_preset: pholix_playback::audio_effect::PRESET_ROCK,
+            audio_levels: vec![150, -300],
+            audio_preamp: -600,
+            audio_dialogue: 40,
+            audio_channel: pholix_audio::ChannelMode::LeftOnly.name().to_owned(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, settings);
+
+        let stored: Settings = serde_json::from_str(
+            r#"{"audio_preset":99,"audio_levels":[9999,-9999],"audio_preamp":-5000,
+                "audio_dialogue":900,"audio_channel":"bogus"}"#,
+        )
+        .unwrap();
+        let state = SettingsState::new(stored);
+        assert_eq!(
+            state.audio_preset(),
+            pholix_playback::audio_effect::PRESET_CUSTOM
+        );
+        assert_eq!(
+            state.audio_levels(),
+            vec![1200, -1200, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            state.audio_preamp(),
+            pholix_playback::audio_effect::MIN_PREAMP
+        );
+        assert_eq!(
+            state.audio_dialogue(),
+            pholix_playback::audio_effect::MAX_DIALOGUE
+        );
+        assert_eq!(
+            state.audio_channel_mode(),
+            pholix_audio::ChannelMode::Stereo
+        );
     }
 
     #[test]

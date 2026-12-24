@@ -6,6 +6,8 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+pholix-audio = { path = "../../crates/pholix-audio" }
+pholix-playback = { path = "../../crates/pholix-playback" }
 pholix-core = { path = "../../crates/pholix-core" }
 pholix-subtitle = { path = "../../crates/pholix-subtitle" }
 pholix-ui = { path = "../../crates/pholix-ui" }

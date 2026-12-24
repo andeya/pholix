@@ -243,6 +243,10 @@ pub enum Tap {
     PlayerEpisodes,
     /// 播放页的「线路」。
     PlayerLines,
+    /// 播放页的「音效」。
+    PlayerAudioEffect,
+    /// 音效面板的行。
+    AudioEffectRow(usize),
     /// 把当前位置设为片头。
     PlayerOpening,
     /// 片头恢复自动。
