@@ -5404,27 +5404,52 @@ impl AppState {
         for line in pholix_js::take_plugin_logs() {
             self.push_log(pholix_ui::tf!("log.plugin", ("line", &line)));
         }
-        let mut dirty = false;
-        if let Some(rx) = self.sync_send.take() {
-            match rx.try_recv() {
-                Ok(Ok(())) => {
-                    self.push_log(pholix_ui::t!("remote.sync_sent"));
-                    dirty = true;
-                }
-                Ok(Err(error)) => {
-                    self.set_error(pholix_ui::tf!("remote.sync_send_failed", ("error", &error)));
-                    dirty = true;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.sync_send = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.set_error(pholix_ui::t!("remote.sync_send_interrupted"));
-                    dirty = true;
-                }
-            }
-        }
+        let mut dirty = self.poll_sync_send();
         if self.remote.is_none() {
             return dirty;
         }
+        dirty |= self.poll_remote_actions(tx);
+        while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.push_log(pholix_ui::tf!(
+                "log.remote",
+                ("command", &format!("{command:?}"))
+            ));
+            dirty |= self.apply_remote_command(&command, tx);
+        }
+        if let Ok(mut status) = self.remote_status.lock() {
+            *status = self.remote_snapshot();
+        }
+        dirty
+    }
+
+    /// 同步上传的结果通道。
+    fn poll_sync_send(&mut self) -> bool {
+        let Some(rx) = self.sync_send.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(())) => {
+                self.push_log(pholix_ui::t!("remote.sync_sent"));
+                true
+            }
+            Ok(Err(error)) => {
+                self.set_error(pholix_ui::tf!("remote.sync_send_failed", ("error", &error)));
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.sync_send = Some(rx);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.set_error(pholix_ui::t!("remote.sync_send_interrupted"));
+                true
+            }
+        }
+    }
+
+    /// 远端回调（截图等）与 REST 动作通道。
+    fn poll_remote_actions(&mut self, tx: &mut Tx) -> bool {
+        let mut dirty = false;
         let mut actions = Vec::new();
         if let Some(rx) = self.remote_actions.as_ref() {
             while let Ok(action) = rx.try_recv() {
@@ -5440,154 +5465,124 @@ impl AppState {
                 other => dirty |= self.apply_remote_action(other),
             }
         }
-        while let Some(command) = self.remote_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.push_log(pholix_ui::tf!(
-                "log.remote",
-                ("command", &format!("{command:?}"))
-            ));
-            if let pholix_remote::Command::Play = command {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.play();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Pause = command {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.pause();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Stop = command {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.pause();
-                    clip.seek(0.0);
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Replay = command {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.seek(0.0);
-                    clip.play();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Speed(percent) = command {
-                if let Some(clip) = self.media.as_ref() {
-                    let rate = f32::from(percent) / 100.0;
-                    clip.set_rate(rate);
-                    self.play_rate = rate;
-                    self.settings.set_speed(rate);
-                    self.record_speed(rate);
-                    self.persist_play_prefs();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Volume(percent) = command {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.set_volume(f32::from(percent) / 100.0);
-                }
-                self.settings.set_volume(percent);
-                save_settings(self.settings.settings());
-                dirty = true;
-                continue;
-            }
-            if let pholix_remote::Command::Subtitle(on) = command {
-                if self.subtitle_on != on {
-                    self.subtitle_on = on;
-                    self.persist_play_prefs();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Danmaku(on) = command {
-                if self.danmaku_on != on {
-                    self.danmaku_on = on;
-                    self.persist_play_prefs();
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Repeat(on) = command {
-                dirty |= self.set_repeat_one(on);
-                continue;
-            }
-            if matches!(command, pholix_remote::Command::ToggleRepeat) {
-                dirty |= self.set_repeat_one(!self.repeat_one);
-                continue;
-            }
-            if matches!(command, pholix_remote::Command::NextSubtitle) {
-                dirty |= self.cycle_subtitle();
-                continue;
-            }
-            if matches!(command, pholix_remote::Command::NextDanmaku) {
-                dirty |= self.cycle_danmaku();
-                continue;
-            }
-            if let pholix_remote::Command::Scale(mode) = command {
-                if self.scale_mode() != mode.min(2) {
-                    self.set_scale(mode);
-                    dirty = true;
-                }
-                continue;
-            }
-            if let pholix_remote::Command::Seek(millis) = command {
-                if let Some(clip) = self.media.as_ref() {
-                    let target = (millis as f64 / 1000.0).max(0.0);
-                    clip.seek(
-                        clip.duration()
-                            .map_or(target, |duration| target.min(duration)),
-                    );
-                    dirty = true;
-                }
-                continue;
-            }
-            let key = match command {
-                pholix_remote::Command::Up => Key::Up,
-                pholix_remote::Command::Down => Key::Down,
-                pholix_remote::Command::Left => Key::Left,
-                pholix_remote::Command::Right => Key::Right,
-                pholix_remote::Command::Enter => Key::Enter,
-                pholix_remote::Command::Back => Key::Escape,
-                pholix_remote::Command::Menu => Key::ContextMenu,
-                pholix_remote::Command::Digit(digit) => Key::Text(digit.to_string()),
-                pholix_remote::Command::PlayPause => Key::Media(MediaKey::PlayPause),
-                pholix_remote::Command::Next => Key::Media(MediaKey::Next),
-                pholix_remote::Command::Previous => Key::Media(MediaKey::Previous),
-                pholix_remote::Command::FastForward => Key::Media(MediaKey::FastForward),
-                pholix_remote::Command::Rewind => Key::Media(MediaKey::Rewind),
-                pholix_remote::Command::Subtitle(_)
-                | pholix_remote::Command::Danmaku(_)
-                | pholix_remote::Command::Repeat(_)
-                | pholix_remote::Command::ToggleRepeat
-                | pholix_remote::Command::Scale(_)
-                | pholix_remote::Command::NextSubtitle
-                | pholix_remote::Command::NextDanmaku => continue,
-                pholix_remote::Command::Seek(_)
-                | pholix_remote::Command::Volume(_)
-                | pholix_remote::Command::Speed(_) => continue,
-                pholix_remote::Command::Play
-                | pholix_remote::Command::Pause
-                | pholix_remote::Command::Stop
-                | pholix_remote::Command::Replay => continue,
-            };
-            dirty |= on_key(
-                self,
-                &KeyEvent {
-                    key,
-                    mods: Default::default(),
-                },
-                tx,
-            );
-        }
-        if let Ok(mut status) = self.remote_status.lock() {
-            *status = self.remote_snapshot();
-        }
         dirty
+    }
+
+    /// 一条遥控命令：先播放控制，再视图开关，最后映射成键盘事件。
+    fn apply_remote_command(&mut self, command: &pholix_remote::Command, tx: &mut Tx) -> bool {
+        if let Some(dirty) = self.remote_playback(command) {
+            return dirty;
+        }
+        if let Some(dirty) = self.remote_view_switch(command) {
+            return dirty;
+        }
+        let Some(key) = remote_nav_key(command).or_else(|| remote_media_key(command)) else {
+            return false;
+        };
+        on_key(
+            self,
+            &KeyEvent {
+                key,
+                mods: Default::default(),
+            },
+            tx,
+        )
+    }
+
+    /// 播放、跳转、倍速、音量；`None` 表示不是这类命令。
+    fn remote_playback(&mut self, command: &pholix_remote::Command) -> Option<bool> {
+        use pholix_remote::Command;
+        Some(match command {
+            Command::Play => self.with_media(|clip| clip.play()),
+            Command::Pause => self.with_media(|clip| clip.pause()),
+            Command::Stop => self.with_media(|clip| {
+                clip.pause();
+                clip.seek(0.0);
+            }),
+            Command::Replay => self.with_media(|clip| {
+                clip.seek(0.0);
+                clip.play();
+            }),
+            Command::Seek(millis) => self.with_media(|clip| {
+                let target = (*millis as f64 / 1000.0).max(0.0);
+                clip.seek(
+                    clip.duration()
+                        .map_or(target, |duration| target.min(duration)),
+                );
+            }),
+            Command::Speed(percent) => self.remote_speed(*percent),
+            Command::Volume(percent) => self.remote_volume(*percent),
+            _ => return None,
+        })
+    }
+
+    /// 字幕、弹幕、连播、缩放等开关；`None` 表示不是这类命令。
+    fn remote_view_switch(&mut self, command: &pholix_remote::Command) -> Option<bool> {
+        use pholix_remote::Command;
+        Some(match command {
+            Command::Subtitle(on) => self.set_play_pref(PlayPref::Subtitle, *on),
+            Command::Danmaku(on) => self.set_play_pref(PlayPref::Danmaku, *on),
+            Command::Repeat(on) => self.set_repeat_one(*on),
+            Command::ToggleRepeat => self.set_repeat_one(!self.repeat_one),
+            Command::NextSubtitle => self.cycle_subtitle(),
+            Command::NextDanmaku => self.cycle_danmaku(),
+            Command::Scale(mode) => {
+                if self.scale_mode() == (*mode).min(2) {
+                    false
+                } else {
+                    self.set_scale(*mode);
+                    true
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// 把域内倍速命令落地到播放器与设置。
+    fn remote_speed(&mut self, percent: u16) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let rate = f32::from(percent) / 100.0;
+        clip.set_rate(rate);
+        self.play_rate = rate;
+        self.settings.set_speed(rate);
+        self.record_speed(rate);
+        self.persist_play_prefs();
+        true
+    }
+
+    /// 把字幕/弹幕开关设成指定值；已经是目标值就不算脏。
+    fn set_play_pref(&mut self, pref: PlayPref, on: bool) -> bool {
+        let flag = match pref {
+            PlayPref::Subtitle => &mut self.subtitle_on,
+            PlayPref::Danmaku => &mut self.danmaku_on,
+        };
+        if *flag == on {
+            return false;
+        }
+        *flag = on;
+        self.persist_play_prefs();
+        true
+    }
+
+    /// 音量同时写设置并落盘，有无播放器都生效。
+    fn remote_volume(&mut self, percent: u8) -> bool {
+        if let Some(clip) = self.media.as_ref() {
+            clip.set_volume(f32::from(percent) / 100.0);
+        }
+        self.settings.set_volume(percent);
+        save_settings(self.settings.settings());
+        true
+    }
+
+    /// 有播放器才执行；没有就返回 `false`（命令仍算已消费）。
+    fn with_media(&self, action: impl FnOnce(&Player)) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        action(clip);
+        true
     }
 
     /// 追加一条按时间顺序的日志，超出容量丢弃最旧项。
@@ -6388,6 +6383,34 @@ impl AppState {
     fn selected_category(&mut self) {
         self.current_category = self.browse.selected().cloned();
     }
+}
+/// 方向与动作键；`None` 表示不是这类命令。
+fn remote_nav_key(command: &pholix_remote::Command) -> Option<Key> {
+    use pholix_remote::Command;
+    Some(match command {
+        Command::Up => Key::Up,
+        Command::Down => Key::Down,
+        Command::Left => Key::Left,
+        Command::Right => Key::Right,
+        Command::Enter => Key::Enter,
+        Command::Back => Key::Escape,
+        Command::Menu => Key::ContextMenu,
+        Command::Digit(digit) => Key::Text(digit.to_string()),
+        _ => return None,
+    })
+}
+
+/// 媒体键；`None` 表示不是这类命令。
+fn remote_media_key(command: &pholix_remote::Command) -> Option<Key> {
+    use pholix_remote::Command;
+    Some(match command {
+        Command::PlayPause => Key::Media(MediaKey::PlayPause),
+        Command::Next => Key::Media(MediaKey::Next),
+        Command::Previous => Key::Media(MediaKey::Previous),
+        Command::FastForward => Key::Media(MediaKey::FastForward),
+        Command::Rewind => Key::Media(MediaKey::Rewind),
+        _ => return None,
+    })
 }
 
 fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
