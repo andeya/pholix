@@ -3,6 +3,7 @@
 //! TV 的 Python 插件靠 `requests`；这里不提供 CPython 生态，只暴露白名单函数：
 //!
 //! - `http_get(url, headers_json=None) -> str`
+//! - `http_post(url, body, headers_json=None) -> str`
 //! - `b64_encode(text) -> str` / `b64_decode(text) -> str`
 //! - `log(message)`：写入当前工作线程的日志环形缓冲，可经 [`crate::PySpider::logs`] 取回。
 
@@ -34,7 +35,9 @@ mod pholix_host {
     use base64::engine::general_purpose::STANDARD;
     use pholix_net::http::{HttpClient, Request};
     use pholix_net::options::RequestOptions;
-    use rustpython_vm::{PyResult, VirtualMachine, builtins::PyStrRef};
+    use rustpython_vm::builtins::PyStrRef;
+    use rustpython_vm::function::OptionalArg;
+    use rustpython_vm::{PyResult, VirtualMachine};
 
     use super::{LOG_CAPACITY, LOGS};
 
@@ -77,6 +80,38 @@ mod pholix_host {
                 ..RequestOptions::default()
             };
         }
+        run(request, vm)
+    }
+
+    /// POST 文本正文（`body` 原样发送，`headers` 是 JSON 对象文本）。
+    #[pyfunction]
+    pub fn http_post(
+        url: PyStrRef,
+        body: PyStrRef,
+        headers: OptionalArg<PyStrRef>,
+        vm: &VirtualMachine,
+    ) -> PyResult<String> {
+        let url = text_arg(&url, vm, "url")?;
+        let body = text_arg(&body, vm, "body")?;
+        let mut request = Request::new(&url);
+        request.options = RequestOptions {
+            method: "POST".to_owned(),
+            body: Some(body),
+            ..RequestOptions::default()
+        };
+        if let Some(headers) = headers.into_option() {
+            let headers = text_arg(&headers, vm, "headers")?;
+            let parsed: BTreeMap<String, String> =
+                serde_json::from_str(&headers).map_err(|error| {
+                    vm.new_value_error(format!("headers 必须是 JSON 对象：{error}"))
+                })?;
+            request.options.headers = parsed;
+        }
+        run(request, vm)
+    }
+
+    /// 执行一次请求并返回响应文本。
+    fn run(request: Request, vm: &VirtualMachine) -> PyResult<String> {
         let client = client().map_err(|error| vm.new_runtime_error(error))?;
         client
             .execute(&request)

@@ -1,7 +1,8 @@
 //! Node 内置模块子集（`node:` 协议），以纯 JS 实现在 QuickJS 里运行。
 //!
 //! `pholix-js` 的模块解析器把 `node:path` 之类的请求转给 [`module`]，得到 `export` 包装后的源码。
-//! 需要宿主能力的 `zlib` 由 `pholix-js` 的原生函数支撑；`fs`/`stream`/`child_process` 仍未提供。
+//! 需要宿主能力的 `fs` 与 `zlib` 由 `pholix-js` 的原生函数支撑；`stream`/`child_process`
+//! 明确不提供（安全与体积代价大于收益）。
 
 /// 共享运行时（`Buffer`、长度编码表等）；每个 `node:` 模块源码都内联它，靠全局标记只求值一次。
 const CORE: &str = include_str!("../assets/node.js");
@@ -42,6 +43,10 @@ const BUILTINS: &[(&str, &[&str])] = &[
         "fs",
         &[
             "readFileSync",
+            "writeFileSync",
+            "appendFileSync",
+            "mkdirSync",
+            "unlinkSync",
             "existsSync",
             "readdirSync",
             "statSync",

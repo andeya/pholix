@@ -454,4 +454,33 @@ def proxy(params):
             .unwrap_err();
         assert!(error.to_string().contains("headers"), "{error}");
     }
+
+    #[test]
+    fn host_http_post_sends_the_body_to_the_local_server() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut buffer = [0_u8; 4096];
+            let _ = socket.read(&mut buffer);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\necho!",
+            );
+        });
+
+        let mut spider = spider(&format!(
+            r#"
+import pholix_host
+
+
+def action(text):
+    return pholix_host.http_post("http://{address}/p", text)
+"#
+        ));
+        assert_eq!(spider.action("ping").unwrap(), "\"echo!\"");
+    }
 }

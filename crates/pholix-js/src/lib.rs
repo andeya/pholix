@@ -1881,7 +1881,46 @@ fn fs_call(root: &Path, operation: &str, request: &serde_json::Value) -> serde_j
             }),
             Err(error) => serde_json::json!({ "error": error.to_string() }),
         },
+        "write" => write_bytes(&full, request, false),
+        "append" => write_bytes(&full, request, true),
+        "mkdir" => match std::fs::create_dir_all(&full) {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(error) => serde_json::json!({ "error": error.to_string() }),
+        },
+        "remove" => match std::fs::remove_file(&full) {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(error) => serde_json::json!({ "error": error.to_string() }),
+        },
         _ => serde_json::json!({ "error": format!("不支持的 fs 操作：{operation}") }),
+    }
+}
+
+/// `fs.write`/`fs.append`：正文是 base64；父目录不存在时先建。
+fn write_bytes(full: &Path, request: &serde_json::Value, append: bool) -> serde_json::Value {
+    let data = request
+        .get("data")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let Some(bytes) = BASE64.decode(data).ok() else {
+        return serde_json::json!({ "error": "写入内容不是合法的 base64" });
+    };
+    if let Some(parent) = full.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return serde_json::json!({ "error": error.to_string() });
+    }
+    let result = if append {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(full)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
+    } else {
+        std::fs::write(full, &bytes)
+    };
+    match result {
+        Ok(()) => serde_json::json!({ "ok": true }),
+        Err(error) => serde_json::json!({ "error": error.to_string() }),
     }
 }
 
@@ -2001,6 +2040,42 @@ mod tests {
         assert_eq!(
             engine.call_json("fsRun", "[]").unwrap(),
             r#"{"text":"{\"ok\":true}","exists":true,"missing":false,"names":["config.json"],"file":true,"size":11,"escaped":true}"#
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn node_fs_writes_append_mkdir_and_unlink_inside_the_data_dir() {
+        let dir = std::env::temp_dir().join(format!("pholix-fs-w-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let engine = JsEngine::open("fs-write-site", &dir).unwrap();
+        engine
+            .eval_module(
+                r#"import fs from "node:fs";
+                globalThis.fsWrite = () => {
+                    fs.mkdirSync("plugins/cache");
+                    fs.writeFileSync("plugins/cache/a.txt", "一");
+                    fs.appendFileSync("plugins/cache/a.txt", "二");
+                    const text = fs.readFileSync("plugins/cache/a.txt", "utf8");
+                    const size = fs.statSync("plugins/cache/a.txt").size;
+                    fs.unlinkSync("plugins/cache/a.txt");
+                    let escaped = false;
+                    try { fs.writeFileSync("../escape.txt", "x"); } catch (error) { escaped = true; }
+                    return { text, size, after: fs.existsSync("plugins/cache/a.txt"), escaped };
+                };"#,
+                "node-fs-write",
+            )
+            .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&engine.call_json("fsWrite", "[]").unwrap()).unwrap();
+        assert_eq!(value["text"], "一二", "追加后应读到两段");
+        assert_eq!(value["after"], false, "删除后不应存在");
+        assert_eq!(value["escaped"], true, "越界写入必须被拒绝");
+        assert!(
+            !dir.join("..").join("escape.txt").exists(),
+            "越界写入不应落盘"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

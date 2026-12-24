@@ -573,12 +573,31 @@
     return result;
   };
 
-  // 只读 `fs`：根为应用数据目录，路径越界或未绑定数据目录时抛错。
+  // `fs`：根为应用数据目录，路径越界或未绑定数据目录时抛错。
+  const fsEncode = (data) => base64Encode(Buffer.from(data == null ? "" : data));
   const fs = {
     readFileSync: (path, options) => {
       const bytes = Buffer.from(base64Decode(fsCall("read", { path: String(path) }).data));
       const encoding = typeof options === "string" ? options : options && options.encoding;
       return encoding ? bytes.toString(encoding) : bytes;
+    },
+    writeFileSync: (path, data, options) => {
+      const encoding = typeof options === "string" ? options : options && options.encoding;
+      const text = bufferLike(data) && encoding ? null : String(data);
+      const body = text === null ? data : Buffer.from(text, encoding || "utf8");
+      fsCall("write", { path: String(path), data: fsEncode(body) });
+    },
+    appendFileSync: (path, data, options) => {
+      const encoding = typeof options === "string" ? options : options && options.encoding;
+      const text = bufferLike(data) && encoding ? null : String(data);
+      const body = text === null ? data : Buffer.from(text, encoding || "utf8");
+      fsCall("append", { path: String(path), data: fsEncode(body) });
+    },
+    mkdirSync: (path) => {
+      fsCall("mkdir", { path: String(path) });
+    },
+    unlinkSync: (path) => {
+      fsCall("remove", { path: String(path) });
     },
     existsSync: (path) => fsCall("exists", { path: String(path) }).exists,
     readdirSync: (path) => fsCall("list", { path: String(path) }).names,
@@ -588,6 +607,14 @@
     },
     promises: {},
   };
+  const bufferLike = (value) =>
+    value != null && typeof value !== "string" && typeof value !== "number";
+  fs.promises.writeFile = (path, data, options) =>
+    Promise.resolve(fs.writeFileSync(path, data, options));
+  fs.promises.appendFile = (path, data, options) =>
+    Promise.resolve(fs.appendFileSync(path, data, options));
+  fs.promises.mkdir = (path) => Promise.resolve(fs.mkdirSync(path));
+  fs.promises.unlink = (path) => Promise.resolve(fs.unlinkSync(path));
   fs.promises.readFile = (path, options) => Promise.resolve(fs.readFileSync(path, options));
   fs.promises.stat = (path) => Promise.resolve(fs.statSync(path));
   fs.promises.readdir = (path) => Promise.resolve(fs.readdirSync(path));

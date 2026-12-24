@@ -7,6 +7,10 @@
 //! 中置增益（6/8 声道的 `center_gain_available`）留给多声道宿主路径：本链对任意声道数
 //! 逐声道过滤，但不额外抬中置。
 
+pub mod caption;
+pub mod vad;
+pub mod windows;
+
 use pholix_playback::audio_effect::{Bands, applied_levels, effective_preamp};
 
 /// 声道模式（TV `AudioSetting` 的「立体声/单声道/左/右」）。
