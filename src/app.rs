@@ -7977,6 +7977,25 @@ impl AppState {
     /// 当前页选中项的默认动作（Enter 或点击）。
     fn activate(&mut self) -> bool {
         match self.screen {
+            Screen::Home | Screen::Browse | Screen::List => self.activate_browse(),
+            Screen::Player
+            | Screen::Detail
+            | Screen::Picker
+            | Screen::Live
+            | Screen::Epg
+            | Screen::AudioEffect => self.activate_playback(),
+            Screen::Settings
+            | Screen::SubtitleServices
+            | Screen::TranslationServices
+            | Screen::TranslationServiceEdit
+            | Screen::ChatGptAccount
+            | Screen::Keys => self.activate_services(),
+            _ => self.activate_modal(),
+        }
+    }
+
+    fn activate_browse(&mut self) -> bool {
+        match self.screen {
             Screen::Home => match self.home_menu {
                 Some(index) => self.open_home_menu(index),
                 None => self.open_selected_site(),
@@ -7985,7 +8004,12 @@ impl AppState {
                 self.selected_category();
                 self.open_selected_category()
             }
-            Screen::List => self.open_selected_vod(),
+            _ => self.open_selected_vod(),
+        }
+    }
+
+    fn activate_playback(&mut self) -> bool {
+        match self.screen {
             Screen::Player => {
                 let Some(clip) = self.media.as_ref() else {
                     return false;
@@ -7997,14 +8021,16 @@ impl AppState {
                 }
                 true
             }
-            Screen::Detail => self.play_selected(),
-            Screen::Picker => self.play_selected(),
+            Screen::Detail | Screen::Picker => self.play_selected(),
             Screen::Live => self.play_channel(),
             Screen::Epg => self.play_epg_selected(),
-            Screen::History => self.play_history(),
-            Screen::Favorites => self.open_favorite(),
+            _ => self.audio_effect_step(1),
+        }
+    }
+
+    fn activate_services(&mut self) -> bool {
+        match self.screen {
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
-            Screen::AudioEffect => self.audio_effect_step(1),
             Screen::Keys => false,
             Screen::SubtitleServices => self.toggle_subtitle_service(),
             Screen::TranslationServices => self.activate_translation_service(),
@@ -8012,16 +8038,21 @@ impl AppState {
                 .translation_edit
                 .as_mut()
                 .is_some_and(TranslationServiceEditState::activate),
-            Screen::ChatGptAccount => self.activate_chatgpt_account(),
+            _ => self.activate_chatgpt_account(),
+        }
+    }
+
+    fn activate_modal(&mut self) -> bool {
+        match self.screen {
+            Screen::History => self.play_history(),
+            Screen::Favorites => self.open_favorite(),
             Screen::Cast => self.cast_selected(),
-            Screen::Web => false,
             Screen::Dialog => self.dialog_activate(),
-            Screen::Search => false,
             Screen::DanmakuSearch => self
                 .danmaku_search_page
                 .as_mut()
                 .is_some_and(DanmakuSearchState::submit),
-            Screen::Update => false,
+            _ => false,
         }
     }
 
@@ -15144,6 +15175,23 @@ fn translation_reorder_delta(event: &KeyEvent) -> Option<isize> {
 /// Key::Down 在各屏幕上的移动。
 fn key_down(state: &mut AppState) -> bool {
     match state.screen {
+        Screen::Home
+        | Screen::Browse
+        | Screen::List
+        | Screen::Detail
+        | Screen::Live
+        | Screen::Epg
+        | Screen::Picker => key_down_pages(state),
+        Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
+            key_down_library(state)
+        }
+        Screen::Settings | Screen::AudioEffect | Screen::Dialog => key_down_settings(state),
+        _ => key_down_rest(state),
+    }
+}
+
+fn key_down_pages(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::Home => state.home_down(),
         Screen::Browse => state.browse.move_down(),
         Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
@@ -15156,7 +15204,7 @@ fn key_down(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(|live| live.move_channel(true)),
         Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_down),
-        Screen::Picker => match state.picker {
+        _ => match state.picker {
             Some(PickerKind::Episode) => state
                 .detail
                 .as_mut()
@@ -15167,6 +15215,11 @@ fn key_down(state: &mut AppState) -> bool {
                 .is_some_and(|detail| detail.move_flag(true)),
             None => false,
         },
+    }
+}
+
+fn key_down_library(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::History => state
             .history_state
             .as_mut()
@@ -15176,8 +15229,26 @@ fn key_down(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(FavoritesState::move_down),
         Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
+        _ => state
+            .danmaku_search_page
+            .as_mut()
+            .is_some_and(DanmakuSearchState::move_down),
+    }
+}
+
+fn key_down_settings(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::Settings => state.settings.move_down(),
         Screen::AudioEffect => state.audio_effect_move(1),
+        _ => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.move_focus(1)),
+    }
+}
+
+fn key_down_rest(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::SubtitleServices => state
             .subtitle_services
             .as_mut()
@@ -15186,26 +15257,31 @@ fn key_down(state: &mut AppState) -> bool {
             .translation_services
             .as_mut()
             .is_some_and(TranslationServicesState::move_down),
-        Screen::TranslationServiceEdit => false,
-        Screen::ChatGptAccount => false,
-        Screen::DanmakuSearch => state
-            .danmaku_search_page
-            .as_mut()
-            .is_some_and(DanmakuSearchState::move_down),
         Screen::Cast => state.cast.move_down(),
-        Screen::Web => false,
-        Screen::Update => false,
-        Screen::Keys => false,
-        Screen::Dialog => state
-            .dialog
-            .as_mut()
-            .is_some_and(|dialog| dialog.move_focus(1)),
         Screen::Player => state.adjust_player_volume(-0.1),
+        _ => false,
     }
 }
 
 /// Key::Up 在各屏幕上的移动。
 fn key_up(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Home
+        | Screen::Browse
+        | Screen::List
+        | Screen::Detail
+        | Screen::Live
+        | Screen::Epg
+        | Screen::Picker => key_up_pages(state),
+        Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
+            key_up_library(state)
+        }
+        Screen::Settings | Screen::AudioEffect | Screen::Dialog => key_up_settings(state),
+        _ => key_up_rest(state),
+    }
+}
+
+fn key_up_pages(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Home => state.home_up(),
         Screen::Browse => state.browse.move_up(),
@@ -15219,7 +15295,7 @@ fn key_up(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(|live| live.move_channel(false)),
         Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_up),
-        Screen::Picker => match state.picker {
+        _ => match state.picker {
             Some(PickerKind::Episode) => state
                 .detail
                 .as_mut()
@@ -15230,6 +15306,11 @@ fn key_up(state: &mut AppState) -> bool {
                 .is_some_and(|detail| detail.move_flag(false)),
             None => false,
         },
+    }
+}
+
+fn key_up_library(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::History => state
             .history_state
             .as_mut()
@@ -15239,8 +15320,26 @@ fn key_up(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(FavoritesState::move_up),
         Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
+        _ => state
+            .danmaku_search_page
+            .as_mut()
+            .is_some_and(DanmakuSearchState::move_up),
+    }
+}
+
+fn key_up_settings(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::Settings => state.settings.move_up(),
         Screen::AudioEffect => state.audio_effect_move(-1),
+        _ => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.move_focus(-1)),
+    }
+}
+
+fn key_up_rest(state: &mut AppState) -> bool {
+    match state.screen {
         Screen::SubtitleServices => state
             .subtitle_services
             .as_mut()
@@ -15249,21 +15348,9 @@ fn key_up(state: &mut AppState) -> bool {
             .translation_services
             .as_mut()
             .is_some_and(TranslationServicesState::move_up),
-        Screen::TranslationServiceEdit => false,
-        Screen::ChatGptAccount => false,
-        Screen::DanmakuSearch => state
-            .danmaku_search_page
-            .as_mut()
-            .is_some_and(DanmakuSearchState::move_up),
         Screen::Cast => state.cast.move_up(),
-        Screen::Web => false,
-        Screen::Update => false,
-        Screen::Keys => false,
-        Screen::Dialog => state
-            .dialog
-            .as_mut()
-            .is_some_and(|dialog| dialog.move_focus(-1)),
         Screen::Player => state.adjust_player_volume(0.1),
+        _ => false,
     }
 }
 
