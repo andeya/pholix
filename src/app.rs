@@ -5392,15 +5392,7 @@ impl AppState {
 
     /// 把字节解码成 Rune 图像并放进对应页面；目标页已离开时丢弃。
     fn set_cover(&mut self, slot: CoverSlot, bytes: Vec<u8>) -> bool {
-        let visible = match slot {
-            CoverSlot::Detail => self.screen == Screen::Detail,
-            CoverSlot::List(_) => self.screen == Screen::List,
-            CoverSlot::Live(_) => self.screen == Screen::Live,
-            CoverSlot::History(_) => self.screen == Screen::History,
-            CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
-            CoverSlot::Wall | CoverSlot::Logo => true,
-        };
-        if !visible {
+        if !self.cover_visible(slot) {
             return false;
         }
         let waker: Waker = self
@@ -5409,13 +5401,30 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| Arc::new(|| {}) as Waker);
         let image = rune::ImageCache::new(waker).load(bytes);
+        self.store_cover(slot, image)
+    }
+
+    /// 只有当前页面的槽位才值得解码封面。
+    fn cover_visible(&self, slot: CoverSlot) -> bool {
+        match slot {
+            CoverSlot::Detail => self.screen == Screen::Detail,
+            CoverSlot::List(_) => self.screen == Screen::List,
+            CoverSlot::Live(_) => self.screen == Screen::Live,
+            CoverSlot::History(_) => self.screen == Screen::History,
+            CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
+            CoverSlot::Wall | CoverSlot::Logo => true,
+        }
+    }
+
+    /// 解码好的封面写进对应槽位。
+    fn store_cover(&mut self, slot: CoverSlot, image: rune::Image) -> bool {
         match slot {
             CoverSlot::Detail => {
-                if let Some(detail) = self.detail.as_mut() {
-                    detail.set_cover(image);
-                    return true;
-                }
-                false
+                let Some(detail) = self.detail.as_mut() else {
+                    return false;
+                };
+                detail.set_cover(image);
+                true
             }
             CoverSlot::List(index) => self
                 .list
@@ -12757,34 +12766,28 @@ impl AppState {
                 self.update.release = Some(release);
                 self.update.stage = UpdateStage::Available;
                 self.update.note.clear();
-                if !self.update.dismissed && self.screen != Screen::Update {
-                    self.update_back = self.screen;
-                    self.screen = Screen::Update;
+                if !self.update.dismissed {
+                    self.open_update_page_view();
                 }
                 true
             }
             UpdateEvent::Checked(Ok(None)) => {
                 self.update.stage = UpdateStage::UpToDate;
-                if self.update.manual {
-                    if self.screen != Screen::Update {
-                        self.update_back = self.screen;
-                        self.screen = Screen::Update;
-                    }
-                    true
-                } else {
-                    false
+                self.update.note.clear();
+                let manual = self.update.manual;
+                if manual {
+                    self.open_update_page_view();
                 }
+                manual
             }
             UpdateEvent::Checked(Err(error)) => {
                 self.update.stage = UpdateStage::Failed;
                 self.update.note = pholix_ui::tf!("update.check_failed", ("error", &error));
                 if self.update.manual {
-                    if self.screen != Screen::Update {
-                        self.update_back = self.screen;
-                        self.screen = Screen::Update;
-                    }
+                    self.open_update_page_view();
                 } else {
-                    self.push_log(self.update.note.clone());
+                    let note = self.update.note.clone();
+                    self.push_log(note);
                 }
                 true
             }
@@ -12800,18 +12803,7 @@ impl AppState {
                 self.update.path = Some(path);
                 self.update.stage = UpdateStage::Ready;
                 self.update.cancel = None;
-                if let Some(release) = self.update.release.as_ref() {
-                    self.update.progress = (release.package.size, release.package.size);
-                    if pholix_platform::update::notifications_available() {
-                        pholix_platform::update::notify_update(
-                            pholix_ui::t!("update.notify_title"),
-                            &pholix_ui::tf!(
-                                "update.notify_body",
-                                ("version", &release.package.version)
-                            ),
-                        );
-                    }
-                }
+                self.announce_update_ready();
                 true
             }
             UpdateEvent::Downloaded(Err(error)) => {
@@ -12821,6 +12813,30 @@ impl AppState {
                 true
             }
         }
+    }
+
+    /// 需要让用户看到更新页时切过去，并记住返回的页面。
+    fn open_update_page_view(&mut self) {
+        if self.screen == Screen::Update {
+            return;
+        }
+        self.update_back = self.screen;
+        self.screen = Screen::Update;
+    }
+
+    /// 下载完成后：进度补满并弹系统通知。
+    fn announce_update_ready(&mut self) {
+        let Some(release) = self.update.release.as_ref() else {
+            return;
+        };
+        self.update.progress = (release.package.size, release.package.size);
+        if !pholix_platform::update::notifications_available() {
+            return;
+        }
+        pholix_platform::update::notify_update(
+            pholix_ui::t!("update.notify_title"),
+            &pholix_ui::tf!("update.notify_body", ("version", &release.package.version)),
+        );
     }
 
     /// 收下更新线程事件；返回状态是否变化。
@@ -12910,82 +12926,69 @@ impl AppState {
     /// 更新页主按钮：下载、安装或重试。
     fn update_confirm(&mut self, tx: &mut Tx) -> bool {
         match self.update.stage {
-            UpdateStage::Available => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.start_update_download()
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let Some(release) = self.update.release.as_ref() else {
-                        return false;
-                    };
-                    let url = if release.page_url.is_empty() {
-                        release.package.url.clone()
-                    } else {
-                        release.page_url.clone()
-                    };
-                    match tx.open_url(&url) {
-                        Ok(()) => true,
-                        Err(error) => {
-                            self.update.stage = UpdateStage::Failed;
-                            self.update.note = pholix_ui::tf!(
-                                "app.open_browser_failed",
-                                ("error", &format!("{error}"))
-                            );
-                            true
-                        }
-                    }
-                }
-            }
-            UpdateStage::Ready => {
-                let page = self
-                    .update
-                    .release
-                    .as_ref()
-                    .map_or_else(String::new, |release| release.page_url.clone());
-                let download = self
-                    .update
-                    .release
-                    .as_ref()
-                    .map_or_else(String::new, |release| release.package.url.clone());
-                let action =
-                    pholix_platform::update::install_action(self.update.path.as_deref(), &page);
-                let url = match &action {
-                    InstallAction::OpenUrl(url) if !url.is_empty() => url.clone(),
-                    _ => {
-                        if page.is_empty() {
-                            download
-                        } else {
-                            page.clone()
-                        }
-                    }
-                };
-                let result = match action {
-                    InstallAction::OpenPath(path) => {
-                        tx.open_path(&path).map_err(|error| format!("{error}"))
-                    }
-                    InstallAction::InstallApk(path) => pholix_platform::install_package(&path),
-                    InstallAction::OpenUrl(_) => {
-                        tx.open_url(&url).map_err(|error| format!("{error}"))
-                    }
-                };
-                if let Err(error) = result {
-                    if let Err(url_error) = tx.open_url(&url) {
-                        self.update.note = pholix_ui::tf!(
-                            "app.open_browser_failed",
-                            ("error", &format!("{url_error}"))
-                        );
-                    } else {
-                        self.update.note =
-                            pholix_ui::tf!("app.open_link_failed", ("error", &error));
-                    }
-                }
-                true
-            }
+            UpdateStage::Available => self.start_update_action(tx),
+            UpdateStage::Ready => self.install_update(tx),
             UpdateStage::Failed => self.check_update(self.update.manual),
             _ => false,
         }
+    }
+
+    /// 有新版时的主操作：原生直接下载，Web 端打开发布页。
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_update_action(&mut self, _tx: &mut Tx) -> bool {
+        self.start_update_download()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn start_update_action(&mut self, tx: &mut Tx) -> bool {
+        self.open_update_page(tx)
+    }
+
+    /// Web 端：优先打开发布页，失败则记在更新说明里。
+    #[cfg(target_arch = "wasm32")]
+    fn open_update_page(&mut self, tx: &mut Tx) -> bool {
+        let Some(release) = self.update.release.as_ref() else {
+            return false;
+        };
+        let url = if release.page_url.is_empty() {
+            release.package.url.clone()
+        } else {
+            release.page_url.clone()
+        };
+        if let Err(error) = tx.open_url(&url) {
+            self.update.stage = UpdateStage::Failed;
+            self.update.note =
+                pholix_ui::tf!("app.open_browser_failed", ("error", &format!("{error}")));
+        }
+        true
+    }
+
+    /// 安装已下载的包；安装动作失败时退回浏览器打开。
+    fn install_update(&mut self, tx: &mut Tx) -> bool {
+        let page = self
+            .update
+            .release
+            .as_ref()
+            .map_or_else(String::new, |release| release.page_url.clone());
+        let download = self
+            .update
+            .release
+            .as_ref()
+            .map_or_else(String::new, |release| release.package.url.clone());
+        let action = pholix_platform::update::install_action(self.update.path.as_deref(), &page);
+        let url = install_url(&action, &page, &download);
+        if let Err(error) = run_install(&action, &url, tx) {
+            self.update.note = match tx.open_url(&url) {
+                Ok(()) => pholix_ui::tf!("app.open_link_failed", ("error", &error)),
+                Err(url_error) => {
+                    pholix_ui::tf!(
+                        "app.open_browser_failed",
+                        ("error", &format!("{url_error}"))
+                    )
+                }
+            };
+        }
+        true
     }
 
     /// 取消下载或关闭更新页。
@@ -14904,6 +14907,29 @@ fn update_confirm_label(stage: UpdateStage) -> Option<&'static str> {
         UpdateStage::Ready => Some(pholix_ui::t!("update.install")),
         UpdateStage::Failed => Some(pholix_ui::t!("update.retry")),
         _ => None,
+    }
+}
+
+/// 安装动作的对外地址：动作自带地址优先，否则依次退回发布页与下载地址。
+fn install_url(action: &InstallAction, page: &str, download: &str) -> String {
+    if let InstallAction::OpenUrl(url) = action
+        && !url.is_empty()
+    {
+        return url.clone();
+    }
+    if page.is_empty() {
+        download.to_owned()
+    } else {
+        page.to_owned()
+    }
+}
+
+/// 执行平台安装动作，错误统一成字符串。
+fn run_install(action: &InstallAction, url: &str, tx: &mut Tx) -> Result<(), String> {
+    match action {
+        InstallAction::OpenPath(path) => tx.open_path(path).map_err(|error| format!("{error}")),
+        InstallAction::InstallApk(path) => pholix_platform::install_package(path),
+        InstallAction::OpenUrl(_) => tx.open_url(url).map_err(|error| format!("{error}")),
     }
 }
 
