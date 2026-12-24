@@ -429,7 +429,7 @@ fn session_cookie(request: &Request) -> Option<&str> {
     None
 }
 
-/// 启动遥控服务：监听所有网卡的随机端口。/// 启动遥控服务：监听所有网卡的随机端口。
+/// 启动遥控服务：监听所有网卡的随机端口。
 ///
 /// # Errors
 /// 监听失败或取不到局域网地址。
@@ -439,7 +439,7 @@ pub fn start(
     actions: Sender<Action>,
     status: Arc<Mutex<Status>>,
     device: DeviceInfo,
-) -> Result<Remote, String> {
+) -> Result<Remote, RemoteError> {
     let enabled = Arc::new(AtomicBool::new(true));
     let screenshot_busy = Arc::new(AtomicBool::new(false));
     let keys = Arc::new(Mutex::new(KeyState::default()));
@@ -472,7 +472,7 @@ pub fn start(
         })
     };
     // 与 TV 一致优先 9978..=9998，便于 TV 客户端扫描；全被占用时退回系统分配端口。
-    let server = bind_remote(handler)?;
+    let server = bind_remote(handler).map_err(RemoteError::new)?;
     let ip = lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let port = server.addr().port();
     let _ = device_json.set(device_payload(&device, &format!("http://{ip}:{port}")));
@@ -483,6 +483,36 @@ pub fn start(
         enabled,
         pairing_code,
     })
+}
+
+/// 遥控服务启动失败；消息保留底层原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteError(String);
+
+impl RemoteError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RemoteError {}
+
+impl From<String> for RemoteError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
 }
 
 fn bind_remote(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Result<Server, String> {
