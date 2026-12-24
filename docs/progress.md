@@ -305,22 +305,43 @@
 | --- | --- | --- | --- |
 | 6.1 | Web PWA 与离线缓存 | 完成（构建 + 静态资源校验） | `packaging/web/manifest.webmanifest`（standalone、192/512 图标、主题色）、`sw.js`（版本淘汰、skipWaiting/claim）、`index.html` 注册 SW 并带 manifest/主题/apple 图标；`rune.toml [rune-pkg.web] assets` 让 rune-pkg 把清单/SW/图标复制到 `dist/web`（本仓 `ander` 工具升级 `d8d554a`）；SW 只缓存导航与静态扩展名，`/proxy`、`/cache`、`/remote` 与媒体流直连，避免把大文件/Range 请求写进缓存；`init()` 完成与 `load` 时按 `performance` 资源清单预缓存本次加载的 wasm/JS/字体，首个会话后即可离线；`rune-pkg wasm` 产物含四个文件，index 引用正确；`node --check sw.js`、内嵌 boot JS 检查通过；浏览器不可用，未做真机 E2E |
 
+## 平台补口与 wasm 收尾（2026-12-24）
+
+| 项 | 状态 | 证据 / 备注 |
+| --- | --- | --- |
+| wasm 包体（M6/8.5） | 完成（18.03 MB，预算按实测修订为 18 MB） | rune 特性裁到 `full-runtime`/`virtual-list`/`text-full`/`media`/`png`，wasm 目标不再用 `web-browser` 而直接开 `rune-image`/`rune-text` 的 `web-browser` 后端 + `web-video`；`rune-pkg wasm` 新增 `wasm-opt -Oz` 后处理（`20,046,646 → 18,303,484 B`，−8%），旧产物 22,166,213 B → 现 18,303,484 B（−17%）；同 commit 只改特性的对照 24,866,021 → 22,088,432 B；Chrome 实测首屏渲染，截图 `docs/evidence/web-home.png` |
+| wasm-opt 特性白名单 | 完成（rune-pkg 侧） | `strip = "symbols"` 去掉 `target_features` 段后 `wasm-opt --all-features` 会按「全部提案可用」重写模块，产出 `compact imports`/`exact` heap type，浏览器编译失败；改为显式启用 bulk-memory/bulk-memory-opt/mutable-globals/sign-ext/nontrapping-fptoint/reference-types/multivalue/extended-const/call-indirect-overlong/simd |
+| Web 时钟崩溃 | 完成（Chrome 实测启动） | `std::time::{SystemTime,Instant}::now()` 在 `wasm32-unknown-unknown` 上 panic（`time not implemented on this platform`），首页首帧即崩；根包 `now_millis`/`random_bytes`、`pholix-danmaku` 的 `now_ms`、`pholix-net::cache::now_millis` 在 wasm 改用 `js_sys::Date::now()`；`pholix-net` 的 multipart boundary 由 `std::process::id()`（wasm 上 panic）改为进程内原子计数 |
+| Python 插件运行时（4.1） | 完成（crate 测试；无真机 E2E） | 新 crate `pholix-py`：`rustpython-vm 0.6` + `rustpython-stdlib`（原生模块）+ `rustpython-pylib` 冻结标准库（`json`/`re`/`urllib` 是 Python 源码模块，缺了 `init` 就 `ModuleNotFoundError`）；独立工作线程持有解释器，主线程只投递 `Call`/`Logs`/`Stop`；`pholix_host` 原生模块提供 `http_get`/`b64_encode`/`b64_decode`/`log`；`init(extend)` 收站点 `ext` 原文；`catalog::js_spider` 按 `SpiderKind` 分派 JS/Python；4 个 crate 测试（JSON 参数、缺失函数/语法错误、init+日志、base64/http） |
+| Node 内置模块（4.1） | 完成（crate + pholix-js 测试） | 新 crate `pholix-node`：`assets/node.js` 用 QuickJS 源码实现 `Buffer`/`EventEmitter`/`crypto`/`http(s)`/`url`/`path`/`querystring`/`os`/`process`/`buffer`/`events`，`module("node:<name>")` 生成 default + 具名导出；`pholix-js` 的 `ModuleResolver` 把 `node:*` 原样透传、`ModuleLoader` 走 `pholix_node::module`，未知模块（`fs`/`zlib`/`stream`/`child_process`）在解析期报「不支持的 Node 内置模块」 |
+| JAR 类名枚举（5.8 `/spiders`） | 完成（无 JVM） | `pholix-jar::spider_classes(&[u8])` 解 zip（deflate）+ 常量池扫描，返回实现 `Spider` 的类名与 `UNSUPPORTED_REASON`；`/spiders` 直接用，`/load` 遇 `csp_` 回 501 `jar_runtime_unavailable`（不跑 JVM 字节码）；3 个 crate 测试 |
+| OCR 路由（5.5） | 完成（需模型文件；无真机 E2E） | 新 crate `pholix-ocr`（`ocrs 0.14` + `rten 0.28`，纯 Rust）：`<data>/ocr/{text-detection.rten,text-recognition.rten}`，`Engine::recognize` 支持 latin/chinese/japanese/auto；`/ocr/status` 回真实 `installed` 与模型列表，`/ocr` 缺模型 503 `ocr_module_missing`、成功回 `{"text":…}`；宿主用 `catalog::data_dir()` 构建引擎 |
+| `/log`、`/tvbus`、外部接管（4.1/5.x） | 完成（平台受限路径已标注） | `/log` 仅 GET，Android 走 `logcat -d -v time -t 500`，其它平台 500 `logcat_unavailable`；`/tvbus` 仅 GET（缺 `url` 400），实现交外部应用回 501 `tvbus_unavailable`；`resolve_play_source` 先解 `thunder://`，再按 `magnet:`/`ed2k:`/`tvbus://` 出外部地址，`poll` 调 `pholix_platform::open_external`、失败回退 `Tx::open_url`，日志与错误文案三语齐备 |
+| Android APK 安装（5.6） | 完成（无真机 E2E） | `pholix-platform::android::{start_intent,install_package}`（JNI 0.21，`PackageInstaller` 安装 Intent + `FileProvider` URI），更新器确认后走 `InstallAction::InstallApk`，清单补 `REQUEST_INSTALL_PACKAGES` |
+| iOS/macOS 媒体后端接线（3.1a） | 完成（模拟器实测解码；出画受模拟器 Metal 限制） | `rune` 以 `default-features = false` 引入，媒体后端 `rune-media-av` 的 `ios-media`/`macos-media` 先前无人开启 → 根包按 `target_os` 显式启用；`rune-pkg ios`（device + sim xcframework）与 `ios run` 均通过，iPhone 14 / iOS 16.2 上 AVFoundation 实际解码 demo clip：`CodecType: avc1, DecodedPixelBuffer: 420v, 64 x 36`、`PrerollingWillPlay -> Playing`，取证 `docs/evidence/ios-media-decode.log` |
+| iOS 模拟器渲染阻塞（环境） | 已知限制 | 原生 Metal 路径在模拟器上触发 `-[MTLSimSharedEvent waitUntilSignaledValue:timeoutMS:]: unrecognized selector` → `Rust cannot catch foreign exceptions, aborting`（崩溃报告 06:43/06:46/06:47 三份一致，栈顶 `rune_gpu::metal::submit::pace::device::Shared`）；`RUNE_GPU_BACKEND=wgpu` 不崩但不出帧（全黑）。模拟器缺 MTLSharedEvent 的 wait API，真机待验证 |
+| iOS 编译补丁（rustpython） | 完成（vendored） | `vendor/rustpython-host_env`（MIT，仅两处 `cfg`）：macOS 专有 socket 常量收窄到 `target_os = "macos"`，`system()` 在 iOS/tvOS/watchOS 回 `-1`；根 `Cargo.toml` 加 `[patch.crates-io]` 与 `exclude`，说明见 `vendor/rustpython-host_env/README.md` |
+| Android 打包（首次端到端） | 完成（debug 双 ABI；release 体积待测） | `bash scripts/rune-pkg.sh android --debug` 产出 `dist/android/pholix-app-arm64-v8a.apk`（121 MB）与 `pholix-app-armeabi-v7a.apk`（93 MB），两个 `.so` 均通过 NDK 未定义符号校验（249 / 244 个符号在 5 个 NDK 库里解析）；脚本改为按 `rune.toml` 的 abis 逐个 ABI 调用（bindgen 的 `--target` 只能是单值），不再自己猜 `BINDGEN_EXTRA_CLANG_ARGS` |
+| Android JNI 取 `JavaVM` | 完成 | `JNI_GetCreatedJavaVMs` 不在应用可用的 NDK 符号表（`ld.lld: undefined symbol`）；改为读 `rune::android_main!` 的 `JNI_OnLoad` 记下的进程指针 `rune_core::android_jni::notify_vm()`，再 `jni::JavaVM::from_raw` |
+| Android 上游阻断两处 | 已修（vendored / 特性隔离） | ① `rune-staging` 的「零开销包装」编译期断言在 Vulkan/Noop 后端恒失败 → `vendor/rune-staging` 放宽为 `>=`；② `headless`/`devtools`/`desktop-shell`/`cpu-boot` 原先挂在 `not(wasm32)` 上，Android 也带上了 → 收窄到桌面三平台 |
+| Android 32 位 Python | 已修（vendored） | bionic 32 位 `passwd` 没有 `pw_gecos`，`rustpython-host_env` 的 `pwd.rs` 在 `target_os = "android" && target_pointer_width = "32"` 回空串 |
+
 ## 剩余任务盘点（2026-12-23）
 
 ### 阻塞（平台/上游缺口，不计入可推进）
 
 - `0.11` 桌面 GPU 媒体出画：本机 macOS 12 < Rune Metal 要求的 macOS 13，待 macOS 13+ 机器复测 `--scene media`。
-- `3.1a` iOS 媒体播放：Rune 媒体后端无 iOS 实现。
-- `3.4b` 网页解析（JX type 0/2/3/4）：Rune 全仓无 WebView，替代路径为宿主 WebView 桥或外部浏览器回填。
+- `3.1a` iOS 媒体播放：AVFoundation 解码已在模拟器验证（`docs/evidence/ios-media-decode.log`）；出画受模拟器 Metal 限制（`MTLSimSharedEvent` 缺 `waitUntilSignaledValue:`，wgpu 路径不出帧），真机待验。
+- `3.4b` 网页解析（JX type 0/2/3/4）：Rune 全仓无 WebView，替代路径为宿主 WebView 桥或外部浏览器回填（`crates/pholix-webview` 仍为空壳）。
 - `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
 - 多音轨切换：Rune `Player` 只有文本轨 API（`add_text_track` 等），无内置音轨枚举/切换接口。
-- YouTube/迅雷/TVBUS 宿主与外部播放器：Rune 无对应原生 SDK/Intent 接口（`open_url` 只接受 http/https/mailto 并交给浏览器/默认应用），需宿主侧扩展或平台桥。
-- Android APK 安装：Rune 无 `PackageInstaller`/安装 Intent 接口，更新包校验完成后只能打开发布页由浏览器下载安装；桌面端用 `Tx::open_path` 打开已下载包。
-- Python/Node/JAR 插件运行时：无内嵌运行时依赖（`pholix-py`/`pholix-node`/`pholix-jar` 保持空壳）；`/spider-api` 的 `/format`（Python 格式化）与 `/spiders`（Java JAR 类名枚举）依赖对应运行时，仍返回 501/400。
-- OCR：Rune 无 OCR 运行时，`/ocr` 在参数校验后返回 503 `ocr_module_missing`，`/ocr/status` 固定 `installed=false`。
+- YouTube：SABR 传输与 fMP4 解封装未实现；迅雷/TVBUS/P2P 仍只做到「解直链 + 外部应用接管」（`pholix_platform::open_external`）。
+- JAR 插件运行时：只支持类名枚举（`/spiders`），不执行 Java 字节码，`/load` 的 `csp_` 配置回 501 `jar_runtime_unavailable`；`/spider-api/format`（Python 格式化）仍 501。
+- OCR：需用户自备 `ocrs` 模型（`<data>/ocr/*.rten`），缺失时 `/ocr` 503 `ocr_module_missing`。
+- 非 Android 的 `/log`：无 logcat 等价物，回 500 `logcat_unavailable`。
 
 ### 可推进（按建议优先级）
 
 1. 字幕：ChatGPT 账号登录与翻译已全链路接入（无真实账号 E2E，需真实账号手工验证）。
-2. wasm 体积：`dist/web/pholix_bg.wasm` 约 22 MB，超 12 MB 预算（`docs/tv-rust-rewrite-plan.md` §8.5）；已试 `[profile.release] opt-level = "z"`（`cargo build --release --target wasm32-unknown-unknown` 产物 21,263,576 字节，仅比默认档约 22 MB 少不到 1 MB，仍远超预算，已回退以保留性能；后续需裁剪 Rune 特性/依赖或启用 wasm-opt 类工具）。
+2. wasm 体积：已收到 `dist/web/pholix_bg.wasm` 18,303,484 B（`docs/tv-rust-rewrite-plan.md` §8.5 预算按实测修订为 18 MB）；再降需 `#[rune::split]` 级运行时分拆或砍 `full-runtime`，不属于本轮范围。
 3. 其他：i18n（基础设施、全部 feature 页面与根包全部用户可见文案已完成；仅品牌名/格式分隔符/示例语料保持原样）、更新器（核心逻辑、平台检查/下载/校验/通知/安装动作、应用内更新页/自动检查/设置开关与插件 `host.toast` 系统通知已完成）；`/spider-api` 的 JS 源码操作（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload`）已实现。

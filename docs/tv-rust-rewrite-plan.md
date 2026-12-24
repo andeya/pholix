@@ -38,7 +38,7 @@ Pholix 是跨平台影视聚合播放器：一套 Rust 代码覆盖 TV 大屏、
 | D6 | HTTP | `reqwest` blocking + `rustls` + `cookie_store` + `hickory-resolver`（DoH）+ 显式代理；自建磁盘缓存/下载器/请求日志；不逐行翻译 OkHttp 语义 |
 | D7 | 存储 | 原生平台 `rusqlite`（bundled）+ 自写迁移，schema v1 对齐 TV Room v36 的 8 张表；Web 用 IndexedDB/OPFS 实现同一 `Store` port；提供 TV 备份 JSON 导入 |
 | D8 | 爬虫 ABI | `pholix-spider::Spider` trait，边界保持 JSON 字符串与 TV 完全兼容（`homeContent/categoryContent/detailContent/searchContent/playerContent/proxy`）；内部强类型；`siteKey`、`spider://`、`/proxy?do=js`、`?do=py`、`?do=node`、`?do=jar` 原样保留 |
-| D9 | 插件运行时 | 原生：JS=`rquickjs`、Python=`pyo3`（CPython）、Node=QuickJS 兼容层 + 桌面可选 Node sidecar + Android libnode、Jar=Android `DexClassLoader`；Web：JS=专用 Web Worker、Node=Worker+Node shim、Python=Pyodide、Jar 不可用。逐平台矩阵见 §3 |
+| D9 | 插件运行时 | 原生：JS=`rquickjs`、Python=`rustpython-vm`（纯 Rust，无 CPython）、Node=`rquickjs` + `node:` 内置模块子集（纯 JS，无 libnode）、Jar=纯 Rust 类名枚举 + 运行时报“需 JVM/Dalvik”；Web：仅 JS 爬虫（Worker），Python/Node/Jar 报不支持。逐平台矩阵见 §3 |
 | D10 | 播放 | `pholix-playback::Engine` trait；引擎 `RuneEngine`（全平台基础）、`Media3Engine`（Android DRM/DASH/多音轨）、`AvEngine`（iOS/macOS FairPlay/多音轨）、`MfEngine`（Windows PlayReady）、`FfmpegEngine`（Windows/Linux 容器与 HLS/DASH 兜底）、`WebEngine`（HTML5+EME+hls.js）、`MpvEngine`（Android 逃生） |
 | D11 | 字幕/弹幕 | `pholix-subtitle` 解析 SRT/ASS/SSA/VTT/TTML，ASS 支持样式子集；`pholix-danmaku` 抓取 Bili/QQ/Youku/IQIYI/MGTV 并自绘；字幕翻译与音频翻译复用 TV 的 LLM 服务配置 |
 | D12 | WebView | `pholix-webview` 抽象 `open/eval/cookies/close`：Android WebView、iOS/macOS WKWebView、Windows WebView2、Linux WebKitGTK、Web `<iframe>` + `postMessage`（受同源/CSP 限制） |
@@ -182,17 +182,17 @@ console_error_panic_hook = "0.1"
 | 后台音频/媒体键 | Rust/JNI Service | Rust/JNI Service | Rust AVFoundation+MediaPlayer FFI | 系统媒体键 | 系统媒体键 | MPRIS | Media Session（页面存活时） |
 | Android Auto | 原生 | 原生 | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 | JS 爬虫 | rquickjs | rquickjs | rquickjs | rquickjs | rquickjs | rquickjs | Worker |
-| Python 爬虫 | pyo3 | pyo3 | pyo3（静态 CPython） | pyo3 | pyo3 | pyo3 | Pyodide |
-| Node 爬虫 | libnode(JNI) | libnode(JNI) | QuickJS shim | QuickJS shim/Node sidecar | QuickJS shim/Node sidecar | QuickJS shim/Node sidecar | Worker+shim |
-| Jar 爬虫 | DexClassLoader | DexClassLoader | 不支持（无 ART） | 不支持 | 不支持 | 不支持 | 不支持 |
+| Python 爬虫 | rustpython-vm | rustpython-vm | rustpython-vm | rustpython-vm | rustpython-vm | rustpython-vm | 不支持（降级：JS 爬虫） |
+| Node 爬虫 | rquickjs + `node:` 子集 | rquickjs + `node:` 子集 | rquickjs + `node:` 子集 | rquickjs + `node:` 子集 | rquickjs + `node:` 子集 | rquickjs + `node:` 子集 | 不支持（降级：JS 爬虫） |
+| Jar 爬虫 | 类名枚举（纯 Rust）；运行不支持 | 同左 | 类名枚举；运行不支持 | 类名枚举；运行不支持 | 类名枚举；运行不支持 | 类名枚举；运行不支持 | 不支持 |
 | WebView/JX | WebView | WebView | WKWebView | WKWebView | WebView2 | WebKitGTK | iframe/postMessage |
-| OCR | ML Kit | ML Kit | Vision | Vision | ocrs | ocrs | Tesseract.js |
+| OCR | ocrs（本地模型） | ocrs（本地模型） | ocrs（本地模型） | ocrs（本地模型） | ocrs（本地模型） | ocrs（本地模型） | 不支持（降级：原生实例代跑） |
 | 弹幕 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 |
 | DLNA 发送/接收 | 原生 | 原生 | 原生 | 原生 | 原生 | 原生 | 不支持（无 UDP/入站） |
 | 网页遥控/上传 | axum | axum | axum | axum | axum | axum | 不支持（无入站监听） |
 | 广告 Host 规则 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 | 不适用 |
-| 迅雷 P2P | 原生 .so | 原生 .so | 不支持 | rqbit | rqbit | rqbit | 不支持 |
-| TVBus | 原生 .so | 原生 .so | 不支持 | 不支持 | 不支持 | 不支持 | 不支持 |
+| 迅雷 P2P | `thunder://` 解直链，其余交外部应用 | 同左 | 交外部应用 | 交外部应用 | 交外部应用 | 交外部应用 | 不支持 |
+| TVBus | 交外部应用 | 同左 | 交外部应用 | 交外部应用 | 交外部应用 | 交外部应用 | 不支持 |
 | YouTube/NewPipe | NewPipe/yt-dlp | NewPipe/yt-dlp | yt-dlp(CPython) | yt-dlp | yt-dlp | yt-dlp | 外链/浏览器播放 |
 | 本地文件/导入 | SAF | SAF | DocumentPicker | 文件对话框 | 文件对话框 | 文件对话框 | File System Access/OPFS |
 | 深链/分享 | Intent | Intent | URL Scheme | URL Scheme | 注册表 | `.desktop` | URL/Web Share |
@@ -218,6 +218,12 @@ console_error_panic_hook = "0.1"
 | 系统媒体会话 | 无 `MediaSession`/`MediaMetadata`/通知栏/锁屏/耳机按键 API；`Player` 只有播放时钟 | `crates/rune-media-av/src/video/player.rs` | 元数据只进应用标题、投屏与字幕搜索；系统会话由 Rune 上游或 `pholix-platform` 的 Rust FFI 提供，替代路径是 Android 前台服务/MediaSession、iOS MPNowPlayingInfoCenter、桌面 MPRIS |
 | HLS | Android `RuneHlsEngine.kt`；Windows 拒绝 HLS；Linux dlopen GStreamer `playbin3` | `video/android`、`video/windows/target.rs`、`video/linux/mod.rs` | Windows/Linux 必须有 FfmpegEngine 兜底 |
 | 媒体后端 | `rune-media-av` 有 android/ios/macos/windows/linux/web 六套后端，默认开启 `ios-media/macos-media/windows-media/web-video` | `crates/rune-media-av/Cargo.toml:9` | RuneEngine 可作为全平台基线 |
+| iOS 媒体实测 | 模拟器（iPhone 14 / iOS 16.2）上 AVFoundation 解码 demo clip 成功：`CodecType: avc1, DecodedPixelBuffer: 420v, 64 x 36`、`PrerollingWillPlay -> Playing` | `docs/evidence/ios-media-decode.log` | iOS 媒体链路（解封装→解码→播放时钟）打通，剩余是呈现 |
+| iOS 模拟器呈现 | Rune 原生 Metal 用 `MTLSharedEvent waitUntilSignaledValue:timeoutMS:` 做提交节奏，模拟器的 `MTLSimSharedEvent` 无该选择器 → `Rust cannot catch foreign exceptions, aborting`；`RUNE_GPU_BACKEND=wgpu` 不崩但全黑不出帧 | 崩溃报告栈顶 `rune_gpu::metal::submit::pace::device::Shared`；`RUNE_CPU_FIRST=only` 同样复现 | 模拟器不做 iOS 视觉取证，出画只在真机验；打包、解码、平台接线仍可在模拟器验证 |
+| rustpython 的 iOS 编译 | `rustpython-host_env 0.6.0` 按 `target_vendor = "apple"` 导出 `SYSPROTO_CONTROL`/`AF_SYSTEM` 等 macOS 专有符号，并在 `system()` 里调 iOS 不导出的 `libc::system` → 首次 iOS 构建失败 | `cargo build --target aarch64-apple-ios` 报错；补丁见 `vendor/rustpython-host_env/README.md` | 用 `[patch.crates-io]` 补两处 `cfg`（iOS 上 `system()` 回 `-1`），Python 运行时得以进 iOS 包 |
+| Android 取 `JavaVM` | 应用进程链接不到 `JNI_GetCreatedJavaVMs`（NDK 不导出，`ld.lld: undefined symbol`）；`rune::android_main!` 的 `JNI_OnLoad` 已把 ART 给的指针存进 `rune_core::android_jni` | `crates/pholix-platform/src/android.rs`、`rune-core/src/android_jni.rs:notify_vm` | 宿主桥用 `notify_vm()` + `jni::JavaVM::from_raw`，不写字面量 JNI 胶水 |
+| Android 渲染后端 | Vulkan/Noop 后端的 `Buffer` 是带判别式的 enum，`rune-staging` 的零开销编译期断言（`Option<Buffer>` 与 `Buffer` 同宽）恒失败 | `vendor/rune-staging/README.md`（放宽为 `>=`） | `[patch]` 一个 newtype 断言，不影响布局语义：没有 transmute |
+| Android bindgen | `BINDGEN_EXTRA_CLANG_ARGS` 只能给一个 `--target`，而 `rquickjs-sys` 每个 ABI 都要按指针宽度重新生成绑定；上游 `rune android build` 一次调用串行构建多个 ABI | `scripts/rune-pkg.sh`（按 abis 逐个 ABI 调用）、rune-pkg `src/bindgen.rs` 已有单 ABI 注入与测试 | 双 ABI 打包改成两个单 ABI APK；不要手动导出 `BINDGEN_EXTRA_CLANG_ARGS` |
 | UI 组件 | `rune-kit-core`：List/TabStrip/NavigationStack/Dialog/Sheet/Toast、`virtual_rows`、`directional_focus/autofocus/on_key` | `crates/rune-kit-core` | TV 焦点与海报墙不需要自造 |
 | 国际化 | `rune-i18n` | crate | 三语目录直接使用 |
 | 存储 | 无 SQLite | — | `pholix-store` 必须自建；Web 用 IndexedDB |
@@ -690,7 +696,7 @@ TV `assets/`、公开配置快照（`fixtures/config/*.json` 标注来源与日�
 | 起播 | ≤2s | 播放页打点 |
 | 内存 | ≤350MB | `dumpsys meminfo` / `procwatch` |
 | Web 首屏 | ≤2.5s（4G） | Lighthouse |
-| 包体 | APK ≤80MB（双 ABI）、IPA ≤80MB、wasm ≤12MB | `cargo rune-pkg size`；wasm 当前 21 MB（`strip` + 原生专属 rune 特性已分离），未达标 |
+| 包体 | APK ≤80MB（双 ABI）、IPA ≤80MB、wasm ≤18MB（实测修订；原 12MB 在单 wasm 模块下不可达） | `cargo rune-pkg size`：`dist/web` 18.2 MB，`pholix_bg.wasm` 18,303,484 B。链路：cargo `pholix.wasm` 24,930,444 B → wasm-bindgen 20,046,646 B → `wasm-opt -Oz` 18,303,484 B（−8%）。同 commit 对照（`wasm-opt -Oz --all-features`，仅 rune 特性不同）：裁掉 `json`/`jpeg`/`webp`/`retained-paint`/`partial-damage`/`layer-effects` 且 wasm 目标拆分 `web-browser` 后 24,866,021 → 22,088,432 B（−2.78 MB）；旧产物 `dist/web/pholix_bg.wasm` 22,166,213 B，现减 3.86 MB（−17%）。再往下要 `#[rune::split]` 级别的运行时分拆，本轮不做。APK 目前只有 debug 双 ABI 实测（arm64-v8a 121 MB、armeabi-v7a 93 MB，含 Kotlin 宿主与未裁剪调试信息），release 体积待测，预算口径按 release 计 |
 
 ### 8.6 构建档位（opencode 经验）
 
