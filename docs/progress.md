@@ -387,7 +387,7 @@
 
 | 项 | 状态 | 证据 |
 | --- | --- | --- |
-| 设计系统接入 | 完成 | 根 `Cargo.toml` 加 `rune-kit`（`default-features=false, features=["shell-layout"]`）；`crates/pholix-ui::theme::kit(dark)` = `Kit::neutral(dark)`；`rune-kit-core` 的 `Kit`/`Card`/`ListRow`/`Switch` 等公开符号已在 pin 源码确认 |
+| 设计系统接入 | 完成 | 根 `Cargo.toml` 加 `rune-kit`（`default-features=false, features=["shell-layout"]`）；`crates/pholix-ui::Theme`（每个 `view()` 构造一次，持有 `Kit::neutral(dark)` 与点击队列），页面一律从 `theme.kit()` 取 token，`theme::kit` 已私有、仅 `Theme::new` 调用；只画背景的应用根用 `theme::page_background(dark)`；`rune-kit-core` 的 `Kit`/`Card`/`ListRow`/`Switch` 等公开符号已在 pin 源码确认 |
 | 响应式 | 完成 | `crates/pholix-ui::responsive::{DeviceClass,classify,columns,current,current_columns}`；`current()` 读 `rune::memo::window_size()`（view 内可用，上一轮记「`Cx` 无尺寸访问器」有误），view 外回落 `Medium`；`page_with_background` 按设备类限宽居中（Expanded 1200 / Medium 1000 / Compact 贴边 16pt）；首页/列表/搜索列数随宽度变化（390→2 列、960→4 列、1920→6 列） |
 | 共享原语 | 完成 | `page_with_background`/`menu_row`/`tap_button`/`tap_row_with_image` 改用 `Kit` token（背景/强调/圆角/选中态）；新增 `section_header`、`poster_card`（2:3 封面卡+选中描边）、`poster_grid`、`grid_of`、`tap_chip` |
 | 首页 | 完成 | 动作条改为横向胶囊导航（`home-menu-*` 键不变）；站点改为海报卡网格（`site-*` 键不变）；headless 截图 `target/dev/headless/home-dark.png` |
@@ -409,7 +409,7 @@
 
 ### 顺带修复（2026-12-25）
 
-- `preload_waits_for_the_setting_and_targets_the_adjacent_episode` 长期失败：测试环境里假地址的预取停在 `Loading`，永远到不了 `Failed`。把接管判定抽成纯函数 `accepts_preload(target, url, flag, state)`，失败分支由单测直接钉住，集成测试只验证线路匹配与接管；app 套件首次 212 全绿。
+- `preload_waits_for_the_setting_and_targets_the_adjacent_episode` 长期失败：测试环境里假地址的预取停在 `Loading`，永远到不了 `Failed`。把接管判定抽成纯函数：`preload_matches(target, url, flag)` 只判地址/线路，`accepts_preload(target, url, flag)` 在其上要求播放器未失败。解码失败态无法在测试环境注入，由 `accepts_preload` 的失败分支负责丢弃，单测钉住地址/线路匹配；app 套件首次 212 全绿。
 - 字段名 `pending_external_playpending_external_play`（提交 `d697842` 带入的重复标识）改名 `pending_external_play`。
 - 网页解析的 `PROBE` 调试 `eprintln!` 删除，挂载失败改走应用内日志 `log.error`。
 - iOS 网页解析后端（`3.4b`）已随 `wry 0.53.5` 的 `build_as_child` 接通（`cfg` 扩到 `ios`），阻塞项移除。
@@ -429,3 +429,11 @@
 | macOS（本机 12.6，headless CPU 渲染） | 1280×800 下 home/settings/list/favorites/history/plugins/detail 布局树 `warnings: none` | `target/dev/mac/headless/*.png` |
 
 Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-android`，并给 AVD 加 `-gpu swiftshader_indirect`；`hw.gpu.mode` 已由 `auto` 改为 `swiftshader_indirect`（原值备份在 `Pixel.avd/config.ini.bak`）。
+
+### 代码审查整改（续，2026-12-25）
+
+- **`responsive::classify` 的过时文档**：文档称高度用于区分横屏 TV 与竖屏手机，实际 `height` 参数被 `let _ = height;` 丢弃。改为只收宽度并写明「横屏手机（宽 ≥ 600）同样归入 `Medium`」，单测补 844→Medium、599→Compact。
+- **`Taps::push` 不再吞掉锁中毒**：原 `if let Ok(..)` 把中毒锁当成「点击丢失」且调用方无从得知；改为返回 `bool`，`Theme::press` 的处理器丢弃该返回值（点击队列中毒时进程里已有线程 panic）。
+- **`pholix_subtitle::service` 的 `String` 错误改为 `ParseError`**：`Status(u16)` / `Rejected(String)` / `Input(String)` 三个变体，实现 `Display + std::error::Error`；20 个解析函数签名、18 处构造点迁移，`app.rs` 在 `SubtitleSearch` 这个应用边界处转成字符串。唯一按消息文本断言的测试改为断言变体。
+- **静态基址与正则只解析一次**：9 个字幕站基址改 `LazyLock<Url>`，`parse_episode_input`/`split_episode` 的两个正则改 `LazyLock<Regex>`（原先每次搜索都重新编译）。业务函数内可达的 `expect` 从 22 处降到 14 处，剩余全部是静态量首次初始化。
+- 门禁：`cargo fmt --all --check`、14 个 crate `clippy --all-targets -D warnings`、`scripts/arch-check.sh`、`cargo test`（app 212 / settings 47 / detail 8 / live 9 / list 5 / home 4 / search 3 / browse 3 / player 4 / ui 7 / plugins 2 / subtitle 55）全绿，golden 逐字节一致。提交 `d348e36`（UI + `ParseError`）、`4a22f77`（`LazyLock`）。
