@@ -11,6 +11,8 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
 | `SabrConnection.request()`（POST、头、状态码、`vnd.yt-ump`） | `Transport::next` | `posts_protobuf_ump_and_returns_decoded_segments`、`http_failure_and_wrong_content_type_are_reported` |
 | `SabrConnection.decode`（gzip/brotli + 总量预算） | `decode_segments`/`decode_payload`/`read_all` | `decodes_plain_gzip_and_brotli_segments`、`unknown_compression_and_corrupt_payload_fail` |
 | `SabrConnection` 之后的按 itag 归组写盘 | `demux::tracks` | 3 个 demux 测试 |
+| `SabrConnection.open` → `request`/`read`/`advance` 的播放循环（TV `RuntimeEntry` 组装） | `session::Session::{open,next,formats}` + `Batch` | 2 个 session 测试（mock UMP 端点跑通 音频解码 + 视频字节；缺格式报 `NoFormats`） |
+| `YoutubeStreamExtractor` 的 `player` 字段解析与画质选择 | `extract::parse_player` / `Extraction::{select_video,select_audio,sabr_data}` | 6 个 extract 测试（`tests/fixtures/player.json`，**合成 fixture**） |
 | TV 的音频轨道解码（平台 MediaCodec） | `audio::decode_audio`（symphonia `aac`+`isomp4`） | 3 个 audio 测试（`assets/media/silence.m4a` 22.05 kHz 单声道、纯视频流报 `NoAudioTrack`、非媒体字节报 `Unsupported`） |
 
 ## 有意差异
@@ -26,6 +28,27 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
   Android `MediaCodec`。
 - 错误收敛为 `TransportError`（端点/协议/网络/状态码/内容类型/压缩/超限），
   TV 用 `IOException` 与其子类。
+
+## `session` 的边界
+
+`Session` 只做「请求一批分段 → 按 itag 拆轨 → 音频解成 PCM」。视频字节原样交给宿主媒体
+后端（`MediaStream::from_bytes`），时钟由调用方的 `Player::presented_time()` 驱动；音频解码
+失败时 `Batch::audio` 为 `None`，调用方回退平台解码并隐藏音效入口。
+
+测试里的 UMP 编码在 `src/testing.rs`：TV 的 part 类型/长度用的是自己的变长整数（前导位标字节
+数、其余小端），**不是** protobuf varint——用 LEB128 会让读取端错位（最初就是这么错的）。
+
+## `extract` 的字段来源与局限
+
+`player` 响应的字段名取自 plan 与 `newpipe/youtube.patch` 能确认的部分：
+`streamingData.adaptiveFormats[]`（`itag`/`mimeType`/`bitrate`/`contentLength`/
+`initRange`/`indexRange`/`url`/`signatureCipher`/`height`/`fps`/`xtags`/`lastModified`/
+`audioTrack.id`）、`streamingData.serverAbrStreamingUrl`、
+`streamingData.sabrContextSessions[].ustreamerConfig`、`playabilityStatus.reason`。
+
+`tests/fixtures/player.json` 是**合成 fixture**（结构照 YouTube 公开字段，内容自造），
+只证明解析与选择规则自洽，不证明真实响应形状；拿到录制后应替换为真实响应并把
+`clientVersion` 常量一并校正。
 
 ## 未录制（真实端点）
 
