@@ -14686,6 +14686,258 @@ fn translation_reorder_delta(event: &KeyEvent) -> Option<isize> {
     }
 }
 
+/// Key::Down 在各屏幕上的移动。
+fn key_down(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Home => state.home_down(),
+        Screen::Browse => state.browse.move_down(),
+        Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_episode(true)),
+        Screen::Live => state
+            .live
+            .as_mut()
+            .is_some_and(|live| live.move_channel(true)),
+        Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_down),
+        Screen::Picker => match state.picker {
+            Some(PickerKind::Episode) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(true)),
+            Some(PickerKind::Flag) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(true)),
+            None => false,
+        },
+        Screen::History => state
+            .history_state
+            .as_mut()
+            .is_some_and(HistoryState::move_down),
+        Screen::Favorites => state
+            .favorites_state
+            .as_mut()
+            .is_some_and(FavoritesState::move_down),
+        Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
+        Screen::Settings => state.settings.move_down(),
+        Screen::AudioEffect => state.audio_effect_move(1),
+        Screen::SubtitleServices => state
+            .subtitle_services
+            .as_mut()
+            .is_some_and(SubtitleServicesState::move_down),
+        Screen::TranslationServices => state
+            .translation_services
+            .as_mut()
+            .is_some_and(TranslationServicesState::move_down),
+        Screen::TranslationServiceEdit => false,
+        Screen::ChatGptAccount => false,
+        Screen::DanmakuSearch => state
+            .danmaku_search_page
+            .as_mut()
+            .is_some_and(DanmakuSearchState::move_down),
+        Screen::Cast => state.cast.move_down(),
+        Screen::Web => false,
+        Screen::Update => false,
+        Screen::Keys => false,
+        Screen::Dialog => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.move_focus(1)),
+        Screen::Player => state.adjust_player_volume(-0.1),
+    }
+}
+
+/// Key::Up 在各屏幕上的移动。
+fn key_up(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Home => state.home_up(),
+        Screen::Browse => state.browse.move_up(),
+        Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_episode(false)),
+        Screen::Live => state
+            .live
+            .as_mut()
+            .is_some_and(|live| live.move_channel(false)),
+        Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_up),
+        Screen::Picker => match state.picker {
+            Some(PickerKind::Episode) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_episode(false)),
+            Some(PickerKind::Flag) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(false)),
+            None => false,
+        },
+        Screen::History => state
+            .history_state
+            .as_mut()
+            .is_some_and(HistoryState::move_up),
+        Screen::Favorites => state
+            .favorites_state
+            .as_mut()
+            .is_some_and(FavoritesState::move_up),
+        Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
+        Screen::Settings => state.settings.move_up(),
+        Screen::AudioEffect => state.audio_effect_move(-1),
+        Screen::SubtitleServices => state
+            .subtitle_services
+            .as_mut()
+            .is_some_and(SubtitleServicesState::move_up),
+        Screen::TranslationServices => state
+            .translation_services
+            .as_mut()
+            .is_some_and(TranslationServicesState::move_up),
+        Screen::TranslationServiceEdit => false,
+        Screen::ChatGptAccount => false,
+        Screen::DanmakuSearch => state
+            .danmaku_search_page
+            .as_mut()
+            .is_some_and(DanmakuSearchState::move_up),
+        Screen::Cast => state.cast.move_up(),
+        Screen::Web => false,
+        Screen::Update => false,
+        Screen::Keys => false,
+        Screen::Dialog => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.move_focus(-1)),
+        Screen::Player => state.adjust_player_volume(0.1),
+    }
+}
+
+/// Key::Right 在各屏幕上的移动。
+fn key_right(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Home => false,
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_flag(true)),
+        Screen::Picker => match state.picker {
+            Some(PickerKind::Flag) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(true)),
+            _ => false,
+        },
+        Screen::Live => {
+            let moved = state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_group(true));
+            if moved {
+                state.reset_covers();
+                state.queue_live_covers();
+            }
+            moved
+        }
+        Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
+        Screen::AudioEffect => state.audio_effect_step(1),
+        Screen::TranslationServices => {
+            state
+                .translation_services
+                .as_mut()
+                .is_some_and(|page| page.cycle(1))
+                && state.sync_translation_services_settings()
+        }
+        Screen::Dialog => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.cycle_focused(1)),
+        Screen::Player => state.media.as_ref().is_some_and(|clip| {
+            if !clip.is_playing() && !clip.is_audio() {
+                clip.step(1);
+            } else {
+                clip.seek((clip.time() + 60.0).max(0.0));
+            }
+            true
+        }),
+        _ => false,
+    }
+}
+
+/// Key::Left 在各屏幕上的移动。
+fn key_left(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Browse => state.browse.move_value(false),
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_flag(false)),
+        Screen::Picker => match state.picker {
+            Some(PickerKind::Flag) => state
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.move_flag(false)),
+            _ => false,
+        },
+        Screen::Live => {
+            let moved = state
+                .live
+                .as_mut()
+                .is_some_and(|live| live.move_group(false));
+            if moved {
+                state.reset_covers();
+                state.queue_live_covers();
+            }
+            moved
+        }
+        Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
+        Screen::AudioEffect => state.audio_effect_step(-1),
+        Screen::TranslationServices => {
+            state
+                .translation_services
+                .as_mut()
+                .is_some_and(|page| page.cycle(-1))
+                && state.sync_translation_services_settings()
+        }
+        Screen::Dialog => state
+            .dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.cycle_focused(-1)),
+        Screen::Player => state.media.as_ref().is_some_and(|clip| {
+            if !clip.is_playing() && !clip.is_audio() {
+                clip.step(-1);
+            } else {
+                clip.seek((clip.time() - 60.0).max(0.0));
+            }
+            true
+        }),
+        _ => false,
+    }
+}
+
+/// Key::PageDown 在各屏幕上的移动。
+fn key_page_down(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::List => state.load_more(),
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_episode(true)),
+        Screen::Player => state.step_episode(true),
+        _ => false,
+    }
+}
+
+/// Key::PageUp 在各屏幕上的移动。
+fn key_page_up(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Detail => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_episode(false)),
+        Screen::Player => state.step_episode(false),
+        _ => false,
+    }
+}
 fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if state.screen == Screen::Update {
         match event.key {
