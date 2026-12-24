@@ -6142,21 +6142,43 @@ impl AppState {
             return true;
         }
         match self.screen {
-            Screen::Home => return false,
-            Screen::Browse => self.screen = Screen::Home,
-            Screen::List => self.screen = Screen::Browse,
-            Screen::Detail => self.screen = Screen::List,
-            Screen::Live
-            | Screen::History
-            | Screen::Favorites
-            | Screen::Search
-            | Screen::Settings => {
-                self.screen = Screen::Home;
+            Screen::Home
+            | Screen::Web
+            | Screen::Dialog
+            | Screen::Player
+            | Screen::DanmakuSearch
+            | Screen::Update => self.back_leave(),
+            Screen::Picker
+            | Screen::Keys
+            | Screen::SubtitleServices
+            | Screen::TranslationServiceEdit
+            | Screen::ChatGptAccount
+            | Screen::TranslationServices => self.back_overlay(),
+            _ => self.back_page(),
+        }
+    }
+
+    /// 普通页面的上一层：只改屏幕。
+    fn back_page(&mut self) -> bool {
+        self.screen = match self.screen {
+            Screen::Browse => Screen::Home,
+            Screen::List => Screen::Browse,
+            Screen::Detail => Screen::List,
+            Screen::Cast => Screen::Settings,
+            Screen::Epg => Screen::Live,
+            Screen::AudioEffect => Screen::Player,
+            _ => Screen::Home,
+        };
+        true
+    }
+
+    /// 浮层页面：清掉浮层状态再回到宿主屏幕。
+    fn back_overlay(&mut self) -> bool {
+        match self.screen {
+            Screen::Picker => {
+                self.picker = None;
+                self.screen = Screen::Player;
             }
-            Screen::Cast => self.screen = Screen::Settings,
-            Screen::Epg => self.screen = Screen::Live,
-            Screen::Web => return self.close_web(),
-            Screen::AudioEffect => self.screen = Screen::Player,
             Screen::Keys => {
                 self.keys = None;
                 self.screen = Screen::Settings;
@@ -6175,13 +6197,23 @@ impl AppState {
                 self.chatgpt_page = None;
                 self.screen = Screen::TranslationServices;
             }
-            Screen::TranslationServices => {
+            _ => {
                 self.translation_services = None;
                 self.translation_sort_rx = None;
                 self.translation_sort_pending = 0;
                 self.translation_sort_timings.clear();
                 self.screen = Screen::Settings;
             }
+        }
+        true
+    }
+
+    /// 有额外收尾的页面：网页、弹窗、播放、搜索弹幕、更新。
+    fn back_leave(&mut self) -> bool {
+        match self.screen {
+            Screen::Home => false,
+            Screen::Web => self.close_web(),
+            Screen::Update => self.close_update(),
             Screen::Dialog => {
                 if let Some(dialog) = self.dialog.as_mut() {
                     if !dialog.cancelable {
@@ -6190,161 +6222,33 @@ impl AppState {
                     dialog.cancel();
                 }
                 self.finish_dialog();
+                true
             }
-            Screen::Player => {
+            Screen::DanmakuSearch => {
+                self.danmaku_search_page = None;
+                self.danmaku_manual = None;
+                self.screen = Screen::Player;
+                true
+            }
+            _ => {
                 self.clear_preload();
                 self.cancel_translation_task();
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
                 self.screen = self.player_back;
+                true
             }
-            Screen::Picker => {
-                self.picker = None;
-                self.screen = Screen::Player;
-            }
-            Screen::DanmakuSearch => {
-                self.danmaku_search_page = None;
-                self.danmaku_manual = None;
-                self.screen = Screen::Player;
-            }
-            Screen::Update => return self.close_update(),
         }
-        true
     }
 
     /// 后台任务完成；返回状态是否变化。
     fn apply_loaded(&mut self, loaded: Loaded) -> bool {
         self.pending = None;
         match loaded {
-            Loaded::Page(page) => match self.screen {
-                Screen::Browse => {
-                    if let Some(site) = self.current_site.clone() {
-                        self.browse =
-                            BrowseState::with_categories(site.name.clone(), page.categories);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                Screen::List => {
-                    self.list_pages = page.pagecount.unwrap_or(0);
-                    if self.list_append {
-                        self.list_append = false;
-                        if page.list.is_empty() {
-                            self.list_pages = i64::from(self.list_page);
-                        }
-                        let from = self.list.as_ref().map_or(0, |list| list.items().len());
-                        if let Some(list) = self.list.as_mut() {
-                            list.append(page.list);
-                            list.set_pages(self.list_page, self.list_pages);
-                        } else {
-                            let title = self
-                                .current_category
-                                .as_ref()
-                                .map_or_else(String::new, |category| category.type_name.clone());
-                            let mut list = ListState::new(title, page.list);
-                            list.set_pages(self.list_page, self.list_pages);
-                            self.list = Some(list);
-                        }
-                        self.queue_list_covers(from);
-                    } else {
-                        let title = self
-                            .current_category
-                            .as_ref()
-                            .map_or_else(String::new, |category| category.type_name.clone());
-                        let mut list = ListState::new(title, page.list);
-                        list.set_pages(self.list_page, self.list_pages);
-                        self.list = Some(list);
-                        self.reset_covers();
-                        self.queue_list_covers(0);
-                    }
-                    true
-                }
-                _ => false,
-            },
-            Loaded::Detail { vod, danmaku } => {
-                if self.screen != Screen::Detail {
-                    return false;
-                }
-                self.set_danmaku_sources(danmaku);
-                let pic = vod.vod_pic.clone();
-                let headers = self
-                    .current_site
-                    .as_ref()
-                    .map(|site| site.header.clone())
-                    .unwrap_or_default();
-                let mut detail = DetailState::new(*vod);
-                self.rev_sort = false;
-                self.rev_play = false;
-                if let Some(site) = self.current_site.as_ref() {
-                    let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
-                    detail.set_favorite(self.history_db.is_favorite(&key));
-                    if let Some(record) = self.history_db.load(&key) {
-                        self.rev_sort = record.rev_sort;
-                        self.rev_play = record.rev_play;
-                        if record.rev_sort {
-                            detail.reverse_episodes();
-                        }
-                    }
-                }
-                self.detail = Some(detail);
-                self.reset_covers();
-                self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
-                true
-            }
-            Loaded::Play(play) => {
-                if self.screen != Screen::Player {
-                    return false;
-                }
-                let Some(url) = play.url.as_ref() else {
-                    self.set_error(pholix_ui::t!("player.empty_url"));
-                    return true;
-                };
-                let index = usize::try_from(url.position).unwrap_or_default();
-                let source = url
-                    .values
-                    .get(index)
-                    .or_else(|| url.values.first())
-                    .map(|value| value.v.clone())
-                    .unwrap_or_default();
-                if source.is_empty() {
-                    self.set_error(pholix_ui::t!("player.empty_url"));
-                    return true;
-                }
-                if needs_parse(&play, &self.config_flags) {
-                    // 解析服务只替换播放地址；位置、跳过段、弹幕与元数据仍来自播放载荷。
-                    self.apply_play_metadata(&play);
-                    let parse = self
-                        .parses
-                        .iter()
-                        .find(|parse| {
-                            parse.kind == Some(1)
-                                && (play.jx_from.is_empty() || parse.name == play.jx_from)
-                        })
-                        .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
-                        .cloned();
-                    if let Some(parse) = parse {
-                        self.pending = catalog::parse_json(
-                            parse,
-                            source,
-                            play.header.clone(),
-                            self.wake.0.clone(),
-                        );
-                        return true;
-                    }
-                    // 没有 type 1 的 JSON 服务：type 0/2/3/4 走系统 WebView 的解析页。
-                    let Some(jxs) = web_jxs(&self.parses, &play.jx_from) else {
-                        self.set_error(pholix_ui::t!("config.no_parse"));
-                        return true;
-                    };
-                    self.start_web_parse(&jxs, &source, &play);
-                    return true;
-                }
-                self.apply_play_metadata(&play);
-                self.start_player(&source, &play.header, true);
-                true
-            }
+            Loaded::Page(page) => self.apply_loaded_page(*page),
+            Loaded::Detail { vod, danmaku } => self.apply_loaded_detail(vod, danmaku),
+            Loaded::Play(play) => self.apply_loaded_play(*play),
             Loaded::Parsed { url, header } => {
                 if self.screen != Screen::Player {
                     return false;
@@ -6380,10 +6284,163 @@ impl AppState {
         }
     }
 
+    /// 首页/分类载荷：分类页换整页，列表页按追加标记合并或新建。
+    fn apply_loaded_page(&mut self, page: VodResult) -> bool {
+        match self.screen {
+            Screen::Browse => {
+                let Some(site) = self.current_site.clone() else {
+                    return false;
+                };
+                self.browse = BrowseState::with_categories(site.name.clone(), page.categories);
+                true
+            }
+            Screen::List => {
+                self.list_pages = page.pagecount.unwrap_or(0);
+                if self.list_append {
+                    self.append_list_page(page);
+                } else {
+                    self.open_list_page(page);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 翻页追加：空页时回退缩页数，保留已有列表。
+    fn append_list_page(&mut self, page: VodResult) {
+        self.list_append = false;
+        if page.list.is_empty() {
+            self.list_pages = i64::from(self.list_page);
+        }
+        let from = self.list.as_ref().map_or(0, |list| list.items().len());
+        if let Some(list) = self.list.as_mut() {
+            list.append(page.list);
+            list.set_pages(self.list_page, self.list_pages);
+        } else {
+            let title = self
+                .current_category
+                .as_ref()
+                .map_or_else(String::new, |category| category.type_name.clone());
+            let mut list = ListState::new(title, page.list);
+            list.set_pages(self.list_page, self.list_pages);
+            self.list = Some(list);
+        }
+        self.queue_list_covers(from);
+    }
+
+    /// 换页：新建列表并重排封面。
+    fn open_list_page(&mut self, page: VodResult) {
+        let title = self
+            .current_category
+            .as_ref()
+            .map_or_else(String::new, |category| category.type_name.clone());
+        let mut list = ListState::new(title, page.list);
+        list.set_pages(self.list_page, self.list_pages);
+        self.list = Some(list);
+        self.reset_covers();
+        self.queue_list_covers(0);
+    }
+
+    /// 详情载荷：带收藏与倒序偏好建页，并排详情封面。
+    fn apply_loaded_detail(
+        &mut self,
+        vod: Box<pholix_core::model::Vod>,
+        danmaku: Vec<Danmaku>,
+    ) -> bool {
+        if self.screen != Screen::Detail {
+            return false;
+        }
+        self.set_danmaku_sources(danmaku);
+        let pic = vod.vod_pic.clone();
+        let headers = self
+            .current_site
+            .as_ref()
+            .map(|site| site.header.clone())
+            .unwrap_or_default();
+        let mut detail = DetailState::new(*vod);
+        self.rev_sort = false;
+        self.rev_play = false;
+        if let Some(site) = self.current_site.as_ref() {
+            let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
+            detail.set_favorite(self.history_db.is_favorite(&key));
+            if let Some(record) = self.history_db.load(&key) {
+                self.rev_sort = record.rev_sort;
+                self.rev_play = record.rev_play;
+                if record.rev_sort {
+                    detail.reverse_episodes();
+                }
+            }
+        }
+        self.detail = Some(detail);
+        self.reset_covers();
+        self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
+        true
+    }
+
+    /// 播放载荷：先取地址，再按需走解析，最后起播。
+    fn apply_loaded_play(&mut self, play: VodResult) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let Some(source) = play_source(&play) else {
+            self.set_error(pholix_ui::t!("player.empty_url"));
+            return true;
+        };
+        if needs_parse(&play, &self.config_flags) {
+            self.start_parse_or_web(&source, &play);
+            return true;
+        }
+        self.apply_play_metadata(&play);
+        self.start_player(&source, &play.header, true);
+        true
+    }
+
+    /// 需要解析的播放载荷：type 1 走 JSON 服务，其余交给系统 WebView 解析页。
+    fn start_parse_or_web(&mut self, source: &str, play: &VodResult) {
+        // 解析服务只替换播放地址；位置、跳过段、弹幕与元数据仍来自播放载荷。
+        self.apply_play_metadata(play);
+        let parse = self
+            .parses
+            .iter()
+            .find(|parse| {
+                parse.kind == Some(1) && (play.jx_from.is_empty() || parse.name == play.jx_from)
+            })
+            .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
+            .cloned();
+        if let Some(parse) = parse {
+            self.pending = catalog::parse_json(
+                parse,
+                source.to_owned(),
+                play.header.clone(),
+                self.wake.0.clone(),
+            );
+            return;
+        }
+        let Some(jxs) = web_jxs(&self.parses, &play.jx_from) else {
+            self.set_error(pholix_ui::t!("config.no_parse"));
+            return;
+        };
+        self.start_web_parse(&jxs, source, play);
+    }
+
     fn selected_category(&mut self) {
         self.current_category = self.browse.selected().cloned();
     }
 }
+/// 播放载荷里的第一个可用地址；位置越界时退回第一条。
+fn play_source(play: &VodResult) -> Option<String> {
+    let url = play.url.as_ref()?;
+    let index = usize::try_from(url.position).unwrap_or_default();
+    let source = url
+        .values
+        .get(index)
+        .or_else(|| url.values.first())
+        .map(|value| value.v.clone())
+        .unwrap_or_default();
+    (!source.is_empty()).then_some(source)
+}
+
 /// 方向与动作键；`None` 表示不是这类命令。
 fn remote_nav_key(command: &pholix_remote::Command) -> Option<Key> {
     use pholix_remote::Command;
