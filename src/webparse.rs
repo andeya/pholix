@@ -10,12 +10,22 @@
 use std::time::{Duration, Instant};
 
 use pholix_webview::WebViewError;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 use pholix_webview::WebViewHost;
 
 /// 解析超时。
 #[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows")),
+    not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios"
+    )),
     allow(dead_code, reason = "只有系统 WebView 后端会读超时；测试也断言它")
 )]
 pub const TIMEOUT: Duration = Duration::from_secs(20);
@@ -30,14 +40,24 @@ impl std::fmt::Debug for WebParse {
 
 /// 一次网页解析会话。
 pub struct WebParse {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios"
+    ))]
     inner: Inner,
     deadline: Instant,
     /// 解析站地址，用于提示与降级（外部浏览器打开）。
     pub page: String,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 struct Inner {
     host: Box<dyn WebViewHost>,
     /// 宿主通过 `El::native_view` 放置这个容器；WebView 是它的子视图。
@@ -55,7 +75,12 @@ impl WebParse {
 
     /// 取一条解析结果：命中的播放地址。
     pub fn poll(&mut self) -> Option<String> {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "ios"
+        ))]
         {
             while let Some(message) = self.inner.host.poll() {
                 if let Some(url) = pholix_webview::sniff_play_url(&message) {
@@ -75,7 +100,12 @@ impl WebParse {
     /// 放置 WebView 的元素；不支持的平台返回 `None`。
     #[must_use]
     pub fn overlay(&self) -> Option<rune::El> {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "ios"
+        ))]
         {
             Some(
                 rune::el()
@@ -85,7 +115,12 @@ impl WebParse {
                     .native_view(&self.inner.view),
             )
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "ios"
+        )))]
         {
             None
         }
@@ -93,13 +128,23 @@ impl WebParse {
 
     /// 关闭并释放 WebView。
     pub fn close(&mut self) {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "ios"
+        ))]
         self.inner.host.close();
     }
 }
 
 /// 有系统 WebView 后端：开解析页并返回会话。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 fn start(jxs: &str, url: &str) -> Result<WebParse, WebViewError> {
     let base = pholix_js::proxy_local_base();
     if base.is_empty() {
@@ -117,7 +162,12 @@ fn start(jxs: &str, url: &str) -> Result<WebParse, WebViewError> {
 }
 
 /// 没有系统 WebView 后端：直接把平台说明回给调用方。
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+)))]
 fn start(_: &str, _: &str) -> Result<WebParse, WebViewError> {
     Err(pholix_platform::webview::unsupported())
 }

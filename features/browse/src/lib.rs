@@ -188,6 +188,7 @@ impl BrowseState {
     }
 
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let title = if self.site_name.is_empty() {
             pholix_ui::t!("browse.title").to_owned()
@@ -197,46 +198,60 @@ impl BrowseState {
         if self.categories.is_empty() {
             return pholix_ui::page(
                 &title,
-                dark,
+                &theme,
                 text(pholix_ui::t!("browse.empty"))
                     .key("browse-empty")
+                    .w_full()
+                    .wrap()
                     .font(type_::BODY)
                     .color(t.text_secondary),
             );
         }
-        let mut rows = col().w_full().gap(4.0);
-        for (index, category) in self.categories.iter().enumerate() {
-            let label = if category.type_name.is_empty() {
-                &category.type_id
-            } else {
-                &category.type_name
-            };
-            rows = rows.child(pholix_ui::tap_row(
-                label,
-                Some(index) == self.cursor.selected(),
-                format!("category-{index}"),
-                dark,
-                taps,
-                pholix_ui::Tap::Category(index),
-            ));
+        let mut rows = col().w_full().gap(10.0);
+        let category_chips = self
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(index, category)| {
+                let label = if category.type_name.is_empty() {
+                    &category.type_id
+                } else {
+                    &category.type_name
+                };
+                pholix_ui::tap_chip(
+                    label,
+                    Some(index) == self.cursor.selected(),
+                    format!("category-{index}"),
+                    &theme,
+                    pholix_ui::Tap::Category(index),
+                )
+            })
+            .collect();
+        rows = rows.child(pholix_ui::grid_of(category_chips, 4, 8.0));
+        if !self.filters.is_empty() {
+            let filter_chips = self
+                .filters
+                .iter()
+                .enumerate()
+                .map(|(index, selected)| {
+                    let value = selected
+                        .filter
+                        .value
+                        .get(selected.index)
+                        .map_or("", |value| value.n.as_str());
+                    let label = format!("{}  ·  {}", selected.filter.name, value);
+                    pholix_ui::tap_chip(
+                        &label,
+                        self.on_filters && Some(index) == self.filter_cursor.selected(),
+                        format!("filter-{index}"),
+                        &theme,
+                        pholix_ui::Tap::Filter(self.cursor.selected().unwrap_or(0), index),
+                    )
+                })
+                .collect();
+            rows = rows.child(pholix_ui::grid_of(filter_chips, 3, 8.0));
         }
-        for (index, selected) in self.filters.iter().enumerate() {
-            let value = selected
-                .filter
-                .value
-                .get(selected.index)
-                .map_or("", |value| value.n.as_str());
-            let label = format!("{}  ·  {}", selected.filter.name, value);
-            rows = rows.child(pholix_ui::tap_row(
-                &label,
-                self.on_filters && Some(index) == self.filter_cursor.selected(),
-                format!("filter-{index}"),
-                dark,
-                taps,
-                pholix_ui::Tap::Filter(self.cursor.selected().unwrap_or(0), index),
-            ));
-        }
-        pholix_ui::page(&title, dark, rows)
+        pholix_ui::page(&title, &theme, rows)
     }
 }
 

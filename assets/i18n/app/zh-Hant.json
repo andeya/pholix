@@ -267,6 +267,7 @@
   "log.sync_receive_history": "同步：接收歷史 {{count}} 筆{{suffix}}",
   "log.sync_receive_keep": "同步：接收收藏 {{count}} 筆{{suffix}}",
   "log.sync_send": "同步：向 {{device}} 傳送{{label}} {{count}} 筆{{suffix}}",
+  "log.web_parse_hit": "網頁解析：播放 {{url}}",
   "player.all_lines_failed": "所有線路播放失敗，正在搜尋其他來源…",
   "player.audio_effect": "音效",
   "player.danmaku_off": "彈幕關",

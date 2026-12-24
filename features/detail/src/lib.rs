@@ -168,6 +168,7 @@ impl DetailState {
     /// 播放页的线路/选集浮层；复用详情页的行与点击动作。
     #[must_use]
     pub fn picker_view(&self, kind: PickerKind, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let title = match kind {
             PickerKind::Flag => pholix_ui::t!("detail.picker_flag"),
@@ -181,8 +182,7 @@ impl DetailState {
                         flag.show_or_flag(),
                         Some(index) == self.flag_cursor.selected(),
                         format!("flag-{index}"),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::Flag(index),
                     ));
                 }
@@ -194,8 +194,7 @@ impl DetailState {
                             &episode.name,
                             Some(index) == self.episode_cursor.selected(),
                             format!("episode-{index}"),
-                            dark,
-                            taps,
+                            &theme,
                             pholix_ui::Tap::Episode(index),
                         ));
                     }
@@ -216,11 +215,12 @@ impl DetailState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(title, dark, body)
+        pholix_ui::page(title, &theme, body)
     }
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let title = if self.vod.vod_name.is_empty() {
             pholix_ui::t!("detail.title").to_owned()
@@ -230,7 +230,7 @@ impl DetailState {
         if self.flags.is_empty() {
             return pholix_ui::page(
                 &title,
-                dark,
+                &theme,
                 text(pholix_ui::t!("detail.empty"))
                     .key("detail-empty")
                     .font(type_::BODY)
@@ -266,6 +266,8 @@ impl DetailState {
             body = body.child(
                 text(meta)
                     .key("detail-meta")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -286,6 +288,8 @@ impl DetailState {
             body = body.child(
                 text(people)
                     .key("detail-people")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -295,20 +299,27 @@ impl DetailState {
             body = body.child(
                 text(plot)
                     .key("detail-plot")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         }
-        for (index, flag) in self.flags.iter().enumerate() {
-            body = body.child(pholix_ui::tap_row(
-                flag.show_or_flag(),
-                Some(index) == self.flag_cursor.selected(),
-                format!("flag-{index}"),
-                dark,
-                taps,
-                pholix_ui::Tap::Flag(index),
-            ));
-        }
+        let flag_chips = self
+            .flags
+            .iter()
+            .enumerate()
+            .map(|(index, flag)| {
+                pholix_ui::tap_chip(
+                    flag.show_or_flag(),
+                    Some(index) == self.flag_cursor.selected(),
+                    format!("flag-{index}"),
+                    &theme,
+                    pholix_ui::Tap::Flag(index),
+                )
+            })
+            .collect();
+        body = body.child(pholix_ui::grid_of(flag_chips, 4, 8.0));
         body = body.child(
             text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
@@ -324,18 +335,23 @@ impl DetailState {
                         .color(t.text_secondary),
                 );
             }
-            for (index, episode) in flag.episodes.iter().enumerate() {
-                body = body.child(pholix_ui::tap_row(
-                    &episode.name,
-                    Some(index) == self.episode_cursor.selected(),
-                    format!("episode-{index}"),
-                    dark,
-                    taps,
-                    pholix_ui::Tap::Episode(index),
-                ));
-            }
+            let episode_chips = flag
+                .episodes
+                .iter()
+                .enumerate()
+                .map(|(index, episode)| {
+                    pholix_ui::tap_chip(
+                        &episode.name,
+                        Some(index) == self.episode_cursor.selected(),
+                        format!("episode-{index}"),
+                        &theme,
+                        pholix_ui::Tap::Episode(index),
+                    )
+                })
+                .collect();
+            body = body.child(pholix_ui::grid_of(episode_chips, 5, 8.0));
         }
-        pholix_ui::page(&title, dark, body)
+        pholix_ui::page(&title, &theme, body)
     }
 }
 

@@ -267,6 +267,7 @@
   "log.sync_receive_history": "Sync: received {{count}} history item(s){{suffix}}",
   "log.sync_receive_keep": "Sync: received {{count}} favorite(s){{suffix}}",
   "log.sync_send": "Sync: sending {{label}} {{count}} item(s) to {{device}}{{suffix}}",
+  "log.web_parse_hit": "Web parse: play {{url}}",
   "player.all_lines_failed": "All lines failed to play; searching other sources…",
   "player.audio_effect": "Audio",
   "player.danmaku_off": "Danmaku off",

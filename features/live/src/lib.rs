@@ -3,7 +3,7 @@
 use pholix_live::model::{Channel, Live};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, col, row, text};
 use std::collections::BTreeSet;
 
 /// 直播状态；隐藏分组（名字带 `_密码`）与空分组不进入列表。
@@ -232,14 +232,17 @@ impl LiveState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let title = pholix_ui::t!("live.title").to_owned();
         let Some(group) = self.selected_group() else {
             return pholix_ui::page(
                 &title,
-                dark,
+                &theme,
                 text(pholix_ui::t!("live.empty"))
                     .key("live-empty")
+                    .w_full()
+                    .wrap()
                     .font(type_::BODY)
                     .color(t.text_secondary),
             );
@@ -255,9 +258,11 @@ impl LiveState {
         } else {
             group.name.clone()
         };
-        let mut body = col().w_full().gap(6.0);
+        let mut body = col().w_full().gap(12.0);
+        // 顶部工具条：直播源 + 当前分组（胶囊，触屏直接点）。
+        let mut bar = row().w_full().gap(8.0).items_center().key("live-bar");
         if let Some((name, index, total)) = &self.source {
-            body = body.child(pholix_ui::tap_row(
+            bar = bar.child(pholix_ui::tap_chip(
                 &pholix_ui::tf!(
                     "live.source",
                     ("index", &(index + 1)),
@@ -266,19 +271,18 @@ impl LiveState {
                 ),
                 false,
                 "live-source".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::LiveSource,
             ));
         }
-        body = body.child(pholix_ui::tap_row(
+        bar = bar.child(pholix_ui::tap_chip(
             &label,
-            false,
+            true,
             "live-group".to_owned(),
-            dark,
-            taps,
+            &theme,
             pholix_ui::Tap::LiveGroup,
         ));
+        body = body.child(bar);
         for (index, channel) in group.channel.iter().enumerate() {
             let mut label = if channel.name.is_empty() {
                 channel.number.clone()
@@ -296,8 +300,7 @@ impl LiveState {
                 self.covers.get(index).and_then(Option::as_ref),
                 Some(index) == self.channel_cursor.selected(),
                 format!("channel-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Live(index),
             ));
         }
@@ -307,7 +310,7 @@ impl LiveState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(&title, dark, body)
+        pholix_ui::page(&title, &theme, body)
     }
 }
 
