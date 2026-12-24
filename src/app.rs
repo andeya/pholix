@@ -7054,91 +7054,120 @@ fn poll_tick(state: &mut AppState, now: f64) -> bool {
 
 /// 播放页每帧：跳过片头片尾、预加载、历史落盘、播毕续播、失败回退。
 fn poll_playback(state: &mut AppState, now: f64) -> bool {
+    let Some(snapshot) = playback_snapshot(state) else {
+        return false;
+    };
     let mut dirty = false;
-    if state.screen == Screen::Player
-        && let Some((time, duration, ended, playing)) = state.media.as_ref().map(|clip| {
-            (
-                clip.time(),
-                clip.duration(),
-                matches!(clip.state(), rune::PlayerState::Ended),
-                clip.is_playing(),
-            )
-        })
-    {
-        let mut time = time;
-        let duration_ms = (duration.unwrap_or_default() * 1000.0) as i64;
-        let position_ms = (time * 1000.0) as i64;
-        let segment = pholix_playback::skip::active_for(
-            &state.skip_segments,
-            position_ms,
-            state.skip_opening,
-            state.skip_ending,
-        )
-        .or_else(|| {
-            pholix_playback::skip::fixed_ending(state.skip_ending, duration_ms)
-                .filter(|segment| segment.contains(position_ms))
-        });
-        if let Some(segment) = segment {
-            let target = segment.end_or(duration_ms);
-            let target = target.max(0) as f64 / 1000.0;
-            if target > time
-                && let Some(clip) = state.media.as_ref()
-            {
+    let time = match skip_target(state, &snapshot) {
+        Some(target) => {
+            if let Some(clip) = state.media.as_ref() {
                 clip.seek(target);
-                time = target;
-                dirty = true;
             }
-        }
-        if state.preload_tick(now, playing) {
             dirty = true;
+            target
         }
-        state.save_history(time, duration, ended, now);
-        if ended {
-            if state.repeat_one {
-                if let Some(clip) = state.media.as_ref() {
-                    let restart = if state.skip_opening > 0 {
-                        state.skip_opening as f64 / 1000.0
-                    } else {
-                        0.0
-                    };
-                    clip.seek(restart);
-                    clip.play();
-                }
-                dirty = true;
-            } else if state.player_from_live {
-                if state.play_next_live_program() {
-                    dirty = true;
-                }
-            } else if state.play_next_episode() {
-                dirty = true;
-            }
-        }
-        if let Some(rune::PlayerState::Failed(message)) =
-            state.media.as_ref().map(|clip| clip.state())
-            && !state.playback_failed
-        {
-            state.playback_failed = true;
-            state.error = Some(pholix_ui::tf!("player.failed", ("message", &message)));
-            dirty = true;
-            if state.player_from_live {
-                if state.settings.settings().live_change && state.next_live_line() {
-                    state.error = None;
-                }
-            } else {
-                let next_line = state
-                    .detail
-                    .as_mut()
-                    .is_some_and(|detail| detail.move_flag(true))
-                    && state.play_selected();
-                if next_line {
-                    state.error = None;
-                } else {
-                    dirty |= state.try_source_fallback();
-                }
-            }
-        }
+        None => snapshot.time,
+    };
+    if state.preload_tick(now, snapshot.playing) {
+        dirty = true;
+    }
+    state.save_history(time, snapshot.duration, snapshot.ended, now);
+    if snapshot.ended && poll_playback_end(state) {
+        dirty = true;
+    }
+    if poll_playback_failure(state) {
+        dirty = true;
     }
     dirty
+}
+
+/// 播放页这一刻的播放器状态；不在播放页或没有播放器时为 `None`。
+struct PlaybackSnapshot {
+    time: f64,
+    duration: Option<f64>,
+    ended: bool,
+    playing: bool,
+}
+
+fn playback_snapshot(state: &AppState) -> Option<PlaybackSnapshot> {
+    if state.screen != Screen::Player {
+        return None;
+    }
+    let clip = state.media.as_ref()?;
+    Some(PlaybackSnapshot {
+        time: clip.time(),
+        duration: clip.duration(),
+        ended: matches!(clip.state(), rune::PlayerState::Ended),
+        playing: clip.is_playing(),
+    })
+}
+
+/// 命中片头/片尾段时给出要跳到的秒数；不跳时为 `None`。
+fn skip_target(state: &AppState, snapshot: &PlaybackSnapshot) -> Option<f64> {
+    let duration_ms = (snapshot.duration.unwrap_or_default() * 1000.0) as i64;
+    let position_ms = (snapshot.time * 1000.0) as i64;
+    let segment = pholix_playback::skip::active_for(
+        &state.skip_segments,
+        position_ms,
+        state.skip_opening,
+        state.skip_ending,
+    )
+    .or_else(|| {
+        pholix_playback::skip::fixed_ending(state.skip_ending, duration_ms)
+            .filter(|segment| segment.contains(position_ms))
+    })?;
+    let target = segment.end_or(duration_ms).max(0) as f64 / 1000.0;
+    (target > snapshot.time).then_some(target)
+}
+
+/// 播完一集：单集循环、直播顺延、选集下一集。
+fn poll_playback_end(state: &mut AppState) -> bool {
+    if state.repeat_one {
+        if let Some(clip) = state.media.as_ref() {
+            let restart = if state.skip_opening > 0 {
+                state.skip_opening as f64 / 1000.0
+            } else {
+                0.0
+            };
+            clip.seek(restart);
+            clip.play();
+        }
+        return true;
+    }
+    if state.player_from_live {
+        return state.play_next_live_program();
+    }
+    state.play_next_episode()
+}
+
+/// 播放失败：先记错，能自动换线/换集就清掉错误，否则换源搜索。
+fn poll_playback_failure(state: &mut AppState) -> bool {
+    if state.playback_failed {
+        return false;
+    }
+    let Some(rune::PlayerState::Failed(message)) = state.media.as_ref().map(|clip| clip.state())
+    else {
+        return false;
+    };
+    state.playback_failed = true;
+    state.error = Some(pholix_ui::tf!("player.failed", ("message", &message)));
+    if state.player_from_live {
+        if state.settings.settings().live_change && state.next_live_line() {
+            state.error = None;
+        }
+        return true;
+    }
+    let next_line = state
+        .detail
+        .as_mut()
+        .is_some_and(|detail| detail.move_flag(true))
+        && state.play_selected();
+    if next_line {
+        state.error = None;
+        return true;
+    }
+    state.try_source_fallback();
+    true
 }
 
 /// 配置候选：`PHOLIX_CONFIG` 优先，其次工作目录、共享存储与临时目录。
