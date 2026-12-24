@@ -3705,6 +3705,7 @@ dependencies = [
  "flate2",
  "pholix-net",
  "pholix-playback",
+ "serde_json",
  "symphonia",
  "url",
 ]

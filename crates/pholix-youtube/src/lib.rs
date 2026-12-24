@@ -5,6 +5,12 @@
 
 pub mod audio;
 pub mod demux;
+pub mod extract;
+#[cfg(test)]
+mod testing;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;

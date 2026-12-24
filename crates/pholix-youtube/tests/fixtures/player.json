@@ -1,0 +1,64 @@
+{
+  "playabilityStatus": { "status": "OK" },
+  "streamingData": {
+    "serverAbrStreamingUrl": "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1&alr=yes",
+    "sabrContextSessions": [ { "ustreamerConfig": "eA" } ],
+    "adaptiveFormats": [
+      {
+        "itag": 137,
+        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+        "bitrate": 4376123,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "lastModified": "1700000000000000",
+        "contentLength": "12345678",
+        "initRange": { "start": "0", "end": "740" },
+        "indexRange": { "start": "741", "end": "1780" },
+        "url": "https://rr1.googlevideo.com/videoplayback?itag=137"
+      },
+      {
+        "itag": 136,
+        "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
+        "bitrate": 1987123,
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "contentLength": "6543210",
+        "initRange": { "start": "0", "end": "740" },
+        "indexRange": { "start": "741", "end": "1780" },
+        "url": "https://rr1.googlevideo.com/videoplayback?itag=136"
+      },
+      {
+        "itag": 135,
+        "mimeType": "video/mp4; codecs=\"avc1.4d401e\"",
+        "bitrate": 987654,
+        "width": 854,
+        "height": 480,
+        "fps": 30,
+        "contentLength": "3210987",
+        "initRange": { "start": "0", "end": "740" },
+        "signatureCipher": "s=ABC&sp=sig&url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%3Fitag%3D135"
+      },
+      {
+        "itag": 251,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "bitrate": 130000,
+        "contentLength": "1234567",
+        "initRange": { "start": "0", "end": "700" },
+        "indexRange": { "start": "701", "end": "900" },
+        "audioTrack": { "audioIsDefault": true, "id": "en.1" },
+        "url": "https://rr1.googlevideo.com/videoplayback?itag=251"
+      },
+      {
+        "itag": 140,
+        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+        "bitrate": 129000,
+        "contentLength": "1234000",
+        "initRange": { "start": "0", "end": "700" },
+        "audioTrack": { "audioIsDefault": false, "id": "en.2" },
+        "url": "https://rr1.googlevideo.com/videoplayback?itag=140"
+      }
+    ]
+  }
+}

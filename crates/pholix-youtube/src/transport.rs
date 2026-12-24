@@ -85,7 +85,12 @@ impl Transport {
     }
 
     #[cfg(test)]
-    fn for_test(endpoint: &str, nonce: &str, session: SabrSession, client: HttpClient) -> Self {
+    pub(crate) fn for_test(
+        endpoint: &str,
+        nonce: &str,
+        session: SabrSession,
+        client: HttpClient,
+    ) -> Self {
         Self {
             endpoint: Url::parse(endpoint).expect("测试端点必须是合法 URL"),
             nonce: nonce.to_owned(),
@@ -250,6 +255,7 @@ mod tests {
     use pholix_playback::sabr::{Itag, SabrData, SabrSession};
 
     use super::*;
+    use crate::testing::push_segment;
 
     const AUDIO: i32 = 251;
     const VIDEO: i32 = 137;
@@ -289,43 +295,6 @@ mod tests {
 
     fn transport(endpoint: &str) -> Transport {
         Transport::for_test(endpoint, "NONCE", session(), client())
-    }
-
-    // ---- UMP 构造 ----
-
-    fn varint(mut value: u64, out: &mut Vec<u8>) {
-        while value >= 0x80 {
-            out.push((value as u8) | 0x80);
-            value >>= 7;
-        }
-        out.push(value as u8);
-    }
-
-    fn field_varint(out: &mut Vec<u8>, field: u64, value: u64) {
-        varint(field << 3, out);
-        varint(value, out);
-    }
-
-    fn part(out: &mut Vec<u8>, kind: u64, payload: &[u8]) {
-        varint(kind, out);
-        varint(payload.len() as u64, out);
-        out.extend_from_slice(payload);
-    }
-
-    fn push_segment(out: &mut Vec<u8>, id: u8, itag: i32, init: bool, seq: u32, data: &[u8]) {
-        let mut header = Vec::new();
-        field_varint(&mut header, 1, u64::from(id));
-        field_varint(&mut header, 3, itag as u64);
-        if init {
-            field_varint(&mut header, 8, 1);
-        }
-        field_varint(&mut header, 9, u64::from(seq));
-        field_varint(&mut header, 14, data.len() as u64);
-        part(out, 20, &header);
-        let mut media = vec![id];
-        media.extend_from_slice(data);
-        part(out, 21, &media);
-        part(out, 22, &[id]);
     }
 
     // ---- 本地 mock 服务器 ----
