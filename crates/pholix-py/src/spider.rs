@@ -4,9 +4,9 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 
 use pholix_spider::{Spider, SpiderError};
-use rustpython_vm::builtins::PyStr;
+use rustpython_vm::builtins::{PyStr, PyType, PyTypeRef};
 use rustpython_vm::scope::Scope;
-use rustpython_vm::{Interpreter, PyObjectRef, Settings, VirtualMachine};
+use rustpython_vm::{Interpreter, PyObjectRef, PyResult, Settings, VirtualMachine};
 
 use crate::host;
 
@@ -17,6 +17,14 @@ import json as _pholix_json
 
 def _pholix_call(name, payload):
     func = globals().get(name)
+    if func is None:
+        spider = globals().get("_pholix_spider")
+        if spider is not None:
+            func = getattr(spider, name, None)
+    if func is None:
+        spider = globals().get("_pholix_spider")
+        if spider is not None:
+            func = getattr(spider, name, None)
     if func is None:
         raise NameError("plugin function not found: " + name)
     return _pholix_json.dumps(func(*_pholix_json.loads(payload or "[]")), ensure_ascii=False)
@@ -154,9 +162,13 @@ fn run(
         .build();
     interpreter.enter(|vm| {
         let scope = vm.new_scope_with_builtins();
-        let loaded = vm
-            .run_string(scope.clone(), PRELUDE, "<pholix-prelude>")
+        // TV 插件以 `from base.spider import Spider` 起手；先装好这个导入面。
+        let compat = crate::compat::install(vm);
+        let base = compat.as_ref().ok().cloned();
+        let loaded = compat
+            .and_then(|_| vm.run_string(scope.clone(), PRELUDE, "<pholix-prelude>"))
             .and_then(|_| vm.run_string(scope.clone(), source, "<pholix-spider>"))
+            .and_then(|_| attach_spider(vm, &scope, base.as_ref()))
             .map(|_| ())
             .map_err(|error| error_text(vm, error));
         // `init(extend)` 收到站点 `ext` 原文（与 TV 的 JS/Python 插件契约一致），

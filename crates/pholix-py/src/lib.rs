@@ -5,6 +5,8 @@
 //! 网络走 `pholix_host` 原生模块而不是 `requests`。
 
 #[cfg(not(target_arch = "wasm32"))]
+mod compat;
+#[cfg(not(target_arch = "wasm32"))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
 mod spider;
