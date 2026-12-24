@@ -1,0 +1,534 @@
+//! 点击与激活：把 Tap/Enter 落到具体页面动作。
+
+use super::*;
+
+impl AppState {
+    /// 只创建一次播放器：场景可重复进入，重复 `play` 不会叠加解码线程。
+    pub(crate) fn ensure_media(&mut self) {
+        if self.media.is_some() {
+            return;
+        }
+        let bytes: Arc<[u8]> = Arc::from(DEMO_CLIP);
+        let clip = Player::stream(MediaStream::from_bytes(bytes, "video/mp4", "mp4"));
+        clip.set_volume(f32::from(self.settings.volume()) / 100.0);
+        clip.set_looping(true);
+        clip.play();
+        self.media = Some(clip);
+    }
+    /// 从详情页当前剧集起播；解析/JX 留给后续引擎选择。
+    /// 当前页选中项的默认动作（Enter 或点击）。
+    pub(crate) fn activate(&mut self) -> bool {
+        match self.screen {
+            Screen::Home | Screen::Browse | Screen::List => self.activate_browse(),
+            Screen::Player
+            | Screen::Detail
+            | Screen::Picker
+            | Screen::Live
+            | Screen::Epg
+            | Screen::AudioEffect => self.activate_playback(),
+            Screen::Settings
+            | Screen::SubtitleServices
+            | Screen::TranslationServices
+            | Screen::TranslationServiceEdit
+            | Screen::ChatGptAccount
+            | Screen::Keys => self.activate_services(),
+            _ => self.activate_modal(),
+        }
+    }
+    pub(crate) fn activate_browse(&mut self) -> bool {
+        match self.screen {
+            Screen::Home => match self.home_menu {
+                Some(index) => self.open_home_menu(index),
+                None => self.open_selected_site(),
+            },
+            Screen::Browse => {
+                self.selected_category();
+                self.open_selected_category()
+            }
+            _ => self.open_selected_vod(),
+        }
+    }
+    pub(crate) fn activate_playback(&mut self) -> bool {
+        match self.screen {
+            Screen::Player => {
+                let Some(clip) = self.media.as_ref() else {
+                    return false;
+                };
+                if clip.state() == rune::PlayerState::Playing {
+                    clip.pause();
+                } else {
+                    clip.play();
+                }
+                true
+            }
+            Screen::Detail | Screen::Picker => self.play_selected(),
+            Screen::Live => self.play_channel(),
+            Screen::Epg => self.play_epg_selected(),
+            _ => self.audio_effect_step(1),
+        }
+    }
+    pub(crate) fn activate_services(&mut self) -> bool {
+        match self.screen {
+            Screen::Settings => self.settings.activate() && self.handle_settings_action(),
+            Screen::Keys => false,
+            Screen::SubtitleServices => self.toggle_subtitle_service(),
+            Screen::TranslationServices => self.activate_translation_service(),
+            Screen::TranslationServiceEdit => self
+                .translation_edit
+                .as_mut()
+                .is_some_and(TranslationServiceEditState::activate),
+            _ => self.activate_chatgpt_account(),
+        }
+    }
+    pub(crate) fn activate_modal(&mut self) -> bool {
+        match self.screen {
+            Screen::History => self.play_history(),
+            Screen::Favorites => self.open_favorite(),
+            Screen::Cast => self.cast_selected(),
+            Screen::Dialog => self.dialog_activate(),
+            Screen::DanmakuSearch => self
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::submit),
+            _ => false,
+        }
+    }
+    /// 消费一次点击：按屏幕族分派，落到具体行。
+    pub(crate) fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
+        if self.screen == Screen::Settings && self.plugins.is_some() {
+            match tap {
+                pholix_ui::Tap::Plugin(index) => {
+                    return self
+                        .plugins
+                        .as_mut()
+                        .is_some_and(|plugins| plugins.select(index));
+                }
+                pholix_ui::Tap::PluginClear => return self.clear_selected_plugin(),
+                _ => {}
+            }
+        }
+        match self.screen {
+            Screen::Home | Screen::Browse | Screen::List | Screen::Detail => self.tap_catalog(tap),
+            Screen::Player | Screen::Picker | Screen::AudioEffect => self.tap_playback(tap),
+            Screen::Live | Screen::Epg => self.tap_guide(tap),
+            Screen::Search | Screen::DanmakuSearch => self.tap_find(tap),
+            Screen::History | Screen::Favorites => self.tap_library(tap),
+            Screen::Settings
+            | Screen::SubtitleServices
+            | Screen::TranslationServices
+            | Screen::TranslationServiceEdit
+            | Screen::ChatGptAccount => self.tap_services(tap),
+            Screen::Cast | Screen::Dialog | Screen::Web => self.tap_modal(tap),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_catalog(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Home => self.tap_home(tap),
+            Screen::Browse => self.tap_browse(tap),
+            Screen::List => self.tap_list(tap),
+            Screen::Detail => self.tap_detail(tap),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_home(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Depot(index) => {
+                self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
+            }
+            pholix_ui::Tap::Home(index) => self.home.select(index) && self.activate(),
+            pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_browse(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Category(index) => {
+                let _ = self.browse.select(index);
+                self.activate()
+            }
+            pholix_ui::Tap::Filter(category, filter) => {
+                let _ = self.browse.select(category);
+                self.browse.cycle_filter(filter)
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_list(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::ListMore => self.load_more(),
+            pholix_ui::Tap::List(index) => {
+                self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_detail(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Flag(index) => self
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.select_flag(index)),
+            pholix_ui::Tap::Episode(index) => {
+                self.detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.select_episode(index))
+                    && self.activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_playback(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Picker => self.tap_picker(tap),
+            Screen::AudioEffect => self.tap_audio_effect(tap),
+            _ => self.tap_player(tap),
+        }
+    }
+    pub(crate) fn tap_player(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerToggle
+            | pholix_ui::Tap::PlayerPrev
+            | pholix_ui::Tap::PlayerNext
+            | pholix_ui::Tap::PlayerStep(_)
+            | pholix_ui::Tap::PlayerFaster
+            | pholix_ui::Tap::PlayerSlower => self.tap_transport(tap),
+            pholix_ui::Tap::PlayerSubtitle
+            | pholix_ui::Tap::PlayerSubtitleTrack
+            | pholix_ui::Tap::PlayerSubtitleTranslate
+            | pholix_ui::Tap::PlayerSubtitleEarlier
+            | pholix_ui::Tap::PlayerSubtitleLater => self.tap_subtitle_row(tap),
+            pholix_ui::Tap::PlayerDanmaku
+            | pholix_ui::Tap::PlayerDanmakuTrack
+            | pholix_ui::Tap::PlayerDanmakuSearch => self.tap_danmaku_row(tap),
+            pholix_ui::Tap::PlayerOpening
+            | pholix_ui::Tap::PlayerOpeningReset
+            | pholix_ui::Tap::PlayerEnding
+            | pholix_ui::Tap::PlayerEndingReset => self.tap_marks(tap),
+            _ => self.tap_player_options(tap),
+        }
+    }
+    pub(crate) fn tap_transport(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerToggle => {
+                toggle_playback(self);
+                true
+            }
+            pholix_ui::Tap::PlayerPrev => self.step_episode(false),
+            pholix_ui::Tap::PlayerNext => self.step_episode(true),
+            pholix_ui::Tap::PlayerStep(frames) => {
+                let Some(clip) = self.media.as_ref() else {
+                    return false;
+                };
+                clip.step(frames);
+                true
+            }
+            pholix_ui::Tap::PlayerFaster => self.change_rate(0.25),
+            pholix_ui::Tap::PlayerSlower => self.change_rate(-0.25),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_subtitle_row(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerSubtitle => toggle_play_pref(self, PlayPref::Subtitle),
+            pholix_ui::Tap::PlayerSubtitleTrack => self.cycle_subtitle(),
+            pholix_ui::Tap::PlayerSubtitleTranslate => {
+                self.translate_subtitles();
+                true
+            }
+            pholix_ui::Tap::PlayerSubtitleEarlier => {
+                self.adjust_subtitle_delay(-0.5);
+                true
+            }
+            pholix_ui::Tap::PlayerSubtitleLater => {
+                self.adjust_subtitle_delay(0.5);
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_danmaku_row(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerDanmaku => toggle_play_pref(self, PlayPref::Danmaku),
+            pholix_ui::Tap::PlayerDanmakuTrack => self.cycle_danmaku(),
+            pholix_ui::Tap::PlayerDanmakuSearch => self.open_danmaku_search(),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_marks(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerOpening => self.mark_opening(),
+            pholix_ui::Tap::PlayerOpeningReset => self.reset_opening(),
+            pholix_ui::Tap::PlayerEnding => self.mark_ending(),
+            pholix_ui::Tap::PlayerEndingReset => self.reset_ending(),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_player_options(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::PlayerScale => self.cycle_scale(),
+            pholix_ui::Tap::PlayerAudioEffect => self.open_audio_effect(),
+            pholix_ui::Tap::PlayerMute => self.media.as_ref().is_some_and(|clip| {
+                clip.set_muted(!clip.muted());
+                true
+            }),
+            pholix_ui::Tap::PlayerPip => self.toggle_picture_in_picture(),
+            pholix_ui::Tap::PlayerEpisodes => self.open_picker(PickerKind::Episode),
+            pholix_ui::Tap::PlayerLines => self.open_picker(PickerKind::Flag),
+            pholix_ui::Tap::PlayerRevSort => self.toggle_rev_sort(),
+            pholix_ui::Tap::PlayerRevPlay => self.toggle_rev_play(),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_picker(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Flag(index) => {
+                if let Some(detail) = self.detail.as_mut() {
+                    let _ = detail.select_flag(index);
+                }
+            }
+            pholix_ui::Tap::Episode(index) => {
+                if let Some(detail) = self.detail.as_mut() {
+                    let _ = detail.select_episode(index);
+                }
+            }
+            _ => return false,
+        }
+        self.play_selected()
+    }
+    pub(crate) fn tap_audio_effect(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::AudioEffectRow(index) => {
+                self.audio_effect.select(index, &self.settings) && self.audio_effect_step(1)
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_guide(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Epg => self.tap_epg(tap),
+            _ => self.tap_live(tap),
+        }
+    }
+    pub(crate) fn tap_live(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::LiveSource => self.switch_live_source(1),
+            pholix_ui::Tap::LiveGroup => {
+                let moved = self
+                    .live
+                    .as_mut()
+                    .is_some_and(LiveState::move_group_forward);
+                if moved {
+                    self.reset_covers();
+                    self.queue_live_covers();
+                }
+                moved
+            }
+            pholix_ui::Tap::Live(index) => {
+                self.live
+                    .as_mut()
+                    .is_some_and(|live| live.select_channel(index))
+                    && self.activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_epg(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Epg(index) => {
+                self.epg_state.as_mut().is_some_and(|epg| epg.select(index))
+                    && self.play_epg_selected()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_find(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::DanmakuSearch => self.tap_danmaku_search(tap),
+            _ => self.tap_search(tap),
+        }
+    }
+    pub(crate) fn tap_search(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Search(index) => {
+                if self
+                    .search
+                    .as_mut()
+                    .is_some_and(|search| search.select(index))
+                {
+                    return self.handle_search_action(SearchAction::Open(index));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_danmaku_search(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::DanmakuSearchSubmit => self
+                .danmaku_search_page
+                .as_mut()
+                .is_some_and(DanmakuSearchState::submit),
+            pholix_ui::Tap::DanmakuSearchSettings => self.open_danmaku_api_setting(),
+            pholix_ui::Tap::DanmakuResult(index) => {
+                let selected = self.danmaku_search_page.as_mut().and_then(|page| {
+                    if page.select(index) {
+                        page.selected().cloned()
+                    } else {
+                        None
+                    }
+                });
+                selected.is_some_and(|item| self.select_manual_danmaku(&item))
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_library(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Favorites => self.tap_favorites(tap),
+            _ => self.tap_history(tap),
+        }
+    }
+    pub(crate) fn tap_history(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::HistoryDelete => self.delete_selected(),
+            pholix_ui::Tap::History(index) => {
+                self.history_state
+                    .as_mut()
+                    .is_some_and(|history| history.select(index))
+                    && self.activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_favorites(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::FavoriteDelete => self.delete_selected(),
+            pholix_ui::Tap::Favorite(index) => {
+                self.favorites_state
+                    .as_mut()
+                    .is_some_and(|favorites| favorites.select(index))
+                    && self.activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_services(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Settings => self.tap_settings(tap),
+            Screen::SubtitleServices => self.tap_subtitle_services(tap),
+            Screen::ChatGptAccount => self.tap_chatgpt(tap),
+            _ => self.tap_translation(tap),
+        }
+    }
+    pub(crate) fn tap_settings(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Settings(index) => self.settings.select(index) && self.activate(),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_subtitle_services(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::SubtitleService(index) => {
+                if let Some(page) = self.subtitle_services.as_mut() {
+                    page.select(index);
+                }
+                self.toggle_subtitle_service()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_translation(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::TranslationService(index) => {
+                if let Some(page) = self.translation_services.as_mut() {
+                    page.select(index);
+                }
+                self.activate_translation_service()
+            }
+            pholix_ui::Tap::TranslationModel(index) => self
+                .translation_edit
+                .as_mut()
+                .is_some_and(|edit| edit.select_model(index)),
+            pholix_ui::Tap::TranslationTest => self.test_translation_service(),
+            pholix_ui::Tap::TranslationAutoSort => self.start_translation_sort(),
+            pholix_ui::Tap::TranslationMoveUp => self.move_translation_service(-1),
+            pholix_ui::Tap::TranslationMoveDown => self.move_translation_service(1),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_chatgpt(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::ChatGptProfile(index) => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(|page| page.sign_in_profile(index))
+                    && self.handle_chatgpt_action()
+            }
+            pholix_ui::Tap::ChatGptSignIn => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::sign_in_new)
+                    && self.handle_chatgpt_action()
+            }
+            pholix_ui::Tap::ChatGptCancel => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::cancel)
+                    && self.handle_chatgpt_action()
+            }
+            pholix_ui::Tap::ChatGptSignOut => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::sign_out)
+                    && self.handle_chatgpt_action()
+            }
+            pholix_ui::Tap::ChatGptUsage => {
+                self.chatgpt_page
+                    .as_mut()
+                    .is_some_and(ChatGptAccountState::open_usage)
+                    && self.handle_chatgpt_action()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_modal(&mut self, tap: pholix_ui::Tap) -> bool {
+        match self.screen {
+            Screen::Cast => self.tap_cast(tap),
+            Screen::Web => self.tap_web(tap),
+            _ => self.tap_dialog(tap),
+        }
+    }
+    pub(crate) fn tap_cast(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Cast(index) => self.cast.select(index) && self.cast_selected(),
+            pholix_ui::Tap::CastVolumeDown => self.cast_volume(-10),
+            pholix_ui::Tap::CastVolumeUp => self.cast_volume(10),
+            pholix_ui::Tap::CastMute => self.cast_mute(),
+            pholix_ui::Tap::CastSeekBack => self.cast_seek(-10),
+            pholix_ui::Tap::CastSeekForward => self.cast_seek(10),
+            pholix_ui::Tap::CastStop => self.cast_stop(),
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_dialog(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::DialogField(index) => self.dialog_select(index),
+            pholix_ui::Tap::DialogButton(index) => {
+                self.dialog_select(
+                    self.dialog
+                        .as_ref()
+                        .map_or(index, |dialog| dialog.fields.len())
+                        + index,
+                ) && self.dialog_activate()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn tap_web(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::WebClose => self.close_web(),
+            _ => false,
+        }
+    }
+}
