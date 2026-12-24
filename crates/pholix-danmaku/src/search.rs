@@ -4,6 +4,9 @@
 //! 时按模板发 GET（占位符百分号编码），否则 POST 表单 `name`/`episode`。
 //! 响应是 `[{name,url}]` 的 JSON 数组。
 
+
+use crate::DanmakuError;
+
 use pholix_net::http::{HttpClient, HttpResponse, Request};
 
 use crate::MAX_RESPONSE_BYTES;
@@ -80,10 +83,10 @@ pub fn search_request(api_url: &str, name: &str, episode: &str) -> Option<Search
 ///
 /// # Errors
 /// 响应不是合法 JSON 或字段类型不符。
-pub fn parse_search(text: &str) -> Result<Vec<ApiItem>, String> {
+pub fn parse_search(text: &str) -> Result<Vec<ApiItem>, DanmakuError> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("empty danmaku response".to_owned());
+        return Err(DanmakuError::new("empty danmaku response"));
     }
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("invalid danmaku response: {error}"))?;
@@ -119,7 +122,7 @@ pub fn fetch(
     name: &str,
     episode: &str,
     client: &HttpClient,
-) -> Result<Vec<ApiItem>, String> {
+) -> Result<Vec<ApiItem>, DanmakuError> {
     let request = search_request(api_url, name, episode)
         .ok_or_else(|| "danmaku api url is empty".to_owned())?;
     let mut http = Request::new(request.url.clone());
@@ -133,13 +136,13 @@ pub fn fetch(
     }
     let response: HttpResponse = client.execute(&http).map_err(|error| error.to_string())?;
     if !response.is_success() {
-        return Err(format!("HTTP {} for {}", response.status, request.url));
+        return Err(DanmakuError::new(format!("HTTP {} for {}", response.status, request.url)));
     }
     if response.body.len() > MAX_RESPONSE_BYTES {
-        return Err(format!(
+        return Err(DanmakuError::new(format!(
             "Danmaku response exceeds limit for {}",
             request.url
-        ));
+        )));
     }
     parse_search(&response.text())
 }
