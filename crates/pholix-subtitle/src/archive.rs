@@ -28,11 +28,11 @@ pub struct Extracted {
 ///
 /// # Errors
 /// 包损坏、超过条目/解压上限、或没有受支持的文本轨。
-pub fn extract(bytes: &[u8]) -> Result<Extracted, String> {
+pub fn extract(bytes: &[u8]) -> Result<Extracted, crate::SubtitleError> {
     extract_all(bytes)?
         .into_iter()
         .next()
-        .ok_or_else(|| "压缩包里没有受支持的字幕".to_owned())
+        .ok_or_else(|| crate::SubtitleError::new("压缩包里没有受支持的字幕"))
 }
 
 /// 解压 zip 包里的全部受支持文本轨，按格式优先级（SRT→ASS→VTT→TTML）、
@@ -40,11 +40,11 @@ pub fn extract(bytes: &[u8]) -> Result<Extracted, String> {
 ///
 /// # Errors
 /// 包损坏、超过条目/解压上限、或没有受支持的文本轨。
-pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, String> {
+pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, crate::SubtitleError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("字幕压缩包损坏：{error}"))?;
     if archive.len() > MAX_ENTRIES {
-        return Err(format!("字幕压缩包条目过多：{}", archive.len()));
+        return Err(crate::SubtitleError::new(format!("字幕压缩包条目过多：{}", archive.len())));
     }
     let mut found: Vec<(u8, u64, String, Extracted)> = Vec::new();
     let mut total = 0_u64;
@@ -65,7 +65,7 @@ pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, String> {
         let size = file.size();
         total = total.saturating_add(size);
         if total > MAX_TOTAL_BYTES {
-            return Err("字幕压缩包解压后过大".to_owned());
+            return Err(crate::SubtitleError::new("字幕压缩包解压后过大"));
         }
         let mut raw = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
         file.read_to_end(&mut raw)
@@ -78,7 +78,7 @@ pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, String> {
         found.push((rank, size, name.clone(), Extracted { name, format, text }));
     }
     if found.is_empty() {
-        return Err("压缩包里没有受支持的字幕".to_owned());
+        return Err(crate::SubtitleError::new("压缩包里没有受支持的字幕"));
     }
     found.sort_by(|a, b| {
         a.0.cmp(&b.0)

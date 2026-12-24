@@ -45,11 +45,47 @@ impl Format {
     }
 }
 
+/// 字幕文本或压缩包无法解析。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleError(String);
+
+impl SubtitleError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SubtitleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SubtitleError {}
+
+impl From<String> for SubtitleError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for SubtitleError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
 /// 按格式解析；空文本返回空列表。
 ///
 /// # Errors
 /// 格式不支持。
-pub fn parse(content: &str, format: Format) -> Result<Vec<Cue>, String> {
+pub fn parse(content: &str, format: Format) -> Result<Vec<Cue>, SubtitleError> {
     let mut cues = match format {
         Format::Srt => parse_srt(content),
         Format::Vtt => parse_vtt(content),
