@@ -11426,132 +11426,155 @@ impl AppState {
     /// 遥控端刷新请求：按目标重载当前页面的数据源。
     #[cfg(not(target_arch = "wasm32"))]
     fn apply_refresh(&mut self, refresh: pholix_remote::Refresh) -> bool {
+        use pholix_remote::Refresh;
         match refresh {
-            pholix_remote::Refresh::Home(site_key) => {
-                let site = if site_key.is_empty() {
-                    if self.screen == Screen::Home {
-                        self.home
-                            .selected()
-                            .cloned()
-                            .or_else(|| self.current_site.clone())
-                    } else {
-                        self.current_site
-                            .clone()
-                            .or_else(|| self.home.selected().cloned())
-                    }
-                } else {
-                    self.home
-                        .sites()
-                        .iter()
-                        .find(|site| site.key == site_key)
-                        .cloned()
-                        .or_else(|| {
-                            self.current_site
-                                .clone()
-                                .filter(|site| site.key == site_key)
-                        })
-                };
-                let Some(site) = site else {
-                    return false;
-                };
-                self.current_site = Some(site.clone());
-                self.browse = BrowseState::default();
-                self.list = None;
-                self.error = None;
-                self.screen = Screen::Browse;
-                self.pending = catalog::home(site, self.wake.0.clone());
-                true
-            }
-            pholix_remote::Refresh::Live => {
-                let was_live = self.screen == Screen::Live;
-                if !self.load_live_sources() {
-                    self.set_error(pholix_ui::t!("live.load_failed"));
-                    return true;
-                }
-                if was_live {
-                    return self.open_live();
-                }
-                true
-            }
-            pholix_remote::Refresh::Detail => {
-                if self.screen != Screen::Detail {
-                    return false;
-                }
-                let (Some(site), Some(detail)) = (self.current_site.clone(), self.detail.as_ref())
-                else {
-                    return false;
-                };
-                let id = detail.vod().vod_id.clone();
-                if id.is_empty() {
-                    return false;
-                }
-                self.error = None;
-                self.pending = catalog::detail(site, id, self.wake.0.clone());
-                self.pending.is_some()
-            }
-            pholix_remote::Refresh::Player => {
-                if self.screen != Screen::Player {
-                    return false;
-                }
-                if self
-                    .detail
-                    .as_ref()
-                    .is_some_and(|detail| detail.selected_episode().is_some())
-                {
-                    return self.play_selected();
-                }
-                let source = self.episode_url.clone();
-                if source.is_empty() {
-                    return false;
-                }
-                let header = self.media_headers.clone();
-                let preloadable = !self.player_from_live;
-                self.error = None;
-                self.start_player(&source, &header, preloadable);
-                true
-            }
-            pholix_remote::Refresh::Category => {
+            Refresh::Home(site_key) => self.refresh_home(&site_key),
+            Refresh::Live => self.refresh_live(),
+            Refresh::Detail => self.refresh_detail(),
+            Refresh::Player => self.refresh_player(),
+            Refresh::Category => {
                 if self.current_category.is_none() {
-                    return false;
+                    false
+                } else {
+                    self.open_selected_category()
                 }
-                self.open_selected_category()
             }
-            pholix_remote::Refresh::Danmaku(path) => {
-                if self.screen != Screen::Player {
-                    return false;
-                }
-                if !is_danmaku_source(&path) {
-                    self.set_error(pholix_ui::t!("danmaku_search.err_unsupported"));
-                    return true;
-                }
-                self.danmaku_sources.clear();
-                self.danmaku_tracks = vec![path.clone()];
-                self.danmaku_index = 0;
-                self.load_danmaku(&path);
-                true
-            }
-            pholix_remote::Refresh::Subtitle(path) => {
-                if self.screen != Screen::Player {
-                    return false;
-                }
-                let sub = pholix_core::model::Sub {
-                    url: path,
-                    ..pholix_core::model::Sub::default()
-                };
-                if track_format(&sub).is_none() && !is_zip_track(&sub) {
-                    self.set_error(pholix_ui::t!("subtitle.err_unsupported_url"));
-                    return true;
-                }
-                self.sub_tracks.push(sub);
-                self.sub_index = self.sub_tracks.len() - 1;
-                self.subtitle_on = true;
-                self.subtitle_delay = 0.0;
-                self.subtitle_note = pholix_ui::t!("subtitle.remote_loaded").to_owned();
-                self.persist_play_prefs();
-                self.fetch_subtitle();
-                true
-            }
+            Refresh::Danmaku(path) => self.refresh_danmaku(path),
+            Refresh::Subtitle(path) => self.refresh_subtitle(path),
         }
+    }
+
+    /// 远端要求刷新首页：换成目标站点并拉取首页载荷。
+    fn refresh_home(&mut self, site_key: &str) -> bool {
+        let Some(site) = self.home_site_for(site_key) else {
+            return false;
+        };
+        self.current_site = Some(site.clone());
+        self.browse = BrowseState::default();
+        self.list = None;
+        self.error = None;
+        self.screen = Screen::Browse;
+        self.pending = catalog::home(site, self.wake.0.clone());
+        true
+    }
+
+    /// 目标站点：指定 key 优先，空 key 时按当前页取选中站点。
+    fn home_site_for(&self, site_key: &str) -> Option<Site> {
+        if !site_key.is_empty() {
+            return self
+                .home
+                .sites()
+                .iter()
+                .find(|site| site.key == site_key)
+                .cloned()
+                .or_else(|| {
+                    self.current_site
+                        .clone()
+                        .filter(|site| site.key == site_key)
+                });
+        }
+        if self.screen == Screen::Home {
+            self.home
+                .selected()
+                .cloned()
+                .or_else(|| self.current_site.clone())
+        } else {
+            self.current_site
+                .clone()
+                .or_else(|| self.home.selected().cloned())
+        }
+    }
+
+    /// 重载直播配置；本来就在直播页时重新进入。
+    fn refresh_live(&mut self) -> bool {
+        let was_live = self.screen == Screen::Live;
+        if !self.load_live_sources() {
+            self.set_error(pholix_ui::t!("live.load_failed"));
+            return true;
+        }
+        if was_live {
+            return self.open_live();
+        }
+        true
+    }
+
+    /// 重载详情页数据。
+    fn refresh_detail(&mut self) -> bool {
+        if self.screen != Screen::Detail {
+            return false;
+        }
+        let (Some(site), Some(detail)) = (self.current_site.clone(), self.detail.as_ref()) else {
+            return false;
+        };
+        let id = detail.vod().vod_id.clone();
+        if id.is_empty() {
+            return false;
+        }
+        self.error = None;
+        self.pending = catalog::detail(site, id, self.wake.0.clone());
+        self.pending.is_some()
+    }
+
+    /// 刷新当前播放：有选集就重起当前集，否则用已记录的地址。
+    fn refresh_player(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.selected_episode().is_some())
+        {
+            return self.play_selected();
+        }
+        let source = self.episode_url.clone();
+        if source.is_empty() {
+            return false;
+        }
+        let header = self.media_headers.clone();
+        let preloadable = !self.player_from_live;
+        self.error = None;
+        self.start_player(&source, &header, preloadable);
+        true
+    }
+
+    /// 远端指定弹幕地址：只接受插件或已支持的弹幕源。
+    fn refresh_danmaku(&mut self, path: String) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        if !is_danmaku_source(&path) {
+            self.set_error(pholix_ui::t!("danmaku_search.err_unsupported"));
+            return true;
+        }
+        self.danmaku_sources.clear();
+        self.danmaku_tracks = vec![path.clone()];
+        self.danmaku_index = 0;
+        self.load_danmaku(&path);
+        true
+    }
+
+    /// 远端指定字幕地址：格式不认识就直接报错。
+    fn refresh_subtitle(&mut self, path: String) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let sub = pholix_core::model::Sub {
+            url: path,
+            ..pholix_core::model::Sub::default()
+        };
+        if track_format(&sub).is_none() && !is_zip_track(&sub) {
+            self.set_error(pholix_ui::t!("subtitle.err_unsupported_url"));
+            return true;
+        }
+        self.sub_tracks.push(sub);
+        self.sub_index = self.sub_tracks.len() - 1;
+        self.subtitle_on = true;
+        self.subtitle_delay = 0.0;
+        self.subtitle_note = pholix_ui::t!("subtitle.remote_loaded").to_owned();
+        self.persist_play_prefs();
+        self.fetch_subtitle();
+        true
     }
 
     /// 开关单集循环；同步到当前播放器，下一集起播沿用该状态。
