@@ -1309,6 +1309,18 @@ fn update_network(update: impl FnOnce(&mut NetworkState)) {
 }
 
 /// 点播配置级网络设置（`headers`/`proxy`/`hosts`/`doh`）；配置变更后下次请求生效。
+/// JS 插件宿主是进程级单例；并行测试会互相覆盖实例与脚本缓存，相关测试先取这把锁。
+#[cfg(test)]
+pub(crate) mod plugin_lock {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    static PLUGIN: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn guard() -> MutexGuard<'static, ()> {
+        PLUGIN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 pub fn configure(config: &pholix_core::config::VodConfig) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Ok(mut sites) = sites().lock() {
@@ -1719,6 +1731,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_plugin_returns_live_text() {
+        let _plugin = plugin_lock::guard();
         const LIVE_PLUGIN: &str = r#"
             function liveContent(url) { return "央视,#genre#\nCCTV1," + url; }
         "#;
@@ -1741,6 +1754,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn type3_plugin_proxy_returns_an_array() {
+        let _plugin = plugin_lock::guard();
         let mut site = site(serve_plugin());
         site.key = "js-proxy-test".to_owned();
         let params = std::collections::BTreeMap::from([("url".to_owned(), "x".to_owned())]);
@@ -1753,6 +1767,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn proxy_route_calls_the_configured_plugin() {
+        let _plugin = plugin_lock::guard();
         let mut site = site(serve_plugin());
         site.key = "js-proxy-route".to_owned();
         let request = pholix_server::Request {
