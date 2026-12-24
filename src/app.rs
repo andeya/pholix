@@ -4224,6 +4224,25 @@ impl DialogState {
         let object = value
             .as_object()
             .ok_or_else(|| pholix_ui::t!("dialog.err_patch_object").to_owned())?;
+        self.apply_patch_view(object)?;
+        if let Some(values) = object.get("values") {
+            self.apply_values(values)?;
+        }
+        if let Some(inputs) = object.get("inputs") {
+            self.apply_input_states(inputs)?;
+        }
+        if let Some(buttons) = object.get("buttons") {
+            self.apply_button_states(buttons)?;
+        }
+        self.action = None;
+        self.apply_patch_outcome(button, object)
+    }
+
+    /// 补丁里的展现层字段：二维码、消息正文与图片。
+    fn apply_patch_view(
+        &mut self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
         if let Some(qrcode) = object.get("qrcode") {
             let text = qrcode
                 .as_str()
@@ -4243,16 +4262,15 @@ impl DialogState {
                 .ok_or_else(|| pholix_ui::t!("dialog.err_image_string").to_owned())?;
             self.image = dialog_image(source)?;
         }
-        if let Some(values) = object.get("values") {
-            self.apply_values(values)?;
-        }
-        if let Some(inputs) = object.get("inputs") {
-            self.apply_input_states(inputs)?;
-        }
-        if let Some(buttons) = object.get("buttons") {
-            self.apply_button_states(buttons)?;
-        }
-        self.action = None;
+        Ok(())
+    }
+
+    /// 补丁的收尾：错误标记、是否关闭以及关闭时的回调结果。
+    fn apply_patch_outcome(
+        &mut self,
+        button: &DialogButton,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<bool, String> {
         let invalid = match object.get("errors") {
             Some(errors) => self.apply_errors(errors)?,
             None => false,
@@ -4263,15 +4281,13 @@ impl DialogState {
                 .as_bool()
                 .ok_or_else(|| pholix_ui::t!("dialog.err_close_bool").to_owned())?,
         };
-        if close && !invalid {
-            let result = self.result_json(button.id.clone());
-            self.close_link(Some(result));
-            Ok(true)
-        } else {
-            Ok(false)
+        if !close || invalid {
+            return Ok(false);
         }
+        let result = self.result_json(button.id.clone());
+        self.close_link(Some(result));
+        Ok(true)
     }
-
     /// 补丁 `values`：先全部校验再写入，写入的输入项清空错误。
     fn apply_values(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let object = value
