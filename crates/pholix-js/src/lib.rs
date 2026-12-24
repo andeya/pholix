@@ -105,7 +105,7 @@ impl JsEngine {
     /// # Errors
     /// quickjs 运行时或上下文创建失败。
     pub fn new() -> Result<Self, JsError> {
-        Self::build(None, "")
+        Self::build(None, "", None)
     }
 
     /// 打开带持久化 `local` 的引擎；`site_key` 决定存储文件，`dir` 是应用数据目录。
@@ -122,10 +122,14 @@ impl JsEngine {
         let mut hasher = Sha256::new();
         hasher.update(site_key.as_bytes());
         let path = dir.join(format!("spider-local-{}.json", hex(&hasher.finalize())));
-        Self::build(Some(path), site_key)
+        Self::build(Some(path), site_key, Some(dir.to_path_buf()))
     }
 
-    fn build(local_path: Option<PathBuf>, site_key: &str) -> Result<Self, JsError> {
+    fn build(
+        local_path: Option<PathBuf>,
+        site_key: &str,
+        fs_root: Option<PathBuf>,
+    ) -> Result<Self, JsError> {
         let local = Rc::new(RefCell::new(LocalStore::open(local_path)?));
         let runtime = Runtime::new().map_err(|error| JsError::new(format!("{error:?}")))?;
         let modules = module::ModuleRegistry::default();
@@ -438,6 +442,24 @@ impl JsEngine {
                     }
                 })?;
                 ctx.globals().set("__pholix_zlib", zlib)?;
+
+                // `node:fs`：只读，根为应用数据目录（与 `local` 存储同源）；未绑定时一律报错。
+                let fs_root_for_native = fs_root.clone();
+                let fs_native =
+                    Function::new(ctx.clone(), move |operation: String, payload: String| -> String {
+                        let Some(root) = fs_root_for_native.as_deref() else {
+                            return serde_json::json!({ "error": "fs 不可用：未绑定插件数据目录" })
+                                .to_string();
+                        };
+                        match serde_json::from_str::<serde_json::Value>(&payload) {
+                            Ok(request) => fs_call(root, &operation, &request).to_string(),
+                            Err(error) => serde_json::json!({
+                                "error": format!("fs 参数不是合法 JSON：{error}")
+                            })
+                            .to_string(),
+                        }
+                    })?;
+                ctx.globals().set("__pholix_fs", fs_native)?;
                 let aes = Function::new(
                     ctx.clone(),
                     |mode: String,
@@ -1788,6 +1810,75 @@ fn zlib_apply(operation: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// 把插件给的路径解析进沙箱根：`..` 不得越界；目标存在时再按 canonical 路径复核一次，
+/// 防止经由符号链接逃出根目录。
+fn plugin_path(root: &Path, requested: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+
+    let mut out = PathBuf::new();
+    for component in Path::new(requested).components() {
+        match component {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return Err("路径越出插件数据目录".to_owned());
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    let full = root.join(out);
+    if full.exists() {
+        let root = root.canonicalize().map_err(|error| error.to_string())?;
+        let real = full.canonicalize().map_err(|error| error.to_string())?;
+        if !real.starts_with(&root) {
+            return Err("路径越出插件数据目录".to_owned());
+        }
+        return Ok(real);
+    }
+    Ok(full)
+}
+
+/// `node:fs` 的只读操作；返回 `{"…":…}` 或 `{"error":…}`，由 JS 垫片转成值或抛错。
+fn fs_call(root: &Path, operation: &str, request: &serde_json::Value) -> serde_json::Value {
+    let requested = request
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let full = match plugin_path(root, requested) {
+        Ok(full) => full,
+        Err(error) => return serde_json::json!({ "error": error }),
+    };
+    match operation {
+        "exists" => serde_json::json!({ "exists": full.exists() }),
+        "read" => match std::fs::read(&full) {
+            Ok(bytes) => serde_json::json!({ "data": BASE64.encode(bytes) }),
+            Err(error) => serde_json::json!({ "error": error.to_string() }),
+        },
+        "list" => match std::fs::read_dir(&full) {
+            Ok(entries) => {
+                let mut names: Vec<String> = entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                serde_json::json!({ "names": names })
+            }
+            Err(error) => serde_json::json!({ "error": error.to_string() }),
+        },
+        "stat" => match std::fs::metadata(&full) {
+            Ok(meta) => serde_json::json!({
+                "file": meta.is_file(),
+                "dir": meta.is_dir(),
+                "size": meta.len(),
+            }),
+            Err(error) => serde_json::json!({ "error": error.to_string() }),
+        },
+        _ => serde_json::json!({ "error": format!("不支持的 fs 操作：{operation}") }),
+    }
+}
+
 fn inflate_with<R: std::io::Read>(mut reader: R) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     reader
@@ -1853,11 +1944,59 @@ mod tests {
             engine.call_json("nodeRun", "[]").unwrap(),
             r#"{"joined":"/tmp/b","name":"movie","query":"中","b64":"cGhvbGl4"}"#
         );
+        // `node:fs` 依赖应用绑定的数据目录；`JsEngine::new()` 没有绑定，调用必须报错。
+        engine
+            .eval_module(r#"import fs from "node:fs";"#, "node-fs")
+            .unwrap();
         assert!(
             engine
-                .eval_module(r#"import fs from "node:fs";"#, "node-fs")
-                .is_err()
+                .eval_module(
+                    r#"import fs from "node:fs";
+                    globalThis.fsUnbound = () => {
+                        let message = "";
+                        try { fs.readFileSync("a.txt"); } catch (error) { message = String(error); }
+                        return message;
+                    };"#,
+                    "node-fs-unbound",
+                )
+                .and_then(|()| engine.call_json("fsUnbound", "[]"))
+                .unwrap()
+                .contains("未绑定插件数据目录")
         );
+    }
+
+    #[test]
+    fn node_fs_reads_inside_the_data_dir_and_rejects_escapes() {
+        let dir = std::env::temp_dir().join(format!("pholix-fs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plugins")).unwrap();
+        std::fs::write(dir.join("plugins/config.json"), "{\"ok\":true}").unwrap();
+
+        let engine = JsEngine::open("fs-site", &dir).unwrap();
+        engine
+            .eval_module(
+                r#"import fs from "node:fs";
+                globalThis.fsRun = () => {
+                    let escaped = false;
+                    try { fs.readFileSync("../../../etc/passwd"); } catch (error) { escaped = true; }
+                    return {
+                        text: fs.readFileSync("plugins/config.json", "utf8"),
+                        exists: fs.existsSync("plugins/config.json"),
+                        missing: fs.existsSync("plugins/none.json"),
+                        names: fs.readdirSync("plugins"),
+                        file: fs.statSync("plugins/config.json").isFile(),
+                        size: fs.statSync("plugins/config.json").size,
+                        escaped,
+                    };
+                };"#,
+                "node-fs-bound",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("fsRun", "[]").unwrap(),
+            r#"{"text":"{\"ok\":true}","exists":true,"missing":false,"names":["config.json"],"file":true,"size":11,"escaped":true}"#
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

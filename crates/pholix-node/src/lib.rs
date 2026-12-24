@@ -39,6 +39,17 @@ const BUILTINS: &[(&str, &[&str])] = &[
     ),
     ("events", &["EventEmitter"]),
     (
+        "fs",
+        &[
+            "readFileSync",
+            "existsSync",
+            "readdirSync",
+            "statSync",
+            "promises",
+            "constants",
+        ],
+    ),
+    (
         "zlib",
         &[
             "gzipSync",
@@ -121,7 +132,7 @@ mod tests {
 
     #[test]
     fn unknown_modules_are_rejected() {
-        assert!(module("node:fs").is_none());
+        assert!(module("node:fs").is_some());
         assert!(module("node:zlib").is_some());
         assert!(module("node:stream").is_none());
         assert!(module("path").is_some());

@@ -566,6 +566,35 @@
     release: () => "",
   };
 
+  const fsCall = (operation, payload) => {
+    if (typeof __pholix_fs !== "function") throw new Error("fs is unavailable in this host");
+    const result = JSON.parse(__pholix_fs(operation, JSON.stringify(payload)));
+    if (result.error) throw new Error(result.error);
+    return result;
+  };
+
+  // 只读 `fs`：根为应用数据目录，路径越界或未绑定数据目录时抛错。
+  const fs = {
+    readFileSync: (path, options) => {
+      const bytes = Buffer.from(base64Decode(fsCall("read", { path: String(path) }).data));
+      const encoding = typeof options === "string" ? options : options && options.encoding;
+      return encoding ? bytes.toString(encoding) : bytes;
+    },
+    existsSync: (path) => fsCall("exists", { path: String(path) }).exists,
+    readdirSync: (path) => fsCall("list", { path: String(path) }).names,
+    statSync: (path) => {
+      const result = fsCall("stat", { path: String(path) });
+      return { isFile: () => result.file, isDirectory: () => result.dir, size: result.size };
+    },
+    promises: {},
+  };
+  fs.promises.readFile = (path, options) => Promise.resolve(fs.readFileSync(path, options));
+  fs.promises.stat = (path) => Promise.resolve(fs.statSync(path));
+  fs.promises.readdir = (path) => Promise.resolve(fs.readdirSync(path));
+  fs.promises.access = (path) =>
+    fs.existsSync(path) ? Promise.resolve() : Promise.reject(new Error("ENOENT: " + String(path)));
+  fs.constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
+
   const zlibCall = (operation, input) => {
     if (typeof __pholix_zlib !== "function") throw new Error("zlib is unavailable in this host");
     const result = JSON.parse(__pholix_zlib(operation, base64Encode(Buffer.from(input))));
@@ -619,5 +648,6 @@
     utf8Bytes,
     utf8String,
     zlib,
+    fs,
   };
 })();
