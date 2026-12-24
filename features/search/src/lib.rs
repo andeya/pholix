@@ -116,8 +116,8 @@ impl SearchState {
 
     /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let field = text_input(&self.input, type_::BODY.lh(26.0))
             .key("search-input")
@@ -171,13 +171,13 @@ impl SearchState {
                 None,
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Search(index),
             ));
         }
         pholix_ui::page(
             pholix_ui::t!("search.title"),
-            &theme,
+            theme,
             col()
                 .w_full()
                 .gap(10.0)

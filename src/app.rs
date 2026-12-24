@@ -425,11 +425,10 @@ impl HistoryState {
         self.cursor.select(index)
     }
 
-    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
             return status_page(
-                &theme,
+                theme,
                 pholix_ui::t!("history.title"),
                 pholix_ui::t!("history.empty"),
                 "history-empty",
@@ -451,7 +450,7 @@ impl HistoryState {
                     self.covers.get(index).and_then(Option::as_ref),
                     self.cursor.selected() == Some(index),
                     format!("history-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::History(index),
                 )
             })
@@ -466,7 +465,7 @@ impl HistoryState {
             .child(row().w_full().justify_center().child(pholix_ui::tap_button(
                 pholix_ui::t!("history.delete"),
                 "history-delete".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::HistoryDelete,
             )))
             .child(
@@ -477,7 +476,7 @@ impl HistoryState {
                     .font(type_::LABEL)
                     .color(theme.kit().c.text_muted),
             );
-        pholix_ui::page(pholix_ui::t!("history.title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("history.title"), theme, body)
     }
 }
 
@@ -543,11 +542,10 @@ impl FavoritesState {
         self.cursor.select(index)
     }
 
-    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
             return status_page(
-                &theme,
+                theme,
                 pholix_ui::t!("favorites.title"),
                 pholix_ui::t!("favorites.empty"),
                 "favorites-empty",
@@ -576,7 +574,7 @@ impl FavoritesState {
                         pholix_ui::t!("favorites.section_vod")
                     },
                     None,
-                    &theme,
+                    theme,
                 ));
             }
             let name = record
@@ -595,7 +593,7 @@ impl FavoritesState {
                 self.covers.get(index).and_then(Option::as_ref),
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Favorite(index),
             ));
         }
@@ -603,7 +601,7 @@ impl FavoritesState {
         body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
             pholix_ui::t!("history.delete"),
             "favorites-delete".to_owned(),
-            &theme,
+            theme,
             pholix_ui::Tap::FavoriteDelete,
         )));
         body = body.child(
@@ -614,7 +612,7 @@ impl FavoritesState {
                 .font(type_::LABEL)
                 .color(theme.kit().c.text_muted),
         );
-        pholix_ui::page(pholix_ui::t!("favorites.title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("favorites.title"), theme, body)
     }
 }
 
@@ -736,11 +734,11 @@ impl EpgState {
         Some(catchup.format(&self.live_url, row.start_ms, row.end_ms))
     }
 
-    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let title = pholix_ui::tf!("epg.title", ("name", &self.channel.name));
         if self.rows.is_empty() {
-            return status_page(&theme, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
+            return status_page(theme, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
         }
         let mut body = col().key("epg").gap(6.0);
         for (index, row) in self.rows.iter().enumerate() {
@@ -765,7 +763,7 @@ impl EpgState {
                 &label,
                 self.cursor.selected() == Some(index),
                 format!("epg-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Epg(index),
             ));
         }
@@ -780,7 +778,7 @@ impl EpgState {
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
         );
-        pholix_ui::page(&title, &theme, body)
+        pholix_ui::page(&title, theme, body)
     }
 }
 
@@ -3515,8 +3513,8 @@ impl CastState {
         }
     }
 
-    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = tok::theme(dark);
         let mut body = col().key("cast").gap(6.0);
         for (index, device) in self.devices.iter().enumerate() {
@@ -3524,7 +3522,7 @@ impl CastState {
                 &device.name,
                 self.cursor.selected() == Some(index),
                 format!("cast-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Cast(index),
             ));
         }
@@ -3563,13 +3561,13 @@ impl CastState {
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.volume_down"),
                         "cast-volume-down".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastVolumeDown,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.volume_up"),
                         "cast-volume-up".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastVolumeUp,
                     ))
                     .child(pholix_ui::tap_button(
@@ -3579,25 +3577,25 @@ impl CastState {
                             pholix_ui::t!("player.mute")
                         },
                         "cast-mute".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastMute,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.seek_back"),
                         "cast-seek-back".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastSeekBack,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.seek_forward"),
                         "cast-seek-forward".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastSeekForward,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.stop"),
                         "cast-stop".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::CastStop,
                     )),
             );
@@ -3620,7 +3618,7 @@ impl CastState {
             .font(type_::LABEL)
             .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("cast.title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("cast.title"), theme, body)
     }
 }
 
@@ -4619,8 +4617,8 @@ impl DialogState {
         serde_json::Value::Object(result).to_string()
     }
 
-    fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = tok::theme(dark);
         let mut body = col().key("dialog").gap(8.0);
         if !self.message.is_empty() {
@@ -4636,7 +4634,7 @@ impl DialogState {
                 pholix_ui::t!("dialog.copy"),
                 false,
                 "dialog-copy".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::DialogCopy,
             ));
         }
@@ -4692,7 +4690,7 @@ impl DialogState {
                     &pholix_ui::tf!("dialog.field_value", ("label", &label), ("value", &choices)),
                     self.cursor == index,
                     format!("dialog-field-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::DialogField(index),
                 ));
                 if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
@@ -4721,7 +4719,7 @@ impl DialogState {
                     &label,
                     self.cursor == index,
                     format!("dialog-field-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::DialogField(index),
                 ));
                 if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
@@ -4779,7 +4777,7 @@ impl DialogState {
                 &label,
                 self.cursor == self.fields.len() + index,
                 format!("dialog-button-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::DialogButton(index),
             ));
         }
@@ -4789,7 +4787,7 @@ impl DialogState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(&self.title, &theme, body)
+        pholix_ui::page(&self.title, theme, body)
     }
 }
 
@@ -13175,8 +13173,8 @@ impl AppState {
     }
 }
 
-fn web_view(web: &WebState, dark: bool, taps: &pholix_ui::Taps) -> El {
-    let theme = pholix_ui::Theme::new(dark, taps);
+fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
+    let dark = theme.is_dark();
     let t = tok::theme(dark);
     let body = col()
         .key("web")
@@ -13201,17 +13199,17 @@ fn web_view(web: &WebState, dark: bool, taps: &pholix_ui::Taps) -> El {
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("app.web_external"),
                     "web-external".to_owned(),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::WebExternal,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("app.back"),
                     "web-close".to_owned(),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::WebClose,
                 )),
         );
-    pholix_ui::page(pholix_ui::t!("app.web_title"), &theme, body)
+    pholix_ui::page(pholix_ui::t!("app.web_title"), theme, body)
 }
 
 fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, key: &str) -> El {
@@ -13261,7 +13259,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = tok::theme(dark);
     let theme = pholix_ui::Theme::new(dark, &state.taps);
     if let Some(dialog) = &state.dialog {
-        return dialog.view(dark, &state.taps);
+        return dialog.view(&theme);
     }
     if let Some(error) = &state.error {
         return status_page(
@@ -13273,22 +13271,22 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let mut root = match state.screen {
         Screen::Home => match &state.depot {
-            Some(depot) => depot_view(depot, dark, &state.taps),
-            None => state.home.view(dark, &state.taps, state.home_menu),
+            Some(depot) => depot_view(depot, &theme),
+            None => state.home.view(&theme, state.home_menu),
         },
         Screen::Browse if state.pending.is_some() => loading(&theme, pholix_ui::t!("browse.title")),
-        Screen::Browse => state.browse.view(dark, &state.taps),
+        Screen::Browse => state.browse.view(&theme),
         Screen::List => state.list.as_ref().map_or_else(
             || loading(&theme, pholix_ui::t!("list.title")),
-            |list| list.view(dark, &state.taps),
+            |list| list.view(&theme),
         ),
         Screen::Detail => state.detail.as_ref().map_or_else(
             || loading(&theme, pholix_ui::t!("detail.title")),
-            |detail| detail.view(dark, &state.taps),
+            |detail| detail.view(&theme),
         ),
         Screen::Live => state.live.as_ref().map_or_else(
-            || LiveState::default().view(dark, &state.taps),
-            |live| live.view(dark, &state.taps),
+            || LiveState::default().view(&theme),
+            |live| live.view(&theme),
         ),
         Screen::Epg => state.epg_state.as_ref().map_or_else(
             || {
@@ -13299,31 +13297,32 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "epg-empty",
                 )
             },
-            |epg| epg.view(dark, &state.taps),
+            |epg| epg.view(&theme),
         ),
         Screen::History => state.history_state.as_ref().map_or_else(
-            || HistoryState::default().view(dark, &state.taps),
-            |history| history.view(dark, &state.taps),
+            || HistoryState::default().view(&theme),
+            |history| history.view(&theme),
         ),
         Screen::Favorites => state.favorites_state.as_ref().map_or_else(
-            || FavoritesState::default().view(dark, &state.taps),
-            |favorites| favorites.view(dark, &state.taps),
+            || FavoritesState::default().view(&theme),
+            |favorites| favorites.view(&theme),
         ),
         Screen::Search => state.search.as_ref().map_or_else(
-            || SearchState::default().view(dark, &state.taps),
-            |search| search.view(dark, &state.taps),
+            || SearchState::default().view(&theme),
+            |search| search.view(&theme),
         ),
         Screen::Settings => {
             if let Some(plugins) = &state.plugins {
-                plugins.view(dark, &state.taps)
+                plugins.view(&theme)
             } else {
-                state.text_edit.as_ref().map_or_else(
                     || state.settings.view(dark, &state.taps),
-                    |edit| edit.view(&theme),
-                )
+                state
+                    .text_edit
+                    .as_ref()
+                    .map_or_else(|| state.settings.view(&theme), |edit| edit.view(&theme))
             }
         }
-        Screen::AudioEffect => state.audio_effect.view(&state.settings, dark, &state.taps),
+        Screen::AudioEffect => state.audio_effect.view(&state.settings, &theme),
         Screen::Keys => state.keys.as_ref().map_or_else(
             || {
                 status_page(
@@ -13344,7 +13343,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "subtitle-services-empty",
                 )
             },
-            |page| page.view(dark, &state.taps),
+            |page| page.view(&theme),
         ),
         Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
             || {
@@ -13355,7 +13354,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "translation-services-empty",
                 )
             },
-            |page| page.view(dark, &state.taps),
+            |page| page.view(&theme),
         ),
         Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
             || {
@@ -13366,7 +13365,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "translation-edit-empty",
                 )
             },
-            |edit| edit.view(dark, &state.taps),
+            |edit| edit.view(&theme),
         ),
         Screen::ChatGptAccount => state.chatgpt_page.as_ref().map_or_else(
             || {
@@ -13377,12 +13376,12 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "chatgpt-account-empty",
                 )
             },
-            |page| page.view(dark, &state.taps),
+            |page| page.view(&theme),
         ),
-        Screen::Cast => state.cast.view(dark, &state.taps),
+        Screen::Cast => state.cast.view(&theme),
         Screen::Web => state.web.as_ref().map_or_else(
             || status_page(&theme, pholix_ui::t!("app.web_title"), "", "web-empty"),
-            |web| web_view(web, dark, &state.taps),
+            |web| web_view(web, &theme),
         ),
         Screen::Dialog => state.dialog.as_ref().map_or_else(
             || {
@@ -13393,7 +13392,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     "dialog-empty",
                 )
             },
-            |dialog| dialog.view(dark, &state.taps),
+            |dialog| dialog.view(&theme),
         ),
         Screen::Player => {
             return match &state.web_parse {
@@ -13415,13 +13414,13 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                             "danmaku-search-empty",
                         )
                     },
-                    |page| page.view(dark, &state.taps),
+                    |page| page.view(&theme),
                 )
             }
         }
         Screen::Picker => {
             return match (state.picker, state.detail.as_ref()) {
-                (Some(kind), Some(detail)) => detail.picker_view(kind, dark, &state.taps),
+                (Some(kind), Some(detail)) => detail.picker_view(kind, &theme),
                 _ => loading(&theme, pholix_ui::t!("player.title")),
             };
         }
@@ -13659,15 +13658,15 @@ fn danmaku_layer(
     layer
 }
 
-fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
-    let theme = pholix_ui::Theme::new(dark, taps);
+fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
+    let dark = theme.is_dark();
     let t = tok::theme(dark);
     if depot.pending.is_some() {
-        return loading(&theme, pholix_ui::t!("app.config"));
+        return loading(theme, pholix_ui::t!("app.config"));
     }
     if depot.entries.is_empty() {
         return status_page(
-            &theme,
+            theme,
             pholix_ui::t!("app.config"),
             pholix_ui::t!("app.config_empty"),
             "depot-empty",
@@ -13684,7 +13683,7 @@ fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
             label,
             index == depot.cursor,
             format!("depot-{index}"),
-            &theme,
+            theme,
             pholix_ui::Tap::Depot(index),
         ));
     }
@@ -13698,7 +13697,7 @@ fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
             .font(type_::LABEL)
             .color(t.text_secondary),
     );
-    pholix_ui::page(pholix_ui::t!("app.depot_title"), &theme, body)
+    pholix_ui::page(pholix_ui::t!("app.depot_title"), theme, body)
 }
 
 /// 水平拖动满宽对应多少秒（短视频按总时长，长视频最多 180 秒）。
@@ -17624,7 +17623,7 @@ mod tests {
             state: &(CastState, pholix_ui::Taps),
             _cx: &mut Cx<(CastState, pholix_ui::Taps)>,
         ) -> El {
-            state.0.view(true, &state.1)
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
         }
         let device = CastDevice {
             name: "客厅电视".to_owned(),

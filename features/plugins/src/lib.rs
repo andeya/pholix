@@ -111,8 +111,8 @@ impl PluginsState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0);
@@ -132,7 +132,7 @@ impl PluginsState {
                 &entry.status(),
                 row == index,
                 format!("plugin-{row}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Plugin(row),
             ));
         }
@@ -150,7 +150,7 @@ impl PluginsState {
             body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
                 pholix_ui::t!("plugins.clear"),
                 "plugin-clear".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::PluginClear,
             )));
         }
@@ -190,7 +190,7 @@ impl PluginsState {
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page(pholix_ui::t!("settings.plugins"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("settings.plugins"), theme, body)
     }
 }
 

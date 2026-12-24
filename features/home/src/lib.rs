@@ -85,9 +85,8 @@ impl HomeState {
 
     /// 空列表也要有明确提示，不能只渲染标题。
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps, menu: Option<usize>) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
-        let bar = menu_bar(&theme, menu);
+    pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
+        let bar = menu_bar(theme, menu);
         let help = || {
             text(pholix_ui::t!("home.help"))
                 .key("home-help")
@@ -99,7 +98,7 @@ impl HomeState {
         if self.sites.is_empty() {
             return pholix_ui::page_with_background(
                 pholix_ui::t!("home.title"),
-                &theme,
+                theme,
                 col()
                     .w_full()
                     .gap(12.0)
@@ -153,7 +152,7 @@ impl HomeState {
                     None,
                     Some(index) == self.cursor.selected(),
                     format!("site-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::Home(index),
                 )
             })
@@ -161,7 +160,7 @@ impl HomeState {
         rows = rows.child(pholix_ui::poster_grid(cards, columns));
         pholix_ui::page_with_background(
             pholix_ui::t!("home.title"),
-            &theme,
+            theme,
             rows.child(help()),
             self.wall.as_ref(),
         )

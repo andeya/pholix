@@ -187,8 +187,8 @@ impl BrowseState {
         self.move_value(true)
     }
 
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let title = if self.site_name.is_empty() {
             pholix_ui::t!("browse.title").to_owned()
@@ -198,7 +198,7 @@ impl BrowseState {
         if self.categories.is_empty() {
             return pholix_ui::page(
                 &title,
-                &theme,
+                theme,
                 text(pholix_ui::t!("browse.empty"))
                     .key("browse-empty")
                     .w_full()
@@ -222,7 +222,7 @@ impl BrowseState {
                     label,
                     Some(index) == self.cursor.selected(),
                     format!("category-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::Category(index),
                 )
             })
@@ -244,14 +244,14 @@ impl BrowseState {
                         &label,
                         self.on_filters && Some(index) == self.filter_cursor.selected(),
                         format!("filter-{index}"),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::Filter(self.cursor.selected().unwrap_or(0), index),
                     )
                 })
                 .collect();
             rows = rows.child(pholix_ui::grid_of(filter_chips, 3, 8.0));
         }
-        pholix_ui::page(&title, &theme, rows)
+        pholix_ui::page(&title, theme, rows)
     }
 }
 

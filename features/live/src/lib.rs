@@ -231,14 +231,14 @@ impl LiveState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let title = pholix_ui::t!("live.title").to_owned();
         let Some(group) = self.selected_group() else {
             return pholix_ui::page(
                 &title,
-                &theme,
+                theme,
                 text(pholix_ui::t!("live.empty"))
                     .key("live-empty")
                     .w_full()
@@ -271,7 +271,7 @@ impl LiveState {
                 ),
                 false,
                 "live-source".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::LiveSource,
             ));
         }
@@ -279,7 +279,7 @@ impl LiveState {
             &label,
             true,
             "live-group".to_owned(),
-            &theme,
+            theme,
             pholix_ui::Tap::LiveGroup,
         ));
         body = body.child(bar);
@@ -300,7 +300,7 @@ impl LiveState {
                 self.covers.get(index).and_then(Option::as_ref),
                 Some(index) == self.channel_cursor.selected(),
                 format!("channel-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Live(index),
             ));
         }
@@ -310,7 +310,7 @@ impl LiveState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(&title, &theme, body)
+        pholix_ui::page(&title, theme, body)
     }
 }
 
@@ -384,7 +384,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -400,7 +400,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -430,7 +430,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -475,7 +475,7 @@ mod tests {
             state: &(LiveState, pholix_ui::Taps),
             _cx: &mut rune::Cx<(LiveState, pholix_ui::Taps)>,
         ) -> El {
-            state.0.view(true, &state.1)
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
         }
         let state = (LiveState::new(live()), pholix_ui::Taps::new());
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
@@ -490,7 +490,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
