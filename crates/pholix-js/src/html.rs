@@ -163,22 +163,24 @@ fn own_text(node: ElementRef<'_>) -> String {
 ///
 /// # Errors
 /// HTML/plan 超限、plan 结构或选择器非法、命中行数超过 `maxRows`、输出超过 1 MiB。
-pub fn query(source: &str, plan: &str) -> Result<String, String> {
+pub fn query(source: &str, plan: &str) -> Result<String, crate::JsError> {
     if utf16_len(source) > MAX_INPUT {
-        return Err("HTML input must be a string of at most 2097152 UTF-16 characters".into());
+        return Err(crate::JsError::new(
+            "HTML input must be a string of at most 2097152 UTF-16 characters",
+        ));
     }
-    let queries = parse_plan(plan)?;
+    let queries = parse_plan(plan).map_err(crate::JsError::new)?;
     let document = Html::parse_document(source);
     let mut output = Map::new();
     for query in queries {
-        output.insert(
-            query.name.clone(),
-            Value::Array(run_query(&document, &query)?),
-        );
+        let rows = run_query(&document, &query).map_err(crate::JsError::new)?;
+        output.insert(query.name.clone(), Value::Array(rows));
     }
     let text = Value::Object(output).to_string();
     if utf16_len(&text) > MAX_OUTPUT {
-        return Err("HTML query output exceeds 1048576 characters".into());
+        return Err(crate::JsError::new(
+            "HTML query output exceeds 1048576 characters",
+        ));
     }
     Ok(text)
 }
