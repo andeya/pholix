@@ -6488,62 +6488,101 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 
 /// 每帧先处理外部起播请求、点击队列与字体注册；它们是用户动作的直接后果。
 fn poll_front(state: &mut AppState, tx: &mut Tx) -> bool {
-    let mut dirty = false;
-    if let Some(url) = state.pending_external_play.take() {
-        let result = match pholix_platform::open_external(&url) {
-            Ok(()) => Ok(()),
-            Err(_) => tx.open_url(&url).map_err(|error| format!("{error}")),
-        };
-        match result {
-            Ok(()) => state.push_log(pholix_ui::tf!("app.external_handoff", ("url", &url))),
-            Err(error) => {
-                state.set_error(pholix_ui::tf!("app.open_link_failed", ("error", &error)))
-            }
-        }
-        dirty = true;
+    let mut dirty = poll_external_play(state, tx);
+    dirty |= poll_taps(state, tx);
+    dirty |= poll_fonts(state, tx);
+    dirty
+}
+
+/// 插件要求「用系统播放器打开」时的一次交接。
+fn poll_external_play(state: &mut AppState, tx: &mut Tx) -> bool {
+    let Some(url) = state.pending_external_play.take() else {
+        return false;
+    };
+    let result = match pholix_platform::open_external(&url) {
+        Ok(()) => Ok(()),
+        Err(_) => tx.open_url(&url).map_err(|error| format!("{error}")),
+    };
+    match result {
+        Ok(()) => state.push_log(pholix_ui::tf!("app.external_handoff", ("url", &url))),
+        Err(error) => state.set_error(pholix_ui::tf!("app.open_link_failed", ("error", &error))),
     }
-    let taps = state.taps.drain();
-    for tap in taps {
-        if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
-            dirty |= state.open_external_web(tx);
-        } else if state.screen == Screen::Update && matches!(tap, pholix_ui::Tap::UpdateConfirm) {
-            dirty |= state.update_confirm(tx);
-        } else if state.screen == Screen::Update && matches!(tap, pholix_ui::Tap::UpdateCancel) {
-            dirty |= state.update_cancel();
-        } else if state.screen == Screen::Dialog && matches!(tap, pholix_ui::Tap::DialogCopy) {
+    true
+}
+
+fn poll_taps(state: &mut AppState, tx: &mut Tx) -> bool {
+    let mut dirty = false;
+    for tap in state.taps.drain() {
+        dirty |= poll_tap(state, tap, tx);
+    }
+    dirty
+}
+
+/// 一条点击：屏幕专属的处理先于通用 `apply_tap`。
+fn poll_tap(state: &mut AppState, tap: pholix_ui::Tap, tx: &mut Tx) -> bool {
+    match (state.screen, tap) {
+        (Screen::Web, pholix_ui::Tap::WebExternal) => state.open_external_web(tx),
+        (Screen::Update, pholix_ui::Tap::UpdateConfirm) => state.update_confirm(tx),
+        (Screen::Update, pholix_ui::Tap::UpdateCancel) => state.update_cancel(),
+        (Screen::Dialog, pholix_ui::Tap::DialogCopy) => {
             if let Some(dialog) = state.dialog.as_mut() {
                 dialog.copy_message(tx);
             }
-        } else if matches!(tap, pholix_ui::Tap::PlayerLocalSubtitle) {
+            false
+        }
+        (_, pholix_ui::Tap::PlayerLocalSubtitle) => {
             state.pick_local_subtitle(tx);
-        } else if matches!(tap, pholix_ui::Tap::PlayerSubtitleExport) {
+            false
+        }
+        (_, pholix_ui::Tap::PlayerSubtitleExport) => {
             state.export_subtitle(tx);
-        } else if matches!(tap, pholix_ui::Tap::PlayerShare) {
+            false
+        }
+        (_, pholix_ui::Tap::PlayerShare) => {
             state.share_playback(tx);
-        } else {
-            dirty |= state.apply_tap(tap);
+            false
         }
+        _ => state.apply_tap(tap),
     }
+}
+
+/// 字幕/弹幕字体与系统字体选择。
+fn poll_fonts(state: &mut AppState, tx: &mut Tx) -> bool {
+    let mut dirty = false;
     if let Some(bytes) = state.pending_subtitle_font.take() {
-        let families = tx.add_font(bytes);
-        match families.first().cloned() {
-            Some(family) => state.subtitle_font_family = Some(family),
-            None => state.push_log(pholix_ui::t!("font.register_failed_subtitle")),
-        }
-        dirty = true;
+        dirty |= register_font(state, tx, bytes, FontTarget::Subtitle);
     }
     if let Some(bytes) = state.pending_danmaku_font.take() {
-        let families = tx.add_font(bytes);
-        match families.first().cloned() {
-            Some(family) => state.danmaku_font_family = Some(family),
-            None => state.push_log(pholix_ui::t!("font.register_failed_danmaku")),
-        }
-        dirty = true;
+        dirty |= register_font(state, tx, bytes, FontTarget::Danmaku);
     }
     if let Some(slot) = state.pending_font_pick.take() {
         state.pick_external_font(slot, tx);
+        dirty = true;
     }
     dirty
+}
+
+/// 字体注册到指定目标；注册失败只记一条日志。
+fn register_font(state: &mut AppState, tx: &mut Tx, bytes: Vec<u8>, target: FontTarget) -> bool {
+    let families = tx.add_font(bytes);
+    match families.first().cloned() {
+        Some(family) => match target {
+            FontTarget::Subtitle => state.subtitle_font_family = Some(family),
+            FontTarget::Danmaku => state.danmaku_font_family = Some(family),
+        },
+        None => state.push_log(match target {
+            FontTarget::Subtitle => pholix_ui::t!("font.register_failed_subtitle"),
+            FontTarget::Danmaku => pholix_ui::t!("font.register_failed_danmaku"),
+        }),
+    }
+    true
+}
+
+/// 字体注册的目标槽位。
+#[derive(Clone, Copy)]
+enum FontTarget {
+    Subtitle,
+    Danmaku,
 }
 
 /// 后台服务通道：远端、EPG、站点选择、快捷键、翻译、ChatGPT、更新、投屏、网页、弹窗。
