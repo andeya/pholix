@@ -3947,233 +3947,8 @@ impl DialogState {
         let object = value
             .as_object()
             .ok_or_else(|| pholix_ui::t!("dialog.err_object").to_owned())?;
-        let mut fields = Vec::new();
-        let mut names = std::collections::BTreeSet::new();
-        if let Some(inputs) = object.get("inputs").and_then(serde_json::Value::as_array) {
-            for input in inputs {
-                let item = input
-                    .as_object()
-                    .ok_or_else(|| pholix_ui::t!("dialog.err_field_object").to_owned())?;
-                let name = item
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                if name.is_empty() || !names.insert(name.clone()) {
-                    return Err(pholix_ui::t!("dialog.err_field_name").to_owned());
-                }
-                let label = item
-                    .get("label")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&name)
-                    .to_owned();
-                let kind = match item
-                    .get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("text")
-                {
-                    "text" => DialogKind::Text,
-                    "textarea" => DialogKind::TextArea,
-                    "password" => DialogKind::Password,
-                    "number" | "phone" => DialogKind::Number,
-                    "select" => DialogKind::Select,
-                    "multiselect" => DialogKind::MultiSelect,
-                    other => {
-                        return Err(pholix_ui::tf!("dialog.err_field_kind", ("kind", &other)));
-                    }
-                };
-                let (min_key, max_key) = if kind == DialogKind::MultiSelect {
-                    ("minItems", "maxItems")
-                } else {
-                    ("minLength", "maxLength")
-                };
-                let min = dialog_limit(item, min_key, 0)?;
-                let max = dialog_limit(item, max_key, usize::MAX)?;
-                if max < min {
-                    return Err(pholix_ui::tf!("dialog.err_field_bounds", ("name", &name)));
-                }
-                let mut options = Vec::new();
-                if matches!(kind, DialogKind::Select | DialogKind::MultiSelect) {
-                    let items = item
-                        .get("options")
-                        .and_then(serde_json::Value::as_array)
-                        .ok_or_else(|| {
-                            pholix_ui::tf!("dialog.err_field_options_missing", ("name", &name))
-                        })?;
-                    if items.is_empty() {
-                        return Err(pholix_ui::t!("dialog.err_options_empty").to_owned());
-                    }
-                    let mut values = std::collections::BTreeSet::new();
-                    for option in items {
-                        let value = option
-                            .get("value")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|value| !value.is_empty())
-                            .ok_or_else(|| {
-                                pholix_ui::t!("dialog.err_option_value_missing").to_owned()
-                            })?;
-                        if !values.insert(value) {
-                            return Err(pholix_ui::tf!(
-                                "dialog.err_option_value_duplicate",
-                                ("value", &value)
-                            ));
-                        }
-                        let label = option
-                            .get("label")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(value);
-                        if label.is_empty() {
-                            return Err(pholix_ui::t!("dialog.err_option_label_empty").to_owned());
-                        }
-                        options.push((value.to_owned(), label.to_owned()));
-                    }
-                }
-                let initial = item.get("value").cloned().unwrap_or_default();
-                let mut checked = vec![false; options.len()];
-                let selected = if kind == DialogKind::MultiSelect {
-                    let values = match &initial {
-                        serde_json::Value::Null => &[][..],
-                        serde_json::Value::Array(values) => values.as_slice(),
-                        _ => {
-                            return Err(pholix_ui::t!("dialog.err_multiselect_array").to_owned());
-                        }
-                    };
-                    for value in values {
-                        let value = value.as_str().ok_or_else(|| {
-                            pholix_ui::t!("dialog.err_multiselect_array").to_owned()
-                        })?;
-                        let index = options
-                            .iter()
-                            .position(|(option, _)| option == value)
-                            .ok_or_else(|| {
-                                pholix_ui::tf!("dialog.err_unknown_value", ("value", &value))
-                            })?;
-                        if checked[index] {
-                            return Err(pholix_ui::tf!(
-                                "dialog.err_duplicate_value",
-                                ("value", &value)
-                            ));
-                        }
-                        checked[index] = true;
-                    }
-                    0
-                } else {
-                    let initial = match &initial {
-                        serde_json::Value::Null => "",
-                        serde_json::Value::String(value) => value.as_str(),
-                        _ => return Err(pholix_ui::t!("dialog.err_value_string").to_owned()),
-                    };
-                    let index = options.iter().position(|(value, _)| value == initial);
-                    if index.is_none() && !initial.is_empty() && !options.is_empty() {
-                        return Err(pholix_ui::tf!(
-                            "dialog.err_unknown_option",
-                            ("value", &initial)
-                        ));
-                    }
-                    index.unwrap_or(0)
-                };
-                let initial = initial.as_str().unwrap_or_default();
-                let mut edit = TextEdit::new(initial);
-                if kind == DialogKind::Password {
-                    edit = TextEdit::new(initial).secure();
-                }
-                fields.push(DialogField {
-                    name,
-                    label,
-                    kind,
-                    edit,
-                    options,
-                    selected,
-                    checked,
-                    required: dialog_flag(item, "required", false)?,
-                    min,
-                    max,
-                    enabled: dialog_flag(item, "enabled", true)?,
-                    error: None,
-                });
-            }
-        }
-        let buttons = match object.get("buttons").and_then(serde_json::Value::as_array) {
-            Some(items) => {
-                if !(1..=3).contains(&items.len()) {
-                    return Err(pholix_ui::t!("dialog.err_buttons_count").to_owned());
-                }
-                let mut buttons = Vec::new();
-                let mut ids = std::collections::BTreeSet::new();
-                for item in items {
-                    let item = item
-                        .as_object()
-                        .ok_or_else(|| pholix_ui::t!("dialog.err_button_object").to_owned())?;
-                    let id = item
-                        .get("id")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    let label = item
-                        .get("label")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
-                        return Err(pholix_ui::t!("dialog.err_button_id_label").to_owned());
-                    }
-                    let close = dialog_flag(item, "close", true)?;
-                    if !close && !callback {
-                        return Err(pholix_ui::t!("dialog.err_button_close").to_owned());
-                    }
-                    let validate = match item.get("validate") {
-                        None => None,
-                        Some(value) => {
-                            let entries = value.as_array().ok_or_else(|| {
-                                pholix_ui::t!("dialog.err_button_validate").to_owned()
-                            })?;
-                            let mut list = Vec::with_capacity(entries.len());
-                            for entry in entries {
-                                let name = entry.as_str().ok_or_else(|| {
-                                    pholix_ui::t!("dialog.err_button_validate").to_owned()
-                                })?;
-                                if !names.contains(name) {
-                                    return Err(pholix_ui::tf!(
-                                        "dialog.err_button_validate_unknown",
-                                        ("name", &name)
-                                    ));
-                                }
-                                list.push(name.to_owned());
-                            }
-                            Some(list)
-                        }
-                    };
-                    buttons.push(DialogButton {
-                        id,
-                        label,
-                        enabled: dialog_flag(item, "enabled", true)?,
-                        close,
-                        validate,
-                        dismiss: false,
-                    });
-                }
-                buttons
-            }
-            None => vec![
-                DialogButton {
-                    id: "ok".to_owned(),
-                    label: pholix_ui::t!("dialog.confirm").to_owned(),
-                    enabled: true,
-                    close: true,
-                    validate: None,
-                    dismiss: false,
-                },
-                DialogButton {
-                    id: "cancel".to_owned(),
-                    label: pholix_ui::t!("dialog.cancel").to_owned(),
-                    enabled: true,
-                    close: true,
-                    validate: None,
-                    dismiss: true,
-                },
-            ],
-        };
-        let copyable = dialog_flag(object, "copyable", false)?;
+        let (fields, names) = Self::parse_fields(object)?;
+        let buttons = Self::parse_buttons(object, callback, &names)?;
         let image = match object.get("image").and_then(serde_json::Value::as_str) {
             None => None,
             Some(value) => dialog_image(value)?,
@@ -4197,7 +3972,7 @@ impl DialogState {
             image,
             qrcode,
             qrcode_size,
-            copyable,
+            copyable: dialog_flag(object, "copyable", false)?,
             fields,
             buttons,
             cursor: 0,
@@ -4207,6 +3982,41 @@ impl DialogState {
             link: None,
             action: None,
         })
+    }
+
+    /// 输入字段列表；同时返回字段名集合供按钮 `validate` 引用。
+    fn parse_fields(
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(Vec<DialogField>, std::collections::BTreeSet<String>), String> {
+        let mut fields = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        let Some(inputs) = object.get("inputs").and_then(serde_json::Value::as_array) else {
+            return Ok((fields, names));
+        };
+        for input in inputs {
+            fields.push(dialog_field(input, &mut names)?);
+        }
+        Ok((fields, names))
+    }
+
+    /// 按钮列表；缺省是「确定/取消」两个。
+    fn parse_buttons(
+        object: &serde_json::Map<String, serde_json::Value>,
+        callback: bool,
+        names: &std::collections::BTreeSet<String>,
+    ) -> Result<Vec<DialogButton>, String> {
+        let Some(items) = object.get("buttons").and_then(serde_json::Value::as_array) else {
+            return Ok(default_dialog_buttons());
+        };
+        if !(1..=3).contains(&items.len()) {
+            return Err(pholix_ui::t!("dialog.err_buttons_count").to_owned());
+        }
+        let mut buttons = Vec::with_capacity(items.len());
+        let mut ids = std::collections::BTreeSet::new();
+        for item in items {
+            buttons.push(dialog_button(item, callback, names, &mut ids)?);
+        }
+        Ok(buttons)
     }
 
     fn total(&self) -> usize {
@@ -4789,6 +4599,264 @@ impl DialogState {
         );
         pholix_ui::page(&self.title, theme, body)
     }
+}
+/// 一个输入字段：名称唯一、类型合法、边界与初值可解析。
+fn dialog_field(
+    input: &serde_json::Value,
+    names: &mut std::collections::BTreeSet<String>,
+) -> Result<DialogField, String> {
+    let item = input
+        .as_object()
+        .ok_or_else(|| pholix_ui::t!("dialog.err_field_object").to_owned())?;
+    let name = item
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if name.is_empty() || !names.insert(name.clone()) {
+        return Err(pholix_ui::t!("dialog.err_field_name").to_owned());
+    }
+    let label = item
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&name)
+        .to_owned();
+    let kind = dialog_field_kind(item)?;
+    let (min_key, max_key) = if kind == DialogKind::MultiSelect {
+        ("minItems", "maxItems")
+    } else {
+        ("minLength", "maxLength")
+    };
+    let min = dialog_limit(item, min_key, 0)?;
+    let max = dialog_limit(item, max_key, usize::MAX)?;
+    if max < min {
+        return Err(pholix_ui::tf!("dialog.err_field_bounds", ("name", &name)));
+    }
+    let options = dialog_field_options(item, kind, &name)?;
+    let (selected, checked) = dialog_field_selection(item, kind, &options)?;
+    let initial = item.get("value").cloned().unwrap_or_default();
+    let initial = initial.as_str().unwrap_or_default();
+    let edit = match kind {
+        DialogKind::Password => TextEdit::new(initial).secure(),
+        _ => TextEdit::new(initial),
+    };
+    Ok(DialogField {
+        name,
+        label,
+        kind,
+        edit,
+        options,
+        selected,
+        checked,
+        required: dialog_flag(item, "required", false)?,
+        min,
+        max,
+        enabled: dialog_flag(item, "enabled", true)?,
+        error: None,
+    })
+}
+
+/// 字段类型；未知类型直接报错，不做降级猜测。
+fn dialog_field_kind(
+    item: &serde_json::Map<String, serde_json::Value>,
+) -> Result<DialogKind, String> {
+    let name = item
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("text");
+    match name {
+        "text" => Ok(DialogKind::Text),
+        "textarea" => Ok(DialogKind::TextArea),
+        "password" => Ok(DialogKind::Password),
+        "number" | "phone" => Ok(DialogKind::Number),
+        "select" => Ok(DialogKind::Select),
+        "multiselect" => Ok(DialogKind::MultiSelect),
+        other => Err(pholix_ui::tf!("dialog.err_field_kind", ("kind", &other))),
+    }
+}
+
+/// `select`/`multiselect` 的可选值；其它类型没有选项。
+fn dialog_field_options(
+    item: &serde_json::Map<String, serde_json::Value>,
+    kind: DialogKind,
+    name: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if !matches!(kind, DialogKind::Select | DialogKind::MultiSelect) {
+        return Ok(Vec::new());
+    }
+    let items = item
+        .get("options")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| pholix_ui::tf!("dialog.err_field_options_missing", ("name", &name)))?;
+    if items.is_empty() {
+        return Err(pholix_ui::t!("dialog.err_options_empty").to_owned());
+    }
+    let mut values = std::collections::BTreeSet::new();
+    let mut options = Vec::with_capacity(items.len());
+    for option in items {
+        let value = option
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| pholix_ui::t!("dialog.err_option_value_missing").to_owned())?;
+        if !values.insert(value) {
+            return Err(pholix_ui::tf!(
+                "dialog.err_option_value_duplicate",
+                ("value", &value)
+            ));
+        }
+        let label = option
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(value);
+        if label.is_empty() {
+            return Err(pholix_ui::t!("dialog.err_option_label_empty").to_owned());
+        }
+        options.push((value.to_owned(), label.to_owned()));
+    }
+    Ok(options)
+}
+
+/// 初值对应的选中项；多选返回勾选位图，单选返回下标。
+fn dialog_field_selection(
+    item: &serde_json::Map<String, serde_json::Value>,
+    kind: DialogKind,
+    options: &[(String, String)],
+) -> Result<(usize, Vec<bool>), String> {
+    let initial = item.get("value").cloned().unwrap_or_default();
+    let checked = vec![false; options.len()];
+    if kind == DialogKind::MultiSelect {
+        return Ok((0, dialog_multiselect(&initial, options)?));
+    }
+    let initial = match &initial {
+        serde_json::Value::Null => "",
+        serde_json::Value::String(value) => value.as_str(),
+        _ => return Err(pholix_ui::t!("dialog.err_value_string").to_owned()),
+    };
+    let index = options.iter().position(|(value, _)| value == initial);
+    if index.is_none() && !initial.is_empty() && !options.is_empty() {
+        return Err(pholix_ui::tf!(
+            "dialog.err_unknown_option",
+            ("value", &initial)
+        ));
+    }
+    Ok((index.unwrap_or(0), checked))
+}
+
+/// 多选初值：必须是字符串数组，每项都对应已有选项且不重复。
+fn dialog_multiselect(
+    initial: &serde_json::Value,
+    options: &[(String, String)],
+) -> Result<Vec<bool>, String> {
+    let mut checked = vec![false; options.len()];
+    let values = match initial {
+        serde_json::Value::Null => &[][..],
+        serde_json::Value::Array(values) => values.as_slice(),
+        _ => return Err(pholix_ui::t!("dialog.err_multiselect_array").to_owned()),
+    };
+    for value in values {
+        let value = value
+            .as_str()
+            .ok_or_else(|| pholix_ui::t!("dialog.err_multiselect_array").to_owned())?;
+        let index = options
+            .iter()
+            .position(|(option, _)| option == value)
+            .ok_or_else(|| pholix_ui::tf!("dialog.err_unknown_value", ("value", &value)))?;
+        if checked[index] {
+            return Err(pholix_ui::tf!(
+                "dialog.err_duplicate_value",
+                ("value", &value)
+            ));
+        }
+        checked[index] = true;
+    }
+    Ok(checked)
+}
+
+/// 一个按钮：id/label 必须非空且唯一，`close: false` 仅限回调对话框。
+fn dialog_button(
+    item: &serde_json::Value,
+    callback: bool,
+    names: &std::collections::BTreeSet<String>,
+    ids: &mut std::collections::BTreeSet<String>,
+) -> Result<DialogButton, String> {
+    let item = item
+        .as_object()
+        .ok_or_else(|| pholix_ui::t!("dialog.err_button_object").to_owned())?;
+    let id = item
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let label = item
+        .get("label")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if id.is_empty() || label.is_empty() || !ids.insert(id.clone()) {
+        return Err(pholix_ui::t!("dialog.err_button_id_label").to_owned());
+    }
+    let close = dialog_flag(item, "close", true)?;
+    if !close && !callback {
+        return Err(pholix_ui::t!("dialog.err_button_close").to_owned());
+    }
+    Ok(DialogButton {
+        id,
+        label,
+        enabled: dialog_flag(item, "enabled", true)?,
+        close,
+        validate: dialog_validate(item, names)?,
+        dismiss: false,
+    })
+}
+
+/// 按钮的 `validate`：只允许引用已声明的字段名。
+fn dialog_validate(
+    item: &serde_json::Map<String, serde_json::Value>,
+    names: &std::collections::BTreeSet<String>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = item.get("validate") else {
+        return Ok(None);
+    };
+    let entries = value
+        .as_array()
+        .ok_or_else(|| pholix_ui::t!("dialog.err_button_validate").to_owned())?;
+    let mut list = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry
+            .as_str()
+            .ok_or_else(|| pholix_ui::t!("dialog.err_button_validate").to_owned())?;
+        if !names.contains(name) {
+            return Err(pholix_ui::tf!(
+                "dialog.err_button_validate_unknown",
+                ("name", &name)
+            ));
+        }
+        list.push(name.to_owned());
+    }
+    Ok(Some(list))
+}
+
+/// 缺省按钮：确定 + 取消（取消同时收起对话框）。
+fn default_dialog_buttons() -> Vec<DialogButton> {
+    vec![
+        DialogButton {
+            id: "ok".to_owned(),
+            label: pholix_ui::t!("dialog.confirm").to_owned(),
+            enabled: true,
+            close: true,
+            validate: None,
+            dismiss: false,
+        },
+        DialogButton {
+            id: "cancel".to_owned(),
+            label: pholix_ui::t!("dialog.cancel").to_owned(),
+            enabled: true,
+            close: true,
+            validate: None,
+            dismiss: true,
+        },
+    ]
 }
 
 /// 对话框布尔字段：缺省取 `fallback`，非布尔值报错。
