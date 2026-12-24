@@ -7627,27 +7627,29 @@ fn run_chatgpt_sign_in(
     pholix_subtitle::translate::chatgpt::AccountState,
     Result<(), String>,
 ) {
+    match sign_in_flow(account, client_id, consent, tx, cancel) {
+        Ok(signed_in) => signed_in,
+        Err(error) => (account.clone(), Err(error)),
+    }
+}
+
+/// OAuth 回调流程；任一步失败都整体回滚到原账号。
+fn sign_in_flow(
+    account: &pholix_subtitle::translate::chatgpt::AccountState,
+    client_id: Option<&str>,
+    consent: bool,
+    tx: &mpsc::Sender<ChatGptEvent>,
+    cancel: &AtomicBool,
+) -> Result<
+    (
+        pholix_subtitle::translate::chatgpt::AccountState,
+        Result<(), String>,
+    ),
+    String,
+> {
     use pholix_subtitle::translate::chatgpt;
 
-    let unchanged = || account.clone();
-    let listener = match std::net::TcpListener::bind(("127.0.0.1", 0)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            return (
-                unchanged(),
-                Err(pholix_ui::tf!("chatgpt.listen_failed", ("error", &error))),
-            );
-        }
-    };
-    let port = match listener.local_addr() {
-        Ok(address) => address.port(),
-        Err(error) => {
-            return (
-                unchanged(),
-                Err(pholix_ui::tf!("chatgpt.listen_failed", ("error", &error))),
-            );
-        }
-    };
+    let (listener, port) = bind_callback_listener()?;
     let redirect_uri = format!("http://127.0.0.1:{port}/auth/callback");
     let state = random_token(32);
     let nonce = random_token(32);
@@ -7662,61 +7664,29 @@ fn run_chatgpt_sign_in(
         &verifier,
     );
     let _ = tx.send(ChatGptEvent::Url(url));
-    let code = match wait_for_callback(&listener, &redirect_uri, &state, client_id, cancel) {
-        Ok(code) => code,
-        Err(message) => return (unchanged(), Err(message)),
-    };
-    let client = match pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-    {
-        Ok(client) => client,
-        Err(error) => return (unchanged(), Err(error.to_string())),
-    };
+    let code = wait_for_callback(&listener, &redirect_uri, &state, client_id, cancel)?;
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
     let form = chatgpt::code_form(&code.client_id, &code.code, &verifier, &redirect_uri);
-    let (status, token_body) = match chatgpt_http(
+    let (status, token_body) = chatgpt_http(
         &client,
         &chatgpt::oauth_url("token"),
         Some((&form, "application/x-www-form-urlencoded")),
-    ) {
-        Ok(response) => response,
-        Err(message) => return (unchanged(), Err(message)),
-    };
-    if !(200..300).contains(&status) {
-        return (
-            unchanged(),
-            Err(chatgpt::AuthError::OAuth {
-                status,
-                code: chatgpt::oauth_error_code(&token_body),
-            }
-            .to_string()),
-        );
-    }
-    let (keys_status, jwks) = match chatgpt_http(&client, &chatgpt::jwks_url(), None) {
-        Ok(response) => response,
-        Err(message) => return (unchanged(), Err(message)),
-    };
+    )?;
+    ensure_oauth_ok(status, &token_body)?;
+    let (keys_status, jwks) = chatgpt_http(&client, &chatgpt::jwks_url(), None)?;
     if !(200..300).contains(&keys_status) {
-        return (
-            unchanged(),
-            Err(pholix_ui::tf!(
-                "chatgpt.keys_failed",
-                ("status", &keys_status)
-            )),
-        );
+        return Err(pholix_ui::tf!(
+            "chatgpt.keys_failed",
+            ("status", &keys_status)
+        ));
     }
-    let id_token = match chatgpt::id_token(&token_body) {
-        Ok(id_token) => id_token,
-        Err(error) => return (unchanged(), Err(error.to_string())),
-    };
+    let id_token = chatgpt::id_token(&token_body).map_err(|error| error.to_string())?;
     let now_ms = u64::try_from(now_millis()).unwrap_or(0);
-    let identity = match chatgpt::verify_id_token(&id_token, &jwks, &code.client_id, &nonce, now_ms)
-    {
-        Ok(identity) => identity,
-        Err(error) => return (unchanged(), Err(error.to_string())),
-    };
-    let grant = match chatgpt::parse_token_response(&token_body, &id_token, now_ms) {
-        Ok(grant) => grant,
-        Err(error) => return (unchanged(), Err(error.to_string())),
-    };
+    let identity = chatgpt::verify_id_token(&id_token, &jwks, &code.client_id, &nonce, now_ms)
+        .map_err(|error| error.to_string())?;
+    let grant = chatgpt::parse_token_response(&token_body, &id_token, now_ms)
+        .map_err(|error| error.to_string())?;
     let (token, result) = match grant {
         chatgpt::TokenGrant::Granted(token) => (Some(token), Ok(())),
         chatgpt::TokenGrant::PermissionMissing => {
@@ -7724,10 +7694,33 @@ fn run_chatgpt_sign_in(
         }
     };
     let mut next = account.clone();
-    if let Err(error) = next.complete_sign_in(&code.client_id, &identity, token) {
-        return (unchanged(), Err(error.to_string()));
+    next.complete_sign_in(&code.client_id, &identity, token)
+        .map_err(|error| error.to_string())?;
+    Ok((next, result))
+}
+
+/// 本机回调端口：失败时统一报「监听失败」。
+fn bind_callback_listener() -> Result<(std::net::TcpListener, u16), String> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| pholix_ui::tf!("chatgpt.listen_failed", ("error", &error)))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| pholix_ui::tf!("chatgpt.listen_failed", ("error", &error)))?
+        .port();
+    Ok((listener, port))
+}
+
+/// 换 token 的响应必须是 2xx；否则按 OAuth 错误码还原失败原因。
+fn ensure_oauth_ok(status: u16, body: &str) -> Result<(), String> {
+    use pholix_subtitle::translate::chatgpt;
+    if (200..300).contains(&status) {
+        return Ok(());
     }
-    (next, result)
+    Err(chatgpt::AuthError::OAuth {
+        status,
+        code: chatgpt::oauth_error_code(body),
+    }
+    .to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
