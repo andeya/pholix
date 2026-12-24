@@ -153,3 +153,27 @@ crates/
 2. 整块搬走后用 `rustfmt --emit stdout` 校验候选文本，**rc=0 才写盘**（避免半成品入库）。
 3. `return expr,`（match 臂）与 `return match … {`（多行）必须分别处理：**逐行**包 `Some(...)`，不要对整块做正则替换。
 4. 提交前跑 `cargo check --all-targets` + 目标 crate 测试；提交后立刻在干净 HEAD 上复跑一次，防"提交只收了调用点、漏收 helper"。
+
+## 执行进展（P0–P2 完成，P4 部分完成）
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| P0 度量基线 | 完成 | `scripts/quality.sh`、`docs/quality-baseline.txt` |
+| P1 视图接缝统一 | 完成 | 13 个 feature 视图与 app 内视图统一收 `&Theme`；`theme::kit` 私有化，编译器守住该约束 |
+| P2 复杂度治理 | 完成（src 全部 ≤15） | `on_key_inner` 108→≤10、`poll` 116→≤10、`apply_tap` 105→≤10、`DialogState::parse` 70→≤10 等 40 余个函数；crapper：src >15 **0** |
+| P3 库错误类型化 | 部分 | 字幕 `ParseError` 已完成并端到端贯通；`pholix-platform::update` 等仍为 `String` |
+| P4 根包按 concern 切开 | 部分 | 新建 `src/app/{keys,view,poll,services,dialog,library}.rs`；`src/app.rs` 22 900 → 18 207 行 |
+| P5 feature 补位 | 未开始 | `library`/`dlna`/`remote` 仍是注释壳 |
+| P6 去重 | 部分 | `pholix-core` select_site/select_parse 相似度 1.00 已收敛；dryer ≥0.80 仍有 183 组 |
+
+模块化约定（已落地）：`src/app/*.rs` 是 `app` 的子模块，因此可直接访问 `app` 的私有项
+（含 `AppState` 字段），无需放宽字段可见性；对**父模块**（`app.rs`）暴露的入口用
+`pub(super)`，跨模块方法用 `pub(crate)`。新增视图/按键/轮询代码一律进对应子模块，
+`app.rs` 只保留状态机主干与装配。
+
+下一步（按正确性优先）：
+1. P4 续：把 `AppState` 的两个大 `impl` 块按「页面动作 / 配置装载 / 字幕与弹幕 / 搜索」
+   继续切分，目标 `app.rs` ≤ 12 000 行；每步只迁移不改行为。
+2. P3 续：其余 crate 的 `Result<_, String>` 按 crate 分批换类型（范式 `ParseError`）。
+3. P5：把三类页面状态搬进对应 feature，`features/{library,dlna,remote}` 各自持有状态与测试。
+4. P6：清理 dryer ≥0.80 的高相似对，优先同 crate 内成对出现的。
