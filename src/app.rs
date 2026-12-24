@@ -6457,6 +6457,78 @@ fn play_source(play: &VodResult) -> Option<String> {
     (!source.is_empty()).then_some(source)
 }
 
+/// DLNA 渲染器的一次只读快照。
+struct CastSnapshot {
+    uri: String,
+    transport: pholix_dlna::renderer::TransportState,
+    position: u64,
+    duration: u64,
+    volume: u8,
+    muted: bool,
+}
+
+/// 锁住渲染器并取走一份状态；调用方随后可再锁一次回写。
+fn read_cast_snapshot(
+    renderer: &std::sync::Arc<std::sync::Mutex<pholix_dlna::renderer::Renderer>>,
+) -> CastSnapshot {
+    let renderer = renderer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    CastSnapshot {
+        uri: renderer.uri().to_owned(),
+        transport: renderer.transport(),
+        position: renderer.position(),
+        duration: renderer.duration(),
+        volume: renderer.volume(),
+        muted: renderer.muted(),
+    }
+}
+
+/// 远端播放态变化时让本机跟随；本机已在此状态则不动。
+fn mirror_play_state(clip: &Player, transport: pholix_dlna::renderer::TransportState) -> bool {
+    use pholix_dlna::renderer::TransportState;
+    match transport {
+        TransportState::Playing if !clip.is_playing() => {
+            clip.play();
+            true
+        }
+        TransportState::Paused | TransportState::Stopped if clip.is_playing() => {
+            clip.pause();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 本机播放态折算成要推给远端的传输状态。
+fn cast_transport_state(
+    clip: &Player,
+    transport: pholix_dlna::renderer::TransportState,
+) -> pholix_dlna::renderer::TransportState {
+    use pholix_dlna::renderer::TransportState;
+    if clip.is_playing()
+        || (transport == TransportState::Playing && clip.state() == rune::PlayerState::Loading)
+    {
+        TransportState::Playing
+    } else if clip.state() == rune::PlayerState::Ended || transport == TransportState::Stopped {
+        TransportState::Stopped
+    } else {
+        TransportState::Paused
+    }
+}
+
+/// 状态对应的回写命令。
+fn cast_transport_command(
+    next: pholix_dlna::renderer::TransportState,
+) -> pholix_dlna::renderer::Command {
+    use pholix_dlna::renderer::{Command, TransportState};
+    match next {
+        TransportState::Playing => Command::Play,
+        TransportState::Stopped | TransportState::NoMedia => Command::Stop,
+        TransportState::Paused => Command::Pause,
+    }
+}
+
 /// 方向与动作键；`None` 表示不是这类命令。
 fn remote_nav_key(command: &pholix_remote::Command) -> Option<Key> {
     use pholix_remote::Command;
@@ -11483,107 +11555,79 @@ impl AppState {
             return false;
         };
         let renderer = receive.host.renderer();
-        let (uri, transport, position, duration, volume, muted) = {
-            let renderer = renderer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                renderer.uri().to_owned(),
-                renderer.transport(),
-                renderer.position(),
-                renderer.duration(),
-                renderer.volume(),
-                renderer.muted(),
-            )
-        };
+        let snapshot = read_cast_snapshot(&renderer);
         let previous_uri = receive.uri.clone();
-        let mut dirty = false;
-        if uri != previous_uri {
-            if let Some(receive) = self.dlna_receive.as_mut() {
-                receive.uri.clone_from(&uri);
-            }
-            if uri.is_empty() {
-                if let Some(clip) = self.media.as_ref() {
-                    clip.pause();
-                }
-            } else {
-                self.play_external(&uri, pholix_ui::t!("app.dlna_title"));
-            }
-            dirty = true;
-        }
-        if !uri.is_empty()
-            && let Some(clip) = self.media.as_ref()
-        {
-            match transport {
-                pholix_dlna::renderer::TransportState::Playing if !clip.is_playing() => {
-                    clip.play();
-                    dirty = true;
-                }
-                pholix_dlna::renderer::TransportState::Paused
-                | pholix_dlna::renderer::TransportState::Stopped
-                    if clip.is_playing() =>
-                {
-                    clip.pause();
-                    dirty = true;
-                }
-                _ => {}
-            }
-            let current = clip.time();
-            if position.abs_diff(current.max(0.0) as u64) > 2 {
-                clip.seek(position as f64);
-                dirty = true;
-            }
-            if (clip.volume() - f32::from(volume) / 100.0).abs() > f32::EPSILON {
-                clip.set_volume(f32::from(volume) / 100.0);
-                dirty = true;
-            }
-            if clip.muted() != muted {
-                clip.set_muted(muted);
-                dirty = true;
-            }
-            let actual = clip.time();
-            let mut renderer = renderer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            renderer.set_duration(duration.max(clip.duration().map_or(0, |value| value as u64)));
-            renderer.set_position(actual.max(0.0) as u64);
-            let local_volume = (clip.volume() * 100.0).round().clamp(0.0, 100.0) as u8;
-            if renderer.volume() != local_volume {
-                let _ = renderer.apply(&pholix_dlna::renderer::Command::SetVolume(local_volume));
-            }
-            if renderer.muted() != clip.muted() {
-                let _ = renderer.apply(&pholix_dlna::renderer::Command::SetMute(clip.muted()));
-            }
-            let next = if clip.is_playing()
-                || (transport == pholix_dlna::renderer::TransportState::Playing
-                    && clip.state() == rune::PlayerState::Loading)
-            {
-                pholix_dlna::renderer::TransportState::Playing
-            } else if clip.state() == rune::PlayerState::Ended
-                || transport == pholix_dlna::renderer::TransportState::Stopped
-            {
-                pholix_dlna::renderer::TransportState::Stopped
-            } else {
-                pholix_dlna::renderer::TransportState::Paused
-            };
-            if renderer.transport() != next {
-                let command = match next {
-                    pholix_dlna::renderer::TransportState::Playing => {
-                        pholix_dlna::renderer::Command::Play
-                    }
-                    pholix_dlna::renderer::TransportState::Stopped
-                    | pholix_dlna::renderer::TransportState::NoMedia => {
-                        pholix_dlna::renderer::Command::Stop
-                    }
-                    pholix_dlna::renderer::TransportState::Paused => {
-                        pholix_dlna::renderer::Command::Pause
-                    }
-                };
-                let _ = renderer.apply(&command);
-            }
+        let mut dirty = self.apply_cast_uri(&snapshot.uri, &previous_uri);
+        if !snapshot.uri.is_empty() && self.media.is_some() {
+            dirty |= self.mirror_cast_transport(&renderer, &snapshot);
         }
         if let Some(receive) = self.dlna_receive.as_ref() {
             receive.host.notify_events();
+        }
+        dirty
+    }
+
+    /// 远端换了片源：空地址即停止，否则按地址起播。
+    fn apply_cast_uri(&mut self, uri: &str, previous_uri: &str) -> bool {
+        if uri == previous_uri {
+            return false;
+        }
+        if let Some(receive) = self.dlna_receive.as_mut() {
+            receive.uri = uri.to_owned();
+        }
+        if uri.is_empty() {
+            if let Some(clip) = self.media.as_ref() {
+                clip.pause();
+            }
+        } else {
+            self.play_external(uri, pholix_ui::t!("app.dlna_title"));
+        }
+        true
+    }
+
+    /// 本机播放器跟随远端：播放态、进度、音量与总时长双向同步。
+    fn mirror_cast_transport(
+        &mut self,
+        renderer: &std::sync::Arc<std::sync::Mutex<pholix_dlna::renderer::Renderer>>,
+        snapshot: &CastSnapshot,
+    ) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let mut dirty = false;
+        dirty |= mirror_play_state(clip, snapshot.transport);
+        if snapshot.position.abs_diff(clip.time().max(0.0) as u64) > 2 {
+            clip.seek(snapshot.position as f64);
+            dirty = true;
+        }
+        if (clip.volume() - f32::from(snapshot.volume) / 100.0).abs() > f32::EPSILON {
+            clip.set_volume(f32::from(snapshot.volume) / 100.0);
+            dirty = true;
+        }
+        if clip.muted() != snapshot.muted {
+            clip.set_muted(snapshot.muted);
+            dirty = true;
+        }
+        let actual = clip.time();
+        let mut renderer = renderer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        renderer.set_duration(
+            snapshot
+                .duration
+                .max(clip.duration().map_or(0, |value| value as u64)),
+        );
+        renderer.set_position(actual.max(0.0) as u64);
+        let local_volume = (clip.volume() * 100.0).round().clamp(0.0, 100.0) as u8;
+        if renderer.volume() != local_volume {
+            let _ = renderer.apply(&pholix_dlna::renderer::Command::SetVolume(local_volume));
+        }
+        if renderer.muted() != clip.muted() {
+            let _ = renderer.apply(&pholix_dlna::renderer::Command::SetMute(clip.muted()));
+        }
+        let next = cast_transport_state(clip, snapshot.transport);
+        if renderer.transport() != next {
+            let _ = renderer.apply(&cast_transport_command(next));
         }
         dirty
     }
