@@ -19,7 +19,13 @@ workspace = true
 
 [workspace]
 members = ["features/*", "crates/pholix-*", "crates/units/*"]
-exclude = ["oracle"]
+exclude = [
+    "oracle",
+    # vendored 补丁 crate：rustpython-host_env 0.6.0 把 macOS 专有 libc 符号按
+    # `target_vendor = "apple"` 导出，导致 iOS 编译失败（见 vendor/rustpython-host_env/README.md）。
+    "vendor/rustpython-host_env",
+    "vendor/rune-staging",
+]
 
 [dependencies]
 rune = { workspace = true }
@@ -49,8 +55,8 @@ serde = "1"
 serde_json = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rune = { workspace = true, features = ["headless", "devtools", "desktop-shell", "cpu-boot"] }
 pholix-server = { path = "crates/pholix-server" }
+pholix-ocr = { path = "crates/pholix-ocr" }
 pholix-dlna = { path = "crates/pholix-dlna" }
 pholix-remote = { path = "crates/pholix-remote" }
 
@@ -58,21 +64,44 @@ pholix-remote = { path = "crates/pholix-remote" }
 # LIBCLANG_PATH 与 SDK sysroot 后现场 bindgen。
 [target.'cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "android", target_os = "ios")))'.dependencies]
 pholix-js = { path = "crates/pholix-js" }
+pholix-py = { path = "crates/pholix-py" }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+# 桌面宿主：`desktop-shell` 提供窗口与菜单，`headless`/`devtools`/`cpu-boot` 供 `--scene`
+# 取证与 `rune-pkg headless` 使用。Android/iOS 不带这些特性（`rune-staging` 的布局断言
+# 在 aarch64-linux-android 上不成立，且移动端用不到）。
+rune = { workspace = true, features = ["headless", "devtools", "desktop-shell", "cpu-boot"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # Apple 宿主通过 CAMetalLayer 出画；不启用 metal-backend 时 rune 会拒绝 attach。
 rune = { workspace = true, features = ["metal-backend"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# rune 以 `default-features = false` 引入媒体后端，iOS 播放器需要单独打开 AVFoundation 绑定。
+rune-media-av = { workspace = true, features = ["ios-media"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 同上：macOS 的 AVFoundation 播放在 rune 默认特性里，关掉默认特性后要显式开启。
+rune-media-av = { workspace = true, features = ["macos-media"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-rune = { workspace = true, features = ["web-browser", "web-video"] }
+# `web-browser` 会顺带启用 Rune 的 SVG 图标集与 uber-shaders；pholix 不用 Rune 图标，
+# 所以改为直接开 rune-image/rune-text 的浏览器后端。
+rune = { workspace = true, features = ["web-video"] }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["web-browser"] }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["web-browser"] }
 wasm-bindgen = "0.2"
+# 浏览器时钟（`std::time` 在 wasm32-unknown-unknown 上 panic）。
+js-sys = "0.3"
 console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = ["Location", "Performance", "Storage", "Url", "UrlSearchParams", "Window"] }
 
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
-rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "json", "media", "png", "jpeg", "webp", "retained-paint", "partial-damage", "layer-effects"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false, features = ["full-runtime", "virtual-list", "text-full", "media", "png"] }
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "12d3a1cf84400808fc11e4a1e84951d82df16f8c", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -103,3 +132,11 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# iOS 编译补丁：见 vendor/rustpython-host_env/README.md（只改 cfg，不改行为）。
+[patch.crates-io]
+rustpython-host_env = { path = "vendor/rustpython-host_env" }
+
+# Android：Vulkan/Noop 后端的 `Buffer` 无 niche，上游零开销断言恒失败（见 vendor/rune-staging/README.md）。
+[patch."https://github.com/anomalyco/rune"]
+rune-staging = { path = "vendor/rune-staging" }

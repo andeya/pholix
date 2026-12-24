@@ -606,7 +606,22 @@ mod js_spider {
     use pholix_spider::Spider;
     use pholix_spider::SpiderError;
 
-    type Shared = Arc<Mutex<JsSpider>>;
+    /// 实例表里的具体运行时；`danmaku`（`spider://` 弹幕源）只有 JS 插件实现。
+    enum SharedSpider {
+        Js(JsSpider),
+        Py(pholix_py::PySpider),
+    }
+
+    impl SharedSpider {
+        fn spider(&mut self) -> &mut dyn Spider {
+            match self {
+                Self::Js(spider) => spider,
+                Self::Py(spider) => spider,
+            }
+        }
+    }
+
+    type Shared = Arc<Mutex<SharedSpider>>;
 
     fn instances() -> &'static Mutex<BTreeMap<String, Shared>> {
         static INSTANCES: OnceLock<Mutex<BTreeMap<String, Shared>>> = OnceLock::new();
@@ -804,7 +819,7 @@ mod js_spider {
         };
         sources()
             .lock()
-            .map_err(|_| SpiderError::new("JS 源码缓存已损坏"))?
+            .map_err(|_| SpiderError::new("插件源码缓存已损坏"))?
             .insert(site.api.clone(), source.clone());
         Ok(source)
     }
@@ -813,32 +828,51 @@ mod js_spider {
         let key = site_key(site);
         if let Some(spider) = instances()
             .lock()
-            .map_err(|_| SpiderError::new("JS 实例表已损坏"))?
+            .map_err(|_| SpiderError::new("插件实例表已损坏"))?
             .get(&key)
         {
             return Ok(Arc::clone(spider));
         }
         let source = source_text(site, &key)?;
-        let spider = JsSpider::spawn(
-            &source,
-            JsSpiderOptions {
-                site_key: key.clone(),
-                local_dir: super::data_dir(),
-                init: Some(super::convert_url(&site.ext)),
-                url: super::convert_url(&site.api),
-                timeout: pholix_js::spider::DEFAULT_TIMEOUT,
-            },
-        )
-        .map_err(|error| {
-            if let Some(root) = plugin_root() {
-                append_crash_log(&root, &site.api, &error.to_string());
-            }
-            SpiderError::new(format!("JS 插件加载失败：{error}"))
-        })?;
+        let spider = match pholix_spider::SpiderKind::detect(&site.api) {
+            Some(pholix_spider::SpiderKind::Python) => SharedSpider::Py(
+                pholix_py::PySpider::spawn(
+                    &source,
+                    pholix_py::PySpiderOptions {
+                        api: super::convert_url(&site.api),
+                        init: Some(super::convert_url(&site.ext)),
+                    },
+                )
+                .map_err(|error| {
+                    if let Some(root) = plugin_root() {
+                        append_crash_log(&root, &site.api, &error.to_string());
+                    }
+                    SpiderError::new(format!("Python 插件加载失败：{error}"))
+                })?,
+            ),
+            _ => SharedSpider::Js(
+                JsSpider::spawn(
+                    &source,
+                    JsSpiderOptions {
+                        site_key: key.clone(),
+                        local_dir: super::data_dir(),
+                        init: Some(super::convert_url(&site.ext)),
+                        url: super::convert_url(&site.api),
+                        timeout: pholix_js::spider::DEFAULT_TIMEOUT,
+                    },
+                )
+                .map_err(|error| {
+                    if let Some(root) = plugin_root() {
+                        append_crash_log(&root, &site.api, &error.to_string());
+                    }
+                    SpiderError::new(format!("JS 插件加载失败：{error}"))
+                })?,
+            ),
+        };
         let shared = Arc::new(Mutex::new(spider));
         instances()
             .lock()
-            .map_err(|_| SpiderError::new("JS 实例表已损坏"))?
+            .map_err(|_| SpiderError::new("插件实例表已损坏"))?
             .insert(key, Arc::clone(&shared));
         Ok(shared)
     }
@@ -850,13 +884,13 @@ mod js_spider {
 
     fn run<T>(
         site: &Site,
-        call: impl FnOnce(&mut JsSpider) -> Result<T, SpiderError>,
+        call: impl FnOnce(&mut dyn Spider) -> Result<T, SpiderError>,
     ) -> Result<T, SpiderError> {
         let spider = instance(site)?;
         let mut guard = spider
             .lock()
-            .map_err(|_| SpiderError::new("JS 实例已损坏"))?;
-        let result = call(&mut guard);
+            .map_err(|_| SpiderError::new("插件实例已损坏"))?;
+        let result = call(guard.spider());
         let poisoned = matches!(&result, Err(error) if error.to_string().contains("需重建实例"));
         drop(guard);
         if poisoned {
@@ -933,10 +967,13 @@ mod js_spider {
         id: &str,
     ) -> Result<pholix_js::spider::DanmakuSubscription, SpiderError> {
         let spider = instance(site)?;
-        let guard = spider
+        let mut guard = spider
             .lock()
-            .map_err(|_| SpiderError::new("JS 实例已损坏"))?;
-        guard.danmaku(id)
+            .map_err(|_| SpiderError::new("插件实例已损坏"))?;
+        match &mut *guard {
+            SharedSpider::Js(spider) => spider.danmaku(id),
+            SharedSpider::Py(_) => Err(SpiderError::new("Python 插件不支持 spider:// 弹幕源")),
+        }
     }
 }
 

@@ -11,5 +11,9 @@ pholix-net = { path = "../pholix-net" }
 rune-notify = { workspace = true }
 serde_json = "1"
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+rune-core = { workspace = true }
+
 [lints]
 workspace = true

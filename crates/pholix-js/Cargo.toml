@@ -25,6 +25,7 @@ regex = "1"
 sha1 = "0.10"
 pholix-core = { path = "../pholix-core" }
 pholix-net = { path = "../pholix-net" }
+pholix-node = { path = "../pholix-node" }
 pholix-spider = { path = "../pholix-spider" }
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"

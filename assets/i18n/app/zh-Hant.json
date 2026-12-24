@@ -16,6 +16,7 @@
   "app.load_failed": "載入失敗",
   "app.loading": "正在載入…",
   "app.media_status": "媒體狀態：{{state}}",
+  "app.external_handoff": "已交給外部應用開啟：{{url}}",
   "app.open_browser_failed": "無法開啟瀏覽器：{{error}}",
   "app.open_link_failed": "無法開啟連結：{{error}}",
   "app.push_title": "推送播放",

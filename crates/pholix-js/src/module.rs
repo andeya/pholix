@@ -73,6 +73,10 @@ impl ModuleResolver {
         if name == "catvod" {
             return "assets://js/lib/catvod.js".to_owned();
         }
+        // Node 内置模块固定由 `pholix-node` 提供，不参与相对解析。
+        if name.starts_with("node:") {
+            return name.to_owned();
+        }
         if name == "catvod:host" || name.contains("://") {
             return name.to_owned();
         }
@@ -110,6 +114,17 @@ impl ModuleLoader {
         }
         if name == "catvod:host" {
             return Ok(HOST_SOURCE.to_owned());
+        }
+        if name.starts_with("node:") {
+            return pholix_node::module(name).ok_or_else(|| {
+                Error::new_from_js_message(
+                    "module",
+                    "name",
+                    format!(
+                        "不支持的 Node 内置模块：{name}（可用：path/querystring/events/buffer/crypto/http/https/url/os/process）"
+                    ),
+                )
+            });
         }
         if let Some((_, source)) = ASSETS.iter().find(|(path, _)| *path == name) {
             return Ok((*source).to_owned());

@@ -517,6 +517,7 @@ mod tests {
             query: std::collections::BTreeMap::new(),
             headers: std::collections::BTreeMap::new(),
             body: Vec::new(),
+            remote: None,
         }
     }
 
@@ -665,6 +666,7 @@ mod tests {
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
             body: Vec::new(),
+            remote: None,
         }
     }
 
