@@ -15340,6 +15340,26 @@ fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// 遥控器移动选中项后把它滚进视口；列表超过一屏时仍能看到焦点。
 fn reveal_selection(state: &AppState, tx: &mut Tx) {
     let key = match state.screen {
+        Screen::Home
+        | Screen::Browse
+        | Screen::List
+        | Screen::Detail
+        | Screen::Live
+        | Screen::Epg => selection_key_pages(state),
+        Screen::History | Screen::Favorites | Screen::Search => selection_key_library(state),
+        Screen::Settings
+        | Screen::SubtitleServices
+        | Screen::TranslationServices
+        | Screen::Cast => selection_key_services(state),
+        _ => selection_key_overlay(state),
+    };
+    if let Some(key) = key {
+        tx.scroll_into_view(key);
+    }
+}
+
+fn selection_key_pages(state: &AppState) -> Option<String> {
+    match state.screen {
         Screen::Home => match state.home_menu {
             Some(index) => Some(format!("home-menu-{index}")),
             None => state
@@ -15352,7 +15372,12 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
         Screen::List => state.list.as_ref().and_then(ListState::selection_key),
         Screen::Detail => state.detail.as_ref().and_then(DetailState::selection_key),
         Screen::Live => state.live.as_ref().and_then(LiveState::selection_key),
-        Screen::Epg => state.epg_state.as_ref().and_then(EpgState::selection_key),
+        _ => state.epg_state.as_ref().and_then(EpgState::selection_key),
+    }
+}
+
+fn selection_key_library(state: &AppState) -> Option<String> {
+    match state.screen {
         Screen::History => state
             .history_state
             .as_ref()
@@ -15361,7 +15386,12 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .favorites_state
             .as_ref()
             .and_then(FavoritesState::selection_key),
-        Screen::Search => state.search.as_ref().and_then(SearchState::selection_key),
+        _ => state.search.as_ref().and_then(SearchState::selection_key),
+    }
+}
+
+fn selection_key_services(state: &AppState) -> Option<String> {
+    match state.screen {
         Screen::Settings => state
             .plugins
             .as_ref()
@@ -15375,11 +15405,12 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
             .translation_services
             .as_ref()
             .and_then(TranslationServicesState::selection_key),
-        Screen::DanmakuSearch => state
-            .danmaku_search_page
-            .as_ref()
-            .and_then(DanmakuSearchState::selection_key),
-        Screen::Cast => state.cast.selection_key(),
+        _ => state.cast.selection_key(),
+    }
+}
+
+fn selection_key_overlay(state: &AppState) -> Option<String> {
+    match state.screen {
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
             (Some(PickerKind::Flag), Some(detail)) => detail
                 .selected_flag_index()
@@ -15389,10 +15420,10 @@ fn reveal_selection(state: &AppState, tx: &mut Tx) {
                 .map(|index| format!("episode-{index}")),
             _ => None,
         },
-        _ => None,
-    };
-    if let Some(key) = key {
-        tx.scroll_into_view(key);
+        _ => state
+            .danmaku_search_page
+            .as_ref()
+            .and_then(DanmakuSearchState::selection_key),
     }
 }
 
@@ -15592,104 +15623,121 @@ fn key_up_rest(state: &mut AppState) -> bool {
 
 /// Key::Right 在各屏幕上的移动。
 fn key_right(state: &mut AppState) -> bool {
-    match state.screen {
-        Screen::Home => false,
-        Screen::Detail => state
-            .detail
-            .as_mut()
-            .is_some_and(|detail| detail.move_flag(true)),
-        Screen::Picker => match state.picker {
-            Some(PickerKind::Flag) => state
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.move_flag(true)),
-            _ => false,
-        },
-        Screen::Live => {
-            let moved = state
-                .live
-                .as_mut()
-                .is_some_and(|live| live.move_group(true));
-            if moved {
-                state.reset_covers();
-                state.queue_live_covers();
-            }
-            moved
-        }
-        Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
-        Screen::AudioEffect => state.audio_effect_step(1),
-        Screen::TranslationServices => {
-            state
-                .translation_services
-                .as_mut()
-                .is_some_and(|page| page.cycle(1))
-                && state.sync_translation_services_settings()
-        }
-        Screen::Dialog => state
-            .dialog
-            .as_mut()
-            .is_some_and(|dialog| dialog.cycle_focused(1)),
-        Screen::Player => state.media.as_ref().is_some_and(|clip| {
-            if !clip.is_playing() && !clip.is_audio() {
-                clip.step(1);
-            } else {
-                clip.seek((clip.time() + 60.0).max(0.0));
-            }
-            true
-        }),
-        _ => false,
-    }
+    key_horizontal(state, Dir::Next)
 }
 
 /// Key::Left 在各屏幕上的移动。
 fn key_left(state: &mut AppState) -> bool {
+    key_horizontal(state, Dir::Prev)
+}
+
+/// 左右方向；符号与命名只在这里定死，调用处只给方向。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dir {
+    Next,
+    Prev,
+}
+
+impl Dir {
+    const fn is_next(self) -> bool {
+        matches!(self, Dir::Next)
+    }
+
+    const fn step(self) -> i32 {
+        match self {
+            Dir::Next => 1,
+            Dir::Prev => -1,
+        }
+    }
+
+    const fn offset(self) -> isize {
+        match self {
+            Dir::Next => 1,
+            Dir::Prev => -1,
+        }
+    }
+}
+
+fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
     match state.screen {
-        Screen::Browse => state.browse.move_value(false),
-        Screen::Detail => state
+        Screen::Browse => key_horizontal_browse(state, dir),
+        Screen::Detail | Screen::Picker => key_horizontal_flag(state, dir),
+        Screen::Live => key_horizontal_live(state, dir),
+        Screen::Settings | Screen::AudioEffect | Screen::TranslationServices | Screen::Dialog => {
+            key_horizontal_settings(state, dir)
+        }
+        Screen::Player => key_horizontal_player(state, dir),
+        _ => false,
+    }
+}
+
+/// 分类页只有左键有作用：在筛选取值之间移动。
+fn key_horizontal_browse(state: &mut AppState, dir: Dir) -> bool {
+    if dir.is_next() {
+        return false;
+    }
+    state.browse.move_value(false)
+}
+
+/// 详情与选集浮层的线路切换。
+fn key_horizontal_flag(state: &mut AppState, dir: Dir) -> bool {
+    if state.screen == Screen::Detail {
+        return state
             .detail
             .as_mut()
-            .is_some_and(|detail| detail.move_flag(false)),
-        Screen::Picker => match state.picker {
-            Some(PickerKind::Flag) => state
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.move_flag(false)),
-            _ => false,
-        },
-        Screen::Live => {
-            let moved = state
-                .live
-                .as_mut()
-                .is_some_and(|live| live.move_group(false));
-            if moved {
-                state.reset_covers();
-                state.queue_live_covers();
-            }
-            moved
-        }
-        Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
-        Screen::AudioEffect => state.audio_effect_step(-1),
+            .is_some_and(|detail| detail.move_flag(dir.is_next()));
+    }
+    if state.picker != Some(PickerKind::Flag) {
+        return false;
+    }
+    state
+        .detail
+        .as_mut()
+        .is_some_and(|detail| detail.move_flag(dir.is_next()))
+}
+
+/// 直播分组切换后要重排封面。
+fn key_horizontal_live(state: &mut AppState, dir: Dir) -> bool {
+    let moved = state
+        .live
+        .as_mut()
+        .is_some_and(|live| live.move_group(dir.is_next()));
+    if moved {
+        state.reset_covers();
+        state.queue_live_covers();
+    }
+    moved
+}
+
+/// 设置族的取值循环。
+fn key_horizontal_settings(state: &mut AppState, dir: Dir) -> bool {
+    match state.screen {
+        Screen::Settings => state.settings.cycle(dir.step()) && state.handle_settings_action(),
+        Screen::AudioEffect => state.audio_effect_step(dir.step()),
         Screen::TranslationServices => {
             state
                 .translation_services
                 .as_mut()
-                .is_some_and(|page| page.cycle(-1))
+                .is_some_and(|page| page.cycle(dir.step()))
                 && state.sync_translation_services_settings()
         }
-        Screen::Dialog => state
+        _ => state
             .dialog
             .as_mut()
-            .is_some_and(|dialog| dialog.cycle_focused(-1)),
-        Screen::Player => state.media.as_ref().is_some_and(|clip| {
-            if !clip.is_playing() && !clip.is_audio() {
-                clip.step(-1);
-            } else {
-                clip.seek((clip.time() - 60.0).max(0.0));
-            }
-            true
-        }),
-        _ => false,
+            .is_some_and(|dialog| dialog.cycle_focused(dir.offset())),
     }
+}
+
+/// 暂停时逐帧步进，播放时前后跳一分钟。
+fn key_horizontal_player(state: &mut AppState, dir: Dir) -> bool {
+    state.media.as_ref().is_some_and(|clip| {
+        if !clip.is_playing() && !clip.is_audio() {
+            clip.step(dir.step());
+        } else {
+            clip.seek((clip.time() + f64::from(dir.step()) * 60.0).max(0.0));
+        }
+        true
+    })
 }
 
 /// Key::PageDown 在各屏幕上的移动。
@@ -15741,37 +15789,61 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// 独占屏幕（更新页、站点选择、插件、翻译服务排序）的按键。`None` 表示不归它们管。
 fn key_exclusive(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> Option<bool> {
-    if state.screen == Screen::Update {
-        return match &event.key {
-            Key::Enter => Some(state.update_confirm(tx)),
-            Key::Escape => Some(state.close_update()),
-            _ => None,
-        };
+    if let Some(handled) = key_update(state, event, tx) {
+        return Some(handled);
     }
-    if state.screen == Screen::Home && state.depot.is_some() {
-        return Some(match &event.key {
-            Key::Down => state.depot.as_mut().is_some_and(DepotState::move_down),
-            Key::Up => state.depot.as_mut().is_some_and(DepotState::move_up),
-            Key::Enter => state.open_depot(),
-            _ => return None,
-        });
+    if let Some(handled) = key_depot(state, event) {
+        return Some(handled);
     }
-    if state.screen == Screen::Settings && state.plugins.is_some() {
-        return Some(match &event.key {
-            Key::Down => state.plugins.as_mut().is_some_and(PluginsState::move_down),
-            Key::Up => state.plugins.as_mut().is_some_and(PluginsState::move_up),
-            Key::Enter | Key::Delete => state.clear_selected_plugin(),
-            Key::Escape => state.back(),
-            _ => return None,
-        });
+    if let Some(handled) = key_plugins(state, event) {
+        return Some(handled);
     }
-    if state.screen == Screen::TranslationServices
-        && let Some(delta) = translation_reorder_delta(event)
-    {
-        state.move_translation_service(delta);
-        return Some(true);
+    key_translation_order(state, event)
+}
+
+fn key_update(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    if state.screen != Screen::Update {
+        return None;
     }
-    None
+    match &event.key {
+        Key::Enter => Some(state.update_confirm(tx)),
+        Key::Escape => Some(state.close_update()),
+        _ => None,
+    }
+}
+
+fn key_depot(state: &mut AppState, event: &KeyEvent) -> Option<bool> {
+    if state.screen != Screen::Home || state.depot.is_none() {
+        return None;
+    }
+    match &event.key {
+        Key::Down => Some(state.depot.as_mut().is_some_and(DepotState::move_down)),
+        Key::Up => Some(state.depot.as_mut().is_some_and(DepotState::move_up)),
+        Key::Enter => Some(state.open_depot()),
+        _ => None,
+    }
+}
+
+fn key_plugins(state: &mut AppState, event: &KeyEvent) -> Option<bool> {
+    if state.screen != Screen::Settings || state.plugins.is_none() {
+        return None;
+    }
+    match &event.key {
+        Key::Down => Some(state.plugins.as_mut().is_some_and(PluginsState::move_down)),
+        Key::Up => Some(state.plugins.as_mut().is_some_and(PluginsState::move_up)),
+        Key::Enter | Key::Delete => Some(state.clear_selected_plugin()),
+        Key::Escape => Some(state.back()),
+        _ => None,
+    }
+}
+
+fn key_translation_order(state: &mut AppState, event: &KeyEvent) -> Option<bool> {
+    if state.screen != Screen::TranslationServices {
+        return None;
+    }
+    let delta = translation_reorder_delta(event)?;
+    state.move_translation_service(delta);
+    Some(true)
 }
 
 /// 播放页叠加层：直播换线、媒体键。`None` 表示继续走通用分派。
