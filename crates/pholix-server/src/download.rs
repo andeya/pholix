@@ -15,9 +15,9 @@ use pholix_net::http::{HttpClient, Request as HttpRequest};
 use pholix_net::options::RequestOptions;
 
 use crate::local::{
-    bad_request, display_path, internal, not_found, params, validate_name, LocalService,
+    LocalService, bad_request, display_path, internal, not_found, params, validate_name,
 };
-use crate::{decode, Request, Response};
+use crate::{Request, Response, decode};
 
 const ROUTES: [&str; 5] = [
     "/download/start",
@@ -861,10 +861,12 @@ mod tests {
         assert_eq!(cancelled.status, 200);
         wait_state(&manager, &cancel_id, "cancelled");
         assert!(!root.join("cancel.bin").exists());
-        assert!(!root
-            .join(TEMP_DIR)
-            .join(format!("{cancel_id}.part"))
-            .exists());
+        assert!(
+            !root
+                .join(TEMP_DIR)
+                .join(format!("{cancel_id}.part"))
+                .exists()
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -953,9 +955,11 @@ mod tests {
         let id = json(&response)["id"].as_str().unwrap().to_owned();
         let state = wait_state(&manager, &id, "failed");
         assert_eq!(state["name"], "missing.bin");
-        assert!(state["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("404")));
+        assert!(
+            state["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("404"))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

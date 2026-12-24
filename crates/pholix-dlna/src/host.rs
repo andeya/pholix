@@ -406,7 +406,8 @@ pub fn start(
             handle(&request, &mut renderer, &config)
         })
     };
-    let server = pholix_server::serve_listener(listener, handler)?;
+    let server =
+        pholix_server::serve_listener(listener, handler).map_err(|error| error.to_string())?;
     let addr = server.addr();
     let ssdp = Ssdp::start(location.clone(), usn)?;
     Ok(Host {

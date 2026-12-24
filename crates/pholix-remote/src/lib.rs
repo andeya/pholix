@@ -491,7 +491,7 @@ fn bind_remote(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Resul
             return Ok(server);
         }
     }
-    pholix_server::serve_on(("0.0.0.0", 0), handler)
+    pholix_server::serve_on(("0.0.0.0", 0), handler).map_err(|error| error.to_string())
 }
 
 fn device_payload(device: &DeviceInfo, address: &str) -> String {
