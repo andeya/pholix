@@ -34,12 +34,42 @@ pub struct MediaProxy {
     next: AtomicU64,
 }
 
+/// 媒体代理启动失败；消息保留底层原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaProxyError(String);
+
+impl MediaProxyError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for MediaProxyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MediaProxyError {}
+
+impl From<String> for MediaProxyError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 impl MediaProxy {
     /// 绑定 `0.0.0.0` 的随机端口并启动监听线程。
     ///
     /// # Errors
     /// 端口绑定或线程创建失败。
-    pub fn start() -> Result<Self, String> {
+    pub fn start() -> Result<Self, MediaProxyError> {
         Self::start_on(("0.0.0.0", 0))
     }
 
@@ -47,9 +77,12 @@ impl MediaProxy {
     ///
     /// # Errors
     /// 端口绑定、地址解析或线程创建失败。
-    pub fn start_on(addr: impl ToSocketAddrs) -> Result<Self, String> {
-        let listener = TcpListener::bind(addr).map_err(|error| error.to_string())?;
-        let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    pub fn start_on(addr: impl ToSocketAddrs) -> Result<Self, MediaProxyError> {
+        let listener =
+            TcpListener::bind(addr).map_err(|error| MediaProxyError::new(error.to_string()))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|error| MediaProxyError::new(error.to_string()))?;
         let ip = local_ipv4();
         let entries: Arc<Mutex<HashMap<String, Entry>>> = Arc::new(Mutex::new(HashMap::new()));
         let shared = Arc::clone(&entries);
@@ -64,7 +97,7 @@ impl MediaProxy {
                         .spawn(move || serve(stream, &entries));
                 }
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| MediaProxyError::new(error.to_string()))?;
         Ok(Self {
             addr,
             ip,
