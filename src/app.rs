@@ -316,7 +316,8 @@ fn local_subtitle(name: &str, bytes: &[u8]) -> Result<Vec<pholix_subtitle::Cue>,
     if bytes.len() > MAX_LOCAL_SUBTITLE_BYTES {
         return Err(pholix_ui::t!("subtitle.err_too_large").to_owned());
     }
-    let cues = pholix_subtitle::parse(&pholix_subtitle::decode(bytes), format)?;
+    let cues = pholix_subtitle::parse(&pholix_subtitle::decode(bytes), format)
+        .map_err(|error| error.to_string())?;
     if cues.is_empty() {
         return Err(pholix_ui::t!("subtitle.err_empty").to_owned());
     }
@@ -4442,6 +4443,7 @@ impl AppState {
         let cues = fetch_subtitle_bytes(&url, &key)
             .and_then(|bytes| {
                 pholix_subtitle::parse(&String::from_utf8_lossy(&bytes), format)
+                    .map_err(|error| error.to_string())
                     .map_err(|error| error.to_string())
             })
             .unwrap_or_default();
