@@ -51,7 +51,9 @@ pub fn parse_release(
 ) -> Result<Option<ReleaseInfo>, PlatformError> {
     let value: Value = serde_json::from_str(releases_json)
         .map_err(|error| format!("解析更新列表失败：{error}"))?;
-    let Some(package) = select_release(&value, current_version, asset_name)? else {
+    let Some(package) = select_release(&value, current_version, asset_name)
+        .map_err(|error| PlatformError::new(error.to_string()))?
+    else {
         return Ok(None);
     };
     let release = value.as_array().and_then(|list| {
@@ -93,7 +95,10 @@ pub fn fetch_releases(client: &HttpClient, repo: &str) -> Result<String, Platfor
         .execute(&Request { url, options })
         .map_err(|error| format!("检查更新失败：{error}"))?;
     if !response.is_success() {
-        return Err(PlatformError::new(format!("检查更新失败：HTTP {}", response.status)));
+        return Err(PlatformError::new(format!(
+            "检查更新失败：HTTP {}",
+            response.status
+        )));
     }
     Ok(response.text())
 }
@@ -189,7 +194,10 @@ pub fn download_package(
         })
         .map_err(|error| format!("下载更新失败：{error}"))?;
     if !(200..300).contains(&stream.status) {
-        return Err(PlatformError::new(format!("下载更新失败：HTTP {}", stream.status)));
+        return Err(PlatformError::new(format!(
+            "下载更新失败：HTTP {}",
+            stream.status
+        )));
     }
     let append = offset > 0 && stream.status == 206;
     let mut file = if append {

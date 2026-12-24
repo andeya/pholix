@@ -8,6 +8,36 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 /// 一个通过校验的更新包。
+/// 更新包校验失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateError(String);
+
+impl UpdateError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UpdateError {}
+
+impl From<String> for UpdateError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdatePackage {
     pub version: String,
@@ -27,15 +57,15 @@ impl UpdatePackage {
         url: impl Into<String>,
         size: u64,
         digest: impl Into<String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, UpdateError> {
         let version = version.into();
         let url = url.into();
         let digest = digest.into();
         if version.trim().is_empty() || url.trim().is_empty() || size == 0 {
-            return Err("更新包缺少版本、地址或大小".to_owned());
+            return Err(UpdateError::new("更新包缺少版本、地址或大小"));
         }
         if !digest.is_empty() && !valid_digest(&digest) {
-            return Err("更新包校验和格式非法".to_owned());
+            return Err(UpdateError::new("更新包校验和格式非法"));
         }
         Ok(Self {
             version,
@@ -59,11 +89,11 @@ impl UpdatePackage {
     ///
     /// # Errors
     /// 文件不存在、大小不符或哈希不符。
-    pub fn verify_file(&self, path: &Path) -> Result<(), String> {
-        let metadata =
-            std::fs::metadata(path).map_err(|error| format!("读取更新包失败：{error}"))?;
+    pub fn verify_file(&self, path: &Path) -> Result<(), UpdateError> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| UpdateError::new(format!("读取更新包失败：{error}")))?;
         if !metadata.is_file() || metadata.len() != self.size {
-            return Err("更新包大小不匹配".to_owned());
+            return Err(UpdateError::new("更新包大小不匹配"));
         }
         if self.digest.is_empty() {
             return Ok(());
@@ -74,7 +104,7 @@ impl UpdatePackage {
             .ok_or_else(|| "更新包校验和格式非法".to_owned())?;
         let actual = sha256_file_hex(path)?;
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err("更新包校验和不匹配".to_owned());
+            return Err(UpdateError::new("更新包校验和不匹配"));
         }
         Ok(())
     }
@@ -90,7 +120,7 @@ pub fn select_release(
     releases: &Value,
     current_version: &str,
     asset_name: &str,
-) -> Result<Option<UpdatePackage>, String> {
+) -> Result<Option<UpdatePackage>, UpdateError> {
     let mut latest = parse_version(current_version).ok_or_else(|| "当前版本号非法".to_owned())?;
     let mut selected = None;
     let Some(releases) = releases.as_array() else {
@@ -220,15 +250,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
     text
 }
 
-fn sha256_file_hex(path: &Path) -> Result<String, String> {
+fn sha256_file_hex(path: &Path) -> Result<String, UpdateError> {
     use std::io::Read as _;
-    let mut file = std::fs::File::open(path).map_err(|error| format!("读取更新包失败：{error}"))?;
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| UpdateError::new(format!("读取更新包失败：{error}")))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|error| format!("读取更新包失败：{error}"))?;
+            .map_err(|error| UpdateError::new(format!("读取更新包失败：{error}")))?;
         if read == 0 {
             break;
         }
@@ -333,7 +364,7 @@ mod tests {
         upper.verify_file(&path).unwrap();
         let wrong_size = UpdatePackage::new("1.2.0", "https://dl/app", 13, "").unwrap();
         assert_eq!(
-            wrong_size.verify_file(&path).unwrap_err(),
+            wrong_size.verify_file(&path).unwrap_err().message(),
             "更新包大小不匹配"
         );
         let wrong_hash = UpdatePackage::new(
@@ -344,7 +375,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            wrong_hash.verify_file(&path).unwrap_err(),
+            wrong_hash.verify_file(&path).unwrap_err().message(),
             "更新包校验和不匹配"
         );
         assert!(UpdatePackage::new("", "https://dl/app", 12, "").is_err());
