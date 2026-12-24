@@ -1,7 +1,10 @@
 //! 平台宿主适配：Android/iOS/desktop/Web 的播放、通知、文件与深链。
 
 pub mod android;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod audio;
 pub mod notify;
+
 pub mod update;
 pub mod webview;
 
