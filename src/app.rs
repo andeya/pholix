@@ -13315,7 +13315,6 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
             if let Some(plugins) = &state.plugins {
                 plugins.view(&theme)
             } else {
-                    || state.settings.view(dark, &state.taps),
                 state
                     .text_edit
                     .as_ref()

@@ -504,7 +504,6 @@ mod tests {
         let mut rt = rune::Runtime::new(
             DetailState::new(vod()),
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.picker_view(PickerKind::Flag, true, &pholix_ui::Taps::new())
                 state.picker_view(
                     PickerKind::Flag,
                     &pholix_ui::Theme::new(true, &pholix_ui::Taps::new()),
@@ -518,7 +517,6 @@ mod tests {
         let mut rt = rune::Runtime::new(
             DetailState::new(vod()),
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.picker_view(PickerKind::Episode, true, &pholix_ui::Taps::new())
                 state.picker_view(
                     PickerKind::Episode,
                     &pholix_ui::Theme::new(true, &pholix_ui::Taps::new()),
