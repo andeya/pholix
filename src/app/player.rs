@@ -1,0 +1,784 @@
+//! 播放核心：起播、预加载、进度上报、播放偏好与选集步进。
+
+use super::*;
+
+impl AppState {
+    pub(crate) fn play_selected(&mut self) -> bool {
+        // 用户手动选集/换线路时，丢弃在途的自动换源结果。
+        self.fallback_stage = None;
+        let Some(episode) = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode)
+            .cloned()
+        else {
+            return false;
+        };
+        if episode.url.is_empty() {
+            return false;
+        }
+        let flag = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag)
+            .map_or_else(String::new, |flag| flag.flag.clone());
+        let preloaded = self.take_preloaded(&episode.url, &flag);
+        self.clear_preload();
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        self.error = None;
+        self.apply_playback_metadata(None);
+        self.player_from_live = false;
+        // 自动换源会在这里交接待续位置；手动选集通常为 0。
+        self.result_position_ms = std::mem::take(&mut self.fallback_resume_ms);
+        self.player_back = Screen::Detail;
+        self.screen = Screen::Player;
+        self.episode_url.clone_from(&episode.url);
+        self.history_key = self
+            .current_site
+            .as_ref()
+            .zip(self.detail.as_ref())
+            .map_or_else(String::new, |(site, detail)| {
+                pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0)
+            });
+        if let Some(preloaded) = preloaded {
+            return self.start_preloaded(preloaded);
+        }
+        if let Some(site) = self.current_site.clone()
+            && site.kind == Some(4)
+        {
+            self.pending = catalog::player(site, flag, episode.url.clone(), None);
+            if self.pending.is_some() {
+                return true;
+            }
+        }
+        let header = self
+            .current_site
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |site| site.header.clone());
+        self.start_player(&episode.url, &header, true);
+        true
+    }
+    /// 每帧采样播放器并发送状态变化/10 秒心跳；401/403 后不再上报。
+    pub(crate) fn poll_playback_report(&mut self, now: f64) {
+        while let Ok(reply) = self.report_rx.try_recv() {
+            if matches!(reply, Ok(401 | 403))
+                && let Some(reporter) = self.playback_report.as_mut()
+            {
+                reporter.deny();
+            }
+        }
+        if self.screen != Screen::Player || self.media.is_none() {
+            self.finish_playback_report();
+            return;
+        }
+        if self.playback_report.is_none() {
+            let (Some(item), Some(site)) = (self.report_item.clone(), self.report_site.clone())
+            else {
+                return;
+            };
+            if !pholix_spider::plain::is_spider(&site) {
+                self.report_item = None;
+                return;
+            }
+            self.playback_report = Some(report::Reporter::new(item, now));
+        }
+        let Some(sample) = self.report_sample() else {
+            return;
+        };
+        let actions = match self.playback_report.as_mut() {
+            Some(reporter) => reporter.update(now, &sample),
+            None => return,
+        };
+        for action in actions {
+            let Some(payload) = self
+                .playback_report
+                .as_ref()
+                .map(|reporter| reporter.payload(&action))
+            else {
+                return;
+            };
+            self.send_playback_report(payload);
+        }
+    }
+    /// 结束当前回报会话并发送 `stop`。
+    pub(crate) fn finish_playback_report(&mut self) {
+        let Some(mut reporter) = self.playback_report.take() else {
+            return;
+        };
+        if let Some(sample) = self.report_sample()
+            && let Some(action) = reporter.finish(&sample)
+        {
+            self.send_playback_report(reporter.payload(&action));
+        }
+        self.report_item = None;
+        self.report_site = None;
+    }
+    pub(crate) fn report_sample(&self) -> Option<report::Sample> {
+        let clip = self.media.as_ref()?;
+        let state = clip.state();
+        Some(report::Sample {
+            position: clip.time(),
+            duration: clip.duration(),
+            playing: clip.is_playing(),
+            buffering: matches!(state, rune::PlayerState::Loading),
+            ended: matches!(state, rune::PlayerState::Ended),
+        })
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn send_playback_report(&self, payload: String) {
+        let Some(site) = self.report_site.clone() else {
+            return;
+        };
+        catalog::report(site, payload, self.report_tx.clone(), self.wake.0.clone());
+    }
+    /// 创建播放器；`headers` 只在非空时挂到每个媒体请求。
+    pub(crate) fn start_player(
+        &mut self,
+        source: &str,
+        header: &std::collections::BTreeMap<String, String>,
+        preloadable: bool,
+    ) {
+        let (source, external) = resolve_play_source(source);
+        if let Some(url) = external {
+            self.pending_external_play = Some(url);
+            return;
+        }
+        let Some(source) = source else {
+            return;
+        };
+        let source = source.as_str();
+        let clip = new_clip(source, header);
+        self.start_player_clip(source, clip, header);
+        self.begin_preload_watch(preloadable);
+    }
+    /// 接管已有播放器（预取命中或新建）；起播位置与偏好在这里统一应用。
+    pub(crate) fn start_player_clip(
+        &mut self,
+        source: &str,
+        clip: Player,
+        header: &std::collections::BTreeMap<String, String>,
+    ) {
+        self.playback_failed = false;
+        self.subtitle_note.clear();
+        self.subtitle_more = None;
+        self.subtitle_delay = 0.0;
+        self.media_headers.clone_from(header);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.media_key = new_media_key();
+        }
+        if let Some(old) = self.media.take() {
+            old.pause();
+        }
+        clip.set_muted(false);
+        clip.set_volume(f32::from(self.settings.volume()) / 100.0);
+        clip.set_looping(self.repeat_one);
+        clip.play();
+        self.skip_opening = pholix_playback::skip::TIME_UNSET;
+        self.skip_ending = pholix_playback::skip::TIME_UNSET;
+        self.history_scale = None;
+        if self.detail.is_none() {
+            self.rev_sort = false;
+            self.rev_play = false;
+        }
+        let mut start = self.result_position_ms.max(0);
+        let mut rate = if self.player_from_live {
+            self.play_rate
+        } else {
+            self.settings.settings().speed
+        };
+        if !self.player_from_live
+            && let Some(record) = self.history_db.load(&self.history_key)
+        {
+            if let Some(saved) = history_rate(record.speed) {
+                rate = saved;
+            }
+            self.history_scale = history_scale(record.scale);
+            self.rev_play = record.rev_play;
+            self.skip_opening = record.opening;
+            self.skip_ending = record.ending;
+            let resume =
+                pholix_playback::history::resume_ms(&record, &self.episode_url).unwrap_or(0);
+            start = pholix_playback::skip::start_position_with_result(
+                &self.skip_segments,
+                record.opening,
+                resume,
+                start,
+            );
+        }
+        self.play_rate = rate;
+        clip.set_rate(rate);
+        if start > 0 {
+            clip.seek(start as f64 / 1000.0);
+        }
+        self.result_position_ms = 0;
+        if !self.player_from_live {
+            self.load_danmaku(source);
+            self.start_danmaku_search();
+        }
+        self.media = Some(clip);
+        self.error = None;
+    }
+    /// 清空预取：递增代次让在途结果失效，并释放已解码的播放器。
+    pub(crate) fn clear_preload(&mut self) {
+        self.preload_epoch = self.preload_epoch.wrapping_add(1);
+        self.preloader.clear();
+        self.preload_target = None;
+        self.preload_job = None;
+    }
+    /// 下一集（线路名 + 地址）；直播、解析路径、末集与已选中地址不预取。
+    pub(crate) fn next_preload_episode(&self) -> Option<(String, String)> {
+        let detail = self.detail.as_ref()?;
+        if self.player_from_live {
+            return None;
+        }
+        let flag = detail.selected_flag()?.flag.clone();
+        let current = detail.selected_episode()?;
+        let next = detail.adjacent_episode(!self.rev_play)?;
+        if next.url.is_empty()
+            || next.url == current.url
+            || next.selected
+            || pholix_playback::SourceUrl::is_resolved(&next.url)
+        {
+            return None;
+        }
+        Some((next.url.clone(), flag))
+    }
+    /// 起播后开始 15 秒计时；`preloadable=false` 表示解析路径不能预取。
+    pub(crate) fn begin_preload_watch(&mut self, preloadable: bool) {
+        self.clear_preload();
+        if !preloadable
+            || self.player_from_live
+            || !self.settings.settings().preload_next
+            || self.next_preload_episode().is_none()
+        {
+            return;
+        }
+        self.preloader.update(false);
+    }
+    /// 播放进度推进；累计满 15 秒时触发一次预取。
+    pub(crate) fn preload_tick(&mut self, now: f64, playing: bool) -> bool {
+        if !self.preloader.is_waiting() {
+            return false;
+        }
+        if !self.settings.settings().preload_next {
+            self.clear_preload();
+            return false;
+        }
+        let now_ms = (now * 1000.0) as i64;
+        if !self.preloader.on_time_changed(playing, now_ms) {
+            return false;
+        }
+        self.start_preload_next();
+        true
+    }
+    /// 解析并预解码下一集：type 4 先请求 `playerContent`，其余直接建播放器。
+    pub(crate) fn start_preload_next(&mut self) {
+        let Some((episode_url, flag)) = self.next_preload_episode() else {
+            self.preloader.clear();
+            return;
+        };
+        let Some(site) = self.current_site.clone() else {
+            self.preloader.clear();
+            return;
+        };
+        if site.kind == Some(4) {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let Some(rx) =
+                    catalog::player(site, flag.clone(), episode_url.clone(), self.wake.0.clone())
+                else {
+                    self.preloader.clear();
+                    return;
+                };
+                self.preload_job = Some(PreloadJob {
+                    epoch: self.preload_epoch,
+                    episode_url,
+                    flag,
+                    rx,
+                });
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (flag, episode_url);
+                self.preloader.clear();
+            }
+            return;
+        }
+        let clip = new_clip(&episode_url, &site.header);
+        clip.preload();
+        self.preload_target = Some(PreloadedVod {
+            source: episode_url.clone(),
+            episode_url,
+            flag,
+            header: site.header,
+            result: None,
+            clip,
+        });
+    }
+    /// 收取 type 4 预取请求；代次不符或连接断开时丢弃。
+    pub(crate) fn poll_preload_job(&mut self) -> bool {
+        let Some(job) = self.preload_job.take() else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Ok(Loaded::Play(play)) => {
+                self.accept_preload(*play, job.epoch, &job.episode_url, &job.flag);
+                true
+            }
+            Ok(_) => {
+                if job.epoch == self.preload_epoch {
+                    self.clear_preload();
+                }
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.preload_job = Some(job);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                if job.epoch == self.preload_epoch {
+                    self.clear_preload();
+                }
+                true
+            }
+        }
+    }
+    /// type 4 的预取结果：拒绝需要二次解析/空地址的载荷。
+    pub(crate) fn accept_preload(
+        &mut self,
+        play: VodResult,
+        epoch: u64,
+        episode_url: &str,
+        flag: &str,
+    ) {
+        if epoch != self.preload_epoch
+            || self.screen != Screen::Player
+            || !self.settings.settings().preload_next
+        {
+            return;
+        }
+        let Some((expected_url, expected_flag)) = self.next_preload_episode() else {
+            self.clear_preload();
+            return;
+        };
+        if expected_url != episode_url
+            || expected_flag != flag
+            || play.parse == Some(1)
+            || !play.msg.is_empty()
+        {
+            self.clear_preload();
+            return;
+        }
+        let Some(url) = play.url.as_ref() else {
+            self.clear_preload();
+            return;
+        };
+        let index = usize::try_from(url.position).unwrap_or_default();
+        let source = url
+            .values
+            .get(index)
+            .or_else(|| url.values.first())
+            .map(|value| value.v.clone())
+            .unwrap_or_default();
+        if source.is_empty() {
+            self.clear_preload();
+            return;
+        }
+        let clip = new_clip(&source, &play.header);
+        clip.preload();
+        self.preload_target = Some(PreloadedVod {
+            episode_url: episode_url.to_owned(),
+            flag: flag.to_owned(),
+            source,
+            header: play.header.clone(),
+            result: Some(Box::new(play)),
+            clip,
+        });
+    }
+    /// 取走与目标剧集/线路匹配且未失败的预取。
+    pub(crate) fn take_preloaded(&mut self, episode_url: &str, flag: &str) -> Option<PreloadedVod> {
+        let target = self.preload_target.take()?;
+        accepts_preload(&target, episode_url, flag).then_some(target)
+    }
+    /// 接管预取播放器；type 4 载荷里的字幕/弹幕/跳过一并应用。
+    pub(crate) fn start_preloaded(&mut self, preloaded: PreloadedVod) -> bool {
+        if let Some(play) = preloaded.result.as_deref() {
+            self.apply_play_metadata(play);
+        }
+        self.start_player_clip(&preloaded.source, preloaded.clip, &preloaded.header);
+        self.begin_preload_watch(true);
+        true
+    }
+    /// Refresh film/episode names from the current detail and optional payload.
+    pub(crate) fn apply_playback_metadata(&mut self, result: Option<&VodResult>) {
+        let Some((title, artist, episode_label, artwork)) =
+            self.detail.as_ref().and_then(|detail| {
+                let episode = detail.selected_episode()?;
+                let metadata = pholix_playback::metadata::MediaMetadata::from_vod(
+                    detail.vod(),
+                    detail.selected_flag(),
+                    episode,
+                    result,
+                );
+                Some((
+                    if metadata.title.is_empty() {
+                        episode.name.clone()
+                    } else {
+                        metadata.title
+                    },
+                    metadata.artist,
+                    metadata.episode_label,
+                    metadata.artwork,
+                ))
+            })
+        else {
+            return;
+        };
+        self.player_title = title;
+        self.player_artist = artist;
+        self.player_episode_label = episode_label;
+        self.player_artwork = artwork;
+    }
+    /// 播放载荷里与当前会话有关的字段。
+    pub(crate) fn apply_play_metadata(&mut self, play: &VodResult) {
+        self.push_log(pholix_ui::tf!("log.play", ("title", &self.player_title)));
+        self.finish_playback_report();
+        self.report_item = play.playback_report.clone();
+        self.report_site = self.current_site.clone();
+        self.load_subtitles(&play.subs);
+        self.skip_segments = play
+            .skip_segments
+            .iter()
+            .filter_map(pholix_playback::skip::Segment::from_model)
+            .collect();
+        self.set_danmaku_sources(play.danmaku.clone());
+        self.rebuild_danmaku_tracks();
+        self.result_position_ms = play.position.unwrap_or(0).max(0);
+        self.apply_playback_metadata(Some(play));
+    }
+    /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
+    pub(crate) fn save_history(&mut self, time: f64, duration: Option<f64>, ended: bool, now: f64) {
+        if self.player_from_live
+            || self.history_key.is_empty()
+            || self.settings.settings().incognito
+            || now - self.history_at < 2.0
+        {
+            return;
+        }
+        self.history_at = now;
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let vod = detail.vod();
+        let position = if ended { 0 } else { (time * 1000.0) as i64 };
+        let duration = duration.map_or(0, |value| (value * 1000.0) as i64);
+        let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
+        if record.key.is_empty() {
+            record.opening = pholix_playback::skip::TIME_UNSET;
+            record.ending = pholix_playback::skip::TIME_UNSET;
+        }
+        record.key.clone_from(&self.history_key);
+        record.vod_pic = Some(vod.vod_pic.clone());
+        record.vod_name = Some(vod.vod_name.clone());
+        record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
+        record.vod_remarks = Some(vod.vod_remarks.clone());
+        record.episode_url = Some(self.episode_url.clone());
+        record.create_time = now_millis();
+        record.position = position;
+        record.duration = duration;
+        self.merge_history(&mut record);
+        self.history_db.save(&record);
+    }
+    /// 保存前合并同名历史（TV `History.merge`）：同名且时长差不超过 10 分钟的
+    /// 旧记录把片头/片尾让给新记录后删除。
+    pub(crate) fn merge_history(&mut self, record: &mut pholix_store::model::HistoryRecord) {
+        let Some(name) = record.vod_name.as_deref() else {
+            return;
+        };
+        let items = self.history_db.named(name);
+        let merged = pholix_playback::history::merge_same_name(record, &items);
+        if let Some(opening) = merged.opening {
+            record.opening = opening;
+        }
+        if let Some(ending) = merged.ending {
+            record.ending = ending;
+        }
+        for key in &merged.delete_keys {
+            self.history_db.delete_history(key);
+        }
+    }
+    /// 当前播放是否可写历史：只在点播播放页且有历史键时。
+    pub(crate) fn can_record_history(&self) -> bool {
+        self.screen == Screen::Player && !self.player_from_live && !self.history_key.is_empty()
+    }
+    /// 读改写当前历史记录；无痕模式只改内存，新记录补齐剧集信息。
+    pub(crate) fn persist_history(
+        &mut self,
+        update: impl FnOnce(&mut pholix_store::model::HistoryRecord),
+    ) {
+        if !self.can_record_history() || self.settings.settings().incognito {
+            return;
+        }
+        let mut record = self.history_db.load(&self.history_key).unwrap_or_default();
+        if record.key.is_empty() {
+            record.opening = pholix_playback::skip::TIME_UNSET;
+            record.ending = pholix_playback::skip::TIME_UNSET;
+            if let Some(detail) = self.detail.as_ref() {
+                let vod = detail.vod();
+                record.vod_pic = Some(vod.vod_pic.clone());
+                record.vod_name = Some(vod.vod_name.clone());
+                record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
+                record.vod_remarks = Some(vod.vod_remarks.clone());
+                record.episode_url = Some(self.episode_url.clone());
+            }
+        }
+        record.key.clone_from(&self.history_key);
+        update(&mut record);
+        self.history_db.save(&record);
+    }
+    /// 把当前片头/片尾写回历史。
+    pub(crate) fn persist_skip_values(&mut self) {
+        let (opening, ending) = (self.skip_opening, self.skip_ending);
+        self.persist_history(|record| {
+            record.opening = opening;
+            record.ending = ending;
+        });
+    }
+    /// 当前画面比例：历史手写值优先，否则用设置页默认。
+    pub(crate) fn scale_mode(&self) -> u8 {
+        self.history_scale
+            .unwrap_or_else(|| self.settings.scale_mode())
+    }
+    /// 切换画面比例：点播有历史时写回该条历史，否则改全局默认。
+    pub(crate) fn cycle_scale(&mut self) -> bool {
+        let next = (self.scale_mode() + 1) % 3;
+        self.set_scale(next);
+        true
+    }
+    /// 写入画面比例（TV `VideoActivity.setScale`）。
+    pub(crate) fn set_scale(&mut self, mode: u8) -> bool {
+        let mode = mode.min(2);
+        if self.can_record_history() {
+            self.history_scale = Some(mode);
+            self.persist_history(|record| record.scale = i32::from(mode));
+        } else {
+            self.history_scale = None;
+            self.settings.set_scale_mode(mode);
+            save_settings(self.settings.settings());
+        }
+        true
+    }
+    /// 把当前倍速写回历史（TV `VodPlaybackController.setSpeed`）。
+    pub(crate) fn record_speed(&mut self, rate: f32) {
+        if self.can_record_history() {
+            self.persist_history(|record| record.speed = rate);
+        }
+    }
+    /// 把当前播放位置设为片头（TV `onOpening`）。
+    pub(crate) fn mark_opening(&mut self) -> bool {
+        let Some((position, duration)) = self.media.as_ref().map(|clip| {
+            (
+                (clip.time() * 1000.0) as i64,
+                (clip.duration().unwrap_or_default() * 1000.0) as i64,
+            )
+        }) else {
+            return false;
+        };
+        self.set_opening(position, duration)
+    }
+    /// 校验并写入片头手写值；超出 TV 限制时提示并拒绝。
+    pub(crate) fn set_opening(&mut self, position_ms: i64, duration_ms: i64) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
+            self.subtitle_note = pholix_ui::t!("player.err_opening_position").to_owned();
+            return false;
+        }
+        self.skip_opening = position_ms;
+        self.persist_skip_values();
+        let note = pholix_ui::tf!(
+            "player.opening_set",
+            ("time", &clock(position_ms as f64 / 1000.0))
+        );
+        self.push_log(note.clone());
+        self.subtitle_note = note;
+        true
+    }
+    /// 把当前播放位置到片尾的时长设为片尾（TV `onEnding`）。
+    pub(crate) fn mark_ending(&mut self) -> bool {
+        let Some((position, duration)) = self.media.as_ref().map(|clip| {
+            (
+                (clip.time() * 1000.0) as i64,
+                (clip.duration().unwrap_or_default() * 1000.0) as i64,
+            )
+        }) else {
+            return false;
+        };
+        self.set_ending(position, duration)
+    }
+    /// 校验并写入片尾手写值（存距片尾的毫秒数）。
+    pub(crate) fn set_ending(&mut self, position_ms: i64, duration_ms: i64) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
+            self.subtitle_note = pholix_ui::t!("player.err_ending_position").to_owned();
+            return false;
+        }
+        let ending = duration_ms - position_ms;
+        self.skip_ending = ending;
+        self.persist_skip_values();
+        let note = pholix_ui::tf!(
+            "player.ending_set",
+            ("time", &clock(ending as f64 / 1000.0))
+        );
+        self.push_log(note.clone());
+        self.subtitle_note = note;
+        true
+    }
+    /// 片头恢复自动跳过（TV `onOpeningReset`）。
+    pub(crate) fn reset_opening(&mut self) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        self.skip_opening = pholix_playback::skip::AUTO_SKIP;
+        self.persist_skip_values();
+        self.push_log(pholix_ui::t!("player.opening_reset_done").to_owned());
+        self.subtitle_note = pholix_ui::t!("player.opening_reset_done").to_owned();
+        true
+    }
+    /// 片尾恢复自动跳过（TV `onEndingReset`）。
+    pub(crate) fn reset_ending(&mut self) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        self.skip_ending = pholix_playback::skip::AUTO_SKIP;
+        self.persist_skip_values();
+        self.push_log(pholix_ui::t!("player.ending_reset_done").to_owned());
+        self.subtitle_note = pholix_ui::t!("player.ending_reset_done").to_owned();
+        true
+    }
+    /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
+    pub(crate) fn step_episode(&mut self, next: bool) -> bool {
+        if self.player_from_live {
+            let forward = if self.settings.settings().live_invert {
+                !next
+            } else {
+                next
+            };
+            return self.switch_live_channel(forward);
+        }
+        let forward = if self.rev_play { !next } else { next };
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if !detail.move_episode(forward) {
+            return false;
+        }
+        self.play_selected()
+    }
+    /// 选集倒序开关（TV `onRevSort`）：立即反转当前详情剧集并写回历史。
+    pub(crate) fn toggle_rev_sort(&mut self) -> bool {
+        if self.player_from_live || self.screen != Screen::Player {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        self.rev_sort = !self.rev_sort;
+        detail.reverse_episodes();
+        let rev = self.rev_sort;
+        self.persist_history(|record| record.rev_sort = rev);
+        self.subtitle_note = if rev {
+            pholix_ui::t!("player.episodes_sorted_desc")
+        } else {
+            pholix_ui::t!("player.episodes_sorted_asc")
+        }
+        .to_owned();
+        true
+    }
+    /// 倒序播放开关（TV `onRevPlay`）：后续下一集/预取方向反转并写回历史。
+    pub(crate) fn toggle_rev_play(&mut self) -> bool {
+        if self.player_from_live || self.screen != Screen::Player {
+            return false;
+        }
+        if self.detail.is_none() {
+            return false;
+        }
+        self.rev_play = !self.rev_play;
+        let rev = self.rev_play;
+        self.persist_history(|record| record.rev_play = rev);
+        self.subtitle_note = if rev {
+            pholix_ui::t!("player.play_desc_on")
+        } else {
+            pholix_ui::t!("player.play_asc_on")
+        }
+        .to_owned();
+        true
+    }
+    /// 倍速步进，限制在 0.25x–4x。
+    pub(crate) fn change_rate(&mut self, delta: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let rate = (clip.rate() + delta).clamp(0.25, 4.0);
+        clip.set_rate(rate);
+        self.play_rate = rate;
+        self.settings.set_speed(rate);
+        self.record_speed(rate);
+        self.persist_play_prefs();
+        true
+    }
+    /// 调音量并落盘；返回是否已开始播放。
+    pub(crate) fn adjust_player_volume(&mut self, delta: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        clip.set_volume((clip.volume() + delta).clamp(0.0, 1.0));
+        self.persist_volume();
+        true
+    }
+    pub(crate) fn persist_volume(&mut self) {
+        let Some(clip) = self.media.as_ref() else {
+            return;
+        };
+        self.settings
+            .set_volume((clip.volume() * 100.0).round() as u8);
+        save_settings(self.settings.settings());
+    }
+    /// 把播放页的开关写回偏好文件（倍速由 `change_rate`/遥控命令单独落盘）。
+    pub(crate) fn persist_play_prefs(&mut self) {
+        self.settings.set_playing(self.danmaku_on, self.subtitle_on);
+        save_settings(self.settings.settings());
+    }
+    /// 开关单集循环；同步到当前播放器，下一集起播沿用该状态。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_repeat_one(&mut self, on: bool) -> bool {
+        if self.repeat_one == on {
+            return false;
+        }
+        self.repeat_one = on;
+        if let Some(clip) = self.media.as_ref() {
+            clip.set_looping(on);
+        }
+        true
+    }
+    /// 片尾自动下一集；没有下一集时留在播放页。
+    pub(crate) fn play_next_episode(&mut self) -> bool {
+        if self.player_from_live {
+            return false;
+        }
+        let forward = !self.rev_play;
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        if !detail.move_episode(forward) {
+            return false;
+        }
+        self.play_selected()
+    }
+}

@@ -1425,6 +1425,17 @@ pub fn proxy(
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response {
+    handle_proxy_with(request, proxy)
+}
+
+/// `/proxy` 的路由层：把请求解析成插件调用并包装响应；插件查找由调用方注入，
+/// 便于在不碰进程级站点表的前提下单独验证路由语义。
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+fn handle_proxy_with(
+    request: &pholix_server::Request,
+    lookup: impl Fn(&str, &std::collections::BTreeMap<String, String>) -> Result<ProxyResponse, String>,
+) -> pholix_server::Response {
     if request.path != "/proxy" {
         return pholix_server::Response::text(404, "text/plain", "not found");
     }
@@ -1441,7 +1452,7 @@ pub fn handle_proxy(request: &pholix_server::Request) -> pholix_server::Response
         return pholix_server::Response::text(400, "text/plain", "missing siteKey");
     };
     params.extend(request.headers.clone());
-    let mut response = match proxy(&site_key, &params) {
+    let mut response = match lookup(&site_key, &params) {
         Ok(response) => pholix_server::Response {
             status: response.status,
             content_type: response.content_type,
@@ -1744,11 +1755,6 @@ mod tests {
     fn proxy_route_calls_the_configured_plugin() {
         let mut site = site(serve_plugin());
         site.key = "js-proxy-route".to_owned();
-        let config = pholix_core::config::VodConfig {
-            sites: vec![site.clone()],
-            ..pholix_core::config::VodConfig::default()
-        };
-        configure(&config);
         let request = pholix_server::Request {
             method: "GET".to_owned(),
             path: "/proxy".to_owned(),
@@ -1761,35 +1767,38 @@ mod tests {
             body: Vec::new(),
             remote: None,
         };
-        let response = handle_proxy(&request);
+        let lookup = |key: &str, params: &std::collections::BTreeMap<String, String>| {
+            assert_eq!(key, site.key.as_str());
+            js_spider::proxy(&site, params)
+                .map_err(|error| error.to_string())
+                .and_then(|json| parse_proxy(&json))
+        };
+        let response = handle_proxy_with(&request, lookup);
         assert_eq!(response.status, 200);
         assert_eq!(response.body, b"p=abc");
-        let form = handle_proxy(&pholix_server::Request {
-            method: "POST".to_owned(),
-            headers: std::collections::BTreeMap::from([(
-                "content-type".to_owned(),
-                "application/x-www-form-urlencoded; charset=utf-8".to_owned(),
-            )]),
-            body: b"url=xyz%20x".to_vec(),
-            ..request.clone()
-        });
+        let form = handle_proxy_with(
+            &pholix_server::Request {
+                method: "POST".to_owned(),
+                headers: std::collections::BTreeMap::from([(
+                    "content-type".to_owned(),
+                    "application/x-www-form-urlencoded; charset=utf-8".to_owned(),
+                )]),
+                body: b"url=xyz%20x".to_vec(),
+                ..request.clone()
+            },
+            lookup,
+        );
         assert_eq!(form.status, 200);
         assert_eq!(form.body, b"p=xyz x");
-        assert_eq!(
-            handle_proxy(&pholix_server::Request {
+        let other = handle_proxy_with(
+            &pholix_server::Request {
                 path: "/other".to_owned(),
                 ..request.clone()
-            })
-            .status,
-            404
+            },
+            lookup,
         );
-        let missing = handle_proxy(&pholix_server::Request {
-            query: std::collections::BTreeMap::from([(
-                "siteKey".to_owned(),
-                "js-missing-site".to_owned(),
-            )]),
-            ..request
-        });
+        assert_eq!(other.status, 404);
+        let missing = handle_proxy_with(&request, |_key, _params| Err("未知站点".to_owned()));
         assert_eq!(missing.status, 502);
         assert_eq!(
             missing.headers.get("X-TV-Proxy-Error").map(String::as_str),
