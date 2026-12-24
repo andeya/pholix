@@ -67,13 +67,11 @@ mod tests {
 
     #[test]
     fn ignores_other_paths() {
-        assert!(
-            handle(&Request {
-                path: "/tv".to_owned(),
-                ..request("GET", &[])
-            })
-            .is_none()
-        );
+        assert!(handle(&Request {
+            path: "/tv".to_owned(),
+            ..request("GET", &[])
+        })
+        .is_none());
     }
 
     #[test]

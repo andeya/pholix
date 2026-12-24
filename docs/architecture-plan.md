@@ -211,3 +211,37 @@ crates/
 - P3：其余 crate 的 `Result<_, String>`（`pholix-platform::update` 等）分批类型化。
 - P5：`features/{library,dlna,remote}` 仍为注释壳，需承接 `src/app/{library,services}` 的状态。
 - P6：dryer ≥0.80 183 组、≥0.90 9 组待清理（拆分新增了少量短函数相似对）。
+
+## 本轮追加（P3 分批类型化 + P6 首批）
+
+已完成错误类型化的 crate（公开 API 不再用 `String` 表达失败）：
+
+| crate | 新类型 | 备注 |
+|---|---|---|
+| `pholix-subtitle` | `ParseError`（站点响应）、`SubtitleError`（文本/压缩包） | app 边界转字符串 |
+| `pholix-platform` | `PlatformError` | 更新、Intent、音频 |
+| `pholix-danmaku` | `DanmakuError` | fetch/parser/search |
+| `pholix-js` | `JsError`（`html::query`） | 其余为 crate 内部私有辅助 |
+| `pholix-server` | `ServerError` | 监听与请求解析 |
+| `pholix-remote` | `RemoteError` | `start` |
+| `pholix-core` | `UpdateError` | 更新包校验与版本选择 |
+| `pholix-dlna` | `MediaProxyError` | 媒体代理启动 |
+
+**刻意保留 `String` 的位置**（不属公开 API 的错误契约）：
+- `pholix-js` / `pholix-remote` / `pholix-server::spider` 的私有辅助函数与线程内构造；
+- 通道载荷 `Sender<Result<Vec<u8>, String>>`（remote 截图回调）、
+  `finish_test(Result<String, String>)`（settings 测试结果展示）。
+这些不是「调用方需要按类型分支」的错误，改成枚举只会增加无谓的泛化。
+
+P6 首批：`typed_list` 去重（core 定义、live 复用）、`escape` 三处合一处（dlna）。
+dryer ≥0.80 从 183 降到 **179**。
+
+## 仍开放（按优先级）
+
+1. **P5**：`features/{library,dlna,remote}` 仍是注释壳。需要把 `src/app/library.rs`
+   与 `src/app/services.rs` 的状态与测试迁进对应 feature，并在 `Cargo.toml` 里
+   把依赖从根包挪到 feature。
+2. **P3 残余**：`pholix-py`（`PyError` 待引入）、`pholix-net`（`ws::request`、
+   `doh_config::new`）、`pholix-subtitle` 剩余 1 处、`pholix-playback` 1 处。
+3. **P6 残余**：dryer ≥0.80 仍有 179 组，多数是同构的小函数对（如 dlna 的
+   `transport`/`actions` 字符串映射），需要人工判断是否值得抽象。

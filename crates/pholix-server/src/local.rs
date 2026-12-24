@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 
 use chrono::TimeZone;
 
-use crate::{Request, Response, decode, parse_form};
+use crate::{decode, parse_form, Request, Response};
 
 const ZIP_ENTRY_LIMIT: usize = 4096;
 const ZIP_BYTE_LIMIT: u64 = 512 * 1024 * 1024;

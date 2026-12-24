@@ -146,7 +146,7 @@ pub fn handle(request: &Request, store: &CacheStore) -> Response {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests assert on known-good fixtures")]
 
-    use super::{CacheStore, handle};
+    use super::{handle, CacheStore};
     use crate::Request;
 
     fn request(query: &[(&str, &str)]) -> Request {
@@ -197,11 +197,9 @@ mod tests {
         assert_eq!(response.body, b"v");
         let response = handle(&request(&[("do", "del"), ("key", "k")]), &store);
         assert_eq!(response.status, 200);
-        assert!(
-            handle(&request(&[("do", "get"), ("key", "k")]), &store)
-                .body
-                .is_empty()
-        );
+        assert!(handle(&request(&[("do", "get"), ("key", "k")]), &store)
+            .body
+            .is_empty());
         assert_eq!(
             handle(&request(&[("do", "get"), ("key", "")]), &store).status,
             400

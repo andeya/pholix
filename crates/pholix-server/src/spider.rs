@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 use crate::spider_source::{SourceError, SpiderSource};
 use crate::{Request, Response};
@@ -2004,11 +2004,9 @@ mod tests {
                 .status,
             403
         );
-        assert!(
-            service
-                .handle(&request("GET", "/other", None, None))
-                .is_none()
-        );
+        assert!(service
+            .handle(&request("GET", "/other", None, None))
+            .is_none());
     }
     #[test]
     fn lists_source_files_under_the_root() {

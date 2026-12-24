@@ -40,7 +40,6 @@ impl From<String> for PlatformError {
     }
 }
 
-
 /// 用系统外部能力打开 `url`：Android 走 `ACTION_VIEW`，其它平台返回不支持
 /// （调用方回退到 Rune 的 `Tx::open_url`）。
 ///
