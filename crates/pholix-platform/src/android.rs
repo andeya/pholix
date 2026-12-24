@@ -1,0 +1,321 @@
+//! Android JNI 宿主桥：任意 scheme 的外部拉起与 APK 安装。
+//!
+//! TV 这两件事都在 Java 侧（`Intent`、`PackageInstaller`）；这里用 `jni` crate 直接调
+//! 同名 Android API，不写 Java/Kotlin 胶水。上下文取 `ActivityThread.getApplication()`，
+//! 因此所有 Intent 都带 `FLAG_ACTIVITY_NEW_TASK`。其它平台返回「不支持」，由上层回退。
+
+use std::path::Path;
+
+/// 用系统默认应用打开 `uri`（`ACTION_VIEW`），`mime` 非空时一并设置类型。
+///
+/// # Errors
+/// 非 Android 目标、JNI 不可用或 Activity 拒绝该 Intent。
+pub fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
+    if uri.trim().is_empty() {
+        return Err("外部地址为空".to_owned());
+    }
+    #[cfg(target_os = "android")]
+    {
+        imp::start_intent(uri, mime)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = mime;
+        Err("当前平台不支持外部拉起".to_owned())
+    }
+}
+
+/// 走 `PackageInstaller` 安装 `path` 指向的 APK（系统弹安装确认框）。
+///
+/// # Errors
+/// 非 Android 目标、读包失败、缺 `REQUEST_INSTALL_PACKAGES` 或系统拒绝会话。
+pub fn install_package(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        imp::install_package(path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = path;
+        Err("当前平台不支持安装 APK".to_owned())
+    }
+}
+
+#[cfg(target_os = "android")]
+mod imp {
+    #![allow(unsafe_code, reason = "Android 宿主能力只能经 JNI 取得")]
+
+    use std::fmt;
+    use std::io::Read as _;
+    use std::path::Path;
+    use std::sync::LazyLock;
+
+    use jni::objects::{JObject, JValue};
+    use jni::sys::{JavaVM as RawJavaVM, jint};
+    use jni::{JNIEnv, JavaVM};
+
+    const FLAG_ACTIVITY_NEW_TASK: jint = 0x1000_0000;
+    const MODE_FULL_INSTALL: jint = 1;
+    const FLAG_IMMUTABLE: jint = 0x0400_0000;
+    const FLAG_UPDATE_CURRENT: jint = 0x0800_0000;
+    const CHUNK: usize = 64 * 1024;
+
+    /// 进程内已创建的 JVM；首次使用时向 JNI 查询。
+    static VM: LazyLock<Result<JavaVM, String>> = LazyLock::new(create_vm);
+
+    /// JNI 调用与本地 IO 的统一错误。
+    pub(super) enum BridgeError {
+        Jni(jni::errors::Error),
+        Io(std::io::Error),
+        Message(String),
+    }
+
+    impl fmt::Display for BridgeError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Jni(error) => write!(f, "JNI 调用失败：{error}"),
+                Self::Io(error) => write!(f, "读写失败：{error}"),
+                Self::Message(message) => f.write_str(message),
+            }
+        }
+    }
+
+    impl From<jni::errors::Error> for BridgeError {
+        fn from(error: jni::errors::Error) -> Self {
+            Self::Jni(error)
+        }
+    }
+
+    impl From<std::io::Error> for BridgeError {
+        fn from(error: std::io::Error) -> Self {
+            Self::Io(error)
+        }
+    }
+
+    fn vm() -> Result<&'static JavaVM, BridgeError> {
+        match &*VM {
+            Ok(vm) => Ok(vm),
+            Err(message) => Err(BridgeError::Message(message.clone())),
+        }
+    }
+
+    /// 取 `rune::android_main!` 生成的 `JNI_OnLoad` 记下的进程 `JavaVM*`。
+    ///
+    /// Android 应用进程不能调用 `JNI_GetCreatedJavaVMs`（NDK 不导出该符号，链接期即失败），
+    /// 唯一可靠的来源是 ART 在加载 `cdylib` 时传给 `JNI_OnLoad` 的 `JavaVM*`。
+    fn create_vm() -> Result<JavaVM, String> {
+        let pointer = rune_core::android_jni::notify_vm();
+        if pointer.is_null() {
+            return Err("JNI_OnLoad 尚未运行，取不到 JavaVM".to_owned());
+        }
+        // SAFETY: 指针是 ART 传给 JNI_OnLoad 的进程级 JavaVM，进程存活期间不会失效；
+        // jni::JavaVM 没有 Drop，进程内只存一份静态引用，不会去销毁它。
+        unsafe { JavaVM::from_raw(pointer.cast::<RawJavaVM>()) }.map_err(|error| error.to_string())
+    }
+
+    /// `ActivityThread.currentActivityThread().getApplication()`。
+    fn application<'local>(env: &mut JNIEnv<'local>) -> Result<JObject<'local>, BridgeError> {
+        let thread = env
+            .call_static_method(
+                "android/app/ActivityThread",
+                "currentActivityThread",
+                "()Landroid/app/ActivityThread;",
+                &[],
+            )?
+            .l()?;
+        let context = env
+            .call_method(
+                &thread,
+                "getApplication",
+                "()Landroid/app/Application;",
+                &[],
+            )?
+            .l()?;
+        if context.is_null() {
+            return Err(BridgeError::Message("Android 上下文不可用".to_owned()));
+        }
+        Ok(context)
+    }
+
+    pub(super) fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
+        let vm = vm().map_err(|error| error.to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|error| format!("JNI 附加失败：{error}"))?;
+        view_intent(&mut env, uri, mime).map_err(|error| format!("无法打开 {uri}：{error}"))
+    }
+
+    fn view_intent(env: &mut JNIEnv<'_>, uri: &str, mime: Option<&str>) -> Result<(), BridgeError> {
+        let context = application(env)?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&JObject::from(action))],
+        )?;
+        let text = env.new_string(uri)?;
+        let parsed = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&JObject::from(text))],
+            )?
+            .l()?;
+        env.call_method(
+            &intent,
+            "setData",
+            "(Landroid/net/Uri;)Landroid/content/Intent;",
+            &[JValue::Object(&parsed)],
+        )?;
+        if let Some(mime) = mime {
+            let text = env.new_string(mime)?;
+            env.call_method(
+                &intent,
+                "setType",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&JObject::from(text))],
+            )?;
+        }
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+        )?;
+        env.call_method(
+            &context,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn install_package(path: &Path) -> Result<(), String> {
+        let file = std::fs::File::open(path).map_err(|error| format!("读取安装包失败：{error}"))?;
+        let vm = vm().map_err(|error| error.to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|error| format!("JNI 附加失败：{error}"))?;
+        write_session(&mut env, file).map_err(|error| format!("安装失败：{error}"))
+    }
+
+    fn write_session(env: &mut JNIEnv<'_>, mut file: std::fs::File) -> Result<(), BridgeError> {
+        let context = application(env)?;
+        let manager = env
+            .call_method(
+                &context,
+                "getPackageManager",
+                "()Landroid/content/pm/PackageManager;",
+                &[],
+            )?
+            .l()?;
+        let installer = env
+            .call_method(
+                &manager,
+                "getPackageInstaller",
+                "()Landroid/content/pm/PackageInstaller;",
+                &[],
+            )?
+            .l()?;
+        let params = env.new_object(
+            "android/content/pm/PackageInstaller$SessionParams",
+            "(I)V",
+            &[JValue::Int(MODE_FULL_INSTALL)],
+        )?;
+        let session = env
+            .call_method(
+                &installer,
+                "createSession",
+                "(Landroid/content/pm/PackageInstaller$SessionParams;)I",
+                &[JValue::Object(&params)],
+            )?
+            .i()?;
+        let output = env
+            .call_method(
+                &installer,
+                "openWrite",
+                "(I)Ljava/io/OutputStream;",
+                &[JValue::Int(session)],
+            )?
+            .l()?;
+        let mut buffer = vec![0_u8; CHUNK];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            let bytes = env.byte_array_from_slice(&buffer[..read])?;
+            env.call_method(
+                &output,
+                "write",
+                "([B)V",
+                &[JValue::Object(&JObject::from(bytes))],
+            )?;
+        }
+        env.call_method(&output, "close", "()V", &[])?;
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        let pending = env
+            .call_static_method(
+                "android/app/PendingIntent",
+                "getBroadcast",
+                "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                &[
+                    JValue::Object(&context),
+                    JValue::Int(0),
+                    JValue::Object(&intent),
+                    JValue::Int(FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT),
+                ],
+            )?
+            .l()?;
+        let sender = env
+            .call_method(
+                &pending,
+                "getIntentSender",
+                "()Landroid/content/IntentSender;",
+                &[],
+            )?
+            .l()?;
+        env.call_method(
+            &installer,
+            "commit",
+            "(ILandroid/content/IntentSender;)V",
+            &[JValue::Int(session), JValue::Object(&sender)],
+        )?;
+        Ok(())
+    }
+
+    impl From<BridgeError> for String {
+        fn from(error: BridgeError) -> Self {
+            error.to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn rejects_empty_uri() {
+        assert!(start_intent("  ", None).is_err());
+    }
+
+    #[test]
+    fn reports_unsupported_off_android() {
+        if cfg!(target_os = "android") {
+            return;
+        }
+        assert_eq!(
+            start_intent("https://example.com", None).unwrap_err(),
+            "当前平台不支持外部拉起"
+        );
+        assert_eq!(
+            install_package(Path::new("/tmp/app.apk")).unwrap_err(),
+            "当前平台不支持安装 APK"
+        );
+    }
+}

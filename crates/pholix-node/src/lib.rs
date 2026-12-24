@@ -1,1 +1,118 @@
-//! Node 爬虫兼容层：QuickJS shim、桌面 sidecar 与 Android libnode 宿主抽象。
+//! Node 内置模块子集（`node:` 协议），以纯 JS 实现在 QuickJS 里运行。
+//!
+//! `pholix-js` 的模块解析器把 `node:path` 之类的请求转给 [`module`]，得到 `export` 包装后的源码。
+//! 只覆盖 TV 的 Node 插件用到的子集；`fs`/`zlib`/`stream`/`child_process` 需要宿主能力，不提供。
+
+/// 共享运行时（`Buffer`、长度编码表等）；每个 `node:` 模块源码都内联它，靠全局标记只求值一次。
+const CORE: &str = include_str!("../assets/node.js");
+
+/// 已实现的内置模块与其命名导出。
+const BUILTINS: &[(&str, &[&str])] = &[
+    (
+        "path",
+        &[
+            "join",
+            "resolve",
+            "normalize",
+            "basename",
+            "dirname",
+            "extname",
+            "isAbsolute",
+            "parse",
+            "format",
+            "sep",
+            "delimiter",
+            "posix",
+            "win32",
+        ],
+    ),
+    (
+        "querystring",
+        &[
+            "parse",
+            "stringify",
+            "encode",
+            "decode",
+            "escape",
+            "unescape",
+        ],
+    ),
+    ("events", &["EventEmitter"]),
+    (
+        "buffer",
+        &[
+            "Buffer",
+            "base64Encode",
+            "base64Decode",
+            "hexEncode",
+            "hexDecode",
+        ],
+    ),
+    ("crypto", &["createHash", "randomBytes"]),
+    ("http", &["request", "get", "Agent", "STATUS_CODES"]),
+    ("https", &["request", "get", "Agent", "STATUS_CODES"]),
+    (
+        "url",
+        &["parse", "format", "resolve", "URL", "URLSearchParams"],
+    ),
+    (
+        "os",
+        &[
+            "EOL", "platform", "arch", "type", "tmpdir", "homedir", "cpus", "hostname", "release",
+        ],
+    ),
+    (
+        "process",
+        &[
+            "env", "argv", "platform", "version", "versions", "nextTick", "cwd", "on",
+        ],
+    ),
+];
+
+/// `node:` 模块源码；未知模块返回 `None`（解析器据此报错）。
+#[must_use]
+pub fn module(specifier: &str) -> Option<String> {
+    let name = specifier.strip_prefix("node:").unwrap_or(specifier);
+    let (module, names) = BUILTINS.iter().find(|(module, _)| *module == name)?;
+    let mut source = String::with_capacity(CORE.len() + names.len() * 48 + 96);
+    source.push_str(CORE);
+    source.push_str("\nconst __pholix_module = globalThis.__pholix_node.");
+    source.push_str(module);
+    source.push_str(";\nexport default __pholix_module;\n");
+    for name in *names {
+        source.push_str("export const ");
+        source.push_str(name);
+        source.push_str(" = __pholix_module.");
+        source.push_str(name);
+        source.push_str(";\n");
+    }
+    Some(source)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn modules_export_named_and_default_bindings() {
+        let source = module("node:path").unwrap();
+        assert!(source.contains("export default __pholix_module;"));
+        assert!(source.contains("export const join = __pholix_module.join;"));
+        assert!(source.contains("globalThis.__pholix_node"));
+        let https = module("https").unwrap();
+        assert!(https.contains("globalThis.__pholix_node.https"));
+        assert!(https.contains("export const request = __pholix_module.request;"));
+    }
+
+    #[test]
+    fn unknown_modules_are_rejected() {
+        assert!(module("node:fs").is_none());
+        assert!(module("node:zlib").is_none());
+        assert!(module("node:stream").is_none());
+        assert!(module("path").is_some());
+        assert!(module("node:events").is_some());
+        assert!(module("axios").is_none());
+    }
+}

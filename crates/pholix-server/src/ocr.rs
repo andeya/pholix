@@ -1,7 +1,10 @@
 //! TV `Ocr.java`：仅回环可用的图片文字识别。
 //!
-//! Rune 没有 OCR 运行时：`/ocr/status` 固定 `installed=false`，识别请求在参数校验后
-//! 返回 503 `ocr_module_missing`（对应 TV `RuntimeModule.OCR` 缺失）。
+//! 模型放在 `<data>/ocr`（拉丁语）与 `<data>/ocr/{chinese,japanese}`；模型缺失时
+//! `/ocr/status` 报 `installed=false`，识别请求在参数校验后返回 503
+//! `ocr_module_missing`（对应 TV `RuntimeModule.OCR` 缺失）。
+
+use pholix_ocr::Model;
 
 use crate::{Request, Response};
 
@@ -9,24 +12,32 @@ const STATUS_PATH: &str = "/ocr/status";
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// 处理 `/ocr` 与 `/ocr/status`；其它路径返回 `None`。
+///
+/// `engine` 为 `None` 表示宿主没有可写数据目录，等价于模型缺失。
 #[must_use]
-pub fn handle(request: &Request) -> Option<Response> {
+pub fn handle(request: &Request, engine: Option<&pholix_ocr::Engine>) -> Option<Response> {
     if request.path != "/ocr" && request.path != STATUS_PATH {
         return None;
     }
-    Some(serve(request))
+    Some(serve(request, engine))
 }
 
-fn serve(request: &Request) -> Response {
+fn serve(request: &Request, engine: Option<&pholix_ocr::Engine>) -> Response {
     if !is_loopback(request) {
         return error(403, "loopback_required");
     }
     if request.path == STATUS_PATH {
-        return if request.method == "GET" {
-            response(200, r#"{"installed":false}"#)
-        } else {
-            method_not_allowed("GET")
-        };
+        if request.method != "GET" {
+            return method_not_allowed("GET");
+        }
+        let models = engine
+            .map(pholix_ocr::Engine::installed)
+            .unwrap_or_default();
+        let body = serde_json::json!({
+            "installed": !models.is_empty(),
+            "models": models.iter().map(|model| model.name()).collect::<Vec<_>>(),
+        });
+        return response(200, &body.to_string());
     }
     if request.method != "POST" {
         return method_not_allowed("POST");
@@ -42,9 +53,9 @@ fn serve(request: &Request) -> Response {
         return error(415, "unsupported_image_type");
     }
     let model = request.query.get("model").map_or("latin", String::as_str);
-    if !matches!(model, "latin" | "chinese" | "japanese" | "auto") {
+    let Some(model) = Model::from_query(model) else {
         return error(400, "invalid_model");
-    }
+    };
     if request.headers.contains_key("expect") {
         return error(417, "expectation_unsupported");
     }
@@ -63,7 +74,14 @@ fn serve(request: &Request) -> Response {
     if length > MAX_IMAGE_BYTES {
         return error(413, "image_too_large");
     }
-    error(503, "ocr_module_missing")
+    let Some(engine) = engine else {
+        return error(503, "ocr_module_missing");
+    };
+    match engine.recognize(&request.body, model) {
+        Ok(text) => response(200, &serde_json::json!({ "text": text }).to_string()),
+        Err(pholix_ocr::OcrError::MissingModels) => error(503, "ocr_module_missing"),
+        Err(_) => error(500, "ocr_failed"),
+    }
 }
 
 fn is_loopback(request: &Request) -> bool {
@@ -132,6 +150,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::net::{IpAddr, Ipv4Addr};
 
+    /// 测试默认没有数据目录：等价于模型缺失。
+    fn handle(request: &Request) -> Option<Response> {
+        super::handle(request, None)
+    }
     fn request(
         method: &str,
         path: &str,
@@ -166,7 +188,7 @@ mod tests {
         assert_eq!(ok.status, 200);
         assert_eq!(
             String::from_utf8(ok.body).unwrap(),
-            r#"{"installed":false}"#
+            r#"{"installed":false,"models":[]}"#
         );
         assert_eq!(
             ok.headers.get("Cache-Control").map(String::as_str),
@@ -251,5 +273,44 @@ mod tests {
         ok.query.insert("model".to_owned(), "auto".to_owned());
         assert_eq!(handle(&ok).unwrap().status, 503);
         assert!(handle(&request("GET", "/other", &[("host", "localhost")], &[])).is_none());
+    }
+
+    #[test]
+    fn ocr_recognizes_when_models_are_installed() {
+        let root = std::env::temp_dir().join(format!("pholix-ocr-http-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for name in [pholix_ocr::DETECTION_MODEL, pholix_ocr::RECOGNITION_MODEL] {
+            std::fs::write(root.join(name), b"broken").unwrap();
+        }
+        let engine = pholix_ocr::Engine::new(&root);
+        let status = super::handle(
+            &request("GET", "/ocr/status", &[("host", "localhost")], &[]),
+            Some(&engine),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(status.body).unwrap(),
+            r#"{"installed":true,"models":["latin"]}"#
+        );
+        let mut bad = request(
+            "POST",
+            "/ocr",
+            &[
+                ("host", "localhost"),
+                ("content-type", "image/png"),
+                ("content-length", "3"),
+            ],
+            &[],
+        );
+        bad.body = b"abc".to_vec();
+        let failed = super::handle(&bad, Some(&engine)).unwrap();
+        assert_eq!(failed.status, 500);
+        assert_eq!(
+            String::from_utf8(failed.body).unwrap(),
+            r#"{"error":"ocr_failed"}"#
+        );
+        let missing = super::handle(&bad, None).unwrap();
+        assert_eq!(missing.status, 503);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

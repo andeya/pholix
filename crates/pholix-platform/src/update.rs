@@ -244,16 +244,22 @@ pub fn download_package(
 pub enum InstallAction {
     /// 用系统默认应用打开已下载的更新包（桌面）。
     OpenPath(std::path::PathBuf),
-    /// 打开发布页/下载页（Web、移动端没有安装接口时）。
+    /// 交给 `PackageInstaller` 安装已下载的 APK（Android）。
+    InstallApk(std::path::PathBuf),
+    /// 打开发布页/下载页（Web 等没有安装接口时）。
     OpenUrl(String),
 }
 
-/// 选择安装动作：桌面打开已下载的包，其余平台打开发布页。
+/// 选择安装动作：桌面打开已下载的包，Android 走系统安装器，其余平台打开发布页。
 #[must_use]
 pub fn install_action(package_path: Option<&std::path::Path>, page_url: &str) -> InstallAction {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if let Some(path) = package_path {
         return InstallAction::OpenPath(path.to_owned());
+    }
+    #[cfg(target_os = "android")]
+    if let Some(path) = package_path {
+        return InstallAction::InstallApk(path.to_owned());
     }
     let _ = package_path;
     InstallAction::OpenUrl(page_url.to_owned())

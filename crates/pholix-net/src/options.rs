@@ -162,7 +162,12 @@ fn encode_data(
         }
         "form-data" => {
             let object = data.as_object().ok_or(OptionsError::InvalidBody)?;
-            let boundary = format!("----pholix{}", std::process::id());
+            // `std::process::id()` 在 wasm32-unknown-unknown 上 panic；前缀只需在本次请求内唯一。
+            static BOUNDARY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let boundary = format!(
+                "----pholix{}",
+                BOUNDARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let mut body = String::new();
             for (name, value) in object {
                 body.push_str(&format!(

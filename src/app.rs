@@ -2947,12 +2947,20 @@ fn new_media_key() -> String {
 /// TV `Constant.HISTORY_TIME`：历史页只展示最近 60 天。
 const HISTORY_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1000;
 
+/// wasm 没有系统时钟（`std::time::SystemTime` 直接 panic），改读浏览器 `Date`。
 fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |value| {
-            i64::try_from(value.as_millis()).unwrap_or(i64::MAX)
-        })
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| {
+                i64::try_from(value.as_millis()).unwrap_or(i64::MAX)
+            })
+    }
 }
 
 /// 数据库候选：显式环境变量，再用户数据目录，最后当前目录。
@@ -3140,6 +3148,8 @@ pub struct AppState {
     /// Current poster for the web remote; empty when unknown.
     player_artwork: String,
     player_from_live: bool,
+    /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
+    pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
     #[cfg(not(target_arch = "wasm32"))]
     media_key: String,
@@ -4789,6 +4799,25 @@ impl Default for AppState {
     }
 }
 
+/// 播放地址预热：`thunder://` 解成直链；无法本地播放的 scheme 交给外部应用。
+///
+/// 返回 `None` 表示本次起播由外部应用接管（地址放进 `pending_external_play`）。
+fn resolve_play_source(url: &str) -> (Option<String>, Option<String>) {
+    let trimmed = url.trim();
+    if let Some(inner) = pholix_core::thunder::decode(trimmed) {
+        return (Some(inner), None);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let external = ["thunder://", "magnet:", "ed2k:", "tvbus://"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix));
+    if external {
+        (None, Some(trimmed.to_owned()))
+    } else {
+        (Some(trimmed.to_owned()), None)
+    }
+}
+
 /// 按地址与请求头创建视频播放器；预取与正常起播共用。
 fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -> Player {
     let mut request = Player::request(source);
@@ -4855,6 +4884,7 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
+            pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),
             epg: Vec::new(),
@@ -6210,6 +6240,19 @@ impl AppState {
 
 fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
+    if let Some(url) = state.pending_external_play.take() {
+        let result = match pholix_platform::open_external(&url) {
+            Ok(()) => Ok(()),
+            Err(_) => tx.open_url(&url).map_err(|error| format!("{error}")),
+        };
+        match result {
+            Ok(()) => state.push_log(pholix_ui::tf!("app.external_handoff", ("url", &url))),
+            Err(error) => {
+                state.set_error(pholix_ui::tf!("app.open_link_failed", ("error", &error)))
+            }
+        }
+        dirty = true;
+    }
     let taps = state.taps.drain();
     for tap in taps {
         if state.screen == Screen::Web && matches!(tap, pholix_ui::Tap::WebExternal) {
@@ -6947,12 +6990,11 @@ fn random_bytes(len: usize) -> Vec<u8> {
     use std::hash::{BuildHasher, Hasher};
 
     let mut out = Vec::with_capacity(len);
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos() as u64);
+    let mut seed = u64::try_from(now_millis()).unwrap_or(0);
     while out.len() < len {
         let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
         hasher.write_u64(seed);
+        #[cfg(not(target_arch = "wasm32"))]
         hasher.write_u32(std::process::id());
         seed = hasher.finish();
         out.extend_from_slice(&seed.to_be_bytes());
@@ -9192,6 +9234,15 @@ impl AppState {
         header: &std::collections::BTreeMap<String, String>,
         preloadable: bool,
     ) {
+        let (source, external) = resolve_play_source(source);
+        if let Some(url) = external {
+            self.pending_external_play = Some(url);
+            return;
+        }
+        let Some(source) = source else {
+            return;
+        };
+        let source = source.as_str();
         let clip = new_clip(source, header);
         self.start_player_clip(source, clip, header);
         self.begin_preload_watch(preloadable);
@@ -12019,6 +12070,7 @@ impl AppState {
                     InstallAction::OpenPath(path) => {
                         tx.open_path(&path).map_err(|error| format!("{error}"))
                     }
+                    InstallAction::InstallApk(path) => pholix_platform::install_package(&path),
                     InstallAction::OpenUrl(_) => {
                         tx.open_url(&url).map_err(|error| format!("{error}"))
                     }
@@ -14916,8 +14968,14 @@ struct SpiderDebugHost {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+enum DebugSpider {
+    Js(pholix_js::spider::JsSpider),
+    Py(pholix_py::PySpider),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct SpiderDebugInstance {
-    spider: pholix_js::spider::JsSpider,
+    spider: DebugSpider,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -14928,9 +14986,15 @@ impl pholix_server::spider::SpiderInstance for SpiderDebugInstance {
         args: &str,
         timeout: std::time::Duration,
     ) -> Result<String, String> {
-        self.spider
-            .invoke(method, args, Some(timeout))
-            .map_err(|error| error.to_string())
+        match &self.spider {
+            DebugSpider::Js(spider) => spider
+                .invoke(method, args, Some(timeout))
+                .map_err(|error| error.to_string()),
+            // rustpython 无法中断执行，`timeout` 只对 JS 插件生效。
+            DebugSpider::Py(spider) => spider
+                .invoke(method, args)
+                .map_err(|error| error.to_string()),
+        }
     }
 }
 
@@ -14956,6 +15020,22 @@ impl pholix_server::spider::SpiderHost for SpiderDebugHost {
         timeout: std::time::Duration,
     ) -> Result<pholix_server::spider::LoadedSpider, String> {
         let source = spider_debug_source(api)?;
+        if pholix_server::spider::crawler_path(api).ends_with(".py") {
+            let spider = pholix_py::PySpider::spawn(
+                &source,
+                pholix_py::PySpiderOptions {
+                    api: api.to_owned(),
+                    init: Some(catalog::convert_url(ext)),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(pholix_server::spider::LoadedSpider::new(
+                Box::new(SpiderDebugInstance {
+                    spider: DebugSpider::Py(spider),
+                }),
+                pholix_server::spider::SpiderCancel::new(|| {}),
+            ));
+        }
         let url = catalog::convert_url(api);
         let spider = pholix_js::spider::JsSpider::spawn(
             &source,
@@ -14970,7 +15050,9 @@ impl pholix_server::spider::SpiderHost for SpiderDebugHost {
         .map_err(|error| error.to_string())?;
         let cancel = spider.cancel_token();
         Ok(pholix_server::spider::LoadedSpider::new(
-            Box::new(SpiderDebugInstance { spider }),
+            Box::new(SpiderDebugInstance {
+                spider: DebugSpider::Js(spider),
+            }),
             pholix_server::spider::SpiderCancel::new(move || cancel.cancel()),
         ))
     }
@@ -15008,6 +15090,9 @@ fn ensure_proxy_server(spider_play: mpsc::Sender<String>) {
     ));
     let images = Arc::new(pholix_server::image::ImageCache::new());
     let data_dir = catalog::data_dir();
+    let ocr = data_dir
+        .as_ref()
+        .map(|dir| pholix_ocr::Engine::new(pholix_ocr::models_dir(dir)));
     let local = data_dir
         .clone()
         .map(pholix_server::local::LocalService::new);
@@ -15036,7 +15121,11 @@ fn ensure_proxy_server(spider_play: mpsc::Sender<String>) {
                 response
             } else if let Some(response) = pholix_server::image::handle(&request, &images) {
                 response
-            } else if let Some(response) = pholix_server::ocr::handle(&request) {
+            } else if let Some(response) = pholix_server::ocr::handle(&request, ocr.as_ref()) {
+                response
+            } else if let Some(response) = pholix_server::log::handle(&request) {
+                response
+            } else if let Some(response) = pholix_server::tvbus::handle(&request) {
                 response
             } else if let Some(response) = downloads
                 .as_ref()
@@ -15432,9 +15521,23 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     }
 }
 
+/// 初始状态：`PHOLIX_SCENE` 选中 `AppSpec::scenes` 里的场景（真机/模拟器上做布局取证用）。
+fn initial_state() -> AppState {
+    let mut state = AppState::default();
+    if let Ok(name) = std::env::var("PHOLIX_SCENE")
+        && let Some((_, setup)) = spec(AppState::default)
+            .scenes
+            .iter()
+            .find(|(scene, _)| *scene == name.trim())
+    {
+        setup(&mut state);
+    }
+    state
+}
+
 /// 构造应用；桌面 `run`、wasm `try_run` 与 iOS `view_app` 共用。
 pub fn app() -> App<AppState> {
-    App::new(spec(AppState::default))
+    App::new(spec(initial_state))
         .on_open_url(on_open_url)
         .on_share(on_share)
 }

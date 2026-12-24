@@ -310,9 +310,7 @@ impl SpiderTestService {
                 "Python formatting is not available",
                 "python_format_unavailable",
             )),
-            "/spiders" => Err(Failure::BadRequest(
-                "Java crawler JAR is required".to_owned(),
-            )),
+            "/spiders" => self.list_spiders(&body),
             "/file" => self.select_source(session, &body),
             "/save" => self.save_source(session, &body),
             "/checkpoint" => self.checkpoint_source(session),
@@ -336,12 +334,15 @@ impl SpiderTestService {
             ));
         }
         if api.starts_with("csp_") {
-            return Err(Failure::BadRequest(
-                "Java crawlers are not supported".to_owned(),
+            return Err(Failure::unsupported(
+                pholix_jar::UNSUPPORTED_REASON,
+                "jar_runtime_unavailable",
             ));
         }
-        if !crawler_path(&api).ends_with(".js") {
-            return Err(Failure::BadRequest("Use a .js crawler API".to_owned()));
+        if !crawler_path(&api).ends_with(".js") && !crawler_path(&api).ends_with(".py") {
+            return Err(Failure::BadRequest(
+                "Use a .js or .py crawler API".to_owned(),
+            ));
         }
         let ext = body
             .get("ext")
@@ -407,6 +408,25 @@ impl SpiderTestService {
         } else {
             Err(Failure::Unavailable("Playback unavailable".to_owned()))
         }
+    }
+
+    /// 枚举 JAR 里实现 CatVod `Spider` 的类（TV `JarLoader` 的类扫描，不需要 JVM）。
+    fn list_spiders(&self, body: &Map<String, Value>) -> Result<Response, Failure> {
+        const MAX_JAR_BYTES: u64 = 64 * 1024 * 1024;
+        let path = body
+            .get("jar")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Failure::BadRequest("Java crawler JAR is required".to_owned()))?;
+        let file = resolve_jar(&self.host.root(), path)?;
+        let meta = std::fs::metadata(&file).map_err(|_| invalid_jar())?;
+        if !meta.is_file() || meta.len() > MAX_JAR_BYTES {
+            return Err(invalid_jar());
+        }
+        let bytes = std::fs::read(&file).map_err(|_| invalid_jar())?;
+        let classes = pholix_jar::spider_classes(&bytes).map_err(|_| invalid_jar())?;
+        Ok(json_response(200, &json!({ "spiders": classes })))
     }
 
     /// 选择源码文件（TV `Client.select`）：规范化后须在根目录内且是 `.js` 文件。
@@ -679,6 +699,23 @@ fn body_string<'a>(body: &'a Map<String, Value>, name: &str) -> Result<&'a str, 
     body.get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| Failure::BadRequest("Invalid request body".to_owned()))
+}
+
+fn invalid_jar() -> Failure {
+    Failure::BadRequest("Invalid JAR".to_owned())
+}
+
+/// 规范化 JAR 路径并确认它在根目录内。
+fn resolve_jar(root: &str, path: &str) -> Result<PathBuf, Failure> {
+    let root = std::fs::canonicalize(root)
+        .map_err(|_| Failure::Forbidden("Choose a file in shared storage".to_owned()))?;
+    let file = std::fs::canonicalize(path).map_err(|_| invalid_jar())?;
+    if !file.starts_with(&root) {
+        return Err(Failure::Forbidden(
+            "Choose a file in shared storage".to_owned(),
+        ));
+    }
+    Ok(file)
 }
 
 /// 规范化源码路径并确认它在根目录内（TV `SpiderTest.resolve`）。
@@ -1118,7 +1155,7 @@ fn require_string_map(args: &[Value], index: usize) -> Result<(), Failure> {
     }
 }
 
-fn crawler_path(api: &str) -> &str {
+pub fn crawler_path(api: &str) -> &str {
     api.split(['?', '#']).next().unwrap_or(api)
 }
 
@@ -1486,27 +1523,128 @@ mod tests {
         );
     }
 
+    /// 一个只含 `com/example/Site extends com/github/catvod/crawler/Spider` 的最小 JAR。
+    fn spider_jar() -> Vec<u8> {
+        use std::io::Write as _;
+        fn class(name: &str, super_name: &str) -> Vec<u8> {
+            // 常量池 #1=Class(#2) #2=Utf8(this) #3=Class(#4) #4=Utf8(super)，count=5。
+            let mut pool = Vec::new();
+            for (index, text) in [name, super_name].into_iter().enumerate() {
+                pool.push(7);
+                pool.extend_from_slice(&(2 + index as u16 * 2).to_be_bytes());
+                pool.push(1);
+                pool.extend_from_slice(&(text.len() as u16).to_be_bytes());
+                pool.extend_from_slice(text.as_bytes());
+            }
+            let mut out = Vec::new();
+            out.extend_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            out.extend_from_slice(&0_u16.to_be_bytes());
+            out.extend_from_slice(&52_u16.to_be_bytes());
+            out.extend_from_slice(&5_u16.to_be_bytes());
+            out.extend_from_slice(&pool);
+            out.extend_from_slice(&0x21_u16.to_be_bytes());
+            out.extend_from_slice(&1_u16.to_be_bytes());
+            out.extend_from_slice(&3_u16.to_be_bytes());
+            out.extend_from_slice(&0_u16.to_be_bytes());
+            out
+        }
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "com/example/Site.class",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer
+            .write_all(&class(
+                "com/example/Site",
+                "com/github/catvod/crawler/Spider",
+            ))
+            .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn spiders_enumerates_jar_classes() {
+        let root = std::env::temp_dir().join(format!("pholix-spiders-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root_text = root.to_str().unwrap().to_owned();
+        let jar = root.join("plugin.jar");
+        std::fs::write(&jar, spider_jar()).unwrap();
+        let bad = root.join("bad.jar");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        let service = SpiderTestService::new(FakeHost::with_root("echo", &root_text));
+        let session = create(&service);
+        wait_for(&service, &session, &["idle"]);
+
+        let missing = service
+            .handle(&request(
+                "POST",
+                "/spider-api/spiders",
+                Some(&session),
+                Some(&json!({})),
+            ))
+            .unwrap();
+        assert_eq!(missing.status, 400);
+        assert_eq!(body_json(&missing)["error"], "Java crawler JAR is required");
+
+        let invalid = service
+            .handle(&request(
+                "POST",
+                "/spider-api/spiders",
+                Some(&session),
+                Some(&json!({"jar": bad.to_str().unwrap()})),
+            ))
+            .unwrap();
+        assert_eq!(invalid.status, 400);
+        assert_eq!(body_json(&invalid)["error"], "Invalid JAR");
+
+        let ok = service
+            .handle(&request(
+                "POST",
+                "/spider-api/spiders",
+                Some(&session),
+                Some(&json!({"jar": jar.to_str().unwrap()})),
+            ))
+            .unwrap();
+        assert_eq!(ok.status, 200);
+        assert_eq!(body_json(&ok)["spiders"], json!(["com.example.Site"]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn loads_runs_formats_and_pushes_playback() {
         let host = FakeHost::new("echo");
         let service = SpiderTestService::new(Arc::clone(&host) as Arc<dyn SpiderHost>);
         let session = create(&service);
 
-        for api in [
-            "https://example.com/Crawler.java",
-            "csp_Demo",
-            "https://example.com/a.py",
-        ] {
-            let response = service
-                .handle(&request(
-                    "POST",
-                    "/spider-api/load",
-                    Some(&session),
-                    Some(&json!({"api": api})),
-                ))
-                .unwrap();
-            assert_eq!(response.status, 400, "{api}");
-        }
+        let java_url = service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "https://example.com/Crawler.java"})),
+            ))
+            .unwrap();
+        assert_eq!(java_url.status, 400);
+        assert_eq!(
+            body_json(&java_url)["error"],
+            "Load a JAR to test Java crawlers"
+        );
+
+        // `.py` 走 Python 运行时（pholix-py），不再是「不支持」。
+        wait_for(&service, &session, &["idle"]);
+
+        let java = service
+            .handle(&request(
+                "POST",
+                "/spider-api/load",
+                Some(&session),
+                Some(&json!({"api": "csp_Demo"})),
+            ))
+            .unwrap();
+        assert_eq!(java.status, 501);
+        assert_eq!(body_json(&java)["code"], "jar_runtime_unavailable");
 
         let response = service
             .handle(&request(

@@ -7,3 +7,6 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }

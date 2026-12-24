@@ -1776,6 +1776,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn node_builtin_modules_resolve_and_reject_unknown_names() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import path from "node:path";
+                import { Buffer } from "node:buffer";
+                import { URLSearchParams } from "node:url";
+                globalThis.nodeRun = () => {
+                    const params = new URLSearchParams("a=1&b=%E4%B8%AD");
+                    return {
+                        joined: path.join("/tmp/", "./a", "../b"),
+                        name: path.basename("/tmp/movie.mkv", ".mkv"),
+                        query: params.get("b"),
+                        b64: Buffer.from("pholix").toString("base64"),
+                    };
+                };"#,
+                "node-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("nodeRun", "[]").unwrap(),
+            r#"{"joined":"/tmp/b","name":"movie","query":"中","b64":"cGhvbGl4"}"#
+        );
+        assert!(
+            engine
+                .eval_module(r#"import fs from "node:fs";"#, "node-fs")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn decodes_base64_buffers_in_the_host_req_wrapper() {
         let engine = JsEngine::new().unwrap();
         engine

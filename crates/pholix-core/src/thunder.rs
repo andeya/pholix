@@ -72,6 +72,34 @@ pub fn generate_app_key(text: &str, s: i16, b: u8) -> String {
     android_base64(&data)
 }
 
+/// TV `Thunder.decode`：`thunder://` 之后是 `AA<真实地址>ZZ` 的 base64。
+///
+/// URL 安全字母表（`-`/`_`）与缺省填充也接受；非法输入返回 `None`。
+#[must_use]
+pub fn decode(url: &str) -> Option<String> {
+    const PREFIX: &str = "thunder://";
+    let trimmed = url.trim();
+    let prefix = trimmed.get(..PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let body = trimmed.get(PREFIX.len()..)?;
+    if body.is_empty() {
+        return None;
+    }
+    let padded = body.replace('-', "+").replace('_', "/");
+    let bytes = STANDARD
+        .decode(&padded)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&padded))
+        .ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let inner = text.strip_prefix("AA")?.strip_suffix("ZZ")?;
+    if inner.is_empty() {
+        return None;
+    }
+    Some(inner.to_owned())
+}
+
 /// Android `Base64.encode(input, 0)`：标准 base64，每 76 字符插入 LF，末尾 LF。
 fn android_base64(data: &[u8]) -> String {
     let encoded = STANDARD.encode(data);
@@ -88,6 +116,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
 
     #[test]
     fn mac_imei_and_guid_follow_tv_bases() {
@@ -123,6 +152,32 @@ mod tests {
         );
         assert_eq!(peer_id_from_uuid("short"), None);
         assert_eq!(peer_id_from_uuid(""), None);
+    }
+
+    #[test]
+    fn decode_unwraps_thunder_links() {
+        let url = "https://example.com/movie.mp4";
+        let encoded = STANDARD.encode(format!("AA{url}ZZ"));
+        assert_eq!(
+            decode(&format!("thunder://{encoded}")).as_deref(),
+            Some(url)
+        );
+        assert_eq!(
+            decode(&format!("THUNDER://{encoded}")).as_deref(),
+            Some(url)
+        );
+        let unpadded = STANDARD_NO_PAD.encode(format!("AA{url}ZZ"));
+        assert_eq!(
+            decode(&format!("thunder://{unpadded}")).as_deref(),
+            Some(url)
+        );
+        assert_eq!(decode("https://example.com"), None);
+        assert_eq!(decode("thunder://"), None);
+        assert_eq!(decode("thunder://%%%"), None);
+        assert_eq!(
+            decode(&format!("thunder://{}", STANDARD.encode("plain"))),
+            None
+        );
     }
 
     #[test]

@@ -7,3 +7,14 @@ publish = false
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = "0.22"
+pholix-net = { path = "../pholix-net" }
+pholix-spider = { path = "../pholix-spider" }
+# `rustpython-pylib`（冻结的 Python 层标准库）必须启用：`json`/`re`/`urllib` 是 Python
+# 源码模块，只有 `_json`/`math` 这类在 `rustpython-stdlib` 里是原生模块。
+rustpython-pylib = { version = "0.6", features = ["freeze-stdlib"] }
+rustpython-stdlib = { version = "0.6", default-features = false, features = ["compiler"] }
+rustpython-vm = { version = "0.6", default-features = false, features = ["compiler", "freeze-stdlib"] }
+serde_json = { version = "1", features = ["preserve_order"] }
