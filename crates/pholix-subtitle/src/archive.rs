@@ -44,7 +44,10 @@ pub fn extract_all(bytes: &[u8]) -> Result<Vec<Extracted>, crate::SubtitleError>
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("字幕压缩包损坏：{error}"))?;
     if archive.len() > MAX_ENTRIES {
-        return Err(crate::SubtitleError::new(format!("字幕压缩包条目过多：{}", archive.len())));
+        return Err(crate::SubtitleError::new(format!(
+            "字幕压缩包条目过多：{}",
+            archive.len()
+        )));
     }
     let mut found: Vec<(u8, u64, String, Extracted)> = Vec::new();
     let mut total = 0_u64;

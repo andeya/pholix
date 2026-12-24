@@ -4,7 +4,6 @@
 //! 时按模板发 GET（占位符百分号编码），否则 POST 表单 `name`/`episode`。
 //! 响应是 `[{name,url}]` 的 JSON 数组。
 
-
 use crate::DanmakuError;
 
 use pholix_net::http::{HttpClient, HttpResponse, Request};
@@ -136,7 +135,10 @@ pub fn fetch(
     }
     let response: HttpResponse = client.execute(&http).map_err(|error| error.to_string())?;
     if !response.is_success() {
-        return Err(DanmakuError::new(format!("HTTP {} for {}", response.status, request.url)));
+        return Err(DanmakuError::new(format!(
+            "HTTP {} for {}",
+            response.status, request.url
+        )));
     }
     if response.body.len() > MAX_RESPONSE_BYTES {
         return Err(DanmakuError::new(format!(
