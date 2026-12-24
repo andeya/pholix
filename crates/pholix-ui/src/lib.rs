@@ -2,10 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::tok::{self, type_};
+use rune::tok::type_;
 use rune::{El, SurfaceFit, TxHandler, col, el, row, text};
+use rune_kit::Kit;
 
 pub mod i18n;
+pub mod responsive;
+pub mod theme;
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -77,22 +80,40 @@ impl ListCursor {
 
 /// 页面骨架：标题 + 内容，统一背景/间距。
 #[must_use]
-pub fn page(title: &str, dark: bool, body: El) -> El {
-    page_with_background(title, dark, body, None)
+pub fn page(title: &str, theme: &Theme, body: El) -> El {
+    page_with_background(title, theme, body, None)
 }
 
 /// 与 [`page`] 相同，但在内容下方铺一张半透明壁纸。
 #[must_use]
-pub fn page_with_background(title: &str, dark: bool, body: El, wall: Option<&rune::Image>) -> El {
-    let t = tok::theme(dark);
-    let mut root = col()
+pub fn page_with_background(
+    title: &str,
+
+    theme: &Theme,
+
+    body: El,
+
+    wall: Option<&rune::Image>,
+) -> El {
+    let k = &theme.kit;
+    let class = responsive::current();
+    // 内容区限宽并居中：宽屏不拉成长条；手机竖屏贴边只留 16pt 边距。
+    let pad = if class.uses_bottom_nav() { 16.0 } else { 24.0 };
+    let content = col()
+        .key("page-content")
         .w_full()
-        .h_full()
-        .fill(t.bg)
-        .scroll(rune::ScrollSpec::default())
+        .max_w(class.content_max_width())
         .gap(16.0)
-        .px(24.0)
-        .py(24.0);
+        .px(pad)
+        .py(pad)
+        .child(
+            text(title.to_owned())
+                .key("page-title")
+                .font(type_::TITLE)
+                .color(k.c.text_base),
+        )
+        .child(body);
+    let mut root = col().w_full().h_full().fill(k.c.page);
     if let Some(wall) = wall {
         root = root.child(
             el().key("page-wall")
@@ -104,25 +125,30 @@ pub fn page_with_background(title: &str, dark: bool, body: El, wall: Option<&run
         );
     }
     root.child(
-        text(title.to_owned())
-            .key("page-title")
-            .font(type_::TITLE)
-            .color(t.text),
+        col()
+            .key("page-scroll")
+            .w_full()
+            .h_full()
+            .items_center()
+            .scroll(rune::ScrollSpec::default())
+            .child(content),
     )
-    .child(body)
 }
 
 /// 菜单行：选中项用强调色背景，普通项透明。
 #[must_use]
-pub fn menu_row(label: &str, selected: bool, key: String, dark: bool) -> El {
-    let t = tok::theme(dark);
-    let fill = if selected { t.indicator } else { t.bg };
-    let color = if selected { t.bg } else { t.text };
+pub fn menu_row(label: &str, selected: bool, key: String, theme: &Theme) -> El {
+    let k = &theme.kit;
+    let (fill, color) = if selected {
+        (k.c.bg_accent, k.c.submit_fg)
+    } else {
+        (k.c.bg_base, k.c.text_base)
+    };
     col()
         .key(key)
         .w_full()
-        .h(40.0)
-        .radius(6.0)
+        .h(44.0)
+        .radius(8.0)
         .fill(fill)
         .center()
         .child(text(label.to_owned()).font(type_::BODY).color(color))
@@ -131,6 +157,10 @@ pub fn menu_row(label: &str, selected: bool, key: String, dark: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pholix_ui_theme(dark: bool) -> Theme {
+        Theme::new(dark, &Taps::new())
+    }
 
     #[test]
     fn page_scrolls_when_content_exceeds_the_viewport() {
@@ -149,7 +179,7 @@ mod tests {
                             .child(text(format!("第 {index} 行"))),
                     );
                 }
-                page("长页面", true, rows)
+                page("长页面", &pholix_ui_theme(true), rows)
             },
             (960.0, 600.0),
             Env::new(true, 2.0),
@@ -350,9 +380,14 @@ impl Taps {
         Self::default()
     }
 
-    pub fn push(&self, tap: Tap) {
-        if let Ok(mut taps) = self.0.lock() {
-            taps.push(tap);
+    /// 记一次点击；点击队列的锁已中毒时返回 `false`（此时进程里已有线程 panic，点击丢弃）。
+    pub fn push(&self, tap: Tap) -> bool {
+        match self.0.lock() {
+            Ok(mut taps) => {
+                taps.push(tap);
+                true
+            }
+            Err(_) => false,
         }
     }
 
@@ -366,28 +401,76 @@ impl Taps {
     }
 }
 
+/// 一个视图的主题上下文：外观（深/浅）、对应的 token 与点击队列。
+///
+/// 每个 `view()` 开头构造一次并传给各个原语，取代逐个传 `dark` / `taps`：
+/// 调用处不再出现含义不明的布尔值，原语也不必各自重建 token。
+#[derive(Debug, Clone)]
+pub struct Theme {
+    /// 是否深色外观；语义取用请用 [`Theme::is_dark`]。
+    dark: bool,
+    /// 与 `dark` 对应的 token 束。
+    kit: Kit,
+    /// 点击入队队列（内部是 `Arc`，克隆只增加引用计数）。
+    taps: Taps,
+}
+
+impl Theme {
+    /// 按外观与点击队列构造视图上下文。
+    #[must_use]
+    pub fn new(dark: bool, taps: &Taps) -> Self {
+        Self {
+            dark,
+            kit: theme::kit(dark),
+            taps: taps.clone(),
+        }
+    }
+
+    /// 是否深色外观。
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        self.dark
+    }
+
+    /// 当前外观的 token 束。
+    #[must_use]
+    pub fn kit(&self) -> &Kit {
+        &self.kit
+    }
+
+    /// 把一次点击排进队列并请求下一帧。
+    #[must_use]
+    pub fn press(&self, tap: Tap) -> TxHandler {
+        let taps = self.taps.clone();
+        TxHandler::any(move |tx| {
+            taps.push(tap);
+            tx.request_poll();
+        })
+    }
+}
+
 /// 紧凑按钮：一行放得下多个，用于播放控制等需要首屏可见的操作。
 #[must_use]
-pub fn tap_button(label: &str, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
-    let t = tok::theme(dark);
-    let taps = taps.clone();
+pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
+    let k = &theme.kit;
     el().key(key)
         .h(36.0)
         .px(16.0)
-        .radius(6.0)
-        .fill(t.indicator)
+        .radius(8.0)
+        .fill(k.c.bg_accent)
         .center()
-        .child(text(label.to_owned()).font(type_::BODY).color(t.bg))
-        .on_press(TxHandler::any(move |tx| {
-            taps.push(tap);
-            tx.request_poll();
-        }))
+        .child(
+            text(label.to_owned())
+                .font(type_::BODY)
+                .color(k.c.submit_fg),
+        )
+        .on_press(theme.press(tap))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。
 #[must_use]
-pub fn tap_row(label: &str, selected: bool, key: String, dark: bool, taps: &Taps, tap: Tap) -> El {
-    tap_row_h(label, selected, key, dark, taps, tap, 40.0)
+pub fn tap_row(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+    tap_row_h(label, selected, key, theme, tap, 40.0)
 }
 
 /// 带 32×48 封面的可点行；没有封面时与原菜单行一致。
@@ -397,8 +480,7 @@ pub fn tap_row_with_cover(
     cover: Option<&rune::Image>,
     selected: bool,
     key: String,
-    dark: bool,
-    taps: &Taps,
+    theme: &Theme,
     tap: Tap,
 ) -> El {
     tap_row_with_image(
@@ -408,8 +490,7 @@ pub fn tap_row_with_cover(
         SurfaceFit::Fill,
         selected,
         key,
-        dark,
-        taps,
+        theme,
         tap,
     )
 }
@@ -421,8 +502,7 @@ pub fn tap_row_with_icon(
     icon: Option<&rune::Image>,
     selected: bool,
     key: String,
-    dark: bool,
-    taps: &Taps,
+    theme: &Theme,
     tap: Tap,
 ) -> El {
     tap_row_with_image(
@@ -432,8 +512,7 @@ pub fn tap_row_with_icon(
         SurfaceFit::Fit,
         selected,
         key,
-        dark,
-        taps,
+        theme,
         tap,
     )
 }
@@ -446,13 +525,15 @@ fn tap_row_with_image(
     fit: SurfaceFit,
     selected: bool,
     key: String,
-    dark: bool,
-    taps: &Taps,
+    theme: &Theme,
     tap: Tap,
 ) -> El {
-    let t = tok::theme(dark);
-    let fill = if selected { t.indicator } else { t.bg };
-    let color = if selected { t.bg } else { t.text };
+    let k = &theme.kit;
+    let (fill, color) = if selected {
+        (k.c.bg_accent, k.c.submit_fg)
+    } else {
+        (k.c.bg_base, k.c.text_base)
+    };
     let mut content = row().w_full().h_full().px(8.0).gap(8.0).items_center();
     if let Some(image) = image {
         content = content.child(
@@ -464,17 +545,13 @@ fn tap_row_with_image(
         );
     }
     content = content.child(text(label.to_owned()).font(type_::BODY).color(color));
-    let taps = taps.clone();
     el().key(key)
         .w_full()
         .h(56.0)
         .radius(6.0)
         .fill(fill)
         .child(content)
-        .on_press(TxHandler::any(move |tx| {
-            taps.push(tap);
-            tx.request_poll();
-        }))
+        .on_press(theme.press(tap))
 }
 
 /// 指定行高的可点菜单行；设置页行数多时压缩到 `height`。
@@ -483,16 +560,173 @@ pub fn tap_row_h(
     label: &str,
     selected: bool,
     key: String,
-    dark: bool,
-    taps: &Taps,
+    theme: &Theme,
     tap: Tap,
     height: f32,
 ) -> El {
-    let taps = taps.clone();
-    menu_row(label, selected, key, dark)
+    menu_row(label, selected, key, theme)
         .h(height)
-        .on_press(TxHandler::any(move |tx| {
-            taps.push(tap);
-            tx.request_poll();
-        }))
+        .on_press(theme.press(tap))
+}
+
+/// 设置行（设计系统 `ListRow`）：标签在左、当前值弱化靠右；选中态由 `ListRow` 焦点样式呈现。
+///
+/// 替代原先把值用四个空格拼进标签的 `"名称    值"` 文本行。
+#[must_use]
+pub fn setting_row(
+    label: &str,
+    value: &str,
+    selected: bool,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let k = &theme.kit;
+    let mut row = rune_kit::ListRow::new(label.to_owned())
+        .key(key)
+        .selected(selected);
+    if !value.is_empty() {
+        row = row.trailing_accessory(
+            text(value.to_owned())
+                .font(type_::LABEL)
+                .color(k.c.text_muted),
+        );
+    }
+    row.on_press(theme.press(tap)).build(k)
+}
+
+/// 分节标题：大标题 + 可选右侧操作（「更多 / 加载下一页」）。
+#[must_use]
+pub fn section_header(key: &str, title: &str, trailing: Option<El>, theme: &Theme) -> El {
+    let k = &theme.kit;
+    let mut head = row()
+        .w_full()
+        .h(32.0)
+        .items_center()
+        .key(key.to_owned())
+        .child(
+            text(title.to_owned())
+                .font(rune::TextStyle::new(18.0, 600.0))
+                .color(k.c.text_base),
+        );
+    if let Some(trailing) = trailing {
+        head = head.child(el().grow(1.0)).child(trailing);
+    }
+    head
+}
+
+/// 单张海报卡的宽度上限：末行卡片拉伸铺满时，超过这个宽度会让 2:3 封面显得过宽。
+const CARD_MAX_WIDTH: f32 = 320.0;
+
+/// 单张海报卡（2:3 封面 + 标题 + 副标题）：列表 / 收藏 / 搜索的结果单元。
+///
+/// 选中态用焦点描边。封面缺失时留一块同尺寸底色块，保持卡片高度一致。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "卡片需要标题/副题/封面/选中/键/主题/点击队列/动作"
+)]
+#[must_use]
+pub fn poster_card(
+    title: &str,
+    subtitle: Option<&str>,
+    cover: Option<&rune::Image>,
+    selected: bool,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let k = &theme.kit;
+    let cover_key = format!("{key}-cover");
+    let border = if selected {
+        k.c.border_focus
+    } else {
+        k.c.bg_base
+    };
+    let mut card = col()
+        .key(key)
+        .grow(1.0)
+        .min_w(0.0)
+        .max_w(CARD_MAX_WIDTH)
+        .max_w(CARD_MAX_WIDTH)
+        .radius(12.0)
+        .fill(k.c.bg_base)
+        .border(if selected { 2.0 } else { 0.0 }, border)
+        .px(8.0)
+        .py(8.0)
+        .gap(6.0);
+    let art = match cover {
+        Some(image) => el()
+            .key(cover_key)
+            .w_full()
+            .h(200.0)
+            .radius(8.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => el().w_full().h(200.0).radius(8.0).fill(k.c.layer_02),
+    };
+    card = card.child(art);
+    card = card.child(
+        text(title.to_owned())
+            .font(type_::LABEL)
+            .color(k.c.text_base),
+    );
+    if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
+        card = card.child(
+            text(subtitle.to_owned())
+                .font(type_::LABEL)
+                .color(k.c.text_muted),
+        );
+    }
+    card.on_press(theme.press(tap))
+}
+
+/// 海报网格：把排好序的卡片按 `columns` 列分行。
+#[must_use]
+pub fn poster_grid(cards: Vec<El>, columns: usize) -> El {
+    grid_of(cards, columns, 12.0)
+}
+
+/// 通用网格：把 `items` 每行放 `columns` 个；末行的卡片等分拉伸铺满，不留空位末行的项拉伸铺满并整行居中，不补空位。
+#[must_use]
+pub fn grid_of(items: Vec<El>, columns: usize, gap: f32) -> El {
+    let columns = columns.max(1);
+    let mut rows = col().w_full().gap(gap);
+    let mut r = row().w_full().justify_center().gap(gap);
+    let mut count = 0usize;
+    for item in items {
+        r = r.child(item);
+        count += 1;
+        if count == columns {
+            rows = rows.child(r);
+            r = row().w_full().justify_center().gap(gap);
+            count = 0;
+        }
+    }
+    // 末行不补空位：剩下的卡片按等分拉伸，避免稀疏时右侧留大片空白；
+    // 列对齐由固定列数决定，单行内容不足一整行时优先铺满。
+    if count > 0 {
+        rows = rows.child(r);
+    }
+    rows
+}
+
+/// 胶囊按钮/标签（线路、剧集、菜单项）：选中态用强调色填充。
+#[must_use]
+pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+    let k = &theme.kit;
+    el().key(key)
+        .h(34.0)
+        .px(14.0)
+        .radius(17.0)
+        .fill(if selected { k.c.bg_accent } else { k.c.bg_base })
+        .center()
+        .child(
+            text(label.to_owned())
+                .font(type_::LABEL)
+                .color(if selected {
+                    k.c.submit_fg
+                } else {
+                    k.c.text_base
+                }),
+        )
+        .on_press(theme.press(tap))
 }

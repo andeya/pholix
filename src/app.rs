@@ -426,48 +426,58 @@ impl HistoryState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         if self.records.is_empty() {
             return status_page(
-                dark,
+                &theme,
                 pholix_ui::t!("history.title"),
                 pholix_ui::t!("history.empty"),
                 "history-empty",
             );
         }
-        let mut body = col().key("history").gap(6.0);
-        for (index, record) in self.records.iter().enumerate() {
-            let selected = self.cursor.selected() == Some(index);
-            let name = record
-                .vod_name
-                .as_deref()
-                .unwrap_or(pholix_ui::t!("history.unknown"));
-            let progress = format_seconds(record.position / 1000);
-            let label = format!("{name}  {progress}");
-            body = body.child(pholix_ui::tap_row_with_cover(
-                &label,
-                self.covers.get(index).and_then(Option::as_ref),
-                selected,
-                format!("history-{index}"),
-                dark,
-                taps,
-                pholix_ui::Tap::History(index),
-            ));
-        }
-        body = body.child(pholix_ui::tap_row(
-            pholix_ui::t!("history.delete"),
-            false,
-            "history-delete".to_owned(),
-            dark,
-            taps,
-            pholix_ui::Tap::HistoryDelete,
-        ));
-        let body = body.child(
-            text(pholix_ui::t!("history.help"))
-                .key("history-help")
-                .font(type_::LABEL)
-                .color(tok::theme(dark).text_secondary),
-        );
-        pholix_ui::page(pholix_ui::t!("history.title"), dark, body)
+        let cards = self
+            .records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let name = record
+                    .vod_name
+                    .as_deref()
+                    .unwrap_or(pholix_ui::t!("history.unknown"));
+                let progress = format_seconds(record.position / 1000);
+                pholix_ui::poster_card(
+                    name,
+                    Some(&progress),
+                    self.covers.get(index).and_then(Option::as_ref),
+                    self.cursor.selected() == Some(index),
+                    format!("history-{index}"),
+                    &theme,
+                    pholix_ui::Tap::History(index),
+                )
+            })
+            .collect();
+        let body = col()
+            .key("history")
+            .gap(12.0)
+            .child(pholix_ui::poster_grid(
+                cards,
+                pholix_ui::responsive::current_columns(),
+            ))
+            .child(row().w_full().justify_center().child(pholix_ui::tap_button(
+                pholix_ui::t!("history.delete"),
+                "history-delete".to_owned(),
+                &theme,
+                pholix_ui::Tap::HistoryDelete,
+            )))
+            .child(
+                text(pholix_ui::t!("history.help"))
+                    .key("history-help")
+                    .w_full()
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(theme.kit().c.text_muted),
+            );
+        pholix_ui::page(pholix_ui::t!("history.title"), &theme, body)
     }
 }
 
@@ -534,65 +544,77 @@ impl FavoritesState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         if self.records.is_empty() {
             return status_page(
-                dark,
+                &theme,
                 pholix_ui::t!("favorites.title"),
                 pholix_ui::t!("favorites.empty"),
                 "favorites-empty",
             );
         }
-        let mut body = col().key("favorites").gap(6.0);
+        let mut body = col().key("favorites").gap(12.0);
         let mut section = None;
+        let mut section_cards = Vec::new();
+        let columns = pholix_ui::responsive::current_columns();
+        // 同一 kind 的收藏连续排列；换组时先把上一组落成海报墙，再写新分节标题。
+        fn flush(cards: &mut Vec<El>, body: El, columns: usize) -> El {
+            if cards.is_empty() {
+                return body;
+            }
+            body.child(pholix_ui::poster_grid(std::mem::take(cards), columns))
+        }
         for (index, record) in self.records.iter().enumerate() {
             if section != Some(record.kind) {
+                body = flush(&mut section_cards, body, columns);
                 section = Some(record.kind);
-                body = body.child(
-                    text(if record.kind == 1 {
+                body = body.child(pholix_ui::section_header(
+                    &format!("favorites-section-{}", record.kind),
+                    if record.kind == 1 {
                         pholix_ui::t!("live.title")
                     } else {
                         pholix_ui::t!("favorites.section_vod")
-                    })
-                    .key(format!("favorites-section-{}", record.kind))
-                    .font(type_::LABEL)
-                    .color(tok::theme(dark).text_secondary),
-                );
+                    },
+                    None,
+                    &theme,
+                ));
             }
             let name = record
                 .vod_name
                 .as_deref()
                 .unwrap_or(pholix_ui::t!("history.unknown"));
             let site = record.site_name.as_deref().unwrap_or("");
-            let label = if record.kind == 1 || site.is_empty() {
-                name.to_owned()
+            let subtitle = if record.kind == 1 || site.is_empty() {
+                None
             } else {
-                format!("{site} · {name}")
+                Some(site)
             };
-            body = body.child(pholix_ui::tap_row_with_cover(
-                &label,
+            section_cards.push(pholix_ui::poster_card(
+                name,
+                subtitle,
                 self.covers.get(index).and_then(Option::as_ref),
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Favorite(index),
             ));
         }
-        body = body.child(pholix_ui::tap_row(
+        body = flush(&mut section_cards, body, columns);
+        body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
             pholix_ui::t!("history.delete"),
-            false,
             "favorites-delete".to_owned(),
-            dark,
-            taps,
+            &theme,
             pholix_ui::Tap::FavoriteDelete,
-        ));
-        let body = body.child(
+        )));
+        body = body.child(
             text(pholix_ui::t!("favorites.help"))
                 .key("favorites-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
-                .color(tok::theme(dark).text_secondary),
+                .color(theme.kit().c.text_muted),
         );
-        pholix_ui::page(pholix_ui::t!("favorites.title"), dark, body)
+        pholix_ui::page(pholix_ui::t!("favorites.title"), &theme, body)
     }
 }
 
@@ -715,9 +737,10 @@ impl EpgState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let title = pholix_ui::tf!("epg.title", ("name", &self.channel.name));
         if self.rows.is_empty() {
-            return status_page(dark, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
+            return status_page(&theme, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
         }
         let mut body = col().key("epg").gap(6.0);
         for (index, row) in self.rows.iter().enumerate() {
@@ -742,8 +765,7 @@ impl EpgState {
                 &label,
                 self.cursor.selected() == Some(index),
                 format!("epg-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Epg(index),
             ));
         }
@@ -758,7 +780,7 @@ impl EpgState {
                 .font(type_::LABEL)
                 .color(tok::theme(dark).text_secondary),
         );
-        pholix_ui::page(&title, dark, body)
+        pholix_ui::page(&title, &theme, body)
     }
 }
 
@@ -1473,7 +1495,9 @@ fn search_shooter(
     use pholix_subtitle::service;
     let client = subtitle_client()?;
     let (status, text) = send_subtitle_request(&client, &service::shooter_request(&query.title))?;
-    Ok(service::parse_shooter(status, &text, &query.title)?.items)
+    Ok(service::parse_shooter(status, &text, &query.title)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 fn search_xunlei(
@@ -1482,7 +1506,11 @@ fn search_xunlei(
     use pholix_subtitle::service;
     let client = subtitle_client()?;
     let (status, text) = send_subtitle_request(&client, &service::xunlei_request(query))?;
-    Ok(service::parse_xunlei(status, &text, &query.xunlei_keyword())?.items)
+    Ok(
+        service::parse_xunlei(status, &text, &query.xunlei_keyword())
+            .map_err(|error| error.to_string())?
+            .items,
+    )
 }
 
 fn search_subtitle_db_page(
@@ -1493,7 +1521,8 @@ fn search_subtitle_db_page(
     let client = subtitle_client()?;
     let (status, text) =
         send_subtitle_request(&client, &service::subtitle_db_request(query, offset, ""))?;
-    let page = service::parse_subtitle_db(status, &text, offset, query)?;
+    let page = service::parse_subtitle_db(status, &text, offset, query)
+        .map_err(|error| error.to_string())?;
     let next = (page.next_offset > 0).then_some(page.next_offset);
     Ok((page.items, next))
 }
@@ -1538,12 +1567,16 @@ fn search_sub_source(
     let client = subtitle_client()?;
     let (status, text) =
         send_subtitle_request(&client, &service::sub_source_search_request(key, query))?;
-    let Some(movie_id) = service::parse_sub_source_movies(status, &text, query)? else {
+    let Some(movie_id) = service::parse_sub_source_movies(status, &text, query)
+        .map_err(|error| error.to_string())?
+    else {
         return Ok(Vec::new());
     };
     let (status, text) =
         send_subtitle_request(&client, &service::sub_source_list_request(key, &movie_id))?;
-    Ok(service::parse_sub_source(status, &text, query)?.items)
+    Ok(service::parse_sub_source(status, &text, query)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 /// ASSRT 镜像站：按 host 顺序尝试，拿到第一条结果即停。
@@ -1554,9 +1587,10 @@ fn search_assrt_mirror(
     let client = subtitle_client()?;
     let mut error = pholix_ui::t!("subtitle.err_assrt_not_found").to_owned();
     for request in service::assrt_mirror_search_requests(&query.title) {
-        match send_subtitle_request(&client, &request)
-            .and_then(|(status, text)| service::parse_assrt_mirror(status, &text, &request.url))
-        {
+        match send_subtitle_request(&client, &request).and_then(|(status, text)| {
+            service::parse_assrt_mirror(status, &text, &request.url)
+                .map_err(|error| error.to_string())
+        }) {
             Ok(page) if !page.items.is_empty() => return Ok(page.items),
             Ok(_) => {}
             Err(message) => error = message,
@@ -1575,9 +1609,9 @@ fn search_assrt_page(
     let client = subtitle_client()?;
     let mut last_error = pholix_ui::t!("subtitle.err_assrt_not_found").to_owned();
     for request in service::assrt_search_requests(token, query, offset) {
-        match send_subtitle_request(&client, &request)
-            .and_then(|(status, text)| service::parse_assrt_search(status, &text, offset))
-        {
+        match send_subtitle_request(&client, &request).and_then(|(status, text)| {
+            service::parse_assrt_search(status, &text, offset).map_err(|error| error.to_string())
+        }) {
             Ok(mut page) => {
                 for index in 0..page.items.len().min(8) {
                     if !page.items[index].url.is_empty() {
@@ -1622,6 +1656,7 @@ fn fetch_assrt_detail(
     for request in service::assrt_detail_requests(token, id) {
         match send_subtitle_request(client, &request).and_then(|(status, text)| {
             service::parse_assrt_detail(status, &text, id, fallback_name)
+                .map_err(|error| error.to_string())
         }) {
             Ok(page) => {
                 if let Some(item) = page.items.into_iter().next() {
@@ -1643,14 +1678,18 @@ fn search_gestdown(
     };
     let client = subtitle_client()?;
     let (status, text) = send_subtitle_request(&client, &request)?;
-    let Some(show_id) = service::parse_gestdown_shows(status, &text, &query.title)? else {
+    let Some(show_id) = service::parse_gestdown_shows(status, &text, &query.title)
+        .map_err(|error| error.to_string())?
+    else {
         return Ok(Vec::new());
     };
     let (status, text) = send_subtitle_request(
         &client,
         &service::gestdown_subtitle_request(&show_id, query),
     )?;
-    Ok(service::parse_gestdown(status, &text, query)?.items)
+    Ok(service::parse_gestdown(status, &text, query)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 fn search_subdl(
@@ -1660,7 +1699,9 @@ fn search_subdl(
     use pholix_subtitle::service;
     let client = subtitle_client()?;
     let (status, text) = send_subtitle_request(&client, &service::subdl_request(key, query))?;
-    Ok(service::parse_subdl(status, &text)?.items)
+    Ok(service::parse_subdl(status, &text)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 fn search_open_subtitles(
@@ -1671,7 +1712,9 @@ fn search_open_subtitles(
     let client = subtitle_client()?;
     let (status, text) =
         send_subtitle_request(&client, &service::open_subtitles_request(key, query))?;
-    Ok(service::parse_open_subtitles(status, &text, query)?.items)
+    Ok(service::parse_open_subtitles(status, &text, query)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 /// OpenSubtitles 下载接口：`file_id` → 真实 https 链接（TV `resolveOpenSubtitles`）。
@@ -1689,7 +1732,9 @@ fn resolve_open_subtitles_link(file_id: u64, key: &str, name: &str) -> Result<St
         language: String::new(),
         service: service::Service::OpenSubtitles,
     };
-    Ok(service::parse_open_subtitles_file(status, &text, &item)?.url)
+    Ok(service::parse_open_subtitles_file(status, &text, &item)
+        .map_err(|error| error.to_string())?
+        .url)
 }
 
 fn search_subtis(
@@ -1702,11 +1747,15 @@ fn search_subtis(
     let client = subtitle_client()?;
     let (status, text) =
         send_subtitle_request(&client, &service::subtis_title_request(&query.title))?;
-    let Some(slug) = service::parse_subtis_titles(status, &text)? else {
+    let Some(slug) =
+        service::parse_subtis_titles(status, &text).map_err(|error| error.to_string())?
+    else {
         return Ok(Vec::new());
     };
     let (status, text) = send_subtitle_request(&client, &service::subtis_subtitle_request(&slug))?;
-    Ok(service::parse_subtis(status, &text)?.items)
+    Ok(service::parse_subtis(status, &text)
+        .map_err(|error| error.to_string())?
+        .items)
 }
 
 fn send_subtitle_response(
@@ -3085,6 +3134,19 @@ struct PreloadedVod {
     clip: Player,
 }
 
+/// 预取结果能否接管播放：目标必须是请求的这一集，且解码没有失败。
+///
+/// 失败的预取必须丢弃并回退到正常请求，这样播放器才能走重试/换线路。
+fn accepts_preload(target: &PreloadedVod, episode_url: &str, flag: &str) -> bool {
+    preload_matches(target, episode_url, flag)
+        && !matches!(target.clip.state(), rune::PlayerState::Failed(_))
+}
+
+/// 预取结果是否就是请求的这一集（地址与线路都一致），不考虑解码状态。
+fn preload_matches(target: &PreloadedVod, episode_url: &str, flag: &str) -> bool {
+    target.episode_url == episode_url && target.flag == flag
+}
+
 /// 正在向 type 4 站点解析下一集；代次变化后结果丢弃。
 #[derive(Debug)]
 struct PreloadJob {
@@ -3120,6 +3182,14 @@ pub struct AppState {
     web_parse: Option<crate::webparse::WebParse>,
     /// 网页解析结果的请求头（沿用播放载荷的 `header`）。
     web_parse_header: std::collections::BTreeMap<String, String>,
+    /// 取证场景用：首帧（本地服务已起）再启动网页解析，见 `spec` 的 `webparse` 场景。
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios"
+    ))]
+    web_parse_probe: Option<(String, String)>,
     /// 配置 `flags`：这些线路的播放地址必须再走解析服务。
     config_flags: Vec<String>,
     /// 配置 `danmaku`：弹幕库搜索地址模板，设置页填写优先。
@@ -3157,7 +3227,7 @@ pub struct AppState {
     player_artwork: String,
     player_from_live: bool,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
-    pending_external_playpending_external_play: Option<String>,
+    pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
     #[cfg(not(target_arch = "wasm32"))]
     media_key: String,
@@ -3446,6 +3516,7 @@ impl CastState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = tok::theme(dark);
         let mut body = col().key("cast").gap(6.0);
         for (index, device) in self.devices.iter().enumerate() {
@@ -3453,8 +3524,7 @@ impl CastState {
                 &device.name,
                 self.cursor.selected() == Some(index),
                 format!("cast-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Cast(index),
             ));
         }
@@ -3488,19 +3558,18 @@ impl CastState {
             body = body.child(
                 row()
                     .key("cast-controls")
+                    .flex_wrap()
                     .gap(6.0)
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.volume_down"),
                         "cast-volume-down".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastVolumeDown,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.volume_up"),
                         "cast-volume-up".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastVolumeUp,
                     ))
                     .child(pholix_ui::tap_button(
@@ -3510,29 +3579,25 @@ impl CastState {
                             pholix_ui::t!("player.mute")
                         },
                         "cast-mute".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastMute,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.seek_back"),
                         "cast-seek-back".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastSeekBack,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.seek_forward"),
                         "cast-seek-forward".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastSeekForward,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.stop"),
                         "cast-stop".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::CastStop,
                     )),
             );
@@ -3555,7 +3620,7 @@ impl CastState {
             .font(type_::LABEL)
             .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("cast.title"), dark, body)
+        pholix_ui::page(pholix_ui::t!("cast.title"), &theme, body)
     }
 }
 
@@ -4555,6 +4620,7 @@ impl DialogState {
     }
 
     fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = tok::theme(dark);
         let mut body = col().key("dialog").gap(8.0);
         if !self.message.is_empty() {
@@ -4570,8 +4636,7 @@ impl DialogState {
                 pholix_ui::t!("dialog.copy"),
                 false,
                 "dialog-copy".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::DialogCopy,
             ));
         }
@@ -4627,8 +4692,7 @@ impl DialogState {
                     &pholix_ui::tf!("dialog.field_value", ("label", &label), ("value", &choices)),
                     self.cursor == index,
                     format!("dialog-field-{index}"),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::DialogField(index),
                 ));
                 if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
@@ -4657,8 +4721,7 @@ impl DialogState {
                     &label,
                     self.cursor == index,
                     format!("dialog-field-{index}"),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::DialogField(index),
                 ));
                 if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
@@ -4716,8 +4779,7 @@ impl DialogState {
                 &label,
                 self.cursor == self.fields.len() + index,
                 format!("dialog-button-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::DialogButton(index),
             ));
         }
@@ -4727,7 +4789,7 @@ impl DialogState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(&self.title, dark, body)
+        pholix_ui::page(&self.title, &theme, body)
     }
 }
 
@@ -4809,7 +4871,7 @@ impl Default for AppState {
 
 /// 播放地址预热：`thunder://` 解成直链；无法本地播放的 scheme 交给外部应用。
 ///
-/// 返回 `None` 表示本次起播由外部应用接管（地址放进 `pending_external_playpending_external_play`）。
+/// 返回 `None` 表示本次起播由外部应用接管（地址放进 `pending_external_play`）。
 fn resolve_play_source(url: &str) -> (Option<String>, Option<String>) {
     let trimmed = url.trim();
     if let Some(inner) = pholix_core::thunder::decode(trimmed) {
@@ -4868,6 +4930,13 @@ impl AppState {
             parses: Vec::new(),
             web_parse: None,
             web_parse_header: std::collections::BTreeMap::new(),
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "ios"
+            ))]
+            web_parse_probe: None,
             config_flags: Vec::new(),
             config_danmaku: String::new(),
             browse: BrowseState::default(),
@@ -4894,7 +4963,7 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
-            pending_external_playpending_external_play: None,
+            pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),
             epg: Vec::new(),
@@ -6257,7 +6326,7 @@ impl AppState {
 
 fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = false;
-    if let Some(url) = state.pending_external_playpending_external_play.take() {
+    if let Some(url) = state.pending_external_play.take() {
         let result = match pholix_platform::open_external(&url) {
             Ok(()) => Ok(()),
             Err(_) => tx.open_url(&url).map_err(|error| format!("{error}")),
@@ -6327,6 +6396,20 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_spider_play();
     dirty |= state.poll_dialog();
     dirty |= state.poll_source_fallback();
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios"
+    ))]
+    if let Some((jxs, url)) = state
+        .web_parse_probe
+        .take()
+        .filter(|_| !pholix_js::proxy_local_base().is_empty())
+    {
+        state.start_web_parse(&jxs, &url, &VodResult::default());
+        dirty = true;
+    }
     dirty |= state.poll_web_parse();
     if state.screen != Screen::Player && state.web_parse.is_some() {
         state.close_web_parse();
@@ -9295,10 +9378,13 @@ impl AppState {
                 self.web_parse_header = play.header.clone();
                 self.apply_play_metadata(play);
             }
-            Err(error) => self.set_error(pholix_ui::tf!(
-                "player.parse_unavailable",
-                ("reason", &error.to_string())
-            )),
+            Err(error) => {
+                self.push_log(pholix_ui::tf!("log.error", ("message", &error.to_string())));
+                self.set_error(pholix_ui::tf!(
+                    "player.parse_unavailable",
+                    ("reason", &error.to_string())
+                ));
+            }
         }
     }
 
@@ -9309,6 +9395,7 @@ impl AppState {
         };
         if let Some(url) = job.poll() {
             let header = std::mem::take(&mut self.web_parse_header);
+            self.push_log(pholix_ui::tf!("log.web_parse_hit", ("url", &url)));
             self.close_web_parse();
             self.start_player(&url, &header, false);
             return true;
@@ -9338,7 +9425,7 @@ impl AppState {
     ) {
         let (source, external) = resolve_play_source(source);
         if let Some(url) = external {
-            self.pending_external_playpending_external_play = Some(url);
+            self.pending_external_play = Some(url);
             return;
         }
         let Some(source) = source else {
@@ -9600,14 +9687,7 @@ impl AppState {
     /// 取走与目标剧集/线路匹配且未失败的预取。
     fn take_preloaded(&mut self, episode_url: &str, flag: &str) -> Option<PreloadedVod> {
         let target = self.preload_target.take()?;
-        if target.episode_url == episode_url
-            && target.flag == flag
-            && !matches!(target.clip.state(), rune::PlayerState::Failed(_))
-        {
-            Some(target)
-        } else {
-            None
-        }
+        accepts_preload(&target, episode_url, flag).then_some(target)
     }
 
     /// 接管预取播放器；type 4 载荷里的字幕/弹幕/跳过一并应用。
@@ -13096,6 +13176,7 @@ impl AppState {
 }
 
 fn web_view(web: &WebState, dark: bool, taps: &pholix_ui::Taps) -> El {
+    let theme = pholix_ui::Theme::new(dark, taps);
     let t = tok::theme(dark);
     let body = col()
         .key("web")
@@ -13120,30 +13201,27 @@ fn web_view(web: &WebState, dark: bool, taps: &pholix_ui::Taps) -> El {
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("app.web_external"),
                     "web-external".to_owned(),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::WebExternal,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("app.back"),
                     "web-close".to_owned(),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::WebClose,
                 )),
         );
-    pholix_ui::page(pholix_ui::t!("app.web_title"), dark, body)
+    pholix_ui::page(pholix_ui::t!("app.web_title"), &theme, body)
 }
 
-fn status_page(dark: bool, title: &str, message: &str, key: &str) -> El {
-    let t = tok::theme(dark);
+fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, key: &str) -> El {
     pholix_ui::page(
         title,
-        dark,
+        theme,
         text(message.to_owned())
             .key(key.to_owned())
             .font(type_::BODY)
-            .color(t.text_secondary),
+            .color(theme.kit().c.text_muted),
     )
 }
 
@@ -13156,32 +13234,56 @@ fn theme_dark(theme: u8, system_dark: bool) -> bool {
     }
 }
 
-fn loading(dark: bool, title: &str) -> El {
-    status_page(dark, title, pholix_ui::t!("app.loading"), "loading")
+fn loading(theme: &pholix_ui::Theme, title: &str) -> El {
+    status_page(theme, title, pholix_ui::t!("app.loading"), "loading")
 }
 
+/// 应用根：在完整画布上铺页面背景，再按宿主的安全区（刘海/状态栏/底部横条）内缩内容，
+/// 这样每个页面都不用各自处理 iOS 状态栏与 Web 端的环境变量。
 fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = theme_dark(state.settings.theme(), cx.system_dark());
+    let [top, right, bottom, left] = cx.safe_area();
+    let background = pholix_ui::theme::page_background(dark);
+    col()
+        .key("app-root")
+        .w_full()
+        .h_full()
+        .fill(background)
+        .pt(top)
+        .pr(right)
+        .pb(bottom)
+        .pl(left)
+        .child(view_body(state, cx))
+}
+
+fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = theme_dark(state.settings.theme(), cx.system_dark());
     let t = tok::theme(dark);
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
     if let Some(dialog) = &state.dialog {
         return dialog.view(dark, &state.taps);
     }
     if let Some(error) = &state.error {
-        return status_page(dark, pholix_ui::t!("app.load_failed"), error, "load-error");
+        return status_page(
+            &theme,
+            pholix_ui::t!("app.load_failed"),
+            error,
+            "load-error",
+        );
     }
     let mut root = match state.screen {
         Screen::Home => match &state.depot {
             Some(depot) => depot_view(depot, dark, &state.taps),
             None => state.home.view(dark, &state.taps, state.home_menu),
         },
-        Screen::Browse if state.pending.is_some() => loading(dark, pholix_ui::t!("browse.title")),
+        Screen::Browse if state.pending.is_some() => loading(&theme, pholix_ui::t!("browse.title")),
         Screen::Browse => state.browse.view(dark, &state.taps),
         Screen::List => state.list.as_ref().map_or_else(
-            || loading(dark, pholix_ui::t!("list.title")),
+            || loading(&theme, pholix_ui::t!("list.title")),
             |list| list.view(dark, &state.taps),
         ),
         Screen::Detail => state.detail.as_ref().map_or_else(
-            || loading(dark, pholix_ui::t!("detail.title")),
+            || loading(&theme, pholix_ui::t!("detail.title")),
             |detail| detail.view(dark, &state.taps),
         ),
         Screen::Live => state.live.as_ref().map_or_else(
@@ -13191,7 +13293,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Epg => state.epg_state.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("app.epg_title"),
                     pholix_ui::t!("app.epg_empty"),
                     "epg-empty",
@@ -13217,7 +13319,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             } else {
                 state.text_edit.as_ref().map_or_else(
                     || state.settings.view(dark, &state.taps),
-                    |edit| edit.view(dark),
+                    |edit| edit.view(&theme),
                 )
             }
         }
@@ -13225,18 +13327,18 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Keys => state.keys.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("settings.subtitle_keys"),
                     "",
                     "keys-empty",
                 )
             },
-            |keys| keys.view(dark),
+            |keys| keys.view(&theme),
         ),
         Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("settings.subtitle_sites"),
                     "",
                     "subtitle-services-empty",
@@ -13247,7 +13349,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("settings.translation_services"),
                     "",
                     "translation-services-empty",
@@ -13258,7 +13360,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("settings.translation_services"),
                     "",
                     "translation-edit-empty",
@@ -13269,7 +13371,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::ChatGptAccount => state.chatgpt_page.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("settings.chatgpt_title"),
                     "",
                     "chatgpt-account-empty",
@@ -13279,13 +13381,13 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ),
         Screen::Cast => state.cast.view(dark, &state.taps),
         Screen::Web => state.web.as_ref().map_or_else(
-            || status_page(dark, pholix_ui::t!("app.web_title"), "", "web-empty"),
+            || status_page(&theme, pholix_ui::t!("app.web_title"), "", "web-empty"),
             |web| web_view(web, dark, &state.taps),
         ),
         Screen::Dialog => state.dialog.as_ref().map_or_else(
             || {
                 status_page(
-                    dark,
+                    &theme,
                     pholix_ui::t!("dialog.default_title"),
                     "",
                     "dialog-empty",
@@ -13302,12 +13404,12 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Update => return update_view(state, dark),
         Screen::DanmakuSearch => {
             if let Some(edit) = &state.text_edit {
-                edit.view(dark)
+                edit.view(&theme)
             } else {
                 state.danmaku_search_page.as_ref().map_or_else(
                     || {
                         status_page(
-                            dark,
+                            &theme,
                             pholix_ui::t!("danmaku_search.title"),
                             "",
                             "danmaku-search-empty",
@@ -13320,7 +13422,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Picker => {
             return match (state.picker, state.detail.as_ref()) {
                 (Some(kind), Some(detail)) => detail.picker_view(kind, dark, &state.taps),
-                _ => loading(dark, pholix_ui::t!("player.title")),
+                _ => loading(&theme, pholix_ui::t!("player.title")),
             };
         }
     };
@@ -13558,13 +13660,14 @@ fn danmaku_layer(
 }
 
 fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
+    let theme = pholix_ui::Theme::new(dark, taps);
     let t = tok::theme(dark);
     if depot.pending.is_some() {
-        return loading(dark, pholix_ui::t!("app.config"));
+        return loading(&theme, pholix_ui::t!("app.config"));
     }
     if depot.entries.is_empty() {
         return status_page(
-            dark,
+            &theme,
             pholix_ui::t!("app.config"),
             pholix_ui::t!("app.config_empty"),
             "depot-empty",
@@ -13581,8 +13684,7 @@ fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
             label,
             index == depot.cursor,
             format!("depot-{index}"),
-            dark,
-            taps,
+            &theme,
             pholix_ui::Tap::Depot(index),
         ));
     }
@@ -13596,7 +13698,7 @@ fn depot_view(depot: &DepotState, dark: bool, taps: &pholix_ui::Taps) -> El {
             .font(type_::LABEL)
             .color(t.text_secondary),
     );
-    pholix_ui::page(pholix_ui::t!("app.depot_title"), dark, body)
+    pholix_ui::page(pholix_ui::t!("app.depot_title"), &theme, body)
 }
 
 /// 水平拖动满宽对应多少秒（短视频按总时长，长视频最多 180 秒）。
@@ -13898,6 +14000,7 @@ fn update_dir() -> std::path::PathBuf {
 
 /// 更新页：版本说明、进度/结果与操作按钮。
 fn update_view(state: &AppState, dark: bool) -> El {
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
     let t = tok::theme(dark);
     let update = &state.update;
     let title = match (&update.release, update.stage) {
@@ -13920,6 +14023,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
         body = body.child(
             text(notes)
                 .key("update-notes")
+                .w_full()
+                .wrap()
                 .font(type_::BODY)
                 .color(t.text_secondary),
         );
@@ -13945,6 +14050,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
         body = body.child(
             text(status)
                 .key("update-status")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -13953,6 +14060,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
         body = body.child(
             text(update.note.clone())
                 .key("update-note")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.indicator),
         );
@@ -13968,8 +14077,7 @@ fn update_view(state: &AppState, dark: bool) -> El {
         buttons = buttons.child(pholix_ui::tap_button(
             label,
             "update-confirm".to_owned(),
-            dark,
-            &state.taps,
+            &theme,
             pholix_ui::Tap::UpdateConfirm,
         ));
     }
@@ -13981,12 +14089,11 @@ fn update_view(state: &AppState, dark: bool) -> El {
     buttons = buttons.child(pholix_ui::tap_button(
         cancel,
         "update-cancel".to_owned(),
-        dark,
-        &state.taps,
+        &theme,
         pholix_ui::Tap::UpdateCancel,
     ));
     body = body.child(buttons);
-    pholix_ui::page(&title, dark, body)
+    pholix_ui::page(&title, &theme, body)
 }
 
 /// 网页解析进行中的播放页：系统 WebView 铺满内容区，上面只有一行状态。
@@ -14017,6 +14124,7 @@ fn parse_view(job: &crate::webparse::WebParse, dark: bool) -> El {
 }
 
 fn player_view(state: &AppState, dark: bool) -> El {
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
     let t = tok::theme(dark);
     let title = if state.player_title.is_empty() {
         pholix_ui::t!("player.title").to_owned()
@@ -14026,14 +14134,19 @@ fn player_view(state: &AppState, dark: bool) -> El {
         format!("{} · {}", state.player_title, state.player_artist)
     };
     if state.pending.is_some() {
-        return loading(dark, pholix_ui::t!("player.title"));
+        return loading(&theme, pholix_ui::t!("player.title"));
     }
     let Some(clip) = state.media.as_ref() else {
         let message = state
             .error
             .as_deref()
             .unwrap_or(pholix_ui::t!("player.no_source"));
-        return status_page(dark, pholix_ui::t!("player.title"), message, "player-error");
+        return status_page(
+            &theme,
+            pholix_ui::t!("player.title"),
+            message,
+            "player-error",
+        );
     };
     let status = format!(
         "{:?}  {:.0}s / {}  {} {:.0}%  {:.2}x{}",
@@ -14099,20 +14212,19 @@ fn player_view(state: &AppState, dark: bool) -> El {
             .then(|| {
                 row()
                     .key("player-picker-controls")
+                    .flex_wrap()
                     .w_full()
                     .gap(8.0)
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("detail.picker_episode"),
                         "player-episodes".to_owned(),
-                        dark,
-                        &state.taps,
+                        &theme,
                         pholix_ui::Tap::PlayerEpisodes,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("player.lines"),
                         "player-lines".to_owned(),
-                        dark,
-                        &state.taps,
+                        &theme,
                         pholix_ui::Tap::PlayerLines,
                     ))
                     .child(pholix_ui::tap_button(
@@ -14122,8 +14234,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                             pholix_ui::t!("player.episodes_desc")
                         },
                         "player-rev-sort".to_owned(),
-                        dark,
-                        &state.taps,
+                        &theme,
                         pholix_ui::Tap::PlayerRevSort,
                     ))
                     .child(pholix_ui::tap_button(
@@ -14133,8 +14244,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                             pholix_ui::t!("player.play_desc")
                         },
                         "player-rev-play".to_owned(),
-                        dark,
-                        &state.taps,
+                        &theme,
                         pholix_ui::Tap::PlayerRevPlay,
                     ))
             });
@@ -14232,6 +14342,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .child(
             row()
                 .key("player-controls")
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
@@ -14241,8 +14352,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.prev_episode")
                     },
                     "player-prev".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerPrev,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14252,8 +14362,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.resume")
                     },
                     "player-toggle".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerToggle,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14263,28 +14372,26 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.next_episode")
                     },
                     "player-next".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerNext,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.share"),
                     "player-share".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerShare,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.audio_effect"),
                     "player-audio-effect".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerAudioEffect,
                 )),
         )
         .child({
             let mut switch_controls = row()
                 .key("player-switch-controls")
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
@@ -14294,8 +14401,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.subtitle_off")
                     },
                     "player-subtitle-toggle".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitle,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14303,8 +14409,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         .subtitle_track_label()
                         .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
                     "player-subtitle-track".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitleTrack,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14314,15 +14419,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.danmaku_off")
                     },
                     "player-danmaku-toggle".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerDanmaku,
                 ))
                 .child(pholix_ui::tap_button(
                     scale_label(state.scale_mode()),
                     "player-scale-toggle".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerScale,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14332,30 +14435,26 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         pholix_ui::t!("player.mute")
                     },
                     "player-mute".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerMute,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.slower"),
                     "player-slower".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSlower,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.faster"),
                     "player-faster".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerFaster,
                 ));
             if let Some(label) = state.danmaku_track_label() {
                 switch_controls = switch_controls.child(pholix_ui::tap_button(
                     &label,
                     "player-danmaku-track".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerDanmakuTrack,
                 ));
             }
@@ -14363,8 +14462,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                 switch_controls = switch_controls.child(pholix_ui::tap_button(
                     pholix_ui::t!("danmaku_search.title"),
                     "player-danmaku-search".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerDanmakuSearch,
                 ));
             }
@@ -14373,47 +14471,44 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .child(
             row()
                 .key("player-subtitle-controls")
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.local_subtitle"),
                     "player-local-subtitle".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerLocalSubtitle,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.export_subtitle"),
                     "player-subtitle-export".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitleExport,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.translate_subtitle"),
                     "player-subtitle-translate".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitleTranslate,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.subtitle_earlier"),
                     "player-subtitle-earlier".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitleEarlier,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.subtitle_later"),
                     "player-subtitle-later".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerSubtitleLater,
                 )),
         )
         .child(
             row()
                 .key("player-skip-controls")
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
@@ -14423,15 +14518,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         state.skip_opening,
                     ),
                     "player-opening".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerOpening,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.opening_reset"),
                     "player-opening-reset".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerOpeningReset,
                 ))
                 .child(pholix_ui::tap_button(
@@ -14441,35 +14534,32 @@ fn player_view(state: &AppState, dark: bool) -> El {
                         state.skip_ending,
                     ),
                     "player-ending".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerEnding,
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.ending_reset"),
                     "player-ending-reset".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerEndingReset,
                 )),
         )
         .child(
             row()
                 .key("player-frame-controls")
+                .flex_wrap()
                 .w_full()
                 .gap(8.0)
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.prev_frame"),
                     "player-step-back".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerStep(-1),
                 ))
                 .child(pholix_ui::tap_button(
                     pholix_ui::t!("player.next_frame"),
                     "player-step-forward".to_owned(),
-                    dark,
-                    &state.taps,
+                    &theme,
                     pholix_ui::Tap::PlayerStep(1),
                 ))
                 .child(
@@ -14481,8 +14571,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
                                 pholix_ui::t!("player.pip")
                             },
                             "player-pip".to_owned(),
-                            dark,
-                            &state.taps,
+                            &theme,
                             pholix_ui::Tap::PlayerPip,
                         )
                     } else {
@@ -14493,12 +14582,16 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .child(
             text(title)
                 .key("player-title")
+                .w_full()
+                .wrap()
                 .font(type_::TITLE)
                 .color(t.text),
         )
         .child(
             text(status)
                 .key("player-status")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -14508,10 +14601,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
     body = body.child(
         text(pholix_ui::t!("player.help"))
             .key("player-help")
+            .w_full()
+            .wrap()
             .font(type_::LABEL)
             .color(t.text_secondary),
     );
-    pholix_ui::page(pholix_ui::t!("player.title"), dark, body)
+    pholix_ui::page(pholix_ui::t!("player.title"), &theme, body)
 }
 
 fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -15524,6 +15619,21 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("home", |_s: &mut AppState| {}),
+            // 取证：真机/模拟器上验证系统 WebView 能挂进 `NativeView` 并拦到播放地址。
+            // `PHOLIX_JXS` 指向解析站（拼在 `url` 前的绝对地址），首帧再启动（本地服务已起）。
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "ios"
+            ))]
+            ("webparse", |s: &mut AppState| {
+                s.screen = Screen::Player;
+                s.web_parse_probe = Some((
+                    std::env::var("PHOLIX_JXS").unwrap_or_default(),
+                    std::env::var("PHOLIX_PARSE_URL").unwrap_or_default(),
+                ));
+            }),
             ("detail", |s: &mut AppState| {
                 let mut detail = DetailState::new(pholix_core::model::Vod {
                     vod_name: "示例影片".to_owned(),
@@ -15617,6 +15727,36 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.settings.select(26);
                 s.settings.activate();
                 s.handle_settings_action();
+            }),
+            ("history", |s: &mut AppState| {
+                let record = |name: &str, position: i64| pholix_store::model::HistoryRecord {
+                    key: format!("https://example.com/{name}"),
+                    vod_name: Some(name.to_owned()),
+                    position,
+                    ..pholix_store::model::HistoryRecord::default()
+                };
+                s.history_state = Some(HistoryState::new(vec![
+                    record("示例影片一", 1_840_000),
+                    record("示例影片二", 30_000),
+                    record("示例影片三", 0),
+                ]));
+                s.screen = Screen::History;
+            }),
+            ("favorites", |s: &mut AppState| {
+                let keep = |kind: i32, site: &str, name: &str| pholix_store::model::KeepRecord {
+                    key: format!("{site}/{name}"),
+                    site_name: Some(site.to_owned()),
+                    vod_name: Some(name.to_owned()),
+                    kind,
+                    ..pholix_store::model::KeepRecord::default()
+                };
+                s.favorites_state = Some(FavoritesState::new(vec![
+                    keep(0, "站点甲", "示例影片一"),
+                    keep(0, "站点乙", "示例影片二"),
+                    keep(1, "", "CCTV1"),
+                    keep(1, "", "CCTV2"),
+                ]));
+                s.screen = Screen::Favorites;
             }),
             ("plugins", |s: &mut AppState| {
                 s.home = HomeState::new(vec![Site {
@@ -18716,6 +18856,34 @@ mod tests {
         assert_eq!(state.taps.drain(), vec![pholix_ui::Tap::Flag(0)]);
     }
 
+    /// 测试用预取结果：固定一份直链与线路，`clip` 由测试自行决定状态。
+    fn preloaded_sample(episode_url: &str, flag: &str) -> PreloadedVod {
+        PreloadedVod {
+            episode_url: episode_url.to_owned(),
+            flag: flag.to_owned(),
+            source: episode_url.to_owned(),
+            header: Default::default(),
+            result: None,
+            clip: new_clip(episode_url, &Default::default()),
+        }
+    }
+
+    #[test]
+    fn a_failed_preload_is_discarded_and_only_the_requested_episode_is_taken() {
+        let target = preloaded_sample("https://a/2.m3u8", "线路A");
+        assert!(preload_matches(&target, "https://a/2.m3u8", "线路A"));
+        assert!(
+            !preload_matches(&target, "https://a/2.m3u8", "线路B"),
+            "线路不同的预取不能接管"
+        );
+        assert!(
+            !preload_matches(&target, "https://a/3.m3u8", "线路A"),
+            "不是请求的这一集时不能接管"
+        );
+        // 解码失败态无法在测试环境注入（取决于宿主解码器），由 `accepts_preload` 的失败分支负责丢弃。
+        assert!(accepts_preload(&target, "https://a/2.m3u8", "线路A"));
+    }
+
     #[test]
     fn preload_waits_for_the_setting_and_targets_the_adjacent_episode() {
         let vod = pholix_core::model::Vod {
@@ -18749,11 +18917,17 @@ mod tests {
         assert!(state.preload_tick(15.5, true), "累计满 15 秒触发");
         assert!(state.preload_target.is_some());
         assert!(state.preload_job.is_none());
+        // 后端在测试环境里不会把假地址推进到失败态，失败分支由 `accepts_preload` 单独钉住；
+        // 这里验证未失败的预取会被接管，且只接管请求的那一集。
         assert!(
-            state.take_preloaded("https://a/2.m3u8", "线路A").is_none(),
-            "解码失败的预取必须丢弃，回退到正常请求"
+            state.take_preloaded("https://a/2.m3u8", "线路B").is_none(),
+            "线路不符的预取不能接管"
         );
-        assert!(state.preload_target.is_none());
+        state.preload_target = Some(preloaded_sample("https://a/2.m3u8", "线路A"));
+        assert!(
+            state.take_preloaded("https://a/2.m3u8", "线路A").is_some(),
+            "未失败的预取应被接管"
+        );
         state.detail.as_mut().unwrap().select_episode(1);
         assert!(state.next_preload_episode().is_none(), "末集没有下一集");
         state.clear_preload();

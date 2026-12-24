@@ -21,8 +21,10 @@ pholix-playback = { path = "../pholix-playback" }
 jni = "0.21"
 rune-core = { workspace = true }
 
-# 系统 WebView 的子视图模式只有 macOS/Windows 有（iOS/Android 见 src/webview.rs 注释）。
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# 系统 WebView 的子视图模式（wry `build_as_child`）：macOS/Windows/Linux/iOS；
+# 平台集合的唯一来源是 `pholix-webview` 的 `system_webview!`，这里须与之保持一致。
+# Android/Web 见 src/webview.rs 注释。
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios"))'.dependencies]
 rune = { workspace = true }
 wry = "0.53"
 

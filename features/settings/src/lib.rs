@@ -1199,6 +1199,7 @@ impl SettingsState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let rows = [
@@ -1361,24 +1362,20 @@ impl SettingsState {
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
-            let label = if value.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}    {value}")
-            };
-            body = body.child(pholix_ui::tap_row_h(
-                &label,
+            body = body.child(pholix_ui::setting_row(
+                name,
+                &value,
                 row == index,
                 format!("setting-{row}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Settings(row),
-                32.0,
             ));
         }
         body = body.child(
             text(pholix_ui::t!("settings.help"))
                 .key("settings-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -1386,11 +1383,13 @@ impl SettingsState {
             body = body.child(
                 text(self.note.clone())
                     .key("settings-note")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page(pholix_ui::t!("settings.title"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.title"), &theme, body)
     }
 }
 
@@ -1643,11 +1642,14 @@ impl SubtitleServicesState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.subtitle_sites_help"))
                 .key("subtitle-services-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -1667,18 +1669,19 @@ impl SubtitleServicesState {
                 &label,
                 row == index,
                 format!("subtitle-service-{row}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::SubtitleService(row),
             ));
         }
         body = body.child(
             text(pholix_ui::t!("settings.subtitle_sites_footer"))
                 .key("subtitle-services-footer")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), &theme, body)
     }
 }
 
@@ -1758,8 +1761,8 @@ impl SubtitleKeysState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
-        let t = rune::tok::theme(dark);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let t = rune::tok::theme(theme.is_dark());
         let labels = [
             "SubDL API key",
             "OpenSubtitles API key",
@@ -1770,6 +1773,8 @@ impl SubtitleKeysState {
         body = body.child(
             text(pholix_ui::t!("settings.subtitle_keys_help"))
                 .key("keys-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -1800,10 +1805,12 @@ impl SubtitleKeysState {
         body = body.child(
             text(pholix_ui::t!("settings.subtitle_keys_footer"))
                 .key("keys-footer")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), theme, body)
     }
 }
 
@@ -1965,11 +1972,14 @@ impl TranslationServicesState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.translation_services_help"))
                 .key("translation-services-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -1980,8 +1990,7 @@ impl TranslationServicesState {
                 &label,
                 row == index,
                 format!("translation-service-{row}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::TranslationService(row),
             ));
         }
@@ -1989,6 +1998,8 @@ impl TranslationServicesState {
             body = body.child(
                 text(pholix_ui::t!("settings.translation_services_sorting"))
                     .key("translation-services-sorting")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -1999,22 +2010,19 @@ impl TranslationServicesState {
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_move_up"),
                         "translation-move-up".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::TranslationMoveUp,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_move_down"),
                         "translation-move-down".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::TranslationMoveDown,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_auto_sort"),
                         "translation-autosort".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::TranslationAutoSort,
                     )),
             );
@@ -2023,6 +2031,8 @@ impl TranslationServicesState {
             body = body.child(
                 text(self.note.clone())
                     .key("translation-services-note")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -2033,7 +2043,7 @@ impl TranslationServicesState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.translation_services"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.translation_services"), &theme, body)
     }
 }
 
@@ -2173,6 +2183,7 @@ impl ChatGptAccountState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.chatgpt_help"))
@@ -2212,8 +2223,7 @@ impl ChatGptAccountState {
                 label,
                 selected,
                 format!("chatgpt-profile-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::ChatGptProfile(index),
             ));
         }
@@ -2222,31 +2232,27 @@ impl ChatGptAccountState {
             actions = actions.child(pholix_ui::tap_button(
                 pholix_ui::t!("settings.chatgpt_cancel_sign_in"),
                 "chatgpt-cancel".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::ChatGptCancel,
             ));
         } else if !self.signing_out {
             actions = actions.child(pholix_ui::tap_button(
                 pholix_ui::t!("settings.chatgpt_sign_in"),
                 "chatgpt-sign-in".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::ChatGptSignIn,
             ));
             if self.active.is_some() {
                 actions = actions.child(pholix_ui::tap_button(
                     pholix_ui::t!("settings.chatgpt_sign_out"),
                     "chatgpt-sign-out".to_owned(),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::ChatGptSignOut,
                 ));
                 actions = actions.child(pholix_ui::tap_button(
                     pholix_ui::t!("settings.chatgpt_usage"),
                     "chatgpt-usage".to_owned(),
-                    dark,
-                    taps,
+                    &theme,
                     pholix_ui::Tap::ChatGptUsage,
                 ));
             }
@@ -2266,7 +2272,7 @@ impl ChatGptAccountState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), &theme, body)
     }
 }
 
@@ -2509,6 +2515,7 @@ impl TranslationServiceEditState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let help = self
             .fields
@@ -2554,8 +2561,7 @@ impl TranslationServiceEditState {
                     pholix_ui::t!("settings.translation_test")
                 },
                 "translation-test".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::TranslationTest,
             ));
         }
@@ -2598,8 +2604,7 @@ impl TranslationServiceEditState {
                         model,
                         selected,
                         format!("translation-model-{index}"),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::TranslationModel(index),
                     ));
                 }
@@ -2616,7 +2621,7 @@ impl TranslationServiceEditState {
                 "settings.translation_edit_title",
                 ("service", &translation_service_label(self.service))
             ),
-            dark,
+            &theme,
             body,
         )
     }
@@ -2702,8 +2707,8 @@ impl TextSettingState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool) -> El {
-        let t = rune::tok::theme(dark);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let t = rune::tok::theme(theme.is_dark());
         let (title, key, help, footer) = self.copy();
         let body = col()
             .w_full()
@@ -2711,6 +2716,8 @@ impl TextSettingState {
             .child(
                 text(help)
                     .key(format!("{key}-help"))
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
@@ -2734,7 +2741,7 @@ impl TextSettingState {
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
-        pholix_ui::page(title, dark, body)
+        pholix_ui::page(title, theme, body)
     }
 }
 

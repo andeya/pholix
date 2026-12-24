@@ -10,10 +10,10 @@
 //! - [`sniff_play_url`]：判断一条被拦截的导航/消息是不是播放地址。
 //!
 //! 平台能力差异（真机矩阵见 `docs/tv-rust-rewrite-plan.md` §6.9）：
-//! 桌面与 iOS 用系统 WebView（WKWebView/WebView2），能拿到 iframe 的导航回调；
-//! 浏览器里的跨域 iframe 读不到地址，Android 拦截导航需要 Java 的 `WebViewClient`
-//! 子类（违反「不写平台语言胶水」），因此这两条路径返回 [`WebViewError::Unsupported`]，
-//! 由调用方降级为「外部浏览器打开 + 手动回填 Cookie」。
+//! 桌面三平台与 iOS 用系统 WebView（WKWebView / WebView2 / WebKitGTK），能拿到 iframe 的
+//! 导航回调；浏览器里的跨域 iframe 读不到地址，Android 拦截导航需要 Java 的
+//! `WebViewClient` 子类（违反「不写平台语言胶水」），因此这两条路径返回
+//! [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开 + 手动回填 Cookie」。
 
 use std::fmt;
 

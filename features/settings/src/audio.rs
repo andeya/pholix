@@ -113,16 +113,19 @@ impl AudioEffectPanel {
     /// 面板视图。
     #[must_use]
     pub fn view(&self, state: &SettingsState, dark: bool, taps: &Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = tok::theme(dark);
         let title = pholix_ui::t!("settings.audio_effect_title");
         let mut body = col().gap(8.0);
         if !self.available {
             return pholix_ui::page(
                 title,
-                dark,
+                &theme,
                 body.child(
                     text(pholix_ui::t!("settings.audio_effect_unsupported").to_owned())
                         .key("audio-effect-unsupported")
+                        .w_full()
+                        .wrap()
                         .font(type_::BODY)
                         .color(t.text_secondary),
                 ),
@@ -140,12 +143,11 @@ impl AudioEffectPanel {
                 &format!("{label}  {value}"),
                 index == self.cursor.index(),
                 format!("audio-effect-{index}"),
-                dark,
-                taps,
+                &theme,
                 Tap::AudioEffectRow(index),
             ));
         }
-        pholix_ui::page(title, dark, body)
+        pholix_ui::page(title, &theme, body)
     }
 
     fn fixed_row(&self, state: &SettingsState, index: usize) -> (String, String) {

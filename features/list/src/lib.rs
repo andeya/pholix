@@ -3,7 +3,7 @@
 use pholix_core::model::Vod;
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, col, row, text};
 
 /// 列表状态；`title` 用于从分类返回时保持上下文。
 #[derive(Debug, Default)]
@@ -92,6 +92,7 @@ impl ListState {
     }
 
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let mut title = if self.title.is_empty() {
             pholix_ui::t!("list.title").to_owned()
@@ -104,46 +105,51 @@ impl ListState {
         if self.items.is_empty() {
             return pholix_ui::page(
                 &title,
-                dark,
+                &theme,
                 text(pholix_ui::t!("list.empty"))
                     .key("list-empty")
+                    .w_full()
+                    .wrap()
                     .font(type_::BODY)
                     .color(t.text_secondary),
             );
         }
-        let mut rows = col().w_full().gap(4.0);
-        for (index, vod) in self.items.iter().enumerate() {
-            let label = if vod.vod_name.is_empty() {
-                &vod.vod_id
-            } else {
-                &vod.vod_name
-            };
-            let label = if vod.vod_remarks.is_empty() {
-                label.clone()
-            } else {
-                format!("{label}  {}", vod.vod_remarks)
-            };
-            rows = rows.child(pholix_ui::tap_row_with_cover(
-                &label,
-                self.covers.get(index).and_then(Option::as_ref),
-                Some(index) == self.cursor.selected(),
-                format!("vod-{index}"),
-                dark,
-                taps,
-                pholix_ui::Tap::List(index),
-            ));
-        }
+        let columns = pholix_ui::responsive::current_columns();
+        let cards = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, vod)| {
+                let name = if vod.vod_name.is_empty() {
+                    vod.vod_id.clone()
+                } else {
+                    vod.vod_name.clone()
+                };
+                let subtitle = vod.vod_remarks.clone();
+                pholix_ui::poster_card(
+                    &name,
+                    Some(&subtitle),
+                    self.covers.get(index).and_then(Option::as_ref),
+                    Some(index) == self.cursor.selected(),
+                    format!("vod-{index}"),
+                    &theme,
+                    pholix_ui::Tap::List(index),
+                )
+            })
+            .collect();
+        let mut body = col()
+            .w_full()
+            .gap(12.0)
+            .child(pholix_ui::poster_grid(cards, columns));
         if self.has_more() {
-            rows = rows.child(pholix_ui::tap_row(
+            body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
                 pholix_ui::t!("list.more"),
-                false,
                 "list-more".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::ListMore,
-            ));
+            )));
         }
-        pholix_ui::page(&title, dark, rows)
+        pholix_ui::page(&title, &theme, body)
     }
 }
 

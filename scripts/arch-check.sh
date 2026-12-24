@@ -82,6 +82,21 @@ for manifest in crates/pholix-*/Cargo.toml features/*/Cargo.toml; do
     check_manifest "$manifest"
 done
 
+# 系统 WebView 的平台集合只允许有一种写法：新增平台时改一处、全仓同步，
+# 否则某条路径（如 Linux）会悄悄落到「不支持」分支。
+# 只检查提到 WebView 的源文件； 其它平台集合（如 macOS+iOS 的媒体后端）与此无关。
+webview_pred='any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios")'
+webview_pred_flat=$(printf '%s' "$webview_pred" | tr -d ' \n')
+while IFS= read -r file; do
+    flat=$(tr -d ' \n\t' < "$file")
+    case "$flat" in
+        *"$webview_pred_flat"*) ;;
+        *) fail "系统 WebView 平台集合与约定不一致: $file（应为 $webview_pred）" ;;
+    esac
+done < <(grep -rli 'webview' --include='*.rs' src crates features 2>/dev/null |
+    xargs grep -l 'target_os = "ios"' 2>/dev/null)
+
+
 if [ "$status" -ne 0 ]; then
     exit "$status"
 fi

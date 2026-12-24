@@ -2,7 +2,7 @@
 
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, col, text};
+use rune::{El, col, row, text};
 
 /// 一个 JS 插件的展示状态；由宿主从站点配置与插件缓存读取。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +112,7 @@ impl PluginsState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0);
@@ -119,37 +120,39 @@ impl PluginsState {
             body = body.child(
                 text(pholix_ui::t!("plugins.empty"))
                     .key("plugins-empty")
+                    .w_full()
+                    .wrap()
                     .font(type_::BODY)
                     .color(t.text_secondary),
             );
         }
         for (row, entry) in self.entries.iter().enumerate() {
-            body = body.child(pholix_ui::tap_row_h(
-                &format!("{}    {}", entry.title(), entry.status()),
+            body = body.child(pholix_ui::setting_row(
+                &entry.title(),
+                &entry.status(),
                 row == index,
                 format!("plugin-{row}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Plugin(row),
-                32.0,
             ));
         }
         if let Some(entry) = self.selected() {
             body = body.child(
                 text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
                     .key("plugin-source")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         }
         if !self.entries.is_empty() {
-            body = body.child(pholix_ui::tap_button(
+            body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
                 pholix_ui::t!("plugins.clear"),
                 "plugin-clear".to_owned(),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::PluginClear,
-            ));
+            )));
         }
         if !self.crashes.is_empty() {
             body = body.child(
@@ -162,6 +165,8 @@ impl PluginsState {
                 body = body.child(
                     text(line.clone())
                         .key(format!("plugin-crash-{row}"))
+                        .w_full()
+                        .wrap()
                         .font(type_::LABEL)
                         .color(t.text_secondary),
                 );
@@ -170,6 +175,8 @@ impl PluginsState {
         body = body.child(
             text(pholix_ui::t!("plugins.help"))
                 .key("plugins-help")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
@@ -177,11 +184,13 @@ impl PluginsState {
             body = body.child(
                 text(self.note.clone())
                     .key("plugins-note")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page(pholix_ui::t!("settings.plugins"), dark, body)
+        pholix_ui::page(pholix_ui::t!("settings.plugins"), &theme, body)
     }
 }
 

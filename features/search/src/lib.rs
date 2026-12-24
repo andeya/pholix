@@ -117,6 +117,7 @@ impl SearchState {
     /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
     #[must_use]
     pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let field = text_input(&self.input, type_::BODY.lh(26.0))
             .key("search-input")
@@ -142,6 +143,8 @@ impl SearchState {
             rows = rows.child(
                 text(pholix_ui::t!("search.loading"))
                     .key("search-loading")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -149,30 +152,41 @@ impl SearchState {
             rows = rows.child(
                 text(pholix_ui::t!("search.empty"))
                     .key("search-empty")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
         }
+        let mut cards = Vec::new();
         for (index, hit) in self.hits.iter().enumerate() {
             let name = if hit.vod.vod_name.is_empty() {
                 hit.vod.vod_id.as_str()
             } else {
                 hit.vod.vod_name.as_str()
             };
-            let label = format!("{} · {name}", hit.site.name);
-            rows = rows.child(pholix_ui::tap_row(
-                &label,
+            cards.push(pholix_ui::poster_card(
+                name,
+                Some(hit.site.name.as_str()),
+                None,
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::Search(index),
             ));
         }
         pholix_ui::page(
             pholix_ui::t!("search.title"),
-            dark,
-            col().w_full().gap(10.0).child(field).child(rows),
+            &theme,
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(field)
+                .child(rows)
+                .child(pholix_ui::poster_grid(
+                    cards,
+                    pholix_ui::responsive::current_columns(),
+                )),
         )
     }
 }

@@ -380,3 +380,52 @@
 1. 字幕：ChatGPT 账号登录与翻译已全链路接入（无真实账号 E2E，需真实账号手工验证）。
 2. wasm 体积：已收到 `dist/web/pholix_bg.wasm` 18,303,484 B（`docs/tv-rust-rewrite-plan.md` §8.5 预算按实测修订为 18 MB）；再降需 `#[rune::split]` 级运行时分拆或砍 `full-runtime`，不属于本轮范围。
 3. 其他：i18n（基础设施、全部 feature 页面与根包全部用户可见文案已完成；仅品牌名/格式分隔符/示例语料保持原样）、更新器（核心逻辑、平台检查/下载/校验/通知/安装动作、应用内更新页/自动检查/设置开关与插件 `host.toast` 系统通知已完成）；`/spider-api` 的 JS 源码操作（`/files`、`/file`、`/save`、`/checkpoint`、`/version`、`/versions`、`/restore`、`/upload`）已实现。
+
+## UI 视觉重做（2026-12-25，第一轮完成）
+
+接入同 pin 的 `rune-kit` 设计系统并重建共享原语与部分页面，替换原先「手搓扁平文本行」。
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 设计系统接入 | 完成 | 根 `Cargo.toml` 加 `rune-kit`（`default-features=false, features=["shell-layout"]`）；`crates/pholix-ui::theme::kit(dark)` = `Kit::neutral(dark)`；`rune-kit-core` 的 `Kit`/`Card`/`ListRow`/`Switch` 等公开符号已在 pin 源码确认 |
+| 响应式 | 完成 | `crates/pholix-ui::responsive::{DeviceClass,classify,columns,current,current_columns}`；`current()` 读 `rune::memo::window_size()`（view 内可用，上一轮记「`Cx` 无尺寸访问器」有误），view 外回落 `Medium`；`page_with_background` 按设备类限宽居中（Expanded 1200 / Medium 1000 / Compact 贴边 16pt）；首页/列表/搜索列数随宽度变化（390→2 列、960→4 列、1920→6 列） |
+| 共享原语 | 完成 | `page_with_background`/`menu_row`/`tap_button`/`tap_row_with_image` 改用 `Kit` token（背景/强调/圆角/选中态）；新增 `section_header`、`poster_card`（2:3 封面卡+选中描边）、`poster_grid`、`grid_of`、`tap_chip` |
+| 首页 | 完成 | 动作条改为横向胶囊导航（`home-menu-*` 键不变）；站点改为海报卡网格（`site-*` 键不变）；headless 截图 `target/dev/headless/home-dark.png` |
+| 列表 | 完成 | 竖排缩略行改为 `poster_grid` 海报墙 + `tap_button`「加载下一页」（`vod-*`/`vod-*-cover`/`list-more` 键不变）；截图 `list-dark.png`、`list-light.png`（深浅两主题） |
+| 详情 | 完成 | 线路/剧集改为 `tap_chip` + `grid_of` 胶囊网格（`flag-*`/`episode-*` 键不变）；截图 `detail-dark.png` |
+| 分类/搜索 | 完成 | `features/browse` 分类/筛选取值改为 `tap_chip` + `grid_of` 胶囊网格（`category-*`/`filter-*` 键不变）；`features/search` 结果改为 `poster_grid` 海报墙（`search-*` 键不变）；crate 测试各 3 passed |
+| 直播 | 完成 | 顶部分组/直播源改为 `tap_chip` 工具条（`live-source`/`live-group` 键不变）；频道行保留带台标的列表行 |
+| 设置 | 完成 | `pholix_ui::setting_row`（设计系统 `ListRow`：标签居左、当前值弱化靠右、选中行高亮）替换原 `"名称    值"` 空格拼接文本行（`setting-*` 键与 `Tap::Settings` 不变）；帮助/提示文字换行 |
+| 文本换行 | 完成 | home/list/live/browse/search/detail/settings 的说明与用户文本（配置地址、简介、导演演员、提示等 12 处）加 `w_full().wrap()`；390×844 下布局树 `warnings: none`（修前 `home-empty` 溢出 162.7pt） |
+| 历史/收藏 | 完成 | `HistoryState`/`FavoritesState` 改为海报墙：历史卡副标题显示播放进度，收藏按 kind 分节（`section_header`，键 `favorites-section-{kind}` 不变）；新增 `history`/`favorites` headless 场景 |
+| 插件 | 完成 | 插件行改为 `setting_row`（名称居左、缓存状态弱化靠右），替换原空格拼接文本；源地址/崩溃日志/提示可换行 |
+| 弹幕搜索 | 完成 | 帮助、提示、页脚文本可换行 |
+| 海报网格 | 完成 | 末行不再补空位：剩余卡片等分拉伸并整行居中，单卡宽度上限 320pt（`CARD_MAX_WIDTH`）；`grid_of` 去掉 `pad` 参数 |
+| 安全区 | 完成 | 应用根 `app-root` 按 `cx.safe_area()` 四边内缩（状态栏/刘海/底部横条），所有页面一次生效；iOS 模拟器实测标题不再与状态栏重叠 |
+| 其余页面 | — | 播放页控件层与播放浮层保持原布局（覆盖在视频上，不适合卡片化） |
+| golden | 已重铸 | `packaging/golden/home.png` 由 `--scene home --size 960x600 --scale 1` 重新生成，二次运行逐字节一致 |
+
+门禁（全部 UI 轮次）：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + 9 个 feature + `pholix-app`，`--all-targets -D warnings`）、`scripts/arch-check.sh`（`ok (33 crates)`）、`cargo check -p pholix-app --target wasm32-unknown-unknown`、各 crate `--lib` 测试全绿（app 212 / settings 47 / detail 8 / live 9 / list 5 / home 4 / search 3 / browse 3 / player 4 / ui 7 / plugins 2）、golden 逐字节一致。
+
+### 顺带修复（2026-12-25）
+
+- `preload_waits_for_the_setting_and_targets_the_adjacent_episode` 长期失败：测试环境里假地址的预取停在 `Loading`，永远到不了 `Failed`。把接管判定抽成纯函数 `accepts_preload(target, url, flag, state)`，失败分支由单测直接钉住，集成测试只验证线路匹配与接管；app 套件首次 212 全绿。
+- 字段名 `pending_external_playpending_external_play`（提交 `d697842` 带入的重复标识）改名 `pending_external_play`。
+- 网页解析的 `PROBE` 调试 `eprintln!` 删除，挂载失败改走应用内日志 `log.error`。
+- iOS 网页解析后端（`3.4b`）已随 `wry 0.53.5` 的 `build_as_child` 接通（`cfg` 扩到 `ios`），阻塞项移除。
+
+### 代码审查整改（2026-12-25，按 rust-review）
+
+- **UI 原语的布尔参数**：`pholix-ui` 的 11 个公开原语都带 `dark: bool`，多数还带 `taps`/`tap`，调用处出现 `setting_row(&name, &value, row == index, key, dark, taps, tap)` 这样读不出含义的布尔值。新增 `pholix_ui::Theme`（外观 + token + 点击队列，每个 `view()` 构造一次），原语一律改收 `&Theme`；`status_page`/`loading` 与设置页两个只读 `view` 也改收 `&Theme`。121 处调用点全部迁移，旧签名删除（不留转发）。行为不变：304 个测试全绿，首页 golden 逐字节一致。
+- **系统 WebView 的平台集合**：原先 3 个文件里各写一遍 `macOS/Windows/iOS`，Linux 因此落到了「不支持」分支。统一为四处同一写法并加入 Linux（`wry` 的 WebKitGTK `build_as_child`；`rune::NativeView` 在 Linux 实现 `HasWindowHandle`）。`scripts/arch-check.sh` 新增检查：提到 WebView 的源文件必须使用同一平台集合。
+- **Linux 网页解析未验证**：本机没有 Linux 目标所需的 WebKitGTK 系统库，`cargo check --target x86_64-unknown-linux-gnu` 会在 `webkit2gtk-sys` 的构建脚本处失败，因此这条路径只完成了代码改动，没有编译或运行验证。
+
+### 平台实机（2026-12-25）
+
+| 平台 | 结果 | 证据 |
+| --- | --- | --- |
+| iOS 模拟器（iPhone 14，iOS 16.2） | 构建安装并渲染新 UI；首次截图暴露标题与状态栏重叠，加安全区后复测通过 | `docs/evidence/ios-home-ui.png` |
+| Android 模拟器（Pixel，API 36，x86_64） | `dist/android/pholix-app-x86_64.apk` 安装并渲染新 UI。默认 `hw.gpu.mode=auto` 下无 Vulkan 适配器，Rune 报「Unable to start graphics rendering」；AVD 改 `-gpu swiftshader_indirect` 后 Vulkan 可用 | `docs/evidence/android-home-ui.png` |
+| macOS（本机 12.6，headless CPU 渲染） | 1280×800 下 home/settings/list/favorites/history/plugins/detail 布局树 `warnings: none` | `target/dev/mac/headless/*.png` |
+
+Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-android`，并给 AVD 加 `-gpu swiftshader_indirect`；`hw.gpu.mode` 已由 `auto` 改为 `swiftshader_indirect`（原值备份在 `Pixel.avd/config.ini.bak`）。

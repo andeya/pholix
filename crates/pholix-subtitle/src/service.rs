@@ -9,6 +9,30 @@ use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
+/// 字幕站响应无法解析成结果的原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParseError {
+    /// HTTP 状态不是 2xx；`429` 表示限流或配额用尽。
+    Status(u16),
+    /// 站点明确返回了错误、空结果或无法解析的内容；载荷是站点给的错误消息（没有时为固定说明）。
+    Rejected(String),
+    /// 本地输入（季集标签、镜像基址）无法识别。
+    Input(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status(429) => f.write_str("HTTP 429 请求过于频繁或超出配额"),
+            Self::Status(status) => write!(f, "HTTP {status}"),
+            Self::Rejected(message) | Self::Input(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
 const LIMIT: &str = "30";
 const SHOOTER_URL: &str = "https://www.shooter.cn/api/subapi.php";
 const XUNLEI_URL: &str = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle";
@@ -213,12 +237,12 @@ impl Query {
     ///
     /// # Errors
     /// 输入既不是 `S1E2`、`第1季第2集`，也不是单独的集号。
-    pub fn with_episode_input(&self, input: &str) -> Result<Self, String> {
+    pub fn with_episode_input(&self, input: &str) -> Result<Self, ParseError> {
         if input.trim().is_empty() {
             return Ok(self.clone());
         }
-        let (season, episode) =
-            parse_episode_input(input).ok_or_else(|| format!("无法识别季集输入：{input}"))?;
+        let (season, episode) = parse_episode_input(input)
+            .ok_or_else(|| ParseError::Input(format!("无法识别季集输入：{input}")))?;
         let season = season.or(self.season).unwrap_or(1);
         Ok(Self {
             title: self.title.clone(),
@@ -384,15 +408,16 @@ pub fn shooter_request(keyword: &str) -> Request {
 ///
 /// # Errors
 /// 响应不是 JSON 数组。
-pub fn parse_shooter(status: u16, body: &str, keyword: &str) -> Result<Page, String> {
+pub fn parse_shooter(status: u16, body: &str, keyword: &str) -> Result<Page, ParseError> {
     check(status)?;
     let body = body.trim();
     if body.is_empty() || body == "\u{fffd}" {
         return Ok(Page::default());
     }
-    let root: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| ParseError::Rejected(error.to_string()))?;
     let Some(rows) = root.as_array() else {
-        return Err("Invalid Shooter response".to_owned());
+        return Err(ParseError::Rejected("Invalid Shooter response".to_owned()));
     };
     let mut items = Vec::new();
     for row in rows {
@@ -439,13 +464,13 @@ pub fn xunlei_request(query: &Query) -> Request {
 ///
 /// # Errors
 /// 响应不是对象、`code` 非 `"0"` 或 `data` 不是数组。
-pub fn parse_xunlei(status: u16, body: &str, keyword: &str) -> Result<Page, String> {
+pub fn parse_xunlei(status: u16, body: &str, keyword: &str) -> Result<Page, ParseError> {
     check(status)?;
     let root = object(body)?;
     let data = root.get("data").and_then(Value::as_array);
     let data = match data {
         Some(data) if text_value(root.get("code")) == "0" => data,
-        _ => return Err("Invalid Xunlei response".to_owned()),
+        _ => return Err(ParseError::Rejected("Invalid Xunlei response".to_owned())),
     };
     let origin = Url::parse(XUNLEI_DOWNLOAD).expect("静态 URL 合法");
     let mut items = Vec::new();
@@ -497,16 +522,16 @@ pub fn subdl_request(token: &str, query: &Query) -> Request {
 ///
 /// # Errors
 /// 响应不是对象、`status` 非 `"true"` 或字段类型错误。
-pub fn parse_subdl(status: u16, body: &str) -> Result<Page, String> {
+pub fn parse_subdl(status: u16, body: &str) -> Result<Page, ParseError> {
     check(status)?;
     let root = object(body)?;
     if text_value(root.get("status")) != "true" {
         let error = text_value(root.get("error"));
-        return Err(if error.is_empty() {
+        return Err(ParseError::Rejected(if error.is_empty() {
             "Invalid SubDL response".to_owned()
         } else {
             error
-        });
+        }));
     }
     let origin = Url::parse(SUBDL_DOWNLOAD).expect("静态 URL 合法");
     let mut items = Vec::new();
@@ -572,7 +597,7 @@ pub fn parse_subtitle_db(
     body: &str,
     offset: u32,
     query: &Query,
-) -> Result<Page, String> {
+) -> Result<Page, ParseError> {
     if status == 404 {
         return Ok(Page::default());
     }
@@ -580,7 +605,9 @@ pub fn parse_subtitle_db(
     let root = object(body)?;
     let subtitles = root.get("subtitles").cloned().unwrap_or(Value::Null);
     let Some(rows) = subtitles.get("items").and_then(Value::as_array) else {
-        return Err("Invalid SubtitleDB response".to_owned());
+        return Err(ParseError::Rejected(
+            "Invalid SubtitleDB response".to_owned(),
+        ));
     };
     let total = subtitles
         .get("total")
@@ -634,7 +661,7 @@ pub fn parse_gestdown_shows(
     status: u16,
     body: &str,
     title: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ParseError> {
     if status == 404 {
         return Ok(None);
     }
@@ -660,7 +687,7 @@ pub fn gestdown_subtitle_request(show_id: &str, query: &Query) -> Request {
 ///
 /// # Errors
 /// 响应不是对象。
-pub fn parse_gestdown(status: u16, body: &str, query: &Query) -> Result<Page, String> {
+pub fn parse_gestdown(status: u16, body: &str, query: &Query) -> Result<Page, ParseError> {
     if status == 404 {
         return Ok(Page::default());
     }
@@ -710,7 +737,7 @@ pub fn subtis_title_request(title: &str) -> Request {
 ///
 /// # Errors
 /// 响应不是对象。
-pub fn parse_subtis_titles(status: u16, body: &str) -> Result<Option<String>, String> {
+pub fn parse_subtis_titles(status: u16, body: &str) -> Result<Option<String>, ParseError> {
     if status == 404 {
         return Ok(None);
     }
@@ -739,7 +766,7 @@ pub fn subtis_subtitle_request(slug: &str) -> Request {
 ///
 /// # Errors
 /// 响应不是对象。
-pub fn parse_subtis(status: u16, body: &str) -> Result<Page, String> {
+pub fn parse_subtis(status: u16, body: &str) -> Result<Page, ParseError> {
     if status == 404 {
         return Ok(Page::default());
     }
@@ -797,7 +824,7 @@ pub fn open_subtitles_request(api_key: &str, query: &Query) -> Request {
 ///
 /// # Errors
 /// 响应不是对象。
-pub fn parse_open_subtitles(status: u16, body: &str, query: &Query) -> Result<Page, String> {
+pub fn parse_open_subtitles(status: u16, body: &str, query: &Query) -> Result<Page, ParseError> {
     check(status)?;
     let root = object(body)?;
     let mut items = Vec::new();
@@ -865,11 +892,11 @@ pub fn open_subtitles_file_id(url: &str) -> Option<u64> {
 ///
 /// # Errors
 /// 响应不是对象或 `link` 不是 https。
-pub fn parse_open_subtitles_file(status: u16, body: &str, item: &Item) -> Result<Item, String> {
+pub fn parse_open_subtitles_file(status: u16, body: &str, item: &Item) -> Result<Item, ParseError> {
     check(status)?;
     let root = object(body)?;
     let url = https_url(&text(&root, "link"))
-        .ok_or_else(|| "Invalid OpenSubtitles download link".to_owned())?;
+        .ok_or_else(|| ParseError::Rejected("Invalid OpenSubtitles download link".to_owned()))?;
     let name = filename(&first(&root, "file_name", &item.name), "srt");
     Ok(Item::result(
         Service::OpenSubtitles,
@@ -912,7 +939,7 @@ pub fn parse_sub_source_movies(
     status: u16,
     body: &str,
     query: &Query,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ParseError> {
     check(status)?;
     let rows = read_sub_source(body)?;
     let wanted = if query.is_episode() {
@@ -943,7 +970,7 @@ pub fn sub_source_list_request(api_key: &str, movie_id: &str) -> Request {
 ///
 /// # Errors
 /// 响应不是对象或 `success` 非 `"true"`。
-pub fn parse_sub_source(status: u16, body: &str, query: &Query) -> Result<Page, String> {
+pub fn parse_sub_source(status: u16, body: &str, query: &Query) -> Result<Page, ParseError> {
     check(status)?;
     let rows = read_sub_source(body)?;
     let origin = Url::parse(SUB_SOURCE).expect("静态 URL 合法");
@@ -997,28 +1024,30 @@ fn sub_source_request(api_key: &str, url: Url) -> Request {
 
 /// # Errors
 /// 状态码非 2xx。
-pub(crate) fn check(status: u16) -> Result<(), String> {
+pub(crate) fn check(status: u16) -> Result<(), ParseError> {
     match status {
         200..=299 => Ok(()),
-        429 => Err("HTTP 429 请求过于频繁或超出配额".to_owned()),
-        _ => Err(format!("HTTP {status}")),
+        _ => Err(ParseError::Status(status)),
     }
 }
 
-fn read_sub_source(body: &str) -> Result<Vec<Value>, String> {
+fn read_sub_source(body: &str) -> Result<Vec<Value>, ParseError> {
     let root = object(body)?;
     if text_value(root.get("success")) != "true" {
-        return Err("Invalid SubSource response".to_owned());
+        return Err(ParseError::Rejected(
+            "Invalid SubSource response".to_owned(),
+        ));
     }
     Ok(array_of(root.get("data")).into_iter().cloned().collect())
 }
 
-fn object(body: &str) -> Result<Value, String> {
-    let value: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+fn object(body: &str) -> Result<Value, ParseError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|error| ParseError::Rejected(error.to_string()))?;
     if value.is_object() {
         Ok(value)
     } else {
-        Err("响应不是 JSON 对象".to_owned())
+        Err(ParseError::Rejected("响应不是 JSON 对象".to_owned()))
     }
 }
 
@@ -1357,8 +1386,10 @@ mod tests {
         assert_eq!(open_subtitles_file_id(&placeholder), Some(5));
         assert_eq!(open_subtitles_file_id("opensubtitles:0"), None);
         assert_eq!(open_subtitles_file_id("https://a.srt"), None);
-        let error = parse_open_subtitles_file(429, "{}", item).unwrap_err();
-        assert!(error.contains("429"), "{error}");
+        assert_eq!(
+            parse_open_subtitles_file(429, "{}", item).unwrap_err(),
+            ParseError::Status(429)
+        );
     }
 
     #[test]
@@ -1439,16 +1470,16 @@ fn assrt_request(token: &str, url: Url) -> Request {
 ///
 /// # Errors
 /// 状态码非 2xx、响应不是对象、HTML 文档、空体或 `status` 非 `"0"`。
-pub fn parse_assrt_search(status: u16, body: &str, pos: u32) -> Result<Page, String> {
+pub fn parse_assrt_search(status: u16, body: &str, pos: u32) -> Result<Page, ParseError> {
     check(status)?;
     let body = body.trim();
     if body.is_empty() || body.starts_with('<') {
-        return Err("ASSRT 返回不可用内容".to_owned());
+        return Err(ParseError::Rejected("ASSRT 返回不可用内容".to_owned()));
     }
     let root = object(body)?;
     let status = text(&root, "status");
     if !status.is_empty() && status != "0" {
-        return Err(assrt_error(&root));
+        return Err(ParseError::Rejected(assrt_error(&root)));
     }
     let subs = root
         .pointer("/sub/subs")
@@ -1516,16 +1547,16 @@ pub fn parse_assrt_detail(
     body: &str,
     id: u64,
     fallback_name: &str,
-) -> Result<Page, String> {
+) -> Result<Page, ParseError> {
     check(status)?;
     let body = body.trim();
     if body.is_empty() || body.starts_with('<') {
-        return Err("ASSRT 返回不可用内容".to_owned());
+        return Err(ParseError::Rejected("ASSRT 返回不可用内容".to_owned()));
     }
     let root = object(body)?;
     let status = text(&root, "status");
     if !status.is_empty() && status != "0" {
-        return Err(assrt_error(&root));
+        return Err(ParseError::Rejected(assrt_error(&root)));
     }
     let Some(sub) = root
         .pointer("/sub/subs")
@@ -1536,7 +1567,7 @@ pub fn parse_assrt_detail(
                 .or_else(|| subs.first())
         })
     else {
-        return Err("ASSRT 详情为空".to_owned());
+        return Err(ParseError::Rejected("ASSRT 详情为空".to_owned()));
     };
     let name = if assrt_name(sub).is_empty() {
         fallback_name.to_owned()
@@ -1603,10 +1634,10 @@ fn assrt_language(sub: &Value) -> String {
 ///
 /// # Errors
 /// 地址不是 HTTPS、带端口/userinfo，或路径不在白名单。
-pub fn assrt_download_url(value: &str) -> Result<String, String> {
+pub fn assrt_download_url(value: &str) -> Result<String, ParseError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err("ASSRT 下载地址为空".to_owned());
+        return Err(ParseError::Rejected("ASSRT 下载地址为空".to_owned()));
     }
     // 站点分页里可能出现省略协议的地址，统一补 https 后再校验。
     let value = if value.starts_with("//") {
@@ -1614,13 +1645,13 @@ pub fn assrt_download_url(value: &str) -> Result<String, String> {
     } else {
         value.to_owned()
     };
-    let mut url = Url::parse(&value).map_err(|error| error.to_string())?;
+    let mut url = Url::parse(&value).map_err(|error| ParseError::Rejected(error.to_string()))?;
     if url.scheme() != "https"
         || url.port().is_some_and(|port| port != 443)
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("ASSRT 下载地址不安全".to_owned());
+        return Err(ParseError::Rejected("ASSRT 下载地址不安全".to_owned()));
     }
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
     let path = url.path();
@@ -1639,7 +1670,7 @@ pub fn assrt_download_url(value: &str) -> Result<String, String> {
         _ => false,
     };
     if !allowed {
-        return Err("ASSRT 下载地址不在白名单".to_owned());
+        return Err(ParseError::Rejected("ASSRT 下载地址不在白名单".to_owned()));
     }
     let _ = url.set_port(Some(443));
     Ok(url.to_string())
@@ -1670,9 +1701,9 @@ pub fn assrt_mirror_search_requests(keyword: &str) -> Vec<Request> {
 ///
 /// # Errors
 /// HTTP 状态非 2xx。
-pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, String> {
+pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, ParseError> {
     check(status)?;
-    let origin = Url::parse(base).map_err(|error| error.to_string())?;
+    let origin = Url::parse(base).map_err(|error| ParseError::Input(error.to_string()))?;
     let title =
         Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*introtitle[^"']*["'][^>]*>(.*?)</a>"#)
             .expect("静态正则合法");

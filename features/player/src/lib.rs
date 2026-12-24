@@ -178,6 +178,7 @@ impl DanmakuSearchState {
 
     #[must_use]
     pub fn view(&self, dark: bool, taps: &Taps) -> El {
+        let theme = pholix_ui::Theme::new(dark, taps);
         let t = rune::tok::theme(dark);
         let keyword = text_input(&self.keyword, type_::BODY.lh(24.0))
             .key("danmaku-keyword")
@@ -214,6 +215,8 @@ impl DanmakuSearchState {
             .child(
                 text(pholix_ui::t!("danmaku_search.help"))
                     .key("danmaku-search-help")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
@@ -239,15 +242,13 @@ impl DanmakuSearchState {
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("search.title"),
                         "danmaku-submit".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::DanmakuSearchSubmit,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.danmaku_api"),
                         "danmaku-settings".to_owned(),
-                        dark,
-                        taps,
+                        &theme,
                         pholix_ui::Tap::DanmakuSearchSettings,
                     )),
             );
@@ -263,6 +264,8 @@ impl DanmakuSearchState {
             body = body.child(
                 text(self.note.clone())
                     .key("danmaku-search-note")
+                    .w_full()
+                    .wrap()
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
@@ -272,18 +275,19 @@ impl DanmakuSearchState {
                 item.label(),
                 self.cursor.selected() == Some(index),
                 format!("danmaku-result-{index}"),
-                dark,
-                taps,
+                &theme,
                 pholix_ui::Tap::DanmakuResult(index),
             ));
         }
         body = body.child(
             text(pholix_ui::t!("danmaku_search.footer"))
                 .key("danmaku-search-footer")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("danmaku_search.title"), dark, body)
+        pholix_ui::page(pholix_ui::t!("danmaku_search.title"), &theme, body)
     }
 }
 

@@ -1,37 +1,49 @@
 //! 网页解析用的系统 WebView：把系统的 WebView 挂到 Rune 的 `NativeView` 上。
 //!
-//! 只有 macOS 与 Windows 走 `wry` 的子视图模式（`build_as_child`），因为只有这两家
-//! 的系统 API 允许把一个 WebView 作为原生子视图创建：
-//! - **iOS**：wry 的 `build_as_child` 明确不支持 iOS，需要手写 `WKWebView` 的
-//!   `objc2` 绑定并挂到 UIView；
-//! - **Android**：拦截 iframe 导航要 `WebViewClient` 子类，必须写 Java（违反 §1），
-//!   用 `document.title` 轮询也读不到跨域 iframe 的最终地址；
-//! - **Web**：浏览器里跨域 iframe 的地址不可读（同源策略）。
+//! macOS / Windows / Linux / iOS 共用 `wry` 的子视图模式（`build_as_child`）：
+//! - **macOS / Windows / Linux**：`NSView` / `HWND` / WebKitGTK 原生子视图。
+//! - **iOS**：`rune::NativeView` 通过 `HasWindowHandle`（`UiKitWindowHandle`）暴露容器
+//!   `UIView`，wry 走 `wkwebview::new_as_child` 的 UiKit 分支，导航拦截由
+//!   `WKNavigationDelegate` 提供。
 //!
-//! 这三条返回 [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开解析页 +
-//! 手动回填地址」，差异记在 `docs/tv-rust-rewrite-plan.md` §6.9 与平台矩阵。
+//! 不支持的两条路径返回 [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开
+//! 解析页 + 手动回填地址」，差异记在 `docs/tv-rust-rewrite-plan.md` §6.9 与平台矩阵：
+//! - **Android**：拦截 iframe 导航要 `WebViewClient` 子类，必须写 Java（违反 §1），
+//!   轮询 `getUrl()` 也读不到跨域 iframe 的最终地址；
+//! - **Web**：浏览器里跨域 iframe 的地址不可读（同源策略）。
 
 use pholix_webview::WebViewError;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 use pholix_webview::WebViewHost;
 
 /// 创建挂到 `view` 上的系统 WebView。
 ///
 /// # Errors
 /// 平台不支持，或系统 WebView 创建失败（wry 的 `build_as_child` 返回 `Err`）。
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 pub fn mount(view: &rune::NativeView) -> Result<Box<dyn WebViewHost>, WebViewError> {
     system::SystemWebView::mount(view).map(|webview| Box::new(webview) as Box<dyn WebViewHost>)
 }
 
 /// 当前平台不支持网页解析；`reason` 是给用户看的说明。
 #[must_use]
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+)))]
 pub fn unsupported() -> WebViewError {
-    #[cfg(target_os = "ios")]
-    {
-        WebViewError::Unsupported("iOS 暂不支持网页解析")
-    }
     #[cfg(target_os = "android")]
     {
         WebViewError::Unsupported("Android 暂不支持网页解析，请用外部浏览器")
@@ -46,7 +58,12 @@ pub fn unsupported() -> WebViewError {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 mod system {
     use std::sync::mpsc::{Receiver, channel};
 
