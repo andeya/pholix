@@ -13810,159 +13810,22 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         );
     }
     let mut root = match state.screen {
-        Screen::Home => match &state.depot {
-            Some(depot) => depot_view(depot, &theme),
-            None => state.home.view(&theme, state.home_menu),
-        },
-        Screen::Browse if state.pending.is_some() => loading(&theme, pholix_ui::t!("browse.title")),
-        Screen::Browse => state.browse.view(&theme),
-        Screen::List => state.list.as_ref().map_or_else(
-            || loading(&theme, pholix_ui::t!("list.title")),
-            |list| list.view(&theme),
-        ),
-        Screen::Detail => state.detail.as_ref().map_or_else(
-            || loading(&theme, pholix_ui::t!("detail.title")),
-            |detail| detail.view(&theme),
-        ),
-        Screen::Live => state.live.as_ref().map_or_else(
-            || LiveState::default().view(&theme),
-            |live| live.view(&theme),
-        ),
-        Screen::Epg => state.epg_state.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("app.epg_title"),
-                    pholix_ui::t!("app.epg_empty"),
-                    "epg-empty",
-                )
-            },
-            |epg| epg.view(&theme),
-        ),
-        Screen::History => state.history_state.as_ref().map_or_else(
-            || HistoryState::default().view(&theme),
-            |history| history.view(&theme),
-        ),
-        Screen::Favorites => state.favorites_state.as_ref().map_or_else(
-            || FavoritesState::default().view(&theme),
-            |favorites| favorites.view(&theme),
-        ),
-        Screen::Search => state.search.as_ref().map_or_else(
-            || SearchState::default().view(&theme),
-            |search| search.view(&theme),
-        ),
-        Screen::Settings => {
-            if let Some(plugins) = &state.plugins {
-                plugins.view(&theme)
-            } else {
-                state
-                    .text_edit
-                    .as_ref()
-                    .map_or_else(|| state.settings.view(&theme), |edit| edit.view(&theme))
-            }
-        }
-        Screen::AudioEffect => state.audio_effect.view(&state.settings, &theme),
-        Screen::Keys => state.keys.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("settings.subtitle_keys"),
-                    "",
-                    "keys-empty",
-                )
-            },
-            |keys| keys.view(&theme),
-        ),
-        Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("settings.subtitle_sites"),
-                    "",
-                    "subtitle-services-empty",
-                )
-            },
-            |page| page.view(&theme),
-        ),
-        Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("settings.translation_services"),
-                    "",
-                    "translation-services-empty",
-                )
-            },
-            |page| page.view(&theme),
-        ),
-        Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("settings.translation_services"),
-                    "",
-                    "translation-edit-empty",
-                )
-            },
-            |edit| edit.view(&theme),
-        ),
-        Screen::ChatGptAccount => state.chatgpt_page.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("settings.chatgpt_title"),
-                    "",
-                    "chatgpt-account-empty",
-                )
-            },
-            |page| page.view(&theme),
-        ),
-        Screen::Cast => state.cast.view(&theme),
-        Screen::Web => state.web.as_ref().map_or_else(
-            || status_page(&theme, pholix_ui::t!("app.web_title"), "", "web-empty"),
-            |web| web_view(web, &theme),
-        ),
-        Screen::Dialog => state.dialog.as_ref().map_or_else(
-            || {
-                status_page(
-                    &theme,
-                    pholix_ui::t!("dialog.default_title"),
-                    "",
-                    "dialog-empty",
-                )
-            },
-            |dialog| dialog.view(&theme),
-        ),
-        Screen::Player => {
-            return match &state.web_parse {
-                Some(job) => parse_view(job, dark),
-                None => player_view(state, dark),
-            };
-        }
-        Screen::Update => return update_view(state, dark),
-        Screen::DanmakuSearch => {
-            if let Some(edit) = &state.text_edit {
-                edit.view(&theme)
-            } else {
-                state.danmaku_search_page.as_ref().map_or_else(
-                    || {
-                        status_page(
-                            &theme,
-                            pholix_ui::t!("danmaku_search.title"),
-                            "",
-                            "danmaku-search-empty",
-                        )
-                    },
-                    |page| page.view(&theme),
-                )
-            }
-        }
-        Screen::Picker => {
-            return match (state.picker, state.detail.as_ref()) {
-                (Some(kind), Some(detail)) => detail.picker_view(kind, &theme),
-                _ => loading(&theme, pholix_ui::t!("player.title")),
-            };
-        }
+        Screen::Home
+        | Screen::Browse
+        | Screen::List
+        | Screen::Detail
+        | Screen::Live
+        | Screen::Epg => catalog_view(state, &theme),
+        Screen::History | Screen::Favorites | Screen::Search => library_view(state, &theme),
+        Screen::Settings
+        | Screen::AudioEffect
+        | Screen::Keys
+        | Screen::SubtitleServices
+        | Screen::TranslationServices
+        | Screen::TranslationServiceEdit
+        | Screen::ChatGptAccount => settings_view(state, &theme),
+        Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
+        _ => return special_view(state, dark, &theme),
     };
     if let Some(clip) = &state.media {
         root = root
@@ -13984,6 +13847,185 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
             );
     }
     root
+}
+
+/// 目录浏览链：首页、分类、列表、详情、直播、节目单。
+fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Home => match &state.depot {
+            Some(depot) => depot_view(depot, theme),
+            None => state.home.view(theme, state.home_menu),
+        },
+        Screen::Browse if state.pending.is_some() => loading(theme, pholix_ui::t!("browse.title")),
+        Screen::Browse => state.browse.view(theme),
+        Screen::List => state.list.as_ref().map_or_else(
+            || loading(theme, pholix_ui::t!("list.title")),
+            |list| list.view(theme),
+        ),
+        Screen::Detail => state.detail.as_ref().map_or_else(
+            || loading(theme, pholix_ui::t!("detail.title")),
+            |detail| detail.view(theme),
+        ),
+        Screen::Live => state
+            .live
+            .as_ref()
+            .map_or_else(|| LiveState::default().view(theme), |live| live.view(theme)),
+        _ => state.epg_state.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("app.epg_title"),
+                    pholix_ui::t!("app.epg_empty"),
+                    "epg-empty",
+                )
+            },
+            |epg| epg.view(theme),
+        ),
+    }
+}
+
+/// 历史、收藏与跨站搜索。
+fn library_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::History => state.history_state.as_ref().map_or_else(
+            || HistoryState::default().view(theme),
+            |history| history.view(theme),
+        ),
+        Screen::Favorites => state.favorites_state.as_ref().map_or_else(
+            || FavoritesState::default().view(theme),
+            |favorites| favorites.view(theme),
+        ),
+        _ => state.search.as_ref().map_or_else(
+            || SearchState::default().view(theme),
+            |search| search.view(theme),
+        ),
+    }
+}
+
+/// 设置与其子页；缺数据时给出空态页而不是空白。
+fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Settings => {
+            if let Some(plugins) = &state.plugins {
+                plugins.view(theme)
+            } else {
+                state
+                    .text_edit
+                    .as_ref()
+                    .map_or_else(|| state.settings.view(theme), |edit| edit.view(theme))
+            }
+        }
+        Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
+        Screen::Keys => state.keys.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.subtitle_keys"),
+                    "",
+                    "keys-empty",
+                )
+            },
+            |keys| keys.view(theme),
+        ),
+        Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.subtitle_sites"),
+                    "",
+                    "subtitle-services-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+        Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-services-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+        Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-edit-empty",
+                )
+            },
+            |edit| edit.view(theme),
+        ),
+        _ => state.chatgpt_page.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.chatgpt_title"),
+                    "",
+                    "chatgpt-account-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+    }
+}
+
+/// 投屏、内嵌网页与弹窗。
+fn modal_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Cast => state.cast.view(theme),
+        Screen::Web => state.web.as_ref().map_or_else(
+            || status_page(theme, pholix_ui::t!("app.web_title"), "", "web-empty"),
+            |web| web_view(web, theme),
+        ),
+        _ => state.dialog.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("dialog.default_title"),
+                    "",
+                    "dialog-empty",
+                )
+            },
+            |dialog| dialog.view(theme),
+        ),
+    }
+}
+
+/// 播放、更新、选集浮层与弹幕搜索：这些页面自己处理外框。
+fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Player => match &state.web_parse {
+            Some(job) => parse_view(job, dark),
+            None => player_view(state, dark),
+        },
+        Screen::Update => update_view(state, dark),
+        Screen::Picker => match (state.picker, state.detail.as_ref()) {
+            (Some(kind), Some(detail)) => detail.picker_view(kind, theme),
+            _ => loading(theme, pholix_ui::t!("player.title")),
+        },
+        _ => {
+            if let Some(edit) = &state.text_edit {
+                edit.view(theme)
+            } else {
+                state.danmaku_search_page.as_ref().map_or_else(
+                    || {
+                        status_page(
+                            theme,
+                            pholix_ui::t!("danmaku_search.title"),
+                            "",
+                            "danmaku-search-empty",
+                        )
+                    },
+                    |page| page.view(theme),
+                )
+            }
+        }
+    }
 }
 
 /// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
