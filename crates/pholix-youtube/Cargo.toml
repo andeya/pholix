@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 pholix-playback = { path = "../pholix-playback" }
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
 url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

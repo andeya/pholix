@@ -11,6 +11,7 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
 | `SabrConnection.request()`（POST、头、状态码、`vnd.yt-ump`） | `Transport::next` | `posts_protobuf_ump_and_returns_decoded_segments`、`http_failure_and_wrong_content_type_are_reported` |
 | `SabrConnection.decode`（gzip/brotli + 总量预算） | `decode_segments`/`decode_payload`/`read_all` | `decodes_plain_gzip_and_brotli_segments`、`unknown_compression_and_corrupt_payload_fail` |
 | `SabrConnection` 之后的按 itag 归组写盘 | `demux::tracks` | 3 个 demux 测试 |
+| TV 的音频轨道解码（平台 MediaCodec） | `audio::decode_audio`（symphonia `aac`+`isomp4`） | 3 个 audio 测试（`assets/media/silence.m4a` 22.05 kHz 单声道、纯视频流报 `NoAudioTrack`、非媒体字节报 `Unsupported`） |
 
 ## 有意差异
 
@@ -19,6 +20,10 @@ YouTube 宿主侧：SABR HTTP 传输与 fMP4 分段拼接。协议状态机在 `
   `initRange` 拼接属于 URL 式 DASH，SABR 的 init 段本身就是 `sequence == 0` 的分段。
 - 传输层用 `pholix-net::http::HttpClient`（reqwest blocking）而非 OkHttp；为此新增
   `HttpClient::execute_bytes` 以支持 protobuf 二进制正文。
+- `decode_audio` 不收 `itag`：SABR 单轨输出只有一个音轨，itag 不参与解码；声道数取首帧
+  `SignalSpec`，因为 YouTube 的 `esds` 常不声明 `channel configuration`。
+- 音频解码用纯 Rust `symphonia`（MPL-2.0，与 GPLv3 兼容），因此 wasm32 也可编译；TV 走
+  Android `MediaCodec`。
 - 错误收敛为 `TransportError`（端点/协议/网络/状态码/内容类型/压缩/超限），
   TV 用 `IOException` 与其子类。
 
