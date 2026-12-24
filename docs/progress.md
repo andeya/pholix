@@ -1,7 +1,7 @@
 # 实施进度
 
 > 状态变更即更新本文件；证据写命令与产物路径，不写“应该可以”。
-> 当前阶段：M3 阻塞项 + M4 插件生态并行。M0–M2 已完成，0.11 桌面 GPU 受本机 macOS 12 阻塞。
+> 当前阶段（2026-12-25）：功能清单基本移植完毕，进入端到端验收与缺口补齐；全量对照见 `docs/migration-status.md`，计划见文末「下一步计划」。0.11 桌面 GPU 受本机 macOS 12 阻塞。
 
 ## 执行规则（2026-12-21 用户确认）
 
@@ -437,3 +437,48 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 - **`pholix_subtitle::service` 的 `String` 错误改为 `ParseError`**：`Status(u16)` / `Rejected(String)` / `Input(String)` 三个变体，实现 `Display + std::error::Error`；20 个解析函数签名、18 处构造点迁移，`app.rs` 在 `SubtitleSearch` 这个应用边界处转成字符串。唯一按消息文本断言的测试改为断言变体。
 - **静态基址与正则只解析一次**：9 个字幕站基址改 `LazyLock<Url>`，`parse_episode_input`/`split_episode` 的两个正则改 `LazyLock<Regex>`（原先每次搜索都重新编译）。业务函数内可达的 `expect` 从 22 处降到 14 处，剩余全部是静态量首次初始化。
 - 门禁：`cargo fmt --all --check`、14 个 crate `clippy --all-targets -D warnings`、`scripts/arch-check.sh`、`cargo test`（app 212 / settings 47 / detail 8 / live 9 / list 5 / home 4 / search 3 / browse 3 / player 4 / ui 7 / plugins 2 / subtitle 55）全绿，golden 逐字节一致。提交 `d348e36`（UI + `ParseError`）、`4a22f77`（`LazyLock`）。
+
+## 下一步计划（2026-12-25）
+
+依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。
+
+### P0 端到端验收
+
+目标：把「代码完成但没有真机或端到端验证」的任务变成「已验证」或「已发现缺陷」。
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| P0.1 | 本地固定语料站点 | 未开始 | 一个 mock HTTP 服务提供配置 JSON、分类/详情/播放响应、封面、字幕、EPG，使首页→播放→字幕→弹幕→历史→收藏不依赖外网 |
+| P0.2 | 三端冒烟 | 未开始 | Android 模拟器、Chrome（Web）、macOS headless 交互脚本各跑一遍 P0.1 语料，输出通过/失败清单 |
+| P0.3 | 三端重新打包 | 未开始 | 当前 `dist/web`、`dist/ios` 无产物；确认现有代码仍能产出 wasm 与 iOS 包 |
+
+### P1 补齐缺失功能
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| P1.1 | 媒体会话与后台播放 | 未开始 | TV `service/PlaybackService`（1,147 行）：系统媒体键、通知栏/锁屏控制、后台音频；Rune 当前 pin 无对应接口，需上游或 Rust JNI/FFI |
+| P1.2 | 音频翻译与语音转写 | 未开始 | TV `player/audio/*`（2,342 行）与 `player/subtitle` 语音类（约 1,500 行）：VAD 切段、流式翻译、实时字幕 |
+| P1.3 | Python 插件宿主 API | 未开始 | 现有 `http_get`、`log`、`b64_encode`、`b64_decode` 四个函数；需对照 TV `chaquo/` 补请求、存储、加密、HTML 解析 |
+| P1.4 | Node 内置模块 | 未开始 | 缺 `fs`、`zlib`、`stream`、`child_process`；对照 TV `nodejs/` |
+| P1.5 | YouTube 真实响应校正 | 未开始 | `pholix-youtube` 只用合成 fixture 验证；需可访问的 YouTube 端点 |
+
+### P2 平台能力补口
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| P2.1 | 多音轨切换 | 未开始 | Rune `Player` 只有文本轨接口；Apple 后端需在 `rune-media-av` 手写 `AVMediaSelectionGroup`，Android 需上游支持 |
+| P2.2 | 网页解析的 Android 后端 | 未开始 | 拦截导航需要 Java `WebViewClient` 子类，项目不能写 Kotlin；需 Rune 上游宿主提供 WebView 桥 |
+| P2.3 | Linux 网页解析编译验证 | 未开始 | 代码已加入 Linux 平台集合，但本机无 WebKitGTK 系统库，未编译、未运行 |
+| P2.4 | DRM | 未开始 | 见 `docs/tv-rust-rewrite-plan.md` §3.2 能力矩阵 |
+
+### P3 结构清理
+
+| # | 任务 | 状态 | 证据 / 备注 |
+| --- | --- | --- | --- |
+| P3.1 | 拆分 `src/app.rs` | 未开始 | 21,650 行，占全部代码 26%；历史/收藏/EPG/投屏/对话框/更新状态机迁到 `features/*`（`library`、`remote`、`dlna` 目前为 1 行空壳） |
+| P3.2 | 其余 `Result<_, String>` 改类型化错误 | 未开始 | `pholix-danmaku` 6 处、`pholix-platform` 7 处，其余 crate 各 1–2 处；做法同 `pholix-subtitle::service::ParseError` |
+| P3.3 | 删除 `crates/units/json` | 未开始 | 不被任何 crate 依赖，是 rust-anything 实验遗留 |
+
+### 执行顺序
+
+P0.1 → P0.2 → P0.3，随后 P1.1 与 P1.2 并行，P2、P3 穿插进行。先做 P0 的原因：未验证任务中可能已有用户可见缺陷，验收结果决定 P1 各项的实际优先级。
