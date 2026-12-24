@@ -315,7 +315,7 @@
 | Python 插件运行时（4.1） | 完成（crate 测试；无真机 E2E） | 新 crate `pholix-py`：`rustpython-vm 0.6` + `rustpython-stdlib`（原生模块）+ `rustpython-pylib` 冻结标准库（`json`/`re`/`urllib` 是 Python 源码模块，缺了 `init` 就 `ModuleNotFoundError`）；独立工作线程持有解释器，主线程只投递 `Call`/`Logs`/`Stop`；`pholix_host` 原生模块提供 `http_get`/`b64_encode`/`b64_decode`/`log`；`init(extend)` 收站点 `ext` 原文；`catalog::js_spider` 按 `SpiderKind` 分派 JS/Python；4 个 crate 测试（JSON 参数、缺失函数/语法错误、init+日志、base64/http） |
 | Node 内置模块（4.1） | 完成（crate + pholix-js 测试） | 新 crate `pholix-node`：`assets/node.js` 用 QuickJS 源码实现 `Buffer`/`EventEmitter`/`crypto`/`http(s)`/`url`/`path`/`querystring`/`os`/`process`/`buffer`/`events`，`module("node:<name>")` 生成 default + 具名导出；`pholix-js` 的 `ModuleResolver` 把 `node:*` 原样透传、`ModuleLoader` 走 `pholix_node::module`，未知模块（`fs`/`zlib`/`stream`/`child_process`）在解析期报「不支持的 Node 内置模块」 |
 | JAR 类名枚举（5.8 `/spiders`） | 完成（无 JVM） | `pholix-jar::spider_classes(&[u8])` 解 zip（deflate）+ 常量池扫描，返回实现 `Spider` 的类名与 `UNSUPPORTED_REASON`；`/spiders` 直接用，`/load` 遇 `csp_` 回 501 `jar_runtime_unavailable`（不跑 JVM 字节码）；3 个 crate 测试 |
-| OCR 路由（5.5） | 完成（需模型文件；无真机 E2E） | 新 crate `pholix-ocr`（`ocrs 0.14` + `rten 0.28`，纯 Rust）：`<data>/ocr/{text-detection.rten,text-recognition.rten}`，`Engine::recognize` 支持 latin/chinese/japanese/auto；`/ocr/status` 回真实 `installed` 与模型列表，`/ocr` 缺模型 503 `ocr_module_missing`、成功回 `{"text":…}`；宿主用 `catalog::data_dir()` 构建引擎 |
+| OCR 路由（5.5） | 完成（需模型文件；无真机 E2E） | 新 crate `pholix-ocr`（`ocrs 0.14` + `rten 0.28`，纯 Rust）：`<data>/ocr/{text-detection.rten,text-recognition.rten}`，`Engine::recognize` 支持 latin/chinese/japanese/korean/auto（韩语对齐 TV `OcrRuntime.Model.KOREAN`，模型走 `<data>/ocr/korean`）；`/ocr/status` 回真实 `installed` 与模型列表，`/ocr` 缺模型 503 `ocr_module_missing`、成功回 `{"text":…}`；宿主用 `catalog::data_dir()` 构建引擎 |
 | `/log`、`/tvbus`、外部接管（4.1/5.x） | 完成（平台受限路径已标注） | `/log` 仅 GET，Android 走 `logcat -d -v time -t 500`，其它平台 500 `logcat_unavailable`；`/tvbus` 仅 GET（缺 `url` 400），实现交外部应用回 501 `tvbus_unavailable`；`resolve_play_source` 先解 `thunder://`，再按 `magnet:`/`ed2k:`/`tvbus://` 出外部地址，`poll` 调 `pholix_platform::open_external`、失败回退 `Tx::open_url`，日志与错误文案三语齐备 |
 | Android APK 安装（5.6） | 完成（无真机 E2E） | `pholix-platform::android::{start_intent,install_package}`（JNI 0.21，`PackageInstaller` 安装 Intent + `FileProvider` URI），更新器确认后走 `InstallAction::InstallApk`，清单补 `REQUEST_INSTALL_PACKAGES` |
 | iOS/macOS 媒体后端接线（3.1a） | 完成（模拟器实测解码；出画受模拟器 Metal 限制） | `rune` 以 `default-features = false` 引入，媒体后端 `rune-media-av` 的 `ios-media`/`macos-media` 先前无人开启 → 根包按 `target_os` 显式启用；`rune-pkg ios`（device + sim xcframework）与 `ios run` 均通过，iPhone 14 / iOS 16.2 上 AVFoundation 实际解码 demo clip：`CodecType: avc1, DecodedPixelBuffer: 420v, 64 x 36`、`PrerollingWillPlay -> Playing`，取证 `docs/evidence/ios-media-decode.log` |
@@ -325,6 +325,36 @@
 | Android JNI 取 `JavaVM` | 完成 | `JNI_GetCreatedJavaVMs` 不在应用可用的 NDK 符号表（`ld.lld: undefined symbol`）；改为读 `rune::android_main!` 的 `JNI_OnLoad` 记下的进程指针 `rune_core::android_jni::notify_vm()`，再 `jni::JavaVM::from_raw` |
 | Android 上游阻断两处 | 已修（vendored / 特性隔离） | ① `rune-staging` 的「零开销包装」编译期断言在 Vulkan/Noop 后端恒失败 → `vendor/rune-staging` 放宽为 `>=`；② `headless`/`devtools`/`desktop-shell`/`cpu-boot` 原先挂在 `not(wasm32)` 上，Android 也带上了 → 收窄到桌面三平台 |
 | Android 32 位 Python | 已修（vendored） | bionic 32 位 `passwd` 没有 `pw_gecos`，`rustpython-host_env` 的 `pwd.rs` 在 `target_os = "android" && target_pointer_width = "32"` 回空串 |
+
+## rust-anything 复核与下一步（2026-12-24）
+
+`rust-anything 6.3.0` 对只读 TV 仓（`/Users/andeya/programming/workpath/src/TV`）的复核结果与结论：
+
+| 命令 | 结果 |
+| --- | --- |
+| `rust-anything analyze <TV> --whole-app --json --detail complete` | 15 包 / 756 文件 / 96,767 行 / 48 unit（22 ready、26 caution、2 parse error） |
+| `rust-anything map <TV>` | 0 个 unit 有 Rust 录制（本仓手写移植，无 `.rust-anything/`） |
+| `rust-anything coverage` | `no rust-anything.json`（未 `bridge`，符合 §6.2 的取舍） |
+
+按 readiness 排序的 ready 单元与实际可移植性：
+
+| unit | readiness / loc | 结论 |
+| --- | --- | --- |
+| `app/.../server/impl/Process.java` | 100 / 8 | NanoHTTPD 接口壳，`pholix-server` 的 handler 闭包已覆盖，无需移植 |
+| `app/mobile/.../service/`、`receiver/`、`newpipe/.../downloader/` | 94–97 / 13–22 | Android Service/BroadcastReceiver 与 NewPipe 接口壳，无纯逻辑 |
+| `app/.../exception/` | 93 / 14 | Java 异常类型；Rust 侧已有错误枚举，不建对应类型 |
+| `player/effect/video/` | 90 / 112 | 已移植（3.5b） |
+| `tvbus/.../engine/` | 79 / 149 | `TVCore` 全是 `native` 声明 + `System.load`，闭源 `.so`，无协议可写 → 维持 501 + 外部移交 |
+| `runtime/src/ocr/` | 69 / 125 | ML Kit 包装；等价能力在 `pholix-ocr`，本轮补上缺失的 `korean` 语种 |
+| `runtime/src/silero/` | 67 / 94 | ONNX Runtime + `silero.onnx`，需 `ort` 级依赖，未进范围 |
+| `newpipe/.../sabr/` | 59 / 350 | 已移植（`pholix-playback::sabr`：UMP 分帧、请求构造、PoToken）；剩余是宿主 HTTP/解复用，见 Phase 9 |
+
+下一批可执行项（按“有证据、可离线验证”排序）：
+
+1. `pholix-ocr` 韩语语种 —— 本轮完成（`Model::Korean`、`/ocr?model=korean`、`korean` 子目录、4 个 crate 测试）。
+2. JAR/TVBUS/迅雷的结论化：`tvbus` 与 `XLDownloadManager` 只有闭源 `.so` + `native` 声明，`/tvbus` 501 与 `open_external` 是最终态，无需再动代码。
+3. Phase 9 的宿主侧（YouTube `player` 提取 + SABR HTTP + fMP4 拼接）：需要真实响应录制才能定字段常量，本机不可达时只交付 fixture 驱动部分。
+4. Phase 8（多音轨）需要 vendored `rune-media-av` 的 Apple 媒体选择 API，属下一轮独立切片。
 
 ## 剩余任务盘点（2026-12-23）
 

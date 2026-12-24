@@ -1,7 +1,7 @@
 //! TV `Ocr.java` 的纯 Rust 实现：`ocrs` + `rten` 模型。
 //!
-//! 模型按语种分目录存放（`<data>/ocr` 为拉丁语，`<data>/ocr/chinese`、
-//! `<data>/ocr/japanese` 为 CJK）：每目录需要 `text-detection.rten` 与
+//! 模型按语种分目录存放（`<data>/ocr` 为拉丁语，`<data>/ocr/{chinese,japanese,korean}`、
+//! 为 CJK/韩语）：每目录需要 `text-detection.rten` 与
 //! `text-recognition.rten`。CJK 识别要求模型自带的字母表与语种匹配，本项目不内置模型，
 //! 缺模型时服务端保持 503 `ocr_module_missing`。
 
@@ -23,6 +23,7 @@ pub enum Model {
     Latin,
     Chinese,
     Japanese,
+    Korean,
     Auto,
 }
 
@@ -34,6 +35,7 @@ impl Model {
             "latin" => Some(Self::Latin),
             "chinese" => Some(Self::Chinese),
             "japanese" => Some(Self::Japanese),
+            "korean" => Some(Self::Korean),
             "auto" => Some(Self::Auto),
             _ => None,
         }
@@ -46,6 +48,7 @@ impl Model {
             Self::Latin => "latin",
             Self::Chinese => "chinese",
             Self::Japanese => "japanese",
+            Self::Korean => "korean",
             Self::Auto => "auto",
         }
     }
@@ -56,6 +59,7 @@ impl Model {
             Self::Latin => Some(""),
             Self::Chinese => Some("chinese"),
             Self::Japanese => Some("japanese"),
+            Self::Korean => Some("korean"),
             Self::Auto => None,
         }
     }
@@ -113,7 +117,7 @@ pub fn installed(root: &Path, model: Model) -> bool {
 /// 已安装的语种（不含 `Auto`），按语种顺序。
 #[must_use]
 pub fn available(root: &Path) -> Vec<Model> {
-    [Model::Latin, Model::Chinese, Model::Japanese]
+    [Model::Latin, Model::Chinese, Model::Japanese, Model::Korean]
         .into_iter()
         .filter(|model| installed(root, *model))
         .collect()
@@ -237,8 +241,10 @@ mod tests {
         assert_eq!(Model::from_query("latin"), Some(Model::Latin));
         assert_eq!(Model::from_query(" CHINESE "), Some(Model::Chinese));
         assert_eq!(Model::from_query("auto"), Some(Model::Auto));
+        assert_eq!(Model::from_query("korean"), Some(Model::Korean));
         assert_eq!(Model::from_query("klingon"), None);
         assert_eq!(Model::Latin.name(), "latin");
+        assert_eq!(Model::Korean.name(), "korean");
     }
 
     #[test]
@@ -255,6 +261,14 @@ mod tests {
         std::fs::write(root.join("chinese").join(DETECTION_MODEL), b"x").unwrap();
         std::fs::write(root.join("chinese").join(RECOGNITION_MODEL), b"x").unwrap();
         assert_eq!(available(&root), vec![Model::Latin, Model::Chinese]);
+        std::fs::create_dir_all(root.join("korean")).unwrap();
+        std::fs::write(root.join("korean").join(DETECTION_MODEL), b"x").unwrap();
+        std::fs::write(root.join("korean").join(RECOGNITION_MODEL), b"x").unwrap();
+        assert!(installed(&root, Model::Korean), "韩语模型走 korean 子目录");
+        assert_eq!(
+            available(&root),
+            vec![Model::Latin, Model::Chinese, Model::Korean]
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

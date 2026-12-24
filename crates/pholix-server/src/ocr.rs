@@ -1,6 +1,6 @@
 //! TV `Ocr.java`：仅回环可用的图片文字识别。
 //!
-//! 模型放在 `<data>/ocr`（拉丁语）与 `<data>/ocr/{chinese,japanese}`；模型缺失时
+//! 模型放在 `<data>/ocr`（拉丁语）与 `<data>/ocr/{chinese,japanese,korean}`；模型缺失时
 //! `/ocr/status` 报 `installed=false`，识别请求在参数校验后返回 503
 //! `ocr_module_missing`（对应 TV `RuntimeModule.OCR` 缺失）。
 
