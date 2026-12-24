@@ -3698,6 +3698,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pholix-youtube"
+version = "0.1.0"
+dependencies = [
+ "brotli 8.0.4",
+ "flate2",
+ "pholix-net",
+ "pholix-playback",
+ "url",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

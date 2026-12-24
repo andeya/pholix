@@ -1,0 +1,18 @@
+[package]
+name = "pholix-youtube"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pholix-playback = { path = "../pholix-playback" }
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+brotli = "8"
+flate2 = "1"
+pholix-net = { path = "../pholix-net" }
