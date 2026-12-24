@@ -20,7 +20,7 @@
 
 Pholix 是跨平台影视聚合播放器：一套 Rust 代码覆盖 TV 大屏、手机、桌面和浏览器，兼容 CatVodSpider 生态（JS/Python/Node/Jar），保留 TV 的配置格式、爬虫 ABI、播放与直播体验，并把桌面/浏览器缺失的能力用显式引擎矩阵补齐。
 
-工程形态采用 **“根包 + workspace”**：根 `Cargo.toml` 同时是 `pholix-app` 应用包与 workspace 根，`crates/pholix-*` 放无 UI 的领域库，`features/*` 放可独立编译的界面功能，`crates/units/*` 放 rust-anything 的移植单元。这个形状同时满足 `rune-pkg` 的硬契约（根 `[package]`、`[lib]`、`[[bin]]`、根 `rune.toml`、根 `packaging/`）和 opencode 验证过的“app / features / crates”分层，不需要把应用塞进虚拟 workspace。
+工程形态采用 **“根包 + workspace”**：根 `Cargo.toml` 同时是 `pholix-app` 应用包与 workspace 根，`crates/pholix-*` 放无 UI 的领域库，`features/*` 放可独立编译的界面功能，~~`crates/units/*` 放 rust-anything 的移植单元~~（2026-12-24 清理：无 unit 存活，目录与成员条目已删除）。这个形状同时满足 `rune-pkg` 的硬契约（根 `[package]`、`[lib]`、`[[bin]]`、根 `rune.toml`、根 `packaging/`）和 opencode 验证过的“app / features / crates”分层，不需要把应用塞进虚拟 workspace。
 
 **三条红线**：
 
@@ -32,7 +32,7 @@ Pholix 是跨平台影视聚合播放器：一套 Rust 代码覆盖 TV 大屏、
 | --- | --- | --- |
 | D1 | 仓库与许可 | 当前 `pholix` 即新项目；包名 `dev.pholix.app`，产品名 `Pholix`，版本从 `0.1.0` 起；TV 为 GPLv3，Pholix 作为衍生作品同样 GPLv3，源码随二进制提供 |
 | D2 | 发布平台 | 七个一等目标：Android TV、Android 手机（minSdk 26）、iOS 16+、macOS 12+、Windows 10+、Linux（X11/Wayland）、Web（wasm32/PWA）。Web 以静态站点发布，不做应用商店安装包 |
-| D3 | 工程形态 | 根包 `pholix-app` + workspace：根 `Cargo.toml` 含 `[package]`、`[lib] name="pholix"`、`[[bin]] name="pholix"`、`[workspace] members=["features/*","crates/pholix-*","crates/units/*"]`、`exclude=["oracle"]`；`rune.toml`、`packaging/`、`assets/` 保持在根 |
+| D3 | 工程形态 | 根包 `pholix-app` + workspace：根 `Cargo.toml` 含 `[package]`、`[lib] name="pholix"`、`[[bin]] name="pholix"`、`[workspace] members=["features/*","crates/pholix-*"]`、`exclude=["oracle"]`；`rune.toml`、`packaging/`、`assets/` 保持在根 |
 | D4 | 分层规则 | 领域 crate（`pholix-core`/`pholix-net`/`pholix-store`/`pholix-spider`/`pholix-js`/`pholix-py`/`pholix-node`/`pholix-jar`/`pholix-live`/`pholix-playback`/`pholix-subtitle`/`pholix-danmaku`/`pholix-server`/`pholix-dlna`）永不依赖 `rune`；`rune` 只出现在 `pholix-ui`、`features/*`、`pholix-platform`、根包 `pholix-app`；feature crate 之间禁止互相依赖 |
 | D5 | 状态与并发 | 单 UI 线程 + `rune::task::spawn/serve` 工作线程；跨线程只传消息与不可变快照；搜索用 `rune::Latest` 丢弃过期结果；播放会话由独立 `PlaybackSession` 持有，UI 订阅状态 |
 | D6 | HTTP | `reqwest` blocking + `rustls` + `cookie_store` + `hickory-resolver`（DoH）+ 显式代理；自建磁盘缓存/下载器/请求日志；不逐行翻译 OkHttp 语义 |
@@ -70,7 +70,7 @@ name = "pholix"
 path = "src/main.rs"
 
 [workspace]
-members = ["features/*", "crates/pholix-*", "crates/units/*"]
+members = ["features/*", "crates/pholix-*"]
 exclude = ["oracle"]
 
 [dependencies]
@@ -358,7 +358,7 @@ pholix/
 └─ docs/tv-rust-rewrite-plan.md
 ```
 
-`features/*` 与 `crates/pholix-*` 都是 workspace 成员；`crates/units/<unit>/` 各自是包。
+`features/*` 与 `crates/pholix-*` 都是 workspace 成员；`crates/units/<unit>/` 各自是包（2026-12-24：无 unit 存活，目录已删除）。
 
 ---
 

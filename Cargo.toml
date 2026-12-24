@@ -18,7 +18,7 @@ path = "src/main.rs"
 workspace = true
 
 [workspace]
-members = ["features/*", "crates/pholix-*", "crates/units/*"]
+members = ["features/*", "crates/pholix-*"]
 exclude = [
     "oracle",
     # vendored 补丁 crate：rustpython-host_env 0.6.0 把 macOS 专有 libc 符号按

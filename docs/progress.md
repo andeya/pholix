@@ -22,7 +22,7 @@
 
 结论：rust-anything 的 `diff`/`fuzz`/`gate` 目前**不能**为已完成项背书；本文件的“完成”指功能与 Rust 测试完成，不等于 rust-anything gate 通过。后续只有满足 `AGENTS.md` §6.2 的 unit 才建 bridge 并提交录制，其余继续以行为清单 + characterization 测试交付。
 
-已知未闭合：`crates/units/json` 的 `record` 因 Android/Gson 依赖阻塞；wasm 产物 21 MB 超 12 MB 预算；`pholix-subtitle` 9 站解析已就绪，播放页实际接 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像与四个密钥站（SubDL/OpenSubtitles/SubSource/ASSRT）。
+已知未闭合：`crates/units/json`（已按 P3.3 删除，原 `record` 因 Android/Gson 依赖阻塞）；wasm 产物 21 MB 超 12 MB 预算；`pholix-subtitle` 9 站解析已就绪，播放页实际接 Shooter/迅雷/SubtitleDB/Gestdown/Subtis/ASSRT 镜像与四个密钥站（SubDL/OpenSubtitles/SubSource/ASSRT）。
 
 ## M0 任务表
 
@@ -368,7 +368,7 @@
 - `0.11` 桌面 GPU 媒体出画：本机 macOS 12 < Rune Metal 要求的 macOS 13，待 macOS 13+ 机器复测 `--scene media`。
 - `3.1a` iOS 媒体播放：AVFoundation 解码已在模拟器验证（`docs/evidence/ios-media-decode.log`）；出画受模拟器 Metal 限制（`MTLSimSharedEvent` 缺 `waitUntilSignaledValue:`，wgpu 路径不出帧），真机待验。
 - `3.4b` 网页解析的 iOS/Android/Web 后端：macOS/Windows 已用 `wry` 落地；iOS 需手写 `WKWebView` 的 `objc2` 挂载（wry 不支持 `build_as_child`），Android 需 Java `WebViewClient` 子类（违反 §1），Web 受同源策略限制，三平台当前提示用户换线路或手动打开解析页。
-- `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行。
+- `crates/units/json` 的 `record`：Android/Gson 依赖无法在主机 JVM 编译，`diff`/`gate` 未运行；该 crate 已删除（P3.3）。
 - 多音轨切换：Rune `Player` 只有文本轨 API（`add_text_track` 等），无内置音轨枚举/切换接口。
 - YouTube：SABR 传输（`pholix-youtube::transport`）与 fMP4 拼接（`pholix-youtube::demux`）已实现但未接播放链路——`extract` 已按合成 fixture 实现（`pholix-youtube::extract`），仍未用真实 `player` 响应校正；宿主解码器对接未做；迅雷/TVBUS/P2P 仍只做到「解直链 + 外部应用接管」（`pholix_platform::open_external`）。
 - JAR 插件运行时：只支持类名枚举（`/spiders`），不执行 Java 字节码，`/load` 的 `csp_` 配置回 501 `jar_runtime_unavailable`；`/spider-api/format`（Python 格式化）仍 501。
@@ -488,7 +488,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | --- | --- | --- | --- |
 | P3.1 | 拆分 `src/app.rs` | 未开始 | 21,650 行，占全部代码 26%；历史/收藏/EPG/投屏/对话框/更新状态机迁到 `features/*`（`library`、`remote`、`dlna` 目前为 1 行空壳） |
 | P3.2 | 其余 `Result<_, String>` 改类型化错误 | 进行中 | `pholix-subtitle::service` 已完成（`ParseError` 三变体 `Status/Rejected/Input`，20 个签名）；余下按函数签名实测 50 处，集中在 `pholix-platform/update.rs`(5)、`pholix-danmaku/parser.rs`(4)、`pholix-subtitle/{translate,service}`(各 3)、`pholix-server`、`pholix-remote`、`pholix-py/host.rs`、`pholix-core/update.rs`（各 3） |
-| P3.3 | 删除 `crates/units/json` | 未开始 | 不被任何 crate 依赖，是 rust-anything 实验遗留 |
+| P3.3 | 删除 `crates/units/json` | 完成 | 该 crate（60 行）无人依赖，行为已由 `pholix-core::config` 覆盖；连同 `crates/units/` 与 workspace `members` 条目一起删除，`arch-check` 33 crates 通过 |
 
 ### 执行顺序
 
