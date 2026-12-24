@@ -1635,6 +1635,7 @@ mod tests {
 
     #[test]
     fn type3_site_runs_the_js_plugin() {
+        let _plugin = plugin_lock::guard();
         let site = site(serve_plugin());
         let home_page = page(home(site.clone(), None).unwrap());
         assert_eq!(home_page.list[0].vod_name, "JS首页");
@@ -1709,6 +1710,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn type3_home_prefers_non_empty_video_content() {
+        let _plugin = plugin_lock::guard();
         const VIDEO_PLUGIN: &str = r#"
             function homeContent(filter) {
                 return { class: [
@@ -1833,6 +1835,7 @@ mod tests {
     ))]
     #[test]
     fn plugin_cache_round_trips_and_checks_the_hash() {
+        let _plugin = plugin_lock::guard();
         let dir = std::env::temp_dir().join(format!(
             "pholix-plugin-cache-{}-{:?}",
             std::process::id(),
@@ -1859,6 +1862,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn parses_spider_live_sources() {
+        let _plugin = plugin_lock::guard();
         assert_eq!(
             parse_live_source("spider://demo/a%20b"),
             Some(("demo".to_owned(), "a b".to_owned()))
@@ -1883,6 +1887,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn validates_live_danmaku_items() {
+        let _plugin = plugin_lock::guard();
         let item = live_danmaku_entry(&serde_json::json!({"text":"hi"})).unwrap();
         assert_eq!((item.mode, item.size, item.color), (1, 25.0, 0x00ff_ffff));
         let item = live_danmaku_entry(&serde_json::json!({

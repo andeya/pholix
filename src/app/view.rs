@@ -745,7 +745,9 @@ pub(super) fn install_url(action: &InstallAction, page: &str, download: &str) ->
 pub(super) fn run_install(action: &InstallAction, url: &str, tx: &mut Tx) -> Result<(), String> {
     match action {
         InstallAction::OpenPath(path) => tx.open_path(path).map_err(|error| format!("{error}")),
-        InstallAction::InstallApk(path) => pholix_platform::install_package(path),
+        InstallAction::InstallApk(path) => {
+            pholix_platform::install_package(path).map_err(|error| error.to_string())
+        }
         InstallAction::OpenUrl(_) => tx.open_url(url).map_err(|error| format!("{error}")),
     }
 }
