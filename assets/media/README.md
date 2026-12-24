@@ -5,3 +5,8 @@
 
 用途：`--scene media` 用内存字节流驱动 `Player`，验证各平台媒体后端能否出画。
 该片段只有四个色块，无版权内容。
+
+`silence.m4a` 同样来自 Rune 仓库 `crates/rune/tests/fixtures/silence.m4a`（同一 rev，MIT License）。
+
+用途：`pholix-youtube::audio` 的 AAC-in-MP4 解码 fixture（symphonia `aac` + `isomp4`），
+断言采样率/声道数/样本数，不依赖网络与真实 YouTube 音频。
