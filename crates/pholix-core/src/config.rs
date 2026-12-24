@@ -607,7 +607,7 @@ fn string_list(object: &serde_json::Map<String, Value>, key: &str) -> Vec<String
     }
 }
 
-fn typed_list<T: serde::de::DeserializeOwned>(
+pub fn typed_list<T: serde::de::DeserializeOwned>(
     object: &serde_json::Map<String, Value>,
     key: &str,
 ) -> Vec<T> {

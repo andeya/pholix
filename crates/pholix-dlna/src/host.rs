@@ -3,6 +3,7 @@
 //! `handle` 是纯请求分派，可直接测试；`start` 绑定 HTTP 端口、启动 M-SEARCH 响应线程，
 //! 并在退出时发送 `ssdp:byebye`。播放器进度通过共享的 [`Renderer`] 回填。
 
+use crate::escape;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -198,14 +199,6 @@ fn actions(state: crate::renderer::TransportState) -> &'static str {
         TransportState::Stopped => "Play,Stop,Seek",
         TransportState::NoMedia => "Stop",
     }
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 fn send_notify(callback: &str, sid: &str, seq: u32, body: &str) -> Result<(), String> {

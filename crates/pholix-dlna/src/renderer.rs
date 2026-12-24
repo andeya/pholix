@@ -3,6 +3,7 @@
 //! 只负责设备描述、SCPD、SOAP 动作解析与传输状态机；UDP/HTTP 由宿主提供。
 //! 动作与错误码遵循 UPnP AVTransport / RenderingControl / ConnectionManager。
 
+use crate::escape;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -594,14 +595,6 @@ pub fn is_search_request(text: &str) -> bool {
                     && matches!(value.trim(), DEVICE_TYPE | "ssdp:all" | "upnp:rootdevice")
             })
         })
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[cfg(test)]
