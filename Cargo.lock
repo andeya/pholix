@@ -3489,7 +3489,9 @@ dependencies = [
 name = "pholix-feature-settings"
 version = "0.1.0"
 dependencies = [
+ "pholix-audio",
  "pholix-core",
+ "pholix-playback",
  "pholix-subtitle",
  "pholix-ui",
  "rune",

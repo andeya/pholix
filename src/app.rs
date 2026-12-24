@@ -319,6 +319,8 @@ enum Screen {
     Player,
     /// 播放页的线路/选集浮层；媒体继续播放。
     Picker,
+    /// 播放页的「音效」面板。
+    AudioEffect,
     /// 播放页的弹幕库手动搜索；媒体继续播放。
     DanmakuSearch,
     /// 软件更新页。
@@ -3145,6 +3147,8 @@ pub struct AppState {
     /// 供网页遥控 `/log/info` 查看的最近日志；越旧越靠前，最多 [`LOG_CAPACITY`] 条。
     logs: std::collections::VecDeque<String>,
     player_title: String,
+    /// 播放页「音效」面板（仅自解码 PCM 播放时可用）。
+    audio_effect: pholix_feature_settings::audio::AudioEffectPanel,
     /// Episode name when it differs from the film title.
     player_artist: String,
     /// Episode label used as the subtitle season/episode input.
@@ -4964,6 +4968,7 @@ impl AppState {
             favorites_state: None,
             search: None,
             settings: SettingsState::new(prefs),
+            audio_effect: pholix_feature_settings::audio::AudioEffectPanel::new(),
             plugins: None,
             keys: None,
             subtitle_services: None,
@@ -6021,6 +6026,7 @@ impl AppState {
             Screen::Cast => self.screen = Screen::Settings,
             Screen::Epg => self.screen = Screen::Live,
             Screen::Web => return self.close_web(),
+            Screen::AudioEffect => self.screen = Screen::Player,
             Screen::Keys => {
                 self.keys = None;
                 self.screen = Screen::Settings;
@@ -7666,6 +7672,7 @@ impl AppState {
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
             Screen::Settings => self.settings.activate() && self.handle_settings_action(),
+            Screen::AudioEffect => self.audio_effect_step(1),
             Screen::Keys => false,
             Screen::SubtitleServices => self.toggle_subtitle_service(),
             Screen::TranslationServices => self.activate_translation_service(),
@@ -7726,6 +7733,10 @@ impl AppState {
                 self.open_picker(PickerKind::Episode)
             }
             (Screen::Player, pholix_ui::Tap::PlayerLines) => self.open_picker(PickerKind::Flag),
+            (Screen::Player, pholix_ui::Tap::PlayerAudioEffect) => self.open_audio_effect(),
+            (Screen::AudioEffect, pholix_ui::Tap::AudioEffectRow(index)) => {
+                self.audio_effect.select(index, &self.settings) && self.audio_effect_step(1)
+            }
             (Screen::Player, pholix_ui::Tap::PlayerSubtitle) => {
                 self.subtitle_on = !self.subtitle_on;
                 self.persist_play_prefs();
@@ -7957,6 +7968,38 @@ impl AppState {
         self.picker = Some(kind);
         self.screen = Screen::Picker;
         true
+    }
+
+    /// 打开播放页「音效」面板；只有自解码 PCM 播放才可编辑。
+    fn open_audio_effect(&mut self) -> bool {
+        if self.media.is_none() {
+            return false;
+        }
+        self.audio_effect.set_available(self.audio_pcm_available());
+        self.screen = Screen::AudioEffect;
+        true
+    }
+
+    /// 音效面板的左右键；改动立即落盘。
+    fn audio_effect_step(&mut self, step: i32) -> bool {
+        if !self.audio_effect.cycle(&mut self.settings, step) {
+            return false;
+        }
+        save_settings(self.settings.settings());
+        true
+    }
+
+    /// 音效面板的上下移动。
+    fn audio_effect_move(&mut self, step: i32) -> bool {
+        self.audio_effect.move_by(step, &self.settings)
+    }
+
+    /// 当前播放是否有自解码 PCM（音效的唯一生效路径）。
+    ///
+    /// 平台解码（`rune::Player`）没有 PCM 抽样点，音效入口因此禁用；自解码链路接上后
+    /// 这里改成读播放会话的 PCM 状态。
+    fn audio_pcm_available(&self) -> bool {
+        false
     }
 
     /// 所有线路都失败后，搜索同名影片的其他源；返回是否发起了搜索。
@@ -13178,6 +13221,7 @@ fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 )
             }
         }
+        Screen::AudioEffect => state.audio_effect.view(&state.settings, dark, &state.taps),
         Screen::Keys => state.keys.as_ref().map_or_else(
             || {
                 status_page(
@@ -14229,6 +14273,13 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     dark,
                     &state.taps,
                     pholix_ui::Tap::PlayerShare,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.audio_effect"),
+                    "player-audio-effect".to_owned(),
+                    dark,
+                    &state.taps,
+                    pholix_ui::Tap::PlayerAudioEffect,
                 )),
         )
         .child({
@@ -14655,6 +14706,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_down),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_down),
             Screen::Settings => state.settings.move_down(),
+            Screen::AudioEffect => state.audio_effect_move(1),
             Screen::SubtitleServices => state
                 .subtitle_services
                 .as_mut()
@@ -14713,6 +14765,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 .is_some_and(FavoritesState::move_up),
             Screen::Search => state.search.as_mut().is_some_and(SearchState::move_up),
             Screen::Settings => state.settings.move_up(),
+            Screen::AudioEffect => state.audio_effect_move(-1),
             Screen::SubtitleServices => state
                 .subtitle_services
                 .as_mut()
@@ -14762,6 +14815,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(1) && state.handle_settings_action(),
+            Screen::AudioEffect => state.audio_effect_step(1),
             Screen::TranslationServices => {
                 state
                     .translation_services
@@ -14808,6 +14862,7 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 moved
             }
             Screen::Settings => state.settings.cycle(-1) && state.handle_settings_action(),
+            Screen::AudioEffect => state.audio_effect_step(-1),
             Screen::TranslationServices => {
                 state
                     .translation_services
@@ -18325,6 +18380,34 @@ mod tests {
             rune::PlayerState::Ready,
             "拖动不应触发点击暂停"
         );
+    }
+
+    #[test]
+    fn audio_effect_panel_explains_the_missing_pcm_path() {
+        let mut state = AppState {
+            screen: Screen::Player,
+            ..AppState::default()
+        };
+        state.ensure_media();
+        let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(
+            rt.find("player-audio-effect").is_some(),
+            "播放页应有音效入口"
+        );
+        assert!(rt.state.apply_tap(pholix_ui::Tap::PlayerAudioEffect));
+        rt.frame(0.1);
+        assert_eq!(rt.state.screen, Screen::AudioEffect);
+        assert!(
+            rt.find("audio-effect-unsupported").is_some(),
+            "平台解码路径应显示不支持音效"
+        );
+        assert!(!rt.state.audio_effect_step(1), "面板禁用时左右键不生效");
+        assert_eq!(rt.state.settings.audio_preset(), 0);
+        assert!(rt.state.back());
+        assert_eq!(rt.state.screen, Screen::Player);
+        rt.frame(0.2);
+        assert!(rt.find("player-audio-effect").is_some(), "返回后仍在播放页");
     }
 
     #[test]
