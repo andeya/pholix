@@ -13028,27 +13028,48 @@ impl AppState {
             return false;
         };
         match action {
-            SettingsAction::Changed => {
-                let prefs = self.settings.settings();
-                self.play_rate = prefs.speed;
-                self.danmaku_on = prefs.danmaku;
-                self.subtitle_on = prefs.subtitle;
-                if let Some(clip) = self.media.as_ref() {
-                    clip.set_rate(prefs.speed);
-                }
-                self.danmaku_lanes =
-                    danmaku_lane_plan(&self.danmaku, f64::from(prefs.danmaku_seconds));
-                if prefs.subtitle_font_file.is_empty() {
-                    self.subtitle_font_family = None;
-                }
-                if prefs.danmaku_font_file.is_empty() {
-                    self.danmaku_font_family = None;
-                }
-                pholix_ui::i18n::apply_language(&prefs.language);
-                save_settings(prefs);
-                self.sync_cast_receive();
-                self.pump_cast_receive();
+            SettingsAction::Changed => self.apply_settings_changed(),
+            SettingsAction::ReloadConfig
+            | SettingsAction::ClearHistory
+            | SettingsAction::ClearFavorites
+            | SettingsAction::ExportBackup
+            | SettingsAction::ImportBackup => self.handle_settings_maintenance(action),
+            SettingsAction::ConfigUrl
+            | SettingsAction::UserAgent
+            | SettingsAction::DanmakuApiUrl => self.handle_settings_text(action),
+            SettingsAction::SubtitleFont | SettingsAction::DanmakuFont => {
+                self.handle_settings_font(action);
             }
+            _ => self.handle_settings_page(action),
+        }
+        true
+    }
+
+    /// 设置改动落到播放器、弹幕轨道、字体与语言，并落盘。
+    fn apply_settings_changed(&mut self) {
+        let prefs = self.settings.settings();
+        self.play_rate = prefs.speed;
+        self.danmaku_on = prefs.danmaku;
+        self.subtitle_on = prefs.subtitle;
+        if let Some(clip) = self.media.as_ref() {
+            clip.set_rate(prefs.speed);
+        }
+        self.danmaku_lanes = danmaku_lane_plan(&self.danmaku, f64::from(prefs.danmaku_seconds));
+        if prefs.subtitle_font_file.is_empty() {
+            self.subtitle_font_family = None;
+        }
+        if prefs.danmaku_font_file.is_empty() {
+            self.danmaku_font_family = None;
+        }
+        pholix_ui::i18n::apply_language(&prefs.language);
+        save_settings(prefs);
+        self.sync_cast_receive();
+        self.pump_cast_receive();
+    }
+
+    /// 数据维护类动作：重载配置、清空记录、备份导入导出。
+    fn handle_settings_maintenance(&mut self, action: SettingsAction) {
+        match action {
             SettingsAction::ReloadConfig => {
                 self.reload_config();
             }
@@ -13063,9 +13084,33 @@ impl AppState {
             SettingsAction::ExportBackup => {
                 self.export_backup();
             }
-            SettingsAction::ImportBackup => {
+            _ => {
                 self.import_backup();
             }
+        }
+    }
+
+    /// 文本类设置：打开对应的输入页。
+    fn handle_settings_text(&mut self, action: SettingsAction) {
+        let prefs = self.settings.settings();
+        self.text_edit = Some(match action {
+            SettingsAction::ConfigUrl => TextSettingState::config_url(&prefs.config_url),
+            SettingsAction::UserAgent => TextSettingState::user_agent(self.settings.user_agent()),
+            _ => TextSettingState::danmaku_api_url(&prefs.danmaku_api_url),
+        });
+    }
+
+    /// 字体选择：把目标槽位交给系统文件选择。
+    fn handle_settings_font(&mut self, action: SettingsAction) {
+        self.pending_font_pick = Some(match action {
+            SettingsAction::SubtitleFont => FontSlot::Subtitle,
+            _ => FontSlot::Danmaku,
+        });
+    }
+
+    /// 页面类动作：打开只有浏览、没有输入的子页。
+    fn handle_settings_page(&mut self, action: SettingsAction) {
+        match action {
             SettingsAction::SubtitleKeys => {
                 self.keys = Some(SubtitleKeysState::new(&self.settings.settings()));
                 self.screen = Screen::Keys;
@@ -13080,28 +13125,7 @@ impl AppState {
                 self.sync_chatgpt_views();
                 self.screen = Screen::TranslationServices;
             }
-            SettingsAction::ConfigUrl => {
-                self.text_edit = Some(TextSettingState::config_url(
-                    &self.settings.settings().config_url,
-                ));
-            }
-            SettingsAction::Plugins => {
-                self.open_plugins();
-            }
-            SettingsAction::UserAgent => {
-                self.text_edit = Some(TextSettingState::user_agent(self.settings.user_agent()));
-            }
-            SettingsAction::DanmakuApiUrl => {
-                self.text_edit = Some(TextSettingState::danmaku_api_url(
-                    &self.settings.settings().danmaku_api_url,
-                ));
-            }
-            SettingsAction::SubtitleFont => {
-                self.pending_font_pick = Some(FontSlot::Subtitle);
-            }
-            SettingsAction::DanmakuFont => {
-                self.pending_font_pick = Some(FontSlot::Danmaku);
-            }
+            SettingsAction::Plugins => self.open_plugins(),
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
                 self.cast.searching = true;
@@ -13109,11 +13133,10 @@ impl AppState {
                 self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
                 self.start_cast_poll();
             }
-            SettingsAction::CheckUpdate => {
+            _ => {
                 self.check_update(true);
             }
         }
-        true
     }
 
     /// 投屏页选中设备并发送当前剧集。
