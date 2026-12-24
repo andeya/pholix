@@ -1,0 +1,1274 @@
+//! 页面与播放器的视图构建：入口 `view`，其余按页面族分文件内分节。
+//!
+//! 只读 `AppState` 与主题，不修改状态；交互一律经 `Tap` 交回事件循环。
+
+use super::*;
+
+fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
+    let dark = theme.is_dark();
+    let t = tok::theme(dark);
+    let body = col()
+        .key("web")
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(web.url.clone())
+                .key("web-url")
+                .font(type_::BODY)
+                .color(t.text),
+        )
+        .child(
+            text(pholix_ui::t!("app.web_hint"))
+                .key("web-hint")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
+        .child(
+            row()
+                .key("web-actions")
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("app.web_external"),
+                    "web-external".to_owned(),
+                    theme,
+                    pholix_ui::Tap::WebExternal,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("app.back"),
+                    "web-close".to_owned(),
+                    theme,
+                    pholix_ui::Tap::WebClose,
+                )),
+        );
+    pholix_ui::page(pholix_ui::t!("app.web_title"), theme, body)
+}
+pub(super) fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, key: &str) -> El {
+    pholix_ui::page(
+        title,
+        theme,
+        text(message.to_owned())
+            .key(key.to_owned())
+            .font(type_::BODY)
+            .color(theme.kit().c.text_muted),
+    )
+}
+/// 主题设置：0 跟随系统、1 深色、2 浅色。
+pub(super) fn theme_dark(theme: u8, system_dark: bool) -> bool {
+    match theme {
+        1 => true,
+        2 => false,
+        _ => system_dark,
+    }
+}
+fn loading(theme: &pholix_ui::Theme, title: &str) -> El {
+    status_page(theme, title, pholix_ui::t!("app.loading"), "loading")
+}
+/// 应用根：在完整画布上铺页面背景，再按宿主的安全区（刘海/状态栏/底部横条）内缩内容，
+/// 这样每个页面都不用各自处理 iOS 状态栏与 Web 端的环境变量。
+pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = theme_dark(state.settings.theme(), cx.system_dark());
+    let [top, right, bottom, left] = cx.safe_area();
+    let background = pholix_ui::theme::page_background(dark);
+    col()
+        .key("app-root")
+        .w_full()
+        .h_full()
+        .fill(background)
+        .pt(top)
+        .pr(right)
+        .pb(bottom)
+        .pl(left)
+        .child(view_body(state, cx))
+}
+fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = theme_dark(state.settings.theme(), cx.system_dark());
+    let t = tok::theme(dark);
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
+    if let Some(dialog) = &state.dialog {
+        return dialog.view(&theme);
+    }
+    if let Some(error) = &state.error {
+        return status_page(
+            &theme,
+            pholix_ui::t!("app.load_failed"),
+            error,
+            "load-error",
+        );
+    }
+    let mut root = match state.screen {
+        Screen::Home
+        | Screen::Browse
+        | Screen::List
+        | Screen::Detail
+        | Screen::Live
+        | Screen::Epg => catalog_view(state, &theme),
+        Screen::History | Screen::Favorites | Screen::Search => library_view(state, &theme),
+        Screen::Settings
+        | Screen::AudioEffect
+        | Screen::Keys
+        | Screen::SubtitleServices
+        | Screen::TranslationServices
+        | Screen::TranslationServiceEdit
+        | Screen::ChatGptAccount => settings_view(state, &theme),
+        Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
+        _ => return special_view(state, dark, &theme),
+    };
+    if let Some(clip) = &state.media {
+        root = root
+            .child(
+                el().key("media-video")
+                    .w_full()
+                    .h(320.0)
+                    .radius(8.0)
+                    .video(clip, SurfaceFit::Fit),
+            )
+            .child(
+                text(pholix_ui::tf!(
+                    "app.media_status",
+                    ("state", &format!("{:?}", clip.state()))
+                ))
+                .key("media-status")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+            );
+    }
+    root
+}
+/// 目录浏览链：首页、分类、列表、详情、直播、节目单。
+fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Home => match &state.depot {
+            Some(depot) => depot_view(depot, theme),
+            None => state.home.view(theme, state.home_menu),
+        },
+        Screen::Browse if state.pending.is_some() => loading(theme, pholix_ui::t!("browse.title")),
+        Screen::Browse => state.browse.view(theme),
+        Screen::List => state.list.as_ref().map_or_else(
+            || loading(theme, pholix_ui::t!("list.title")),
+            |list| list.view(theme),
+        ),
+        Screen::Detail => state.detail.as_ref().map_or_else(
+            || loading(theme, pholix_ui::t!("detail.title")),
+            |detail| detail.view(theme),
+        ),
+        Screen::Live => state
+            .live
+            .as_ref()
+            .map_or_else(|| LiveState::default().view(theme), |live| live.view(theme)),
+        _ => state.epg_state.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("app.epg_title"),
+                    pholix_ui::t!("app.epg_empty"),
+                    "epg-empty",
+                )
+            },
+            |epg| epg.view(theme),
+        ),
+    }
+}
+/// 历史、收藏与跨站搜索。
+fn library_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::History => state.history_state.as_ref().map_or_else(
+            || HistoryState::default().view(theme),
+            |history| history.view(theme),
+        ),
+        Screen::Favorites => state.favorites_state.as_ref().map_or_else(
+            || FavoritesState::default().view(theme),
+            |favorites| favorites.view(theme),
+        ),
+        _ => state.search.as_ref().map_or_else(
+            || SearchState::default().view(theme),
+            |search| search.view(theme),
+        ),
+    }
+}
+/// 设置与其子页；缺数据时给出空态页而不是空白。
+fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Settings => {
+            if let Some(plugins) = &state.plugins {
+                plugins.view(theme)
+            } else {
+                state
+                    .text_edit
+                    .as_ref()
+                    .map_or_else(|| state.settings.view(theme), |edit| edit.view(theme))
+            }
+        }
+        Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
+        Screen::Keys => state.keys.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.subtitle_keys"),
+                    "",
+                    "keys-empty",
+                )
+            },
+            |keys| keys.view(theme),
+        ),
+        Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.subtitle_sites"),
+                    "",
+                    "subtitle-services-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+        Screen::TranslationServices => state.translation_services.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-services-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+        Screen::TranslationServiceEdit => state.translation_edit.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.translation_services"),
+                    "",
+                    "translation-edit-empty",
+                )
+            },
+            |edit| edit.view(theme),
+        ),
+        _ => state.chatgpt_page.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("settings.chatgpt_title"),
+                    "",
+                    "chatgpt-account-empty",
+                )
+            },
+            |page| page.view(theme),
+        ),
+    }
+}
+/// 投屏、内嵌网页与弹窗。
+fn modal_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Cast => state.cast.view(theme),
+        Screen::Web => state.web.as_ref().map_or_else(
+            || status_page(theme, pholix_ui::t!("app.web_title"), "", "web-empty"),
+            |web| web_view(web, theme),
+        ),
+        _ => state.dialog.as_ref().map_or_else(
+            || {
+                status_page(
+                    theme,
+                    pholix_ui::t!("dialog.default_title"),
+                    "",
+                    "dialog-empty",
+                )
+            },
+            |dialog| dialog.view(theme),
+        ),
+    }
+}
+/// 播放、更新、选集浮层与弹幕搜索：这些页面自己处理外框。
+fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme) -> El {
+    match state.screen {
+        Screen::Player => match &state.web_parse {
+            Some(job) => parse_view(job, dark),
+            None => player_view(state, dark),
+        },
+        Screen::Update => update_view(state, dark),
+        Screen::Picker => match (state.picker, state.detail.as_ref()) {
+            (Some(kind), Some(detail)) => detail.picker_view(kind, theme),
+            _ => loading(theme, pholix_ui::t!("player.title")),
+        },
+        _ => {
+            if let Some(edit) = &state.text_edit {
+                edit.view(theme)
+            } else {
+                state.danmaku_search_page.as_ref().map_or_else(
+                    || {
+                        status_page(
+                            theme,
+                            pholix_ui::t!("danmaku_search.title"),
+                            "",
+                            "danmaku-search-empty",
+                        )
+                    },
+                    |page| page.view(theme),
+                )
+            }
+        }
+    }
+}
+pub(super) fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a str {
+    sources
+        .iter()
+        .map(|item| item.url.as_str())
+        .find(|url| is_danmaku_source(url))
+        .unwrap_or(source)
+}
+pub(super) fn danmaku_x(age: f64, seconds: f64) -> f32 {
+    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
+    DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
+}
+/// 反向滚动弹幕的横坐标：与 `danmaku_x` 镜像，从左向右。
+pub(super) fn danmaku_reverse_x(age: f64, seconds: f64) -> f32 {
+    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
+    DANMAKU_TRAVEL.mul_add(progress, -DANMAKU_TRAVEL * 0.75)
+}
+/// 估算弹幕宽度：ASCII 按半角，其余按全角；只用于选轨，不参与绘制。
+pub(super) fn danmaku_text_width(entry: &pholix_danmaku::Entry) -> f32 {
+    let size = entry.size.clamp(16.0, 32.0);
+    entry
+        .text
+        .chars()
+        .map(|ch| if ch.is_ascii() { 0.55 } else { 1.0 })
+        .sum::<f32>()
+        * size
+}
+/// 按出现顺序为每条滚动弹幕分配空轨道。
+///
+/// 一条弹幕只在「文字完全进入画面」前占用轨道；之后下一条可以紧跟其后进入，
+/// 因此同一轨道可以连续承载多条。固定顶部/底部弹幕不占滚动轨道。
+pub(super) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usize> {
+    let mut free = [0.0_f64; DANMAKU_LANES];
+    let speed = f64::from(DANMAKU_TRAVEL) / seconds.max(0.1);
+    let mut lanes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !matches!(entry.mode, 1 | 6) || entry.text.trim().is_empty() {
+            lanes.push(0);
+            continue;
+        }
+        let occupation = f64::from(danmaku_text_width(entry) + DANMAKU_GAP) / speed;
+        let lane = (0..DANMAKU_LANES)
+            .filter(|lane| free[*lane] <= entry.time)
+            .min_by(|a, b| free[*a].total_cmp(&free[*b]))
+            .unwrap_or_else(|| {
+                (0..DANMAKU_LANES)
+                    .min_by(|a, b| free[*a].total_cmp(&free[*b]))
+                    .unwrap_or(0)
+            });
+        free[lane] = entry.time + occupation;
+        lanes.push(lane);
+    }
+    lanes
+}
+/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32。
+pub(super) fn danmaku_style(size: f32, scale: u8, family: Option<tok::Family>) -> TextStyle {
+    let percent = f32::from(scale.clamp(50, 200)) / 100.0;
+    let style = TextStyle::new(size.clamp(16.0, 32.0) * percent, 600.0);
+    match family {
+        Some(family) => style.family(family),
+        None => style,
+    }
+}
+/// 弹幕不透明度：20%..=100%，越界夹取。
+pub(super) fn danmaku_opacity(alpha: u8) -> f32 {
+    f32::from(alpha.clamp(20, 100)) / 100.0
+}
+/// 顶部固定弹幕第 `slot` 条的纵坐标；超过可用行数后叠在最后一行。
+pub(super) fn danmaku_fixed_top(slot: usize) -> f32 {
+    12.0 + slot.min(DANMAKU_LANES - 1) as f32 * 30.0
+}
+/// 底部固定弹幕第 `slot` 条的纵坐标，从字幕上方往上叠。
+pub(super) fn danmaku_fixed_bottom(slot: usize, stage_height: f32) -> f32 {
+    (stage_height - 36.0 - slot.min(DANMAKU_LANES - 1) as f32 * 30.0).max(12.0)
+}
+fn danmaku_layer(
+    entries: &[pholix_danmaku::Entry],
+    lanes: &[usize],
+    now: f64,
+    stage_height: f32,
+    view: DanmakuView,
+) -> El {
+    let DanmakuView {
+        scale,
+        alpha,
+        seconds,
+        show_scroll,
+        show_top,
+        show_bottom,
+        family,
+    } = view;
+    let mut layer = el()
+        .key("player-danmaku-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full();
+    let mut top_slot = 0;
+    let mut bottom_slot = 0;
+    let end = entries.partition_point(|entry| entry.time <= now);
+    let start = entries[..end]
+        .partition_point(|entry| entry.time < now - seconds)
+        .max(end.saturating_sub(DANMAKU_MAX_ON_SCREEN));
+    for (offset, entry) in entries[start..end].iter().enumerate() {
+        let message = entry.text.trim();
+        if message.is_empty() {
+            continue;
+        }
+        let style = danmaku_style(entry.size, scale, family);
+        let color = Color::srgb_u8(
+            ((entry.color >> 16) & 0xff) as u8,
+            ((entry.color >> 8) & 0xff) as u8,
+            (entry.color & 0xff) as u8,
+        )
+        .alpha(danmaku_opacity(alpha));
+        let line = text(message.to_owned()).font(style).color(color);
+        layer = match entry.mode {
+            5 if show_top => {
+                let y = danmaku_fixed_top(top_slot);
+                top_slot += 1;
+                layer.child(el().absolute(0.0, y).w_full().center().child(line))
+            }
+            5 => layer,
+            4 if show_bottom => {
+                let y = danmaku_fixed_bottom(bottom_slot, stage_height);
+                bottom_slot += 1;
+                layer.child(el().absolute(0.0, y).w_full().center().child(line))
+            }
+            4 => layer,
+            1 | 6 if show_scroll => {
+                let lane = lanes.get(start + offset).copied().unwrap_or_default();
+                let top = 12.0 + lane.min(DANMAKU_LANES - 1) as f32 * 30.0;
+                let age = now - entry.time;
+                let left = if entry.mode == 6 {
+                    danmaku_reverse_x(age, seconds)
+                } else {
+                    danmaku_x(age, seconds)
+                };
+                layer.child(line.absolute(left, top))
+            }
+            _ => layer,
+        };
+    }
+    layer
+}
+fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
+    let dark = theme.is_dark();
+    let t = tok::theme(dark);
+    if depot.pending.is_some() {
+        return loading(theme, pholix_ui::t!("app.config"));
+    }
+    if depot.entries.is_empty() {
+        return status_page(
+            theme,
+            pholix_ui::t!("app.config"),
+            pholix_ui::t!("app.config_empty"),
+            "depot-empty",
+        );
+    }
+    let mut rows = col().key("depot").w_full().gap(4.0);
+    for (index, entry) in depot.entries.iter().enumerate() {
+        let label = if entry.name.is_empty() {
+            &entry.url
+        } else {
+            &entry.name
+        };
+        rows = rows.child(pholix_ui::tap_row(
+            label,
+            index == depot.cursor,
+            format!("depot-{index}"),
+            theme,
+            pholix_ui::Tap::Depot(index),
+        ));
+    }
+    let message = depot
+        .error
+        .as_deref()
+        .unwrap_or(pholix_ui::t!("app.depot_help"));
+    let body = rows.child(
+        text(message.to_owned())
+            .key("depot-help")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    pholix_ui::page(pholix_ui::t!("app.depot_title"), theme, body)
+}
+/// 播放进度文本：`00:12 ━━━●──── 10:00`；直播只显示 `LIVE`。
+pub(super) fn scrub_line(time: f64, duration: Option<f64>) -> String {
+    const WIDTH: usize = 20;
+    let Some(duration) = duration.filter(|duration| *duration > 0.0) else {
+        return format!("LIVE  {}", clock(time));
+    };
+    let ratio = (time / duration).clamp(0.0, 1.0);
+    let index = ((ratio * (WIDTH - 1) as f64).round() as usize).min(WIDTH - 1);
+    let mut bar = String::new();
+    for i in 0..WIDTH {
+        bar.push(if i == index { '●' } else { '━' });
+    }
+    format!("{} {bar} {}", clock(time), clock(duration))
+}
+fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
+    match drag.phase {
+        Phase::Down => {
+            state.drag_axis = None;
+            state.seek_preview = None;
+            let (time, volume) = state
+                .media
+                .as_ref()
+                .map_or((0.0, 1.0), |clip| (clip.time(), clip.volume()));
+            state.drag_start_time = time;
+            state.drag_start_volume = volume;
+        }
+        Phase::Move => {
+            if state.drag_axis.is_none() {
+                if drag.dx.abs().max(drag.dy.abs()) < 8.0 {
+                    return;
+                }
+                state.drag_axis = Some(if drag.dx.abs() >= drag.dy.abs() {
+                    DragAxis::Seek
+                } else {
+                    DragAxis::Volume
+                });
+            }
+            let Some(clip) = state.media.as_ref() else {
+                return;
+            };
+            match state.drag_axis {
+                Some(DragAxis::Seek) => {
+                    state.seek_preview =
+                        drag_seek_target(state.drag_start_time, drag.dx, drag.w, clip.duration());
+                }
+                Some(DragAxis::Volume) => {
+                    clip.set_volume(drag_volume_target(state.drag_start_volume, drag.dy, drag.h));
+                }
+                None => {}
+            }
+        }
+        Phase::Up => {
+            let target = state.seek_preview.take();
+            let axis = state.drag_axis.take();
+            if drag.cancelled() {
+                if axis == Some(DragAxis::Volume)
+                    && let Some(clip) = state.media.as_ref()
+                {
+                    clip.set_volume(state.drag_start_volume);
+                }
+            } else if let Some(target) = target
+                && let Some(clip) = state.media.as_ref()
+            {
+                clip.seek(target);
+            }
+            if axis == Some(DragAxis::Volume) {
+                state.persist_volume();
+            }
+        }
+    }
+}
+/// 进度条拖动：按下/移动用 `seek_fast` 预览，松手精确 seek。
+fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
+    let Some(clip) = state.media.as_ref() else {
+        return;
+    };
+    let Some(target) = scrub_target(drag.x, drag.w, clip.duration()) else {
+        return;
+    };
+    match drag.phase {
+        Phase::Down => {
+            clip.seek_fast(target);
+            state.scrub_preview = Some(target);
+        }
+        Phase::Move => {
+            clip.seek_fast(target);
+            state.scrub_preview = Some(target);
+        }
+        Phase::Up => {
+            state.scrub_preview = None;
+            let final_time = if drag.cancelled() {
+                clip.time()
+            } else {
+                target
+            };
+            clip.seek(final_time);
+        }
+    }
+}
+/// 字幕字号百分比到 Rune 文本样式；TV `SubtitleSetting` 的缩放档位。
+///
+/// `family` 为已注册的外部字体族名；`None` 用内置字体。
+pub(super) fn subtitle_style(size: u8, family: Option<&str>) -> TextStyle {
+    let mut style = type_::BODY;
+    style.size *= f32::from(size.clamp(50, 200)) / 100.0;
+    if let Some(family) = family {
+        style = style.family(tok::Family::intern(family));
+    }
+    style
+}
+pub(super) fn scale_label(mode: u8) -> &'static str {
+    match mode {
+        1 => pholix_ui::t!("player.scale_stretch"),
+        2 => pholix_ui::t!("player.scale_crop"),
+        _ => pholix_ui::t!("player.scale_fit"),
+    }
+}
+/// TV `scale` 三种模式到 Rune 画面适配的映射。
+pub(super) fn player_fit(mode: u8) -> SurfaceFit {
+    match mode {
+        1 => SurfaceFit::Stretch,
+        2 => SurfaceFit::Fill,
+        _ => SurfaceFit::Fit,
+    }
+}
+/// 更新页：版本说明、进度/结果与操作按钮。
+fn update_view(state: &AppState, dark: bool) -> El {
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
+    let t = tok::theme(dark);
+    let update = &state.update;
+    let title = update_title(update);
+    let mut body = col().w_full().gap(8.0);
+    if let Some(release) = &update.release {
+        let notes = if release.notes.is_empty() {
+            pholix_ui::t!("update.note_empty").to_owned()
+        } else {
+            release.notes.clone()
+        };
+        body = body.child(
+            text(notes)
+                .key("update-notes")
+                .w_full()
+                .wrap()
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    let status = update_status(update);
+    if !status.is_empty() {
+        body = body.child(
+            text(status)
+                .key("update-status")
+                .w_full()
+                .wrap()
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    }
+    if !update.note.is_empty() {
+        body = body.child(
+            text(update.note.clone())
+                .key("update-note")
+                .w_full()
+                .wrap()
+                .font(type_::LABEL)
+                .color(t.indicator),
+        );
+    }
+    body = body.child(update_buttons(update, &theme));
+    pholix_ui::page(&title, &theme, body)
+}
+/// 有可用版本时标题带上版本号。
+fn update_title(update: &UpdateState) -> String {
+    match (&update.release, update.stage) {
+        (
+            Some(release),
+            UpdateStage::Available
+            | UpdateStage::Downloading
+            | UpdateStage::Ready
+            | UpdateStage::Failed,
+        ) => pholix_ui::tf!("update.new_version", ("version", &release.package.version)),
+        _ => pholix_ui::t!("update.title").to_owned(),
+    }
+}
+/// 更新阶段的一句话状态；下载中带百分比。
+fn update_status(update: &UpdateState) -> String {
+    match update.stage {
+        UpdateStage::Idle => String::new(),
+        UpdateStage::Checking => pholix_ui::t!("update.checking").to_owned(),
+        UpdateStage::UpToDate => pholix_ui::t!("update.up_to_date").to_owned(),
+        UpdateStage::Available => pholix_ui::t!("update.available").to_owned(),
+        UpdateStage::Downloading => {
+            let percent = update
+                .progress
+                .0
+                .saturating_mul(100)
+                .checked_div(update.progress.1)
+                .unwrap_or(0);
+            pholix_ui::tf!("update.downloading", ("percent", &percent))
+        }
+        UpdateStage::Ready => pholix_ui::t!("update.ready").to_owned(),
+        UpdateStage::Failed => pholix_ui::t!("update.failed").to_owned(),
+    }
+}
+/// 主按钮随阶段变化，取消按钮常驻。
+fn update_buttons(update: &UpdateState, theme: &pholix_ui::Theme) -> El {
+    let mut buttons = row().w_full().gap(8.0);
+    if let Some(label) = update_confirm_label(update.stage) {
+        buttons = buttons.child(pholix_ui::tap_button(
+            label,
+            "update-confirm".to_owned(),
+            theme,
+            pholix_ui::Tap::UpdateConfirm,
+        ));
+    }
+    let cancel = if update.stage == UpdateStage::Downloading {
+        pholix_ui::t!("update.cancel_download")
+    } else {
+        pholix_ui::t!("update.cancel")
+    };
+    buttons.child(pholix_ui::tap_button(
+        cancel,
+        "update-cancel".to_owned(),
+        theme,
+        pholix_ui::Tap::UpdateCancel,
+    ))
+}
+/// 各阶段主按钮的文案；没有主操作时为 `None`。
+fn update_confirm_label(stage: UpdateStage) -> Option<&'static str> {
+    match stage {
+        UpdateStage::Available => Some(pholix_ui::t!("update.confirm")),
+        UpdateStage::Ready => Some(pholix_ui::t!("update.install")),
+        UpdateStage::Failed => Some(pholix_ui::t!("update.retry")),
+        _ => None,
+    }
+}
+/// 安装动作的对外地址：动作自带地址优先，否则依次退回发布页与下载地址。
+pub(super) fn install_url(action: &InstallAction, page: &str, download: &str) -> String {
+    if let InstallAction::OpenUrl(url) = action
+        && !url.is_empty()
+    {
+        return url.clone();
+    }
+    if page.is_empty() {
+        download.to_owned()
+    } else {
+        page.to_owned()
+    }
+}
+/// 执行平台安装动作，错误统一成字符串。
+pub(super) fn run_install(action: &InstallAction, url: &str, tx: &mut Tx) -> Result<(), String> {
+    match action {
+        InstallAction::OpenPath(path) => tx.open_path(path).map_err(|error| format!("{error}")),
+        InstallAction::InstallApk(path) => pholix_platform::install_package(path),
+        InstallAction::OpenUrl(_) => tx.open_url(url).map_err(|error| format!("{error}")),
+    }
+}
+/// 网页解析进行中的播放页：系统 WebView 铺满内容区，上面只有一行状态。
+fn parse_view(job: &crate::webparse::WebParse, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let mut page = col()
+        .key("parse-page")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .gap(8.0)
+        .px(16.0)
+        .py(16.0)
+        .child(
+            text(pholix_ui::t!("player.parsing").to_owned())
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    if let Some(overlay) = job.overlay() {
+        page = page.child(
+            el().key("parse-webview-host")
+                .w_full()
+                .h_full()
+                .child(overlay),
+        );
+    }
+    page
+}
+/// 播放页标题：曲名优先，有独立艺人时拼成「曲名 · 艺人」。
+fn player_title(state: &AppState) -> String {
+    if state.player_title.is_empty() {
+        return pholix_ui::t!("player.title").to_owned();
+    }
+    if state.player_artist.is_empty() || state.player_artist == state.player_title {
+        return state.player_title.clone();
+    }
+    format!("{} · {}", state.player_title, state.player_artist)
+}
+/// 播放页状态行：媒体状态、进度、音量、倍速，再叠加字幕与拖动提示。
+fn player_status(state: &AppState, clip: &Player) -> String {
+    let mut status = player_status_base(clip);
+    if let Some(track) = player_subtitle_track(state) {
+        status.push_str(&track);
+    }
+    if !state.subtitle_note.is_empty() {
+        status.push_str(&format!(" · {}", state.subtitle_note));
+    }
+    if let Some(preview) = state.scrub_preview.or(state.seek_preview) {
+        status.push_str(&format!("  → {preview:.0}s"));
+    }
+    status
+}
+fn player_status_base(clip: &Player) -> String {
+    format!(
+        "{:?}  {:.0}s / {}  {} {:.0}%  {:.2}x{}",
+        clip.state(),
+        clip.time(),
+        clip.duration().map_or_else(
+            || pholix_ui::t!("player.live").to_owned(),
+            |value| format!("{value:.0}s")
+        ),
+        pholix_ui::t!("player.volume"),
+        clip.volume() * 100.0,
+        clip.rate(),
+        if clip.muted() {
+            format!("  {}", pholix_ui::t!("player.muted"))
+        } else {
+            String::new()
+        }
+    )
+}
+/// 当前字幕轨的名称与延迟，跟在状态行后面。
+fn player_subtitle_track(state: &AppState) -> Option<String> {
+    let sub = state
+        .sub_tracks
+        .get(state.sub_index)
+        .filter(|_| state.subtitle_on && !state.subtitles.is_empty())?;
+    if state.subtitle_delay.abs() < f64::EPSILON {
+        return Some(format!(
+            " · {}",
+            pholix_ui::tf!("player.subtitle_track", ("name", &sub.name))
+        ));
+    }
+    Some(format!(
+        " · {}",
+        pholix_ui::tf!(
+            "player.subtitle_delay",
+            ("name", &sub.name),
+            ("delay", &format!("{:+.1}s", state.subtitle_delay))
+        )
+    ))
+}
+/// 选集/线路浮层入口；直播或非详情来源时没有。
+fn player_picker_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<El> {
+    (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail).then(
+        || {
+            row()
+                .key("player-picker-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("detail.picker_episode"),
+                    "player-episodes".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerEpisodes,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.lines"),
+                    "player-lines".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerLines,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.rev_sort {
+                        pholix_ui::t!("player.episodes_asc")
+                    } else {
+                        pholix_ui::t!("player.episodes_desc")
+                    },
+                    "player-rev-sort".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerRevSort,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.rev_play {
+                        pholix_ui::t!("player.play_asc")
+                    } else {
+                        pholix_ui::t!("player.play_desc")
+                    },
+                    "player-rev-play".to_owned(),
+                    theme,
+                    pholix_ui::Tap::PlayerRevPlay,
+                ))
+        },
+    )
+}
+/// 弹幕层；关闭时留一个空占位，布局高度不变。
+fn player_danmaku_layer(state: &AppState, clip: &Player) -> El {
+    if !state.danmaku_on {
+        return el().key("player-danmaku-layer");
+    }
+    danmaku_layer(
+        &state.danmaku,
+        &state.danmaku_lanes,
+        clip.time(),
+        PLAYER_STAGE_HEIGHT,
+        DanmakuView {
+            scale: state.settings.danmaku_scale(),
+            alpha: state.settings.danmaku_alpha(),
+            seconds: f64::from(state.settings.danmaku_seconds()),
+            show_scroll: state.settings.danmaku_show_scroll(),
+            show_top: state.settings.danmaku_show_top(),
+            show_bottom: state.settings.danmaku_show_bottom(),
+            family: state
+                .danmaku_font_family
+                .as_deref()
+                .map(tok::Family::intern),
+        },
+    )
+}
+/// 进度条：值、步进与拖动都挂在同一个滑块上。
+fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
+    let position = state.scrub_preview.unwrap_or_else(|| clip.time());
+    let duration = clip.duration();
+    el().key("player-scrub")
+        .w_full()
+        .h(24.0)
+        .role("slider")
+        .label(pholix_ui::t!("player.scrub_label"))
+        .range_value(position, 0.0, duration.unwrap_or(0.0).max(1e-6))
+        .range_step(duration.map_or(1.0, |duration| (duration / 20.0).clamp(0.1, 5.0)))
+        .a11y_value(scrub_line(position, duration))
+        .on_step(player_scrub_step)
+        .on_set_value(player_scrub_set)
+        .on_drag(player_scrub_drag)
+        .child(
+            text(scrub_line(position, duration))
+                .key("player-scrub-text")
+                .font(type_::LABEL)
+                .color(t.text),
+        )
+}
+/// 步进：一次移动总时长的 1/20（0.1–5 秒）。
+fn player_scrub_step(state: &mut AppState, steps: i32, _: &mut Tx) {
+    let Some(clip) = state.media.as_ref() else {
+        return;
+    };
+    let Some(duration) = clip.duration().filter(|duration| *duration > 0.0) else {
+        return;
+    };
+    let step = (duration / 20.0).clamp(0.1, 5.0);
+    clip.seek((clip.time() + f64::from(steps) * step).clamp(0.0, duration));
+}
+/// 直接设值：无障碍拖动与点击轨道都走这里。
+fn player_scrub_set(state: &mut AppState, value: f64, _: &mut Tx) {
+    if let Some(clip) = state.media.as_ref() {
+        clip.seek(value);
+    }
+}
+fn player_view(state: &AppState, dark: bool) -> El {
+    let theme = pholix_ui::Theme::new(dark, &state.taps);
+    let t = tok::theme(dark);
+    let title = player_title(state);
+    if state.pending.is_some() {
+        return loading(&theme, pholix_ui::t!("player.title"));
+    }
+    let Some(clip) = state.media.as_ref() else {
+        let message = state
+            .error
+            .as_deref()
+            .unwrap_or(pholix_ui::t!("player.no_source"));
+        return status_page(
+            &theme,
+            pholix_ui::t!("player.title"),
+            message,
+            "player-error",
+        );
+    };
+    let status = player_status(state, clip);
+    let subtitle = state.subtitle_at(clip.time()).to_owned();
+    let fit = player_fit(state.scale_mode());
+    let subtitle_style = subtitle_style(
+        state.settings.subtitle_size(),
+        state.subtitle_font_family.as_deref(),
+    );
+    let subtitle_top = (PLAYER_STAGE_HEIGHT
+        - f32::from(state.settings.subtitle_bottom())
+        - subtitle_style.line_px())
+    .max(0.0);
+    let picker_controls = player_picker_controls(state, &theme);
+    let mut body = col()
+        .key("player")
+        .gap(8.0)
+        .child(
+            el().key("player-stage")
+                .w_full()
+                .h(PLAYER_STAGE_HEIGHT)
+                .radius(8.0)
+                .fill(Color::BLACK)
+                .on_drag(player_drag)
+                .child(el().key("player-video").w_full().h_full().video(clip, fit))
+                .child(
+                    el().key("player-subtitle-layer")
+                        .absolute(0.0, subtitle_top)
+                        .w_full()
+                        .center()
+                        .child(
+                            text(subtitle)
+                                .key("player-subtitle")
+                                .font(subtitle_style)
+                                .color(t.text),
+                        ),
+                )
+                .child(player_danmaku_layer(state, clip)),
+        )
+        .child(player_scrub(state, clip, &t))
+        .child(
+            row()
+                .key("player-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    if state.player_from_live {
+                        pholix_ui::t!("player.prev_channel")
+                    } else {
+                        pholix_ui::t!("player.prev_episode")
+                    },
+                    "player-prev".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerPrev,
+                ))
+                .child(pholix_ui::tap_button(
+                    if clip.state() == rune::PlayerState::Playing {
+                        pholix_ui::t!("player.pause")
+                    } else {
+                        pholix_ui::t!("player.resume")
+                    },
+                    "player-toggle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerToggle,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.player_from_live {
+                        pholix_ui::t!("player.next_channel")
+                    } else {
+                        pholix_ui::t!("player.next_episode")
+                    },
+                    "player-next".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerNext,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.share"),
+                    "player-share".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerShare,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.audio_effect"),
+                    "player-audio-effect".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerAudioEffect,
+                )),
+        )
+        .child({
+            let mut switch_controls = row()
+                .key("player-switch-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    if state.subtitle_on {
+                        pholix_ui::t!("player.subtitle_on")
+                    } else {
+                        pholix_ui::t!("player.subtitle_off")
+                    },
+                    "player-subtitle-toggle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitle,
+                ))
+                .child(pholix_ui::tap_button(
+                    &state
+                        .subtitle_track_label()
+                        .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
+                    "player-subtitle-track".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitleTrack,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.danmaku_on {
+                        pholix_ui::t!("player.danmaku_on")
+                    } else {
+                        pholix_ui::t!("player.danmaku_off")
+                    },
+                    "player-danmaku-toggle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerDanmaku,
+                ))
+                .child(pholix_ui::tap_button(
+                    scale_label(state.scale_mode()),
+                    "player-scale-toggle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerScale,
+                ))
+                .child(pholix_ui::tap_button(
+                    if state.media.as_ref().is_some_and(rune::Player::muted) {
+                        pholix_ui::t!("player.unmute")
+                    } else {
+                        pholix_ui::t!("player.mute")
+                    },
+                    "player-mute".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerMute,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.slower"),
+                    "player-slower".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSlower,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.faster"),
+                    "player-faster".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerFaster,
+                ));
+            if let Some(label) = state.danmaku_track_label() {
+                switch_controls = switch_controls.child(pholix_ui::tap_button(
+                    &label,
+                    "player-danmaku-track".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerDanmakuTrack,
+                ));
+            }
+            if !state.player_from_live {
+                switch_controls = switch_controls.child(pholix_ui::tap_button(
+                    pholix_ui::t!("danmaku_search.title"),
+                    "player-danmaku-search".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerDanmakuSearch,
+                ));
+            }
+            switch_controls
+        })
+        .child(
+            row()
+                .key("player-subtitle-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.local_subtitle"),
+                    "player-local-subtitle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerLocalSubtitle,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.export_subtitle"),
+                    "player-subtitle-export".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitleExport,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.translate_subtitle"),
+                    "player-subtitle-translate".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitleTranslate,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.subtitle_earlier"),
+                    "player-subtitle-earlier".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitleEarlier,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.subtitle_later"),
+                    "player-subtitle-later".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerSubtitleLater,
+                )),
+        )
+        .child(
+            row()
+                .key("player-skip-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    &skip_label(
+                        pholix_ui::t!("player.opening"),
+                        pholix_ui::t!("player.opening_auto"),
+                        state.skip_opening,
+                    ),
+                    "player-opening".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerOpening,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.opening_reset"),
+                    "player-opening-reset".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerOpeningReset,
+                ))
+                .child(pholix_ui::tap_button(
+                    &skip_label(
+                        pholix_ui::t!("player.ending"),
+                        pholix_ui::t!("player.ending_auto"),
+                        state.skip_ending,
+                    ),
+                    "player-ending".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerEnding,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.ending_reset"),
+                    "player-ending-reset".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerEndingReset,
+                )),
+        )
+        .child(
+            row()
+                .key("player-frame-controls")
+                .flex_wrap()
+                .w_full()
+                .gap(8.0)
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.prev_frame"),
+                    "player-step-back".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerStep(-1),
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.next_frame"),
+                    "player-step-forward".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerStep(1),
+                ))
+                .child(
+                    if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
+                        pholix_ui::tap_button(
+                            if clip.is_picture_in_picture() {
+                                pholix_ui::t!("player.exit_pip")
+                            } else {
+                                pholix_ui::t!("player.pip")
+                            },
+                            "player-pip".to_owned(),
+                            &theme,
+                            pholix_ui::Tap::PlayerPip,
+                        )
+                    } else {
+                        el()
+                    },
+                ),
+        )
+        .child(
+            text(title)
+                .key("player-title")
+                .w_full()
+                .wrap()
+                .font(type_::TITLE)
+                .color(t.text),
+        )
+        .child(
+            text(status)
+                .key("player-status")
+                .w_full()
+                .wrap()
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    if let Some(controls) = picker_controls {
+        body = body.child(controls);
+    }
+    body = body.child(
+        text(pholix_ui::t!("player.help"))
+            .key("player-help")
+            .w_full()
+            .wrap()
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    pholix_ui::page(pholix_ui::t!("player.title"), &theme, body)
+}
