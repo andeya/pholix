@@ -2167,50 +2167,107 @@ fn translate_texts(
     if texts.is_empty() {
         return Ok(Vec::new());
     }
-    let total = texts.len();
-    let mut translated = Vec::with_capacity(total);
     if config.service == Service::DeepL {
-        let mut start = 0;
-        while start < texts.len() {
-            ensure_not_cancelled(task)?;
-            let (request, count) =
-                translate::deep_l_batch_request(config, &texts[start..], language)
-                    .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, config.service, &request)?;
-            let batch = translate::parse_deep_l(&body, count).map_err(|error| error.to_string())?;
-            translated.extend(batch);
-            start += count;
-            task.report(translated.len(), total);
-        }
-        return Ok(translated);
+        return translate_deep_l(client, config, texts, language, task);
     }
     if config.service == Service::Custom {
-        for chunk in texts.chunks(translate::batch_size(config)) {
-            ensure_not_cancelled(task)?;
-            let request = translate::subtitle_batch_request(config, chunk, language)
-                .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, config.service, &request)?;
-            let batch =
-                translate::parse_custom(&body, chunk.len()).map_err(|error| error.to_string())?;
-            translated.extend(batch);
-            task.report(translated.len(), total);
-        }
-        return Ok(translated);
+        return translate_custom(client, config, texts, language, task);
     }
     if translate::uses_numbered_batches(config) {
-        for chunk in texts.chunks(translate::batch_size(config)) {
-            ensure_not_cancelled(task)?;
-            let request = translate::subtitle_batch_request(config, chunk, language)
-                .map_err(|error| error.to_string())?;
-            let body = send_translation_request(client, config.service, &request)?;
-            let json = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
-            let batch =
-                translate::parse_numbered(&json, chunk.len()).map_err(|error| error.to_string())?;
-            translated.extend(batch);
-            task.report(translated.len(), total);
-        }
-        return Ok(translated);
+        return translate_numbered(client, config, texts, language, task);
     }
+    translate_one_by_one(client, config, texts, language, task)
+}
+
+/// DeepL：按服务返回的条数推进窗口。
+fn translate_deep_l(
+    client: &pholix_net::http::HttpClient,
+    config: &pholix_subtitle::translate::Config,
+    texts: &[String],
+    language: &str,
+    task: &TranslationTask,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate;
+
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
+    let mut start = 0;
+    while start < texts.len() {
+        ensure_not_cancelled(task)?;
+        let (request, count) = translate::deep_l_batch_request(config, &texts[start..], language)
+            .map_err(|error| error.to_string())?;
+        let body = send_translation_request(client, config.service, &request)?;
+        let batch = translate::parse_deep_l(&body, count).map_err(|error| error.to_string())?;
+        translated.extend(batch);
+        start += count;
+        task.report(translated.len(), total);
+    }
+    Ok(translated)
+}
+
+/// 自建服务：按配置的批量大小整块请求。
+fn translate_custom(
+    client: &pholix_net::http::HttpClient,
+    config: &pholix_subtitle::translate::Config,
+    texts: &[String],
+    language: &str,
+    task: &TranslationTask,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate;
+
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
+    for chunk in texts.chunks(translate::batch_size(config)) {
+        ensure_not_cancelled(task)?;
+        let request = translate::subtitle_batch_request(config, chunk, language)
+            .map_err(|error| error.to_string())?;
+        let body = send_translation_request(client, config.service, &request)?;
+        let batch =
+            translate::parse_custom(&body, chunk.len()).map_err(|error| error.to_string())?;
+        translated.extend(batch);
+        task.report(translated.len(), total);
+    }
+    Ok(translated)
+}
+
+/// 带序号回包的批量服务：解析后按序号对位。
+fn translate_numbered(
+    client: &pholix_net::http::HttpClient,
+    config: &pholix_subtitle::translate::Config,
+    texts: &[String],
+    language: &str,
+    task: &TranslationTask,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate;
+
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
+    for chunk in texts.chunks(translate::batch_size(config)) {
+        ensure_not_cancelled(task)?;
+        let request = translate::subtitle_batch_request(config, chunk, language)
+            .map_err(|error| error.to_string())?;
+        let body = send_translation_request(client, config.service, &request)?;
+        let json = translate::parse_for(config, &body).map_err(|error| error.to_string())?;
+        let batch =
+            translate::parse_numbered(&json, chunk.len()).map_err(|error| error.to_string())?;
+        translated.extend(batch);
+        task.report(translated.len(), total);
+    }
+    Ok(translated)
+}
+
+/// 逐条请求：空结果视为失败，避免静默丢字幕。
+fn translate_one_by_one(
+    client: &pholix_net::http::HttpClient,
+    config: &pholix_subtitle::translate::Config,
+    texts: &[String],
+    language: &str,
+    task: &TranslationTask,
+) -> Result<Vec<String>, String> {
+    use pholix_subtitle::translate;
+
+    let total = texts.len();
+    let mut translated = Vec::with_capacity(total);
     for text in texts {
         ensure_not_cancelled(task)?;
         let request =
