@@ -470,7 +470,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | P1.1 | 媒体会话与后台播放 | 未开始 | TV `service/PlaybackService`（1,147 行）：系统媒体键、通知栏/锁屏控制、后台音频；Rune 当前 pin 无对应接口，需上游或 Rust JNI/FFI |
 | P1.2 | 音频翻译与语音转写 | 未开始 | TV `player/audio/*`（2,342 行）与 `player/subtitle` 语音类（约 1,500 行）：VAD 切段、流式翻译、实时字幕 |
 | P1.3 | Python 插件宿主 API | 未开始 | 现有 `http_get`、`log`、`b64_encode`、`b64_decode` 四个函数；需对照 TV `chaquo/` 补请求、存储、加密、HTML 解析 |
-| P1.4 | Node 内置模块 | 未开始 | 缺 `fs`、`zlib`、`stream`、`child_process`；对照 TV `nodejs/` |
+| P1.4 | Node 内置模块 | 进行中 | 已补 `node:zlib`（`gzipSync`/`gunzipSync`/`deflateSync`/`inflateSync` 及同步回调形式，Rust `flate2` 原生 + JS 垫片，端到端测试含错误路径）；仍缺 `fs`、`stream`、`child_process`（TV 用真实 Node 运行时，我们需宿主能力；`fs` 需先定插件可读目录的沙箱策略） |
 | P1.5 | YouTube 真实响应校正 | 未开始 | `pholix-youtube` 只用合成 fixture 验证；需可访问的 YouTube 端点 |
 
 ### P2 平台能力补口

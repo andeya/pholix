@@ -566,6 +566,39 @@
     release: () => "",
   };
 
+  const zlibCall = (operation, input) => {
+    if (typeof __pholix_zlib !== "function") throw new Error("zlib is unavailable in this host");
+    const result = JSON.parse(__pholix_zlib(operation, base64Encode(Buffer.from(input))));
+    if (result.error) throw new Error(result.error);
+    return Buffer.from(base64Decode(result.data));
+  };
+
+  const zlib = {
+    gzipSync: (input) => zlibCall("gzip", input),
+    gunzipSync: (input) => zlibCall("gunzip", input),
+    deflateSync: (input) => zlibCall("deflate", input),
+    inflateSync: (input) => zlibCall("inflate", input),
+  };
+  // Node 的异步形式在本同步运行时等价于「立即完成」：先算结果再回调一次。
+  for (const [name, sync] of [
+    ["gzip", "gzipSync"],
+    ["gunzip", "gunzipSync"],
+    ["deflate", "deflateSync"],
+    ["inflate", "inflateSync"],
+  ]) {
+    zlib[name] = (input, options, callback) => {
+      const done = typeof options === "function" ? options : callback;
+      try {
+        const out = zlib[sync](input);
+        if (done) done(null, out);
+        return undefined;
+      } catch (error) {
+        if (done) { done(error); return undefined; }
+        throw error;
+      }
+    };
+  }
+
   globalThis.__pholix_node = {
     buffer: { Buffer, base64Decode, base64Encode, hexDecode, hexEncode },
     Buffer,
@@ -585,5 +618,6 @@
     url,
     utf8Bytes,
     utf8String,
+    zlib,
   };
 })();

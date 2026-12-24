@@ -421,6 +421,23 @@ impl JsEngine {
                     hex(&hasher.finalize())
                 })?;
                 ctx.globals().set("__pholix_sha256", sha256)?;
+
+                // `node:zlib`：输入/输出用 base64，返回 `{"data":…}` 或 `{"error":…}`，
+                // 由 JS 侧（`pholix-node` 的 zlib 垫片）转成 Buffer 或抛出。
+                let zlib = Function::new(ctx.clone(), |operation: String, input: String| -> String {
+                    let bytes = match BASE64.decode(input.trim()) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            return serde_json::json!({ "error": format!("base64: {error}") })
+                                .to_string();
+                        }
+                    };
+                    match zlib_apply(&operation, &bytes) {
+                        Ok(out) => serde_json::json!({ "data": BASE64.encode(out) }).to_string(),
+                        Err(error) => serde_json::json!({ "error": error }).to_string(),
+                    }
+                })?;
+                ctx.globals().set("__pholix_zlib", zlib)?;
                 let aes = Function::new(
                     ctx.clone(),
                     |mode: String,
@@ -1742,6 +1759,43 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
+/// `node:zlib` 的压缩操作；`gzip`/`deflate` 用对应的容器格式，与 Node 同名 API 一致。
+///
+/// 输入输出走 base64，避免在 JS 与 Rust 之间搬运 TypedArray。
+fn zlib_apply(operation: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Write as _;
+
+    match operation {
+        "gzip" => {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder
+                .write_all(input)
+                .map_err(|error| error.to_string())?;
+            encoder.finish().map_err(|error| error.to_string())
+        }
+        "deflate" => {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder
+                .write_all(input)
+                .map_err(|error| error.to_string())?;
+            encoder.finish().map_err(|error| error.to_string())
+        }
+        "gunzip" => inflate_with(flate2::read::GzDecoder::new(input)),
+        "inflate" => inflate_with(flate2::read::ZlibDecoder::new(input)),
+        _ => Err(format!("不支持的 zlib 操作：{operation}")),
+    }
+}
+
+fn inflate_with<R: std::io::Read>(mut reader: R) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    reader
+        .read_to_end(&mut out)
+        .map_err(|error| error.to_string())?;
+    Ok(out)
+}
+
 /// 调用结果是 JS 字符串时，JSON 文本带一层引号；拆掉它才是插件返回的 JSON/纯文本。
 fn unquote_json(value: Option<rquickjs::String<'_>>) -> String {
     let text = json(value);
@@ -1803,6 +1857,39 @@ mod tests {
             engine
                 .eval_module(r#"import fs from "node:fs";"#, "node-fs")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn node_zlib_roundtrips_sync_and_callback_forms() {
+        let engine = JsEngine::new().unwrap();
+        engine
+            .eval_module(
+                r#"import zlib from "node:zlib";
+                import { Buffer } from "node:buffer";
+                globalThis.zlibRun = () => {
+                    const text = "pholix 压缩测试";
+                    const gz = zlib.gzipSync(Buffer.from(text));
+                    const deflated = zlib.deflateSync(Buffer.from(text));
+                    let asyncBack = "";
+                    zlib.gunzip(gz, (error, out) => {
+                        asyncBack = error ? "error" : out.toString("utf8");
+                    });
+                    let threw = false;
+                    try { zlib.gunzipSync(Buffer.from("not gzip")); } catch (e) { threw = true; }
+                    return {
+                        back: zlib.gunzipSync(gz).toString("utf8"),
+                        inflated: zlib.inflateSync(deflated).toString("utf8"),
+                        asyncBack,
+                        threw,
+                    };
+                };"#,
+                "zlib-test",
+            )
+            .unwrap();
+        assert_eq!(
+            engine.call_json("zlibRun", "[]").unwrap(),
+            r#"{"back":"pholix 压缩测试","inflated":"pholix 压缩测试","asyncBack":"pholix 压缩测试","threw":true}"#
         );
     }
 
