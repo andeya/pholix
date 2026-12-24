@@ -4,6 +4,7 @@
 //! 这里只产出 `Request` 与解析结果，HTTP 收发由调用方负责，便于离线语料测试。
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
@@ -44,6 +45,25 @@ const GESTDOWN: &str = "https://api.gestdown.info/";
 const SUBTIS: &str = "https://api.subt.is/v1/";
 const OPEN_SUBTITLES: &str = "https://api.opensubtitles.com/api/v1/";
 const SUB_SOURCE: &str = "https://api.subsource.net/api/v1/";
+
+// 各站点的基址只解析一次；常量本身仍是 `&str`，供字符串拼接使用。
+static GESTDOWN_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(GESTDOWN).expect("静态 URL 合法"));
+static OPEN_SUBTITLES_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(OPEN_SUBTITLES).expect("静态 URL 合法"));
+static SUBDL_DOWNLOAD_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(SUBDL_DOWNLOAD).expect("静态 URL 合法"));
+static SUBDL_URL_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(SUBDL_URL).expect("静态 URL 合法"));
+static SUBTIS_BASE: LazyLock<Url> = LazyLock::new(|| Url::parse(SUBTIS).expect("静态 URL 合法"));
+static SUBTITLE_DB_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(SUBTITLE_DB).expect("静态 URL 合法"));
+static SUB_SOURCE_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(SUB_SOURCE).expect("静态 URL 合法"));
+static XUNLEI_DOWNLOAD_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(XUNLEI_DOWNLOAD).expect("静态 URL 合法"));
+static XUNLEI_URL_BASE: LazyLock<Url> =
+    LazyLock::new(|| Url::parse(XUNLEI_URL).expect("静态 URL 合法"));
 
 /// 字幕站；顺序与 TV `SubtitleServiceSetting.Service` 一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -454,7 +474,7 @@ pub fn parse_shooter(status: u16, body: &str, keyword: &str) -> Result<Page, Par
 /// 迅雷搜索请求。
 #[must_use]
 pub fn xunlei_request(query: &Query) -> Request {
-    let mut url = Url::parse(XUNLEI_URL).expect("静态 URL 合法");
+    let mut url = XUNLEI_URL_BASE.clone();
     url.query_pairs_mut()
         .append_pair("name", &query.xunlei_keyword());
     Request::get(url)
@@ -472,7 +492,7 @@ pub fn parse_xunlei(status: u16, body: &str, keyword: &str) -> Result<Page, Pars
         Some(data) if text_value(root.get("code")) == "0" => data,
         _ => return Err(ParseError::Rejected("Invalid Xunlei response".to_owned())),
     };
-    let origin = Url::parse(XUNLEI_DOWNLOAD).expect("静态 URL 合法");
+    let origin = &*XUNLEI_DOWNLOAD_BASE;
     let mut items = Vec::new();
     for row in data {
         let name = filename(&first(row, "name", keyword), &text(row, "ext"));
@@ -486,7 +506,7 @@ pub fn parse_xunlei(status: u16, body: &str, keyword: &str) -> Result<Page, Pars
         if let Some(item) = Item::direct(
             Service::Xunlei,
             name,
-            link(&origin, &text(row, "url"), "/"),
+            link(origin, &text(row, "url"), "/"),
             languages,
         ) {
             items.push(item);
@@ -501,7 +521,7 @@ pub fn parse_xunlei(status: u16, body: &str, keyword: &str) -> Result<Page, Pars
 /// SubDL 搜索请求。
 #[must_use]
 pub fn subdl_request(token: &str, query: &Query) -> Request {
-    let mut url = Url::parse(SUBDL_URL).expect("静态 URL 合法");
+    let mut url = SUBDL_URL_BASE.clone();
     let mut pairs = url.query_pairs_mut();
     pairs
         .append_pair("api_key", token)
@@ -533,10 +553,10 @@ pub fn parse_subdl(status: u16, body: &str) -> Result<Page, ParseError> {
             error
         }));
     }
-    let origin = Url::parse(SUBDL_DOWNLOAD).expect("静态 URL 合法");
+    let origin = &*SUBDL_DOWNLOAD_BASE;
     let mut items = Vec::new();
     for row in array_of(root.get("subtitles")) {
-        let Some(url) = link(&origin, &text(row, "url"), "/") else {
+        let Some(url) = link(origin, &text(row, "url"), "/") else {
             continue;
         };
         if extension(url.path()) != ".zip" {
@@ -567,7 +587,7 @@ pub fn parse_subdl(status: u16, body: &str) -> Result<Page, ParseError> {
 /// SubtitleDB 搜索请求。
 #[must_use]
 pub fn subtitle_db_request(query: &Query, offset: u32, languages: &str) -> Request {
-    let mut base = Url::parse(SUBTITLE_DB).expect("静态 URL 合法");
+    let mut base = SUBTITLE_DB_BASE.clone();
     base.set_path("v1/by-title");
     if query.is_episode() {
         base.set_path(&format!(
@@ -620,7 +640,7 @@ pub fn parse_subtitle_db(
     } else {
         offset + rows.len() as u32
     };
-    let origin = Url::parse(SUBTITLE_DB).expect("静态 URL 合法");
+    let origin = &*SUBTITLE_DB_BASE;
     let mut items = Vec::new();
     for row in rows {
         let name = filename(
@@ -630,7 +650,7 @@ pub fn parse_subtitle_db(
         if let Some(item) = Item::direct(
             Service::SubtitleDb,
             name,
-            link(&origin, &text(row, "download_url"), "/get/"),
+            link(origin, &text(row, "download_url"), "/get/"),
             text(row, "language"),
         ) {
             items.push(item);
@@ -645,7 +665,7 @@ pub fn gestdown_show_request(query: &Query) -> Option<Request> {
     if !query.is_episode() || query.title.chars().count() < 3 {
         return None;
     }
-    let mut url = Url::parse(GESTDOWN).expect("静态 URL 合法");
+    let mut url = GESTDOWN_BASE.clone();
     url.set_path("shows/search");
     url.path_segments_mut()
         .expect("https URL 可写 path")
@@ -674,7 +694,7 @@ pub fn parse_gestdown_shows(
 /// Gestdown 字幕查询请求。
 #[must_use]
 pub fn gestdown_subtitle_request(show_id: &str, query: &Query) -> Request {
-    let mut url = Url::parse(GESTDOWN).expect("静态 URL 合法");
+    let mut url = GESTDOWN_BASE.clone();
     url.set_path(&format!(
         "subtitles/get/{show_id}/{}/{}/en",
         query.season_text(),
@@ -693,7 +713,7 @@ pub fn parse_gestdown(status: u16, body: &str, query: &Query) -> Result<Page, Pa
     }
     check(status)?;
     let root = object(body)?;
-    let origin = Url::parse(GESTDOWN).expect("静态 URL 合法");
+    let origin = &*GESTDOWN_BASE;
     let mut items = Vec::new();
     for row in array_of(root.get("matchingSubtitles")) {
         if text(row, "completed") != "true" {
@@ -710,7 +730,7 @@ pub fn parse_gestdown(status: u16, body: &str, query: &Query) -> Result<Page, Pa
         if let Some(item) = Item::direct(
             Service::Gestdown,
             name,
-            link(&origin, &text(row, "downloadUri"), "/subtitles/download/"),
+            link(origin, &text(row, "downloadUri"), "/subtitles/download/"),
             "en".to_owned(),
         ) {
             items.push(item);
@@ -725,7 +745,7 @@ pub fn parse_gestdown(status: u16, body: &str, query: &Query) -> Result<Page, Pa
 /// Subtis 片名查询请求。
 #[must_use]
 pub fn subtis_title_request(title: &str) -> Request {
-    let mut url = Url::parse(SUBTIS).expect("静态 URL 合法");
+    let mut url = SUBTIS_BASE.clone();
     url.set_path("titles/search");
     url.path_segments_mut()
         .expect("https URL 可写 path")
@@ -754,7 +774,7 @@ pub fn parse_subtis_titles(status: u16, body: &str) -> Result<Option<String>, Pa
 /// Subtis 字幕请求。
 #[must_use]
 pub fn subtis_subtitle_request(slug: &str) -> Request {
-    let mut url = Url::parse(SUBTIS).expect("静态 URL 合法");
+    let mut url = SUBTIS_BASE.clone();
     url.set_path("subtitles/movie");
     url.path_segments_mut()
         .expect("https URL 可写 path")
@@ -772,7 +792,7 @@ pub fn parse_subtis(status: u16, body: &str) -> Result<Page, ParseError> {
     }
     check(status)?;
     let root = object(body)?;
-    let origin = Url::parse(SUBTIS).expect("静态 URL 合法");
+    let origin = &*SUBTIS_BASE;
     let mut items = Vec::new();
     for row in array_of(root.get("results")) {
         let subtitle = row.get("subtitle").cloned().unwrap_or(Value::Null);
@@ -780,7 +800,7 @@ pub fn parse_subtis(status: u16, body: &str) -> Result<Page, ParseError> {
             Service::Subtis,
             text(&subtitle, "subtitle_file_name"),
             link(
-                &origin,
+                origin,
                 &text(&subtitle, "subtitle_link"),
                 "/v1/subtitle/link/",
             ),
@@ -798,7 +818,7 @@ pub fn parse_subtis(status: u16, body: &str) -> Result<Page, ParseError> {
 /// OpenSubtitles 搜索请求；`%20` 换成 `+` 与 TV 的规范 URL 一致。
 #[must_use]
 pub fn open_subtitles_request(api_key: &str, query: &Query) -> Request {
-    let mut url = Url::parse(OPEN_SUBTITLES).expect("静态 URL 合法");
+    let mut url = OPEN_SUBTITLES_BASE.clone();
     url.set_path("subtitles");
     let mut pairs = url.query_pairs_mut();
     if query.is_episode() {
@@ -858,7 +878,7 @@ pub fn parse_open_subtitles(status: u16, body: &str, query: &Query) -> Result<Pa
 /// OpenSubtitles 换取下载链接的请求。
 #[must_use]
 pub fn open_subtitles_download_request(api_key: &str, file_id: u64) -> Request {
-    let mut url = Url::parse(OPEN_SUBTITLES).expect("静态 URL 合法");
+    let mut url = OPEN_SUBTITLES_BASE.clone();
     url.set_path("download");
     Request {
         method: Method::Post,
@@ -918,7 +938,7 @@ fn open_subtitles_headers(api_key: &str) -> Vec<(String, String)> {
 /// SubSource 影片搜索请求。
 #[must_use]
 pub fn sub_source_search_request(api_key: &str, query: &Query) -> Request {
-    let mut url = Url::parse(SUB_SOURCE).expect("静态 URL 合法");
+    let mut url = SUB_SOURCE_BASE.clone();
     url.set_path("movies/search");
     let mut pairs = url.query_pairs_mut();
     pairs
@@ -958,7 +978,7 @@ pub fn parse_sub_source_movies(
 /// SubSource 字幕列表请求。
 #[must_use]
 pub fn sub_source_list_request(api_key: &str, movie_id: &str) -> Request {
-    let mut url = Url::parse(SUB_SOURCE).expect("静态 URL 合法");
+    let mut url = SUB_SOURCE_BASE.clone();
     url.set_path("subtitles");
     url.query_pairs_mut()
         .append_pair("movieId", movie_id)
@@ -973,7 +993,7 @@ pub fn sub_source_list_request(api_key: &str, movie_id: &str) -> Request {
 pub fn parse_sub_source(status: u16, body: &str, query: &Query) -> Result<Page, ParseError> {
     check(status)?;
     let rows = read_sub_source(body)?;
-    let origin = Url::parse(SUB_SOURCE).expect("静态 URL 合法");
+    let origin = &*SUB_SOURCE_BASE;
     let mut items = Vec::new();
     for row in &rows {
         let id = text(row, "subtitleId");
@@ -1001,7 +1021,7 @@ pub fn parse_sub_source(status: u16, body: &str, query: &Query) -> Result<Page, 
         if let Some(item) = Item::direct(
             Service::SubSource,
             filename(&name, "zip"),
-            link(&origin, &url, "/api/v1/subtitles/"),
+            link(origin, &url, "/api/v1/subtitles/"),
             text(row, "language"),
         ) {
             items.push(item);
@@ -1180,26 +1200,28 @@ fn supported(name: &str) -> bool {
 
 /// `S01E02` / `S1 E2` / `S01_E02` 前缀。
 fn split_episode(text: &str) -> Option<(String, u32, u32)> {
-    let regex = episode_regex();
-    let capture = regex.captures(text)?;
+    let capture = EPISODE_REGEX.captures(text)?;
     let title = capture.get(1)?.as_str().trim().to_owned();
     let season = capture.get(2)?.as_str().parse::<u32>().ok()?;
     let episode = capture.get(3)?.as_str().parse::<u32>().ok()?;
     Some((title, season, episode))
 }
 
-fn episode_regex() -> Regex {
+static EPISODE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(.+?)[ ._-]+S([0-9]{1,2})[ ._-]*E([0-9]{1,3})(?:\b|_)").expect("静态正则合法")
-}
+});
+
+static EPISODE_INPUT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:(?:S\s*([0-9]{1,2})[ ._-]*E|第\s*([0-9]{1,2})\s*季\s*第?)|(?:EP?|第)?)\s*([0-9]{1,3})\s*[集話话]?",
+    )
+    .expect("静态正则合法")
+});
 
 /// 用户输入：`S1E2`、`第1季第2集` 或单独集号。
 fn parse_episode_input(input: &str) -> Option<(Option<u32>, u32)> {
     let input = input.trim();
-    let regex = Regex::new(
-        r"(?i)(?:(?:S\s*([0-9]{1,2})[ ._-]*E|第\s*([0-9]{1,2})\s*季\s*第?)|(?:EP?|第)?)\s*([0-9]{1,3})\s*[集話话]?",
-    )
-    .expect("静态正则合法");
-    let capture = regex.captures(input)?;
+    let capture = EPISODE_INPUT_REGEX.captures(input)?;
     let season = capture
         .get(1)
         .or_else(|| capture.get(2))
