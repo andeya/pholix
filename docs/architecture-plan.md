@@ -162,7 +162,7 @@ crates/
 | P1 视图接缝统一 | 完成 | 13 个 feature 视图与 app 内视图统一收 `&Theme`；`theme::kit` 私有化，编译器守住该约束 |
 | P2 复杂度治理 | 完成（src 全部 ≤15） | `on_key_inner` 108→≤10、`poll` 116→≤10、`apply_tap` 105→≤10、`DialogState::parse` 70→≤10 等 40 余个函数；crapper：src >15 **0** |
 | P3 库错误类型化 | 部分 | 字幕 `ParseError` 已完成并端到端贯通；`pholix-platform::update` 等仍为 `String` |
-| P4 根包按 concern 切开 | 部分 | 新建 `src/app/{keys,view,poll,services,dialog,library}.rs`；`src/app.rs` 22 900 → 18 207 行 |
+| P4 根包按 concern 切开 | 完成主体 | `src/app.rs` **22 900 → 12 252 行**；新增 18 个子模块（keys/view/poll/services/dialog/library/tap/subtitle/danmaku/player/covers/live/bootstrap/actions/subtitle_services/web/dialog_session/store） |
 | P5 feature 补位 | 未开始 | `library`/`dlna`/`remote` 仍是注释壳 |
 | P6 去重 | 部分 | `pholix-core` select_site/select_parse 相似度 1.00 已收敛；dryer ≥0.80 仍有 183 组 |
 
@@ -177,3 +177,37 @@ crates/
 2. P3 续：其余 crate 的 `Result<_, String>` 按 crate 分批换类型（范式 `ParseError`）。
 3. P5：把三类页面状态搬进对应 feature，`features/{library,dlna,remote}` 各自持有状态与测试。
 4. P6：清理 dryer ≥0.80 的高相似对，优先同 crate 内成对出现的。
+
+## P4 收尾记录（本轮）
+
+已落地的子模块与职责（`src/app/*.rs`，共 18 个）：
+
+| 模块 | 行 | 职责 |
+|---|---|---|
+| `bootstrap.rs` | 751 | 配置装载、站点/解析器选中、首屏与返回栈 |
+| `tap.rs` | 534 | `Tap`/Enter → 页面动作（含 activate 族） |
+| `keys.rs` | 647 | 按键与遥控分派、焦点定位 |
+| `view.rs` | 1 274 | 根视图与各页面族视图、播放器布局 |
+| `poll.rs` | 533 | 每帧通道轮询 |
+| `player.rs` | 784 | 起播、预加载、进度上报、播放偏好 |
+| `covers.rs` | 160 | 封面流水线 |
+| `subtitle.rs` | 766 | 字幕轨与翻译任务 |
+| `subtitle_services.rs` | 744 | 字幕站/翻译服务网络层 |
+| `danmaku.rs` | 251 | 弹幕轨与搜索 |
+| `live.rs` | 473 | 直播与节目单 |
+| `library.rs` | 387 | 收藏/历史/EPG 页面状态 |
+| `dialog.rs` | 812 | CatVod 弹窗解析与渲染 |
+| `dialog_session.rs` | 81 | 弹窗会话出队与收尾 |
+| `services.rs` | 936 | 遥控/ChatGPT/更新/投屏 |
+| `actions.rs` | 970 | 搜索/收藏/历史与设置子页动作 |
+| `web.rs` | 115 | 内嵌网页与 WebView 解析 |
+| `store.rs` | 162 | 设置与备份落盘 |
+
+测试隔离（顺带修掉的真实缺陷）：`proxy` 路由层改为 `handle_proxy_with(request, lookup)`
+依赖注入，测试不再读写进程级站点表；依赖 JS 宿主的三个用例用 `catalog::plugin_lock`
+串行。此前 `pholix-app` 并行跑约半数失败的假故障消失（连跑 8 次全绿）。
+
+仍待完成：
+- P3：其余 crate 的 `Result<_, String>`（`pholix-platform::update` 等）分批类型化。
+- P5：`features/{library,dlna,remote}` 仍为注释壳，需承接 `src/app/{library,services}` 的状态。
+- P6：dryer ≥0.80 183 组、≥0.90 9 组待清理（拆分新增了少量短函数相似对）。
