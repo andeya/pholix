@@ -354,9 +354,10 @@
 
 1. `pholix-ocr` 韩语语种 —— 本轮完成（`Model::Korean`、`/ocr?model=korean`、`korean` 子目录、4 个 crate 测试）。
 2. JAR/TVBUS/迅雷的结论化：`tvbus` 与 `XLDownloadManager` 只有闭源 `.so` + `native` 声明，`/tvbus` 501 与 `open_external` 是最终态，无需再动代码。
-3. Phase 10 的 `EqChain` —— 本轮完成（3.5f，9 个 crate 测试）；剩余是 `PcmPlayer`（`AudioOutputSpec::on_render`）与 UI 接线。
-4. Phase 9 的宿主侧（YouTube `player` 提取 + SABR HTTP + fMP4 拼接）：需要真实响应录制才能定字段常量，本机不可达时只交付 fixture 驱动部分。
-5. Phase 8（多音轨）需要 vendored `rune-media-av` 的 Apple 媒体选择 API，属下一轮独立切片。
+3. Phase 10 音频宿主链 —— 本轮完成：`pholix-audio::EqChain`（3.5f，9 个测试）与 `pholix-platform::audio::{PcmSink,PcmPlayer}`（`on_render` 拉模式，7 个测试）。
+4. Phase 10 剩余：设置项（预设/自定义电平/预放/对话增强/声道模式）落 `features/settings::Settings` + 播放页音效面板 + 仅自解码 PCM 时启用；缺 PCM 来源时面板显示「当前播放内核不支持音效」。
+5. Phase 9 宿主侧 —— 本机验证为阻塞：`curl -X POST https://www.youtube.com/youtubei/v1/player` 返回 exit 35（TLS 连接失败，`000`），拿不到真实 `player` 响应，`clientVersion`/`sabrContextSessions` 常量与 `decipher_n` fixture 都无法录制；`newpipe/youtube.patch` 只能确认 `streamingData.serverAbrStreamingUrl` 与 `SabrData{ustreamerConfig, clientId, clientVersion, contentPlaybackNonce}` 字段（后者的 nonce 在 `SabrSession` 里未使用，与本仓 `pholix-playback::sabr` 一致）。
+6. Phase 8（多音轨）：vendored `rune-media-av` 上游无 `AVMediaSelectionGroup`/`audioTracks` 接口（`grep MediaSelection` 仅命中 Windows 测试），需在 vendored crate 手写 Apple 媒体选择；本机 macOS 12 无法出画（0.11），只能编译验证、不能听感验证。
 
 ## 剩余任务盘点（2026-12-23）
 
