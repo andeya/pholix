@@ -41,4 +41,56 @@ if [ "${1:-}" = android ]; then
   fi
 fi
 
+# Android 的 C 工具链：`rquickjs-sys` 等带 C 源码的 crate 用 `cc` 编译，而 `cc` 按
+# `x86_64-linux-android-clang` 找编译器，NDK 只提供带 API 级别的包装器
+# （`x86_64-linux-android26-clang`）。这里按 `--abi` 推导 `CC/AR/CXX_<target>`，与清单的
+# minSdk 对齐；已显式导出的值不覆盖。全局 `RUSTC_WRAPPER=sccache` 会让 `cc` 把交叉
+# 编译器也交给 sccache 并报 ToolNotFound，所以 Android 构建期间取消它。
+if [ "${1:-}" = android ]; then
+  abi=""
+  for arg in "$@"; do
+    case "$arg" in
+      --abi=*) abi=${arg#--abi=} ;;
+      --abi) next_abi=1 ;;
+      *) [ -n "${next_abi:-}" ] && { abi=$arg; next_abi=; } ;;
+    esac
+  done
+  host="$(printf '%s' "$(uname -s)" | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+  prebuilt="${NDK_HOME:-${ANDROID_NDK_HOME:-}}/toolchains/llvm/prebuilt/$host"
+  # 三处命名不同，必须分开：Rust triple 决定环境变量名，clang 包装器用 armv7a 前缀，
+  # sysroot 的架构头目录又是 arm-linux-androideabi。
+  rust=""
+  clang=""
+  inc=""
+  case "$abi" in
+    x86_64)      rust=x86_64-linux-android;    clang=$rust;                    inc=$rust ;;
+    arm64-v8a)   rust=aarch64-linux-android;   clang=$rust;                    inc=$rust ;;
+    armeabi-v7a) rust=armv7-linux-androideabi; clang=armv7a-linux-androideabi; inc=arm-linux-androideabi ;;
+  esac
+  api=26
+  if [ -n "$rust" ] && [ -x "$prebuilt/bin/$clang$api-clang" ]; then
+    export CC_${rust//-/_}="$prebuilt/bin/$clang$api-clang"
+    export CXX_${rust//-/_}="$prebuilt/bin/$clang$api-clang++"
+    export AR_${rust//-/_}="$prebuilt/bin/llvm-ar"
+    [ "${RUSTC_WRAPPER:-}" = sccache ] && unset RUSTC_WRAPPER
+    # bindgen 用宿主 libclang 预处理目标头文件，需要显式指向 NDK sysroot 与目标。
+    # 多 ABI 循环会继承上一轮的 `BINDGEN_EXTRA_CLANG_ARGS`；指向别的目标的旧值会让 bindgen
+    # 按错误位宽生成绑定（32 位 ABI 得到 64 位布局）。与当前 ABI 不匹配时覆盖并清理。
+    if [ -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" ] ||
+      ! printf '%s' "$BINDGEN_EXTRA_CLANG_ARGS" | grep -q -- "--target=$clang"; then
+      export BINDGEN_EXTRA_CLANG_ARGS="--target=$clang$api --sysroot=$prebuilt/sysroot -I$prebuilt/sysroot/usr/include -I$prebuilt/sysroot/usr/include/$inc"
+      # rquickjs-sys 的 build.rs 不声明 rerun-if-env-changed 覆盖这些参数，cargo 会复用
+      # 上一次（常是宿主 triple 生成的 64 位布局）绑定，32 位 ABI 因此编译失败。构建前清掉。
+      rm -rf "target/$rust/debug/build/rquickjs-sys" "target/$rust/release/build/rquickjs-sys"
+    fi
+  fi
+fi
+
+# macOS 产物的最低系统版本：Info.plist 的 LSMinimumSystemVersion 来自 rune.toml
+# 的 `min_macos`，二进制自身的 LC_BUILD_VERSION 来自编译期的 MACOSX_DEPLOYMENT_TARGET，
+# 两者必须一致，否则 plist 声称支持 12.x 而二进制实际要求更高（上游默认 13.0）。
+if [ "${1:-}" = mac ] || [ "${1:-}" = all ]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+fi
+
 exec "$tool" "$@"

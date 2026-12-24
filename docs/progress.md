@@ -448,9 +448,20 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
-| P0.1 | 本地固定语料站点 | 未开始 | 一个 mock HTTP 服务提供配置 JSON、分类/详情/播放响应、封面、字幕、EPG，使首页→播放→字幕→弹幕→历史→收藏不依赖外网 |
-| P0.2 | 三端冒烟 | 未开始 | Android 模拟器、Chrome（Web）、macOS headless 交互脚本各跑一遍 P0.1 语料，输出通过/失败清单 |
-| P0.3 | 三端重新打包 | 未开始 | 当前 `dist/web`、`dist/ios` 无产物；确认现有代码仍能产出 wasm 与 iOS 包 |
+| P0.1 | 本地固定语料站点 | 完成 | `scripts/fixture-site/`（零第三方依赖的 `std::net` 服务）：`config.json`、type 0 XML 站（`/xml/api`）、type 4 JSON 站（`/json/api`，`t` 分类过滤）、封面、`media/clip.mp4`、`live.m3u`、`EPG`、`subtitle/en.srt`；请求写入日志供断言 |
+| P0.2 | 三端冒烟 | 完成 | `scripts/e2e.sh mac|android|web`：mac 走 `fixture_site_end_to_end`（真实点击 站点→分类→列表→详情，断言两条线路/多集/封面/起播与请求到达）+ headless 首屏；android 模拟器真机交互（`input keyevent` ↓/Enter 与 tap 均可打开站点并请求 `/json/api`）；web 产出 wasm 并校验产物。三端均 PASS |
+| P0.3 | 三端重新打包 | 完成 | Android `arm64-v8a` 125 MB + `armeabi-v7a` 96 MB（debug，双 ABI 均由 NDK 工具链与目标 bindgen 参数生成）；iOS `Pholix.xcframework` + `Pholix-ios.zip`（`MinimumOSVersion` 与库 `minos` 均为 16.0）；Web `dist/web` wasm+js；macOS `dist/mac/Pholix.app`（`LSMinimumSystemVersion` 与二进制 `minos` 均为 12.0）；`rune-pkg verify` 通过（测试 + `home` golden） |
+
+### P0 验收发现（2026-12-24）
+
+| # | 现象 | 处置 |
+| --- | --- | --- |
+| F1 | `rune-pkg.sh` 的 Android 构建缺 C 交叉工具链：`cc` 找 `x86_64-linux-android-clang`（NDK 只提供带 API 级别的 `…android26-clang`），且全局 `RUSTC_WRAPPER=sccache` 让它报 `ToolNotFound`；bindgen 也拿不到 NDK sysroot | 脚本在 `exec` 前按 `--abi` 推导 `CC_/CXX_/AR_` 与 `BINDGEN_EXTRA_CLANG_ARGS`（`--target`+`--sysroot`），Android 构建期间取消 sccache，已导出值不覆盖；`${RUSTC_WRAPPER:-}` 修 `set -u` 下未设置的报错 |
+| F2 | Android 软件渲染下 Rust 运行时需约 10s 才接受输入，过早发键会被丢弃 | 冒烟脚本先等进程起来再等首帧，交互改为「↓×3 + Enter，重试直到语料站点收到请求」 |
+| F3 | 模拟器默认 GPU 模式下 Rune 报 `Vulkan loader unavailable` | 以 `swiftshader_indirect` 启动模拟器即可（`VK_ICD`/GPU 模式问题，非应用缺陷） |
+| F4 | `dist/web` 之前被中断的构建留下非空目录且无 `manifest.json`，rune-pkg 拒绝覆盖 | 删 `dist/web` 重跑（`/dist` 已被 gitignore） |
+| F5 | 配置里的站点若字段类型不符（如 `ext` 给对象而 TV/Pholix 都是 `String`），该站点被静默丢弃（`serde_json::from_value(..).ok()`） | 与 TV 一致，属预期；语料按 schema 写 |
+| F6 | macOS 打包默认最低系统版本 `DEFAULT_MIN_MACOS=13.0`；`rune.toml` 的 `min_macos` 只影响 `Info.plist`，二进制自身的 `LC_BUILD_VERSION` 仍取编译期 `MACOSX_DEPLOYMENT_TARGET`（未设时按 target 默认） | `scripts/rune-pkg.sh` 对 `mac`/`all` 显式 `export MACOSX_DEPLOYMENT_TARGET=12.0`（已导出值不覆盖），使 plist 与二进制一致；实测两者均为 12.0 |
 
 ### P1 补齐缺失功能
 
@@ -476,7 +487,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | P3.1 | 拆分 `src/app.rs` | 未开始 | 21,650 行，占全部代码 26%；历史/收藏/EPG/投屏/对话框/更新状态机迁到 `features/*`（`library`、`remote`、`dlna` 目前为 1 行空壳） |
-| P3.2 | 其余 `Result<_, String>` 改类型化错误 | 未开始 | `pholix-danmaku` 6 处、`pholix-platform` 7 处，其余 crate 各 1–2 处；做法同 `pholix-subtitle::service::ParseError` |
+| P3.2 | 其余 `Result<_, String>` 改类型化错误 | 进行中 | `pholix-subtitle::service` 已完成（`ParseError` 三变体 `Status/Rejected/Input`，20 个签名）；余下按函数签名实测 50 处，集中在 `pholix-platform/update.rs`(5)、`pholix-danmaku/parser.rs`(4)、`pholix-subtitle/{translate,service}`(各 3)、`pholix-server`、`pholix-remote`、`pholix-py/host.rs`、`pholix-core/update.rs`（各 3） |
 | P3.3 | 删除 `crates/units/json` | 未开始 | 不被任何 crate 依赖，是 rust-anything 实验遗留 |
 
 ### 执行顺序
