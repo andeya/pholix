@@ -91,8 +91,8 @@ impl ListState {
         self.cursor.select(index)
     }
 
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let mut title = if self.title.is_empty() {
             pholix_ui::t!("list.title").to_owned()
@@ -105,7 +105,7 @@ impl ListState {
         if self.items.is_empty() {
             return pholix_ui::page(
                 &title,
-                &theme,
+                theme,
                 text(pholix_ui::t!("list.empty"))
                     .key("list-empty")
                     .w_full()
@@ -132,7 +132,7 @@ impl ListState {
                     self.covers.get(index).and_then(Option::as_ref),
                     Some(index) == self.cursor.selected(),
                     format!("vod-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::List(index),
                 )
             })
@@ -145,11 +145,11 @@ impl ListState {
             body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
                 pholix_ui::t!("list.more"),
                 "list-more".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::ListMore,
             )));
         }
-        pholix_ui::page(&title, &theme, body)
+        pholix_ui::page(&title, theme, body)
     }
 }
 
@@ -195,7 +195,7 @@ mod tests {
             state: &(ListState, pholix_ui::Taps),
             _cx: &mut rune::Cx<(ListState, pholix_ui::Taps)>,
         ) -> El {
-            state.0.view(true, &state.1)
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
         }
         let mut list = ListState::new("电影", vec![vod("A")]);
         list.set_pages(1, 2);
@@ -234,7 +234,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &ListState, _cx: &mut rune::Cx<ListState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -250,7 +250,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &ListState, _cx: &mut rune::Cx<ListState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),

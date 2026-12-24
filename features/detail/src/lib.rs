@@ -167,8 +167,8 @@ impl DetailState {
 
     /// 播放页的线路/选集浮层；复用详情页的行与点击动作。
     #[must_use]
-    pub fn picker_view(&self, kind: PickerKind, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn picker_view(&self, kind: PickerKind, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let title = match kind {
             PickerKind::Flag => pholix_ui::t!("detail.picker_flag"),
@@ -182,7 +182,7 @@ impl DetailState {
                         flag.show_or_flag(),
                         Some(index) == self.flag_cursor.selected(),
                         format!("flag-{index}"),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::Flag(index),
                     ));
                 }
@@ -194,7 +194,7 @@ impl DetailState {
                             &episode.name,
                             Some(index) == self.episode_cursor.selected(),
                             format!("episode-{index}"),
-                            &theme,
+                            theme,
                             pholix_ui::Tap::Episode(index),
                         ));
                     }
@@ -215,12 +215,12 @@ impl DetailState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(title, &theme, body)
+        pholix_ui::page(title, theme, body)
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let title = if self.vod.vod_name.is_empty() {
             pholix_ui::t!("detail.title").to_owned()
@@ -230,7 +230,7 @@ impl DetailState {
         if self.flags.is_empty() {
             return pholix_ui::page(
                 &title,
-                &theme,
+                theme,
                 text(pholix_ui::t!("detail.empty"))
                     .key("detail-empty")
                     .font(type_::BODY)
@@ -314,7 +314,7 @@ impl DetailState {
                     flag.show_or_flag(),
                     Some(index) == self.flag_cursor.selected(),
                     format!("flag-{index}"),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::Flag(index),
                 )
             })
@@ -344,14 +344,14 @@ impl DetailState {
                         &episode.name,
                         Some(index) == self.episode_cursor.selected(),
                         format!("episode-{index}"),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::Episode(index),
                     )
                 })
                 .collect();
             body = body.child(pholix_ui::grid_of(episode_chips, 5, 8.0));
         }
-        pholix_ui::page(&title, &theme, body)
+        pholix_ui::page(&title, theme, body)
     }
 }
 
@@ -450,7 +450,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             DetailState::new(value),
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -466,7 +466,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -490,7 +490,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -505,6 +505,10 @@ mod tests {
             DetailState::new(vod()),
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
                 state.picker_view(PickerKind::Flag, true, &pholix_ui::Taps::new())
+                state.picker_view(
+                    PickerKind::Flag,
+                    &pholix_ui::Theme::new(true, &pholix_ui::Taps::new()),
+                )
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -515,6 +519,10 @@ mod tests {
             DetailState::new(vod()),
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
                 state.picker_view(PickerKind::Episode, true, &pholix_ui::Taps::new())
+                state.picker_view(
+                    PickerKind::Episode,
+                    &pholix_ui::Theme::new(true, &pholix_ui::Taps::new()),
+                )
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),
@@ -530,7 +538,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             state,
             |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.view(true, &pholix_ui::Taps::new())
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
             },
             (960.0, 600.0),
             rune::Env::new(true, 2.0),

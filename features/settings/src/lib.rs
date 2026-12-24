@@ -1198,8 +1198,8 @@ impl SettingsState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let rows = [
@@ -1367,7 +1367,7 @@ impl SettingsState {
                 &value,
                 row == index,
                 format!("setting-{row}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::Settings(row),
             ));
         }
@@ -1389,7 +1389,7 @@ impl SettingsState {
                     .color(t.text_secondary),
             );
         }
-        pholix_ui::page(pholix_ui::t!("settings.title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("settings.title"), theme, body)
     }
 }
 
@@ -1641,8 +1641,8 @@ impl SubtitleServicesState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
@@ -1669,7 +1669,7 @@ impl SubtitleServicesState {
                 &label,
                 row == index,
                 format!("subtitle-service-{row}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::SubtitleService(row),
             ));
         }
@@ -1681,7 +1681,7 @@ impl SubtitleServicesState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), theme, body)
     }
 }
 
@@ -1971,8 +1971,8 @@ impl TranslationServicesState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
@@ -1990,7 +1990,7 @@ impl TranslationServicesState {
                 &label,
                 row == index,
                 format!("translation-service-{row}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::TranslationService(row),
             ));
         }
@@ -2010,19 +2010,19 @@ impl TranslationServicesState {
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_move_up"),
                         "translation-move-up".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::TranslationMoveUp,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_move_down"),
                         "translation-move-down".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::TranslationMoveDown,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.translation_auto_sort"),
                         "translation-autosort".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::TranslationAutoSort,
                     )),
             );
@@ -2043,7 +2043,7 @@ impl TranslationServicesState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.translation_services"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("settings.translation_services"), theme, body)
     }
 }
 
@@ -2182,8 +2182,8 @@ impl ChatGptAccountState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.chatgpt_help"))
@@ -2223,7 +2223,7 @@ impl ChatGptAccountState {
                 label,
                 selected,
                 format!("chatgpt-profile-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::ChatGptProfile(index),
             ));
         }
@@ -2232,27 +2232,27 @@ impl ChatGptAccountState {
             actions = actions.child(pholix_ui::tap_button(
                 pholix_ui::t!("settings.chatgpt_cancel_sign_in"),
                 "chatgpt-cancel".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::ChatGptCancel,
             ));
         } else if !self.signing_out {
             actions = actions.child(pholix_ui::tap_button(
                 pholix_ui::t!("settings.chatgpt_sign_in"),
                 "chatgpt-sign-in".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::ChatGptSignIn,
             ));
             if self.active.is_some() {
                 actions = actions.child(pholix_ui::tap_button(
                     pholix_ui::t!("settings.chatgpt_sign_out"),
                     "chatgpt-sign-out".to_owned(),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::ChatGptSignOut,
                 ));
                 actions = actions.child(pholix_ui::tap_button(
                     pholix_ui::t!("settings.chatgpt_usage"),
                     "chatgpt-usage".to_owned(),
-                    &theme,
+                    theme,
                     pholix_ui::Tap::ChatGptUsage,
                 ));
             }
@@ -2272,7 +2272,7 @@ impl ChatGptAccountState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), theme, body)
     }
 }
 
@@ -2514,8 +2514,8 @@ impl TranslationServiceEditState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &pholix_ui::Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let help = self
             .fields
@@ -2561,7 +2561,7 @@ impl TranslationServiceEditState {
                     pholix_ui::t!("settings.translation_test")
                 },
                 "translation-test".to_owned(),
-                &theme,
+                theme,
                 pholix_ui::Tap::TranslationTest,
             ));
         }
@@ -2604,7 +2604,7 @@ impl TranslationServiceEditState {
                         model,
                         selected,
                         format!("translation-model-{index}"),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::TranslationModel(index),
                     ));
                 }
@@ -2621,7 +2621,7 @@ impl TranslationServiceEditState {
                 "settings.translation_edit_title",
                 ("service", &translation_service_label(self.service))
             ),
-            &theme,
+            theme,
             body,
         )
     }
@@ -3693,7 +3693,7 @@ mod tests {
         page.set_sorting(false);
         page.set_note("已按测速排序");
         let taps = pholix_ui::Taps::new();
-        let _ = page.view(true, &taps);
+        let _ = page.view(&pholix_ui::Theme::new(true, &taps));
         assert!(page.select(0));
         assert!(page.activate());
         assert_eq!(page.take_action(), Some(TranslationServicesAction::Changed));
@@ -3792,7 +3792,7 @@ mod tests {
         assert_eq!(custom.endpoint(), "https://api.example.com");
         assert_eq!(custom.key(), "");
         let taps = pholix_ui::Taps::new();
-        let _ = custom.view(true, &taps);
+        let _ = custom.view(&pholix_ui::Theme::new(true, &taps));
     }
 
     #[test]
@@ -3812,7 +3812,7 @@ mod tests {
         assert!(edit.select_model(1));
         assert_eq!(edit.model(), "gemini-3.8-flash");
         let taps = pholix_ui::Taps::new();
-        let _ = edit.view(true, &taps);
+        let _ = edit.view(&pholix_ui::Theme::new(true, &taps));
 
         let mut index = TranslationServiceEditState::new(Service::IndexTranslate, &setting);
         assert!(!index.select_model(0), "无模型字段的服务不接受选择");
@@ -3830,7 +3830,7 @@ mod tests {
             "缺密钥时直接给出原因"
         );
         let taps = pholix_ui::Taps::new();
-        let _ = edit.view(true, &taps);
+        let _ = edit.view(&pholix_ui::Theme::new(true, &taps));
 
         let setting = TranslationServiceSetting {
             enabled: true,
@@ -3873,7 +3873,7 @@ mod tests {
 
         let mut account = ChatGptAccountState::new();
         let taps = pholix_ui::Taps::new();
-        let _ = account.view(true, &taps);
+        let _ = account.view(&pholix_ui::Theme::new(true, &taps));
         assert!(!account.cancel());
         assert!(!account.sign_out());
         assert!(!account.open_usage());
@@ -3907,6 +3907,6 @@ mod tests {
         assert_eq!(account.take_action(), Some(ChatGptAccountAction::SignOut));
         account.set_signing_out(true);
         assert!(!account.sign_out());
-        let _ = account.view(false, &taps);
+        let _ = account.view(&pholix_ui::Theme::new(true, &taps));
     }
 }

@@ -4,7 +4,7 @@
 //! 切换当前弹幕源。本页只产出动作，请求与弹幕源切换由宿主完成。
 
 use pholix_danmaku::search::ApiItem;
-use pholix_ui::{ListCursor, Taps};
+use pholix_ui::ListCursor;
 use rune::tok::type_;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 
@@ -177,8 +177,8 @@ impl DanmakuSearchState {
     }
 
     #[must_use]
-    pub fn view(&self, dark: bool, taps: &Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let keyword = text_input(&self.keyword, type_::BODY.lh(24.0))
             .key("danmaku-keyword")
@@ -242,13 +242,13 @@ impl DanmakuSearchState {
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("search.title"),
                         "danmaku-submit".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::DanmakuSearchSubmit,
                     ))
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("settings.danmaku_api"),
                         "danmaku-settings".to_owned(),
-                        &theme,
+                        theme,
                         pholix_ui::Tap::DanmakuSearchSettings,
                     )),
             );
@@ -275,7 +275,7 @@ impl DanmakuSearchState {
                 item.label(),
                 self.cursor.selected() == Some(index),
                 format!("danmaku-result-{index}"),
-                &theme,
+                theme,
                 pholix_ui::Tap::DanmakuResult(index),
             ));
         }
@@ -287,7 +287,7 @@ impl DanmakuSearchState {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(pholix_ui::t!("danmaku_search.title"), &theme, body)
+        pholix_ui::page(pholix_ui::t!("danmaku_search.title"), theme, body)
     }
 }
 

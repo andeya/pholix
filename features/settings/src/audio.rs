@@ -4,7 +4,7 @@
 //! 面板因此整体禁用并显示 [`pholix_ui::t!("settings.audio_effect_unsupported")`]。
 
 use pholix_playback::audio_effect::{Bands, PRESET_CUSTOM};
-use pholix_ui::{ListCursor, Tap, Taps};
+use pholix_ui::{ListCursor, Tap};
 use rune::tok::{self, type_};
 use rune::{El, col, text};
 
@@ -112,15 +112,15 @@ impl AudioEffectPanel {
 
     /// 面板视图。
     #[must_use]
-    pub fn view(&self, state: &SettingsState, dark: bool, taps: &Taps) -> El {
-        let theme = pholix_ui::Theme::new(dark, taps);
+    pub fn view(&self, state: &SettingsState, theme: &pholix_ui::Theme) -> El {
+        let dark = theme.is_dark();
         let t = tok::theme(dark);
         let title = pholix_ui::t!("settings.audio_effect_title");
         let mut body = col().gap(8.0);
         if !self.available {
             return pholix_ui::page(
                 title,
-                &theme,
+                theme,
                 body.child(
                     text(pholix_ui::t!("settings.audio_effect_unsupported").to_owned())
                         .key("audio-effect-unsupported")
@@ -143,11 +143,11 @@ impl AudioEffectPanel {
                 &format!("{label}  {value}"),
                 index == self.cursor.index(),
                 format!("audio-effect-{index}"),
-                &theme,
+                theme,
                 Tap::AudioEffectRow(index),
             ));
         }
-        pholix_ui::page(title, &theme, body)
+        pholix_ui::page(title, theme, body)
     }
 
     fn fixed_row(&self, state: &SettingsState, index: usize) -> (String, String) {
