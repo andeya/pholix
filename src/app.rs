@@ -16,19 +16,24 @@ mod bootstrap;
 mod covers;
 mod danmaku;
 mod dialog;
+mod dialog_session;
 mod keys;
 mod library;
 mod live;
 mod player;
 mod poll;
 mod services;
+mod store;
 mod subtitle;
 mod subtitle_services;
 // 字幕/翻译的网络层对 app 的其他子模块同样可见：这里做一次模块内再导出。
 pub(crate) use subtitle_services::*;
+// 本地落盘同样对子模块可见。
+pub(crate) use store::*;
 
 mod tap;
 mod view;
+mod web;
 
 use keys::{on_key, remote_media_key, remote_nav_key};
 use poll::poll;
@@ -3161,76 +3166,6 @@ impl AppState {
         dirty
     }
 
-    /// 收下插件 `openWeb` 请求并打开登录页；同一时间只显示一个，后者覆盖前者。
-    fn poll_web(&mut self) -> bool {
-        let mut dirty = false;
-        while let Ok(url) = self.web_rx.try_recv() {
-            if self.screen != Screen::Web {
-                self.web_back = self.screen;
-            }
-            self.web = Some(WebState { url });
-            self.screen = Screen::Web;
-            dirty = true;
-        }
-        dirty
-    }
-
-    /// 收下 `/spider-api /play` 的播放地址并起播。
-    fn poll_spider_play(&mut self) -> bool {
-        let mut dirty = false;
-        while let Ok(url) = self.spider_rx.try_recv() {
-            self.push_log(pholix_ui::tf!("log.debug_play", ("url", &url)));
-            self.play_external(&url, pholix_ui::t!("app.debug_title"));
-            dirty = true;
-        }
-        dirty
-    }
-
-    /// 密钥页按 Enter 保存后回到设置页。
-    fn poll_keys(&mut self) -> bool {
-        let Some(keys) = self.keys.as_ref() else {
-            return false;
-        };
-        if !keys.saved() {
-            return false;
-        }
-        let (subdl, opensubtitles, subsource, assrt) = keys.values();
-        self.keys = None;
-        self.settings
-            .set_subtitle_keys(subdl, opensubtitles, subsource, assrt);
-        save_settings(self.settings.settings());
-        self.settings.set_note(pholix_ui::tf!(
-            "settings.keys_saved",
-            (
-                "count",
-                &pholix_feature_settings::key_count(&self.settings.settings())
-            )
-        ));
-        self.screen = Screen::Settings;
-        true
-    }
-
-    /// 关闭网页登录页并回到来源页面。
-    fn close_web(&mut self) -> bool {
-        if self.screen != Screen::Web {
-            return false;
-        }
-        self.web = None;
-        self.screen = self.web_back;
-        true
-    }
-
-    /// 用系统默认浏览器打开当前登录页。
-    fn open_external_web(&mut self, tx: &mut Tx) -> bool {
-        let Some(url) = self.web.as_ref().map(|web| web.url.clone()) else {
-            return false;
-        };
-        if let Err(error) = tx.open_url(&url) {
-            self.set_error(pholix_ui::tf!("app.open_browser_failed", ("error", &error)));
-        }
-        true
-    }
-
     /// 收下插件线程的对话框请求；同一时间只显示一个，其余排队。
     fn poll_dialog(&mut self) -> bool {
         let mut dirty = false;
@@ -3250,85 +3185,6 @@ impl AppState {
             self.dialog_queue.push_back(request);
         }
         dirty | self.open_next_dialog()
-    }
-
-    fn open_next_dialog(&mut self) -> bool {
-        if self.dialog.is_some() {
-            return false;
-        }
-        while let Some(request) = self.dialog_queue.pop_front() {
-            let DialogRequest {
-                options,
-                reply,
-                session,
-            } = request;
-            let link = match (reply, session) {
-                (Some(reply), None) => DialogLink::Reply(reply),
-                (None, Some(session)) => DialogLink::Session(DialogSessionState {
-                    commands: session.commands,
-                    outcomes: session.outcomes,
-                }),
-                _ => continue,
-            };
-            let callback = matches!(link, DialogLink::Session(_));
-            match DialogState::parse(&options, self.screen, callback) {
-                Ok(mut dialog) => {
-                    dialog.link = Some(link);
-                    self.dialog = Some(dialog);
-                    self.screen = Screen::Dialog;
-                    return true;
-                }
-                Err(error) => {
-                    // 解析失败：无回调对话框按取消回 null；回调式对话框把错误抛回插件线程。
-                    match link {
-                        DialogLink::Reply(reply) => {
-                            let _ = reply.send(None);
-                        }
-                        DialogLink::Session(session) => {
-                            let _ = session.commands.send(DialogCommand::Fail(error));
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    /// 关闭当前对话框并恢复来源页面。
-    fn finish_dialog(&mut self) -> bool {
-        let Some(dialog) = self.dialog.take() else {
-            return false;
-        };
-        self.screen = dialog.previous;
-        self.open_next_dialog();
-        true
-    }
-
-    /// 对话框里的 Enter：无回调对话框提交后立即关闭；回调式对话框等补丁决定。
-    fn dialog_activate(&mut self) -> bool {
-        if !self.dialog.as_mut().is_some_and(DialogState::activate) {
-            return false;
-        }
-        if self.dialog.as_ref().is_some_and(DialogState::finished) {
-            return self.finish_dialog();
-        }
-        true
-    }
-
-    fn dialog_select(&mut self, index: usize) -> bool {
-        if !self
-            .dialog
-            .as_mut()
-            .is_some_and(|dialog| dialog.select(index))
-        {
-            return false;
-        }
-        if index >= self.dialog.as_ref().map_or(0, |dialog| dialog.fields.len())
-            && self.dialog.as_ref().is_some_and(DialogState::finished)
-        {
-            return self.finish_dialog();
-        }
-        true
     }
 
     /// 重启时优先复用 `Config` 表里同一配置地址的 JSON，避免每次启动都选配置；
@@ -3600,81 +3456,6 @@ fn load_config_preferring(config_url: &str) -> ConfigDocument {
     parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()))
 }
 
-/// 偏好文件：`PHOLIX_SETTINGS` 优先，否则与数据库同目录。
-#[cfg(not(target_arch = "wasm32"))]
-fn settings_path() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    if let Ok(path) = std::env::var("PHOLIX_SETTINGS")
-        && !path.trim().is_empty()
-    {
-        return Some(path.into());
-    }
-    history_path().and_then(|path| path.parent().map(|parent| parent.join("settings.json")))
-}
-
-/// 备份目录：与数据库同级的 `backup/`。
-#[cfg(not(target_arch = "wasm32"))]
-fn backup_dir() -> Option<std::path::PathBuf> {
-    history_path()?.parent().map(|parent| parent.join("backup"))
-}
-
-/// 把本机数据 POST 到目标设备（TV `Action.post`）：要求 200 且正文为 `OK`。
-#[cfg(not(target_arch = "wasm32"))]
-fn post_sync(
-    device: &str,
-    kind: pholix_remote::SyncKind,
-    force: bool,
-    form: &[(String, String)],
-) -> Result<(), String> {
-    let type_name = match kind {
-        pholix_remote::SyncKind::History => "history",
-        pholix_remote::SyncKind::Keep => "keep",
-    };
-    let mut url = format!("{device}/action?do=sync&mode=0&type={type_name}");
-    if force {
-        url.push_str("&force=true");
-    }
-    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| error.to_string())?;
-    let mut request = pholix_net::http::Request::new(url);
-    request.options.method = "POST".to_owned();
-    request.options.headers.insert(
-        "Content-Type".to_owned(),
-        "application/x-www-form-urlencoded".to_owned(),
-    );
-    request.options.body = Some(pholix_net::options::form_encode(form));
-    let response = client
-        .execute(&request)
-        .map_err(|error| error.to_string())?;
-    if !response.is_success() {
-        return Err(format!("HTTP {}", response.status));
-    }
-    if response.text().trim() != "OK" {
-        return Err(pholix_ui::t!("remote.invalid_sync_response").to_owned());
-    }
-    Ok(())
-}
-
-/// 把本地偏好映射成 TV 备份的 `prefers` 字段。/// 把本地偏好映射成 TV 备份的 `prefers` 字段。
-#[cfg(not(target_arch = "wasm32"))]
-fn backup_prefs(settings: Settings) -> std::collections::BTreeMap<String, serde_json::Value> {
-    use serde_json::Value;
-    let mut prefs = std::collections::BTreeMap::new();
-    prefs.insert("danmaku".to_owned(), Value::Bool(settings.danmaku));
-    prefs.insert("subtitle".to_owned(), Value::Bool(settings.subtitle));
-    prefs.insert(
-        "speed".to_owned(),
-        serde_json::Number::from_f64(f64::from(settings.speed)).map_or(Value::Null, Value::Number),
-    );
-    prefs.insert(
-        "cast_receive".to_owned(),
-        Value::Bool(settings.cast_receive),
-    );
-    prefs
-}
-
 /// 浏览器地址栏里的查询参数；其它平台没有地址栏。
 #[cfg(target_arch = "wasm32")]
 fn web_query_param(name: &str) -> Option<String> {
@@ -3708,48 +3489,6 @@ fn web_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
 }
 
-/// 读取偏好；缺失、损坏或倍速越界时回落默认值。
-fn load_settings() -> Settings {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let Some(text) =
-            web_storage().and_then(|storage| storage.get_item(WEB_SETTINGS_KEY).ok().flatten())
-        else {
-            return Settings::default();
-        };
-        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
-        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
-            settings.speed = 1.0;
-        }
-        settings
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(text) = settings_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
-            return Settings::default();
-        };
-        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
-        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
-            settings.speed = 1.0;
-        }
-        settings
-    }
-}
-
-/// 写入偏好；无路径或写入失败时保持静默，下一轮启动回落默认值。
-#[cfg(not(target_arch = "wasm32"))]
-fn save_settings(settings: Settings) {
-    let Some(path) = settings_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&settings) {
-        let _ = std::fs::write(path, text);
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
 fn save_settings(settings: Settings) {
     let Some(storage) = web_storage() else {
@@ -3776,54 +3515,6 @@ pub(crate) enum ChatGptEvent {
     },
     /// 退出登录后吊销刷新令牌的结果。
     Revoked(bool),
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn chatgpt_account_path() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    catalog::data_dir().map(|dir| dir.join("chatgpt-account.json"))
-}
-
-/// 读取保存的 ChatGPT 账号；缺失或损坏时新建并落盘固定 host_id。
-fn load_chatgpt_account() -> pholix_subtitle::translate::chatgpt::AccountState {
-    use pholix_subtitle::translate::chatgpt::AccountState;
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = chatgpt_account_path()
-        && let Ok(text) = std::fs::read_to_string(path)
-        && let Some(state) = AccountState::from_json(&text)
-    {
-        return state;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_storage()
-        && let Ok(Some(text)) = storage.get_item(WEB_CHATGPT_KEY)
-        && let Some(state) = AccountState::from_json(&text)
-    {
-        return state;
-    }
-    let state = AccountState::new(&format!("urn:uuid:{}", new_chatgpt_host_id()));
-    save_chatgpt_account(&state);
-    state
-}
-
-fn save_chatgpt_account(state: &pholix_subtitle::translate::chatgpt::AccountState) {
-    let text = state.to_json();
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = chatgpt_account_path() {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, &text).is_ok() {
-            let _ = std::fs::rename(&temp, path);
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_storage() {
-        let _ = storage.set_item(WEB_CHATGPT_KEY, &text);
-    }
 }
 
 /// 当前账号显示名；未登录返回 `None`。
@@ -4857,53 +4548,6 @@ impl AppState {
         let (tx, rx) = mpsc::channel();
         let _ = tx.send(payload);
         self.subtitle_pending = Some(rx);
-    }
-
-    /// 开网页解析：只在没有 type 1 服务、且配置里有 jxs 解析站时走到这里。
-    fn start_web_parse(&mut self, jxs: &str, source: &str, play: &VodResult) {
-        self.close_web_parse();
-        match crate::webparse::WebParse::start(jxs, source) {
-            Ok(job) => {
-                self.web_parse = Some(job);
-                self.web_parse_header = play.header.clone();
-                self.apply_play_metadata(play);
-            }
-            Err(error) => {
-                self.push_log(pholix_ui::tf!("log.error", ("message", &error.to_string())));
-                self.set_error(pholix_ui::tf!(
-                    "player.parse_unavailable",
-                    ("reason", &error.to_string())
-                ));
-            }
-        }
-    }
-
-    /// 每帧取一次网页解析结果：命中播放地址起播，超时关掉并提示。
-    fn poll_web_parse(&mut self) -> bool {
-        let Some(job) = self.web_parse.as_mut() else {
-            return false;
-        };
-        if let Some(url) = job.poll() {
-            let header = std::mem::take(&mut self.web_parse_header);
-            self.push_log(pholix_ui::tf!("log.web_parse_hit", ("url", &url)));
-            self.close_web_parse();
-            self.start_player(&url, &header, false);
-            return true;
-        }
-        if job.expired() {
-            self.close_web_parse();
-            self.set_error(pholix_ui::t!("player.parse_timeout"));
-            return true;
-        }
-        false
-    }
-
-    /// 关掉网页解析（用户返回、超时或已拿到结果）。
-    fn close_web_parse(&mut self) {
-        if let Some(mut job) = self.web_parse.take() {
-            job.close();
-        }
-        self.web_parse_header.clear();
     }
 
     /// 本机稳定设备标识；DLNA UDN 与 `/device` 扫描共用，首次生成后落盘。

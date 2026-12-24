@@ -1,0 +1,162 @@
+//! 本地落盘：设置、备份与配置路径。
+
+use super::*;
+
+/// 偏好文件：`PHOLIX_SETTINGS` 优先，否则与数据库同目录。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn settings_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Ok(path) = std::env::var("PHOLIX_SETTINGS")
+        && !path.trim().is_empty()
+    {
+        return Some(path.into());
+    }
+    history_path().and_then(|path| path.parent().map(|parent| parent.join("settings.json")))
+}
+/// 备份目录：与数据库同级的 `backup/`。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn backup_dir() -> Option<std::path::PathBuf> {
+    history_path()?.parent().map(|parent| parent.join("backup"))
+}
+/// 把本机数据 POST 到目标设备（TV `Action.post`）：要求 200 且正文为 `OK`。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn post_sync(
+    device: &str,
+    kind: pholix_remote::SyncKind,
+    force: bool,
+    form: &[(String, String)],
+) -> Result<(), String> {
+    let type_name = match kind {
+        pholix_remote::SyncKind::History => "history",
+        pholix_remote::SyncKind::Keep => "keep",
+    };
+    let mut url = format!("{device}/action?do=sync&mode=0&type={type_name}");
+    if force {
+        url.push_str("&force=true");
+    }
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        .map_err(|error| error.to_string())?;
+    let mut request = pholix_net::http::Request::new(url);
+    request.options.method = "POST".to_owned();
+    request.options.headers.insert(
+        "Content-Type".to_owned(),
+        "application/x-www-form-urlencoded".to_owned(),
+    );
+    request.options.body = Some(pholix_net::options::form_encode(form));
+    let response = client
+        .execute(&request)
+        .map_err(|error| error.to_string())?;
+    if !response.is_success() {
+        return Err(format!("HTTP {}", response.status));
+    }
+    if response.text().trim() != "OK" {
+        return Err(pholix_ui::t!("remote.invalid_sync_response").to_owned());
+    }
+    Ok(())
+}
+/// 把本地偏好映射成 TV 备份的 `prefers` 字段。/// 把本地偏好映射成 TV 备份的 `prefers` 字段。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn backup_prefs(
+    settings: Settings,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    use serde_json::Value;
+    let mut prefs = std::collections::BTreeMap::new();
+    prefs.insert("danmaku".to_owned(), Value::Bool(settings.danmaku));
+    prefs.insert("subtitle".to_owned(), Value::Bool(settings.subtitle));
+    prefs.insert(
+        "speed".to_owned(),
+        serde_json::Number::from_f64(f64::from(settings.speed)).map_or(Value::Null, Value::Number),
+    );
+    prefs.insert(
+        "cast_receive".to_owned(),
+        Value::Bool(settings.cast_receive),
+    );
+    prefs
+}
+/// 读取偏好；缺失、损坏或倍速越界时回落默认值。
+pub(crate) fn load_settings() -> Settings {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(text) =
+            web_storage().and_then(|storage| storage.get_item(WEB_SETTINGS_KEY).ok().flatten())
+        else {
+            return Settings::default();
+        };
+        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+            settings.speed = 1.0;
+        }
+        settings
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(text) = settings_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return Settings::default();
+        };
+        let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+            settings.speed = 1.0;
+        }
+        settings
+    }
+}
+/// 写入偏好；无路径或写入失败时保持静默，下一轮启动回落默认值。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_settings(settings: Settings) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&settings) {
+        let _ = std::fs::write(path, text);
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn chatgpt_account_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    catalog::data_dir().map(|dir| dir.join("chatgpt-account.json"))
+}
+/// 读取保存的 ChatGPT 账号；缺失或损坏时新建并落盘固定 host_id。
+pub(crate) fn load_chatgpt_account() -> pholix_subtitle::translate::chatgpt::AccountState {
+    use pholix_subtitle::translate::chatgpt::AccountState;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = chatgpt_account_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Some(state) = AccountState::from_json(&text)
+    {
+        return state;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_storage()
+        && let Ok(Some(text)) = storage.get_item(WEB_CHATGPT_KEY)
+        && let Some(state) = AccountState::from_json(&text)
+    {
+        return state;
+    }
+    let state = AccountState::new(&format!("urn:uuid:{}", new_chatgpt_host_id()));
+    save_chatgpt_account(&state);
+    state
+}
+pub(crate) fn save_chatgpt_account(state: &pholix_subtitle::translate::chatgpt::AccountState) {
+    let text = state.to_json();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = chatgpt_account_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, &text).is_ok() {
+            let _ = std::fs::rename(&temp, path);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_storage() {
+        let _ = storage.set_item(WEB_CHATGPT_KEY, &text);
+    }
+}
