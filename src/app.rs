@@ -6323,6 +6323,23 @@ impl AppState {
 }
 
 fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut dirty = poll_front(state, tx);
+    dirty |= poll_services(state, tx);
+    dirty |= poll_web_page(state);
+    dirty |= poll_page_actions(state);
+    dirty |= poll_cast_channels(state);
+    dirty |= poll_epg_channels(state);
+    dirty |= poll_covers(state);
+    dirty |= poll_subtitles(state, now);
+    dirty |= poll_danmaku(state);
+    dirty |= poll_page_load(state);
+    dirty |= poll_tick(state, now);
+    dirty |= poll_playback(state, now);
+    dirty
+}
+
+/// 每帧先处理外部起播请求、点击队列与字体注册；它们是用户动作的直接后果。
+fn poll_front(state: &mut AppState, tx: &mut Tx) -> bool {
     let mut dirty = false;
     if let Some(url) = state.pending_external_play.take() {
         let result = match pholix_platform::open_external(&url) {
@@ -6378,6 +6395,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(slot) = state.pending_font_pick.take() {
         state.pick_external_font(slot, tx);
     }
+    dirty
+}
+
+/// 后台服务通道：远端、EPG、站点选择、快捷键、翻译、ChatGPT、更新、投屏、网页、弹窗。
+fn poll_services(state: &mut AppState, tx: &mut Tx) -> bool {
+    let mut dirty = false;
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_epg_state();
     dirty |= state.poll_depot();
@@ -6394,6 +6417,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.poll_spider_play();
     dirty |= state.poll_dialog();
     dirty |= state.poll_source_fallback();
+    dirty
+}
+
+fn poll_web_page(state: &mut AppState) -> bool {
+    let mut dirty = false;
     #[cfg(any(
         target_os = "macos",
         target_os = "windows",
@@ -6413,6 +6441,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         state.close_web_parse();
         dirty = true;
     }
+    dirty
+}
+
+/// 搜索页与弹幕搜索页把选中项动作交回状态机执行。
+fn poll_page_actions(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(action) = state.search.as_mut().and_then(SearchState::take_action) {
         dirty |= state.handle_search_action(action);
     }
@@ -6423,6 +6457,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(action) = action {
         dirty |= state.handle_danmaku_search_action(action);
     }
+    dirty
+}
+
+fn poll_cast_channels(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.cast_rx.take() {
         match rx.try_recv() {
             Ok(msg) => {
@@ -6451,6 +6490,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
         }
     }
+    dirty
+}
+
+fn poll_epg_channels(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.epg_pending.take() {
         match rx.try_recv() {
             Ok(epg) => {
@@ -6462,6 +6506,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
+    dirty
+}
+
+/// 封面按槽位流水线：取回一张就填槽并启动下一张。
+fn poll_covers(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some((epoch, slot, rx)) = state.cover_pending.take() {
         match rx.try_recv() {
             Ok(Ok(bytes)) => {
@@ -6476,6 +6526,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
         state.start_next_cover();
     }
+    dirty
+}
+
+fn poll_subtitles(state: &mut AppState, now: f64) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.subtitle_pending.take() {
         match rx.try_recv() {
             Ok(payload) => dirty |= state.apply_subtitle_payload(payload),
@@ -6506,6 +6561,11 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    dirty
+}
+
+fn poll_danmaku(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.danmaku_pending.take() {
         match rx.try_recv() {
             Ok(entries) => {
@@ -6587,6 +6647,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             dirty = true;
         }
     }
+    dirty
+}
+
+/// 页面加载结果与预加载任务。
+fn poll_page_load(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = &state.pending {
         match rx.try_recv() {
             Ok(loaded) => dirty = state.apply_loaded(loaded),
@@ -6600,6 +6666,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if state.poll_preload_job() {
         dirty = true;
     }
+    dirty
+}
+
+/// 定时重绘：直播每 60 秒重算节目名，播放页按弹幕密度定帧率。
+fn poll_tick(state: &mut AppState, now: f64) -> bool {
+    let mut dirty = false;
     // 直播页每分钟重算“正在播”，跨零点的节目名也会更新。
     if state.screen == Screen::Live && now - state.epg_tick >= 60.0 {
         state.epg_tick = now;
@@ -6620,6 +6692,12 @@ fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         state.tick = now;
         dirty = true;
     }
+    dirty
+}
+
+/// 播放页每帧：跳过片头片尾、预加载、历史落盘、播毕续播、失败回退。
+fn poll_playback(state: &mut AppState, now: f64) -> bool {
+    let mut dirty = false;
     if state.screen == Screen::Player
         && let Some((time, duration, ended, playing)) = state.media.as_ref().map(|clip| {
             (
@@ -14939,84 +15017,13 @@ fn key_page_up(state: &mut AppState) -> bool {
     }
 }
 fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if state.screen == Screen::Update {
-        match event.key {
-            Key::Enter => return state.update_confirm(tx),
-            Key::Escape => return state.close_update(),
-            _ => {}
-        }
+    if let Some(handled) = key_exclusive(state, event, tx) {
+        return handled;
     }
-    if state.screen == Screen::Home && state.depot.is_some() {
-        match event.key {
-            Key::Down => return state.depot.as_mut().is_some_and(DepotState::move_down),
-            Key::Up => return state.depot.as_mut().is_some_and(DepotState::move_up),
-            Key::Enter => return state.open_depot(),
-            _ => return false,
-        }
+    if let Some(handled) = key_player_overlay(state, event) {
+        return handled;
     }
-    if state.screen == Screen::Settings && state.plugins.is_some() {
-        return match event.key {
-            Key::Down => state.plugins.as_mut().is_some_and(PluginsState::move_down),
-            Key::Up => state.plugins.as_mut().is_some_and(PluginsState::move_up),
-            Key::Enter | Key::Delete => state.clear_selected_plugin(),
-            Key::Escape => state.back(),
-            _ => false,
-        };
-    }
-    if state.screen == Screen::TranslationServices
-        && let Some(delta) = translation_reorder_delta(event)
-    {
-        state.move_translation_service(delta);
-        return true;
-    }
-    if state.screen == Screen::Player && state.player_from_live {
-        match event.key {
-            Key::Left => return state.cycle_live_line(false),
-            Key::Right => return state.cycle_live_line(true),
-            Key::Media(MediaKey::Next | MediaKey::Previous)
-                if state.step_episode(matches!(event.key, Key::Media(MediaKey::Next))) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    if state.screen == Screen::Player
-        && let Some(clip) = state.media.as_ref()
-    {
-        let handled = match event.key {
-            Key::Media(MediaKey::PlayPause) => {
-                toggle_playback(state);
-                true
-            }
-            Key::Media(MediaKey::Play) => {
-                clip.play();
-                true
-            }
-            Key::Media(MediaKey::Pause) => {
-                clip.pause();
-                true
-            }
-            Key::Media(MediaKey::Stop) => {
-                clip.pause();
-                clip.seek(0.0);
-                true
-            }
-            Key::Media(MediaKey::Next | MediaKey::FastForward) => {
-                clip.seek(clip.time() + 10.0);
-                true
-            }
-            Key::Media(MediaKey::Previous | MediaKey::Rewind) => {
-                clip.seek((clip.time() - 10.0).max(0.0));
-                true
-            }
-            _ => false,
-        };
-        if handled {
-            return true;
-        }
-    }
-    match event.key {
+    match &event.key {
         Key::Down => key_down(state),
         Key::Up => key_up(state),
         Key::Right => key_right(state),
@@ -15026,120 +15033,228 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => state.back(),
         Key::PageDown => key_page_down(state),
         Key::PageUp => key_page_up(state),
-        Key::Text(ref key) if state.screen == Screen::Player && key == "[" => {
-            state.change_rate(-0.25)
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key == "]" => {
-            state.change_rate(0.25)
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key == "," => {
-            if let Some(clip) = state.media.as_ref() {
-                clip.step(-1);
+        Key::Tab => key_tab(state),
+        Key::Text(key) => key_text(state, key),
+        _ => false,
+    }
+}
+
+/// 独占屏幕（更新页、站点选择、插件、翻译服务排序）的按键。`None` 表示不归它们管。
+fn key_exclusive(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    if state.screen == Screen::Update {
+        return match &event.key {
+            Key::Enter => Some(state.update_confirm(tx)),
+            Key::Escape => Some(state.close_update()),
+            _ => None,
+        };
+    }
+    if state.screen == Screen::Home && state.depot.is_some() {
+        return Some(match &event.key {
+            Key::Down => state.depot.as_mut().is_some_and(DepotState::move_down),
+            Key::Up => state.depot.as_mut().is_some_and(DepotState::move_up),
+            Key::Enter => state.open_depot(),
+            _ => return None,
+        });
+    }
+    if state.screen == Screen::Settings && state.plugins.is_some() {
+        return Some(match &event.key {
+            Key::Down => state.plugins.as_mut().is_some_and(PluginsState::move_down),
+            Key::Up => state.plugins.as_mut().is_some_and(PluginsState::move_up),
+            Key::Enter | Key::Delete => state.clear_selected_plugin(),
+            Key::Escape => state.back(),
+            _ => return None,
+        });
+    }
+    if state.screen == Screen::TranslationServices
+        && let Some(delta) = translation_reorder_delta(event)
+    {
+        state.move_translation_service(delta);
+        return Some(true);
+    }
+    None
+}
+
+/// 播放页叠加层：直播换线、媒体键。`None` 表示继续走通用分派。
+fn key_player_overlay(state: &mut AppState, event: &KeyEvent) -> Option<bool> {
+    if state.screen != Screen::Player {
+        return None;
+    }
+    if state.player_from_live {
+        match &event.key {
+            Key::Left => return Some(state.cycle_live_line(false)),
+            Key::Right => return Some(state.cycle_live_line(true)),
+            Key::Media(MediaKey::Next | MediaKey::Previous)
+                if state.step_episode(matches!(event.key, Key::Media(MediaKey::Next))) =>
+            {
+                return Some(true);
             }
-            true
+            _ => {}
         }
-        Key::Text(ref key) if state.screen == Screen::Player && key == "." => {
-            if let Some(clip) = state.media.as_ref() {
-                clip.step(1);
-            }
-            true
+    }
+    let clip = state.media.as_ref()?;
+    match &event.key {
+        Key::Media(MediaKey::PlayPause) => {
+            toggle_playback(state);
+            Some(true)
         }
-        Key::Text(ref key) if state.screen == Screen::Player && key == "0" => {
-            if let Some(clip) = state.media.as_ref() {
-                clip.seek(0.0);
-            }
-            true
+        Key::Media(MediaKey::Play) => {
+            clip.play();
+            Some(true)
         }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("s") => {
+        Key::Media(MediaKey::Pause) => {
+            clip.pause();
+            Some(true)
+        }
+        Key::Media(MediaKey::Stop) => {
+            clip.pause();
+            clip.seek(0.0);
+            Some(true)
+        }
+        Key::Media(MediaKey::Next | MediaKey::FastForward) => {
+            clip.seek(clip.time() + 10.0);
+            Some(true)
+        }
+        Key::Media(MediaKey::Previous | MediaKey::Rewind) => {
+            clip.seek((clip.time() - 10.0).max(0.0));
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn key_tab(state: &mut AppState) -> bool {
+    match state.screen {
+        Screen::Live => state.switch_live_source(1),
+        _ => false,
+    }
+}
+
+/// 字符键按屏幕分派；未定义字符键快捷键的屏幕返回 `false`。
+fn key_text(state: &mut AppState, key: &str) -> bool {
+    match state.screen {
+        Screen::Player => key_player_text(state, key),
+        Screen::Home => key_home_text(state, key),
+        Screen::Detail => key.eq_ignore_ascii_case("f") && state.toggle_favorite(),
+        Screen::Live => key_live_text(state, key),
+        _ => false,
+    }
+}
+
+fn key_home_text(state: &mut AppState, key: &str) -> bool {
+    match key.to_ascii_lowercase().as_str() {
+        "l" => state.open_live(),
+        "h" => state.open_history(),
+        "s" => state.open_search(),
+        "f" => state.open_favorites(),
+        "g" => state.open_settings(),
+        _ => false,
+    }
+}
+
+fn key_live_text(state: &mut AppState, key: &str) -> bool {
+    match key.to_ascii_lowercase().as_str() {
+        "f" => state.toggle_live_favorite(),
+        "e" => state.open_epg(),
+        _ => false,
+    }
+}
+
+/// 播放页字符键：节奏与跳转用符号，其余字母交给分组处理。
+fn key_player_text(state: &mut AppState, key: &str) -> bool {
+    match key {
+        "[" => state.change_rate(-0.25),
+        "]" => state.change_rate(0.25),
+        "," => media_step(state, -1),
+        "." => media_step(state, 1),
+        "0" => media_seek(state, 0.0),
+        _ => key_player_letter(state, key),
+    }
+}
+
+fn key_player_letter(state: &mut AppState, key: &str) -> bool {
+    match key.to_ascii_lowercase().as_str() {
+        "s" | "n" | "c" | "z" | "x" | "v" | "d" | "b" => key_subtitle_controls(state, key),
+        _ => key_play_options(state, key),
+    }
+}
+
+fn key_subtitle_controls(state: &mut AppState, key: &str) -> bool {
+    match key.to_ascii_lowercase().as_str() {
+        "s" => {
             state.search_subtitles();
             true
         }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("n") => {
+        "n" => {
             state.search_more_subtitles();
             true
         }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("c") => {
-            state.cycle_subtitle()
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("z") => {
-            state.adjust_subtitle_delay(-0.5);
-            true
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("x") => {
-            state.adjust_subtitle_delay(0.5);
-            true
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("v") => {
-            state.subtitle_on = !state.subtitle_on;
-            state.persist_play_prefs();
-            true
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("d") => {
-            state.danmaku_on = !state.danmaku_on;
-            state.persist_play_prefs();
-            true
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("b") => {
-            state.open_danmaku_search()
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("a") => {
-            state.cycle_scale()
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("p") => {
-            state.toggle_picture_in_picture()
-        }
-        Key::Text(ref key) if state.screen == Screen::Player && key.eq_ignore_ascii_case("m") => {
-            let Some(clip) = state.media.as_ref() else {
-                return false;
-            };
-            clip.set_muted(!clip.muted());
-            true
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("e") && state.screen == Screen::Player => {
-            state.open_picker(PickerKind::Episode)
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Player => {
-            state.open_picker(PickerKind::Flag)
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("o") && state.screen == Screen::Player => {
-            state.mark_opening()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("i") && state.screen == Screen::Player => {
-            state.mark_ending()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("r") && state.screen == Screen::Player => {
-            state.toggle_rev_sort()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("t") && state.screen == Screen::Player => {
-            state.toggle_rev_play()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("l") && state.screen == Screen::Home => {
-            state.open_live()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("h") && state.screen == Screen::Home => {
-            state.open_history()
-        }
-        Key::Tab if state.screen == Screen::Live => state.switch_live_source(1),
-        Key::Text(ref key) if key.eq_ignore_ascii_case("s") && state.screen == Screen::Home => {
-            state.open_search()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Home => {
-            state.open_favorites()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("g") && state.screen == Screen::Home => {
-            state.open_settings()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Detail => {
-            state.toggle_favorite()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("f") && state.screen == Screen::Live => {
-            state.toggle_live_favorite()
-        }
-        Key::Text(ref key) if key.eq_ignore_ascii_case("e") && state.screen == Screen::Live => {
-            state.open_epg()
-        }
+        "c" => state.cycle_subtitle(),
+        "z" => subtitle_delay(state, -0.5),
+        "x" => subtitle_delay(state, 0.5),
+        "v" => toggle_play_pref(state, PlayPref::Subtitle),
+        "d" => toggle_play_pref(state, PlayPref::Danmaku),
+        "b" => state.open_danmaku_search(),
         _ => false,
     }
+}
+
+fn key_play_options(state: &mut AppState, key: &str) -> bool {
+    match key.to_ascii_lowercase().as_str() {
+        "a" => state.cycle_scale(),
+        "p" => state.toggle_picture_in_picture(),
+        "m" => toggle_mute(state),
+        "e" => state.open_picker(PickerKind::Episode),
+        "l" => state.open_picker(PickerKind::Flag),
+        "o" => state.mark_opening(),
+        "i" => state.mark_ending(),
+        "r" => state.toggle_rev_sort(),
+        "t" => state.toggle_rev_play(),
+        _ => false,
+    }
+}
+
+/// 播放偏好里可用单键翻转的两项。
+#[derive(Clone, Copy)]
+enum PlayPref {
+    Subtitle,
+    Danmaku,
+}
+
+fn toggle_play_pref(state: &mut AppState, pref: PlayPref) -> bool {
+    let flag = match pref {
+        PlayPref::Subtitle => &mut state.subtitle_on,
+        PlayPref::Danmaku => &mut state.danmaku_on,
+    };
+    *flag = !*flag;
+    state.persist_play_prefs();
+    true
+}
+
+fn subtitle_delay(state: &mut AppState, delta: f64) -> bool {
+    state.adjust_subtitle_delay(delta);
+    true
+}
+
+fn media_step(state: &AppState, delta: i32) -> bool {
+    if let Some(clip) = state.media.as_ref() {
+        clip.step(delta);
+    }
+    true
+}
+
+fn media_seek(state: &AppState, position: f64) -> bool {
+    if let Some(clip) = state.media.as_ref() {
+        clip.seek(position);
+    }
+    true
+}
+
+fn toggle_mute(state: &AppState) -> bool {
+    let Some(clip) = state.media.as_ref() else {
+        return false;
+    };
+    clip.set_muted(!clip.muted());
+    true
 }
 
 fn setup(state: &mut AppState, waker: Waker) {
