@@ -135,3 +135,21 @@ crates/
 
 - `base.spider` 类式插件已可用；`runtime.net/dialog/format` 等等价模块与 `getDependence` 未做。属插件兼容面，非本计划的架构调整，单列。
 - 后台音频/系统媒体键（上游 `rune` 无 API）、iOS `UIBackgroundModes` 模板、Linux WebView 真机验证：上游或外部环境阻塞。
+
+## 8. 执行进度（实测）
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| P0 度量基线 | 完成 | `scripts/quality.sh`（`cc_over_10=170 dup_ge_080=179 dup_ge_090=8`，基线 `docs/quality-baseline.txt`，commit 93f34d9） |
+| P1 视图接缝 | 完成 | 13 个 view 改 `&Theme`、删 15 处 `Theme::new`；213 项测试 + clippy 0 + `baseline` golden 逐字节同（b30ffa5/f559afe） |
+| P2 巨型函数 | 进行中 | 方向键六臂已拆为 `key_down/key_up/key_left/key_right/key_page_down/key_page_up`，`on_key_inner` CC **201 → 108**；剩余：6 个独占屏幕守卫块（Update/Depot/Plugins/TranslationServices/PlayerLive/PlayerMedia）与 `Key::Text` 快捷键族 |
+| P3 错误类型化 | 未开始 | 76 处 `Result<_, String>`；范式见 `pholix-subtitle::ParseError` |
+| P4 app.rs 拆分 | 未开始 | 现 21.8k 行 |
+| P5 空心 feature | 未开始 | library/dlna/remote 仍为 1 行 |
+| P6 去重 | 未开始 | ≥0.90 共 8 组 |
+
+### P2 下一步做法（已验证可用的机械手法）
+1. 按**唯一整行锚点**定位块头，`{`/`}` 深度扫描定位块尾（`brace_end`），禁止手写行号。
+2. 整块搬走后用 `rustfmt --emit stdout` 校验候选文本，**rc=0 才写盘**（避免半成品入库）。
+3. `return expr,`（match 臂）与 `return match … {`（多行）必须分别处理：**逐行**包 `Some(...)`，不要对整块做正则替换。
+4. 提交前跑 `cargo check --all-targets` + 目标 crate 测试；提交后立刻在干净 HEAD 上复跑一次，防"提交只收了调用点、漏收 helper"。
