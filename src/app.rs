@@ -14796,16 +14796,7 @@ fn update_view(state: &AppState, dark: bool) -> El {
     let theme = pholix_ui::Theme::new(dark, &state.taps);
     let t = tok::theme(dark);
     let update = &state.update;
-    let title = match (&update.release, update.stage) {
-        (
-            Some(release),
-            UpdateStage::Available
-            | UpdateStage::Downloading
-            | UpdateStage::Ready
-            | UpdateStage::Failed,
-        ) => pholix_ui::tf!("update.new_version", ("version", &release.package.version)),
-        _ => pholix_ui::t!("update.title").to_owned(),
-    };
+    let title = update_title(update);
     let mut body = col().w_full().gap(8.0);
     if let Some(release) = &update.release {
         let notes = if release.notes.is_empty() {
@@ -14822,23 +14813,7 @@ fn update_view(state: &AppState, dark: bool) -> El {
                 .color(t.text_secondary),
         );
     }
-    let status = match update.stage {
-        UpdateStage::Idle => String::new(),
-        UpdateStage::Checking => pholix_ui::t!("update.checking").to_owned(),
-        UpdateStage::UpToDate => pholix_ui::t!("update.up_to_date").to_owned(),
-        UpdateStage::Available => pholix_ui::t!("update.available").to_owned(),
-        UpdateStage::Downloading => {
-            let percent = update
-                .progress
-                .0
-                .saturating_mul(100)
-                .checked_div(update.progress.1)
-                .unwrap_or(0);
-            pholix_ui::tf!("update.downloading", ("percent", &percent))
-        }
-        UpdateStage::Ready => pholix_ui::t!("update.ready").to_owned(),
-        UpdateStage::Failed => pholix_ui::t!("update.failed").to_owned(),
-    };
+    let status = update_status(update);
     if !status.is_empty() {
         body = body.child(
             text(status)
@@ -14859,18 +14834,53 @@ fn update_view(state: &AppState, dark: bool) -> El {
                 .color(t.indicator),
         );
     }
+    body = body.child(update_buttons(update, &theme));
+    pholix_ui::page(&title, &theme, body)
+}
+
+/// 有可用版本时标题带上版本号。
+fn update_title(update: &UpdateState) -> String {
+    match (&update.release, update.stage) {
+        (
+            Some(release),
+            UpdateStage::Available
+            | UpdateStage::Downloading
+            | UpdateStage::Ready
+            | UpdateStage::Failed,
+        ) => pholix_ui::tf!("update.new_version", ("version", &release.package.version)),
+        _ => pholix_ui::t!("update.title").to_owned(),
+    }
+}
+
+/// 更新阶段的一句话状态；下载中带百分比。
+fn update_status(update: &UpdateState) -> String {
+    match update.stage {
+        UpdateStage::Idle => String::new(),
+        UpdateStage::Checking => pholix_ui::t!("update.checking").to_owned(),
+        UpdateStage::UpToDate => pholix_ui::t!("update.up_to_date").to_owned(),
+        UpdateStage::Available => pholix_ui::t!("update.available").to_owned(),
+        UpdateStage::Downloading => {
+            let percent = update
+                .progress
+                .0
+                .saturating_mul(100)
+                .checked_div(update.progress.1)
+                .unwrap_or(0);
+            pholix_ui::tf!("update.downloading", ("percent", &percent))
+        }
+        UpdateStage::Ready => pholix_ui::t!("update.ready").to_owned(),
+        UpdateStage::Failed => pholix_ui::t!("update.failed").to_owned(),
+    }
+}
+
+/// 主按钮随阶段变化，取消按钮常驻。
+fn update_buttons(update: &UpdateState, theme: &pholix_ui::Theme) -> El {
     let mut buttons = row().w_full().gap(8.0);
-    let confirm = match update.stage {
-        UpdateStage::Available => Some(pholix_ui::t!("update.confirm")),
-        UpdateStage::Ready => Some(pholix_ui::t!("update.install")),
-        UpdateStage::Failed => Some(pholix_ui::t!("update.retry")),
-        _ => None,
-    };
-    if let Some(label) = confirm {
+    if let Some(label) = update_confirm_label(update.stage) {
         buttons = buttons.child(pholix_ui::tap_button(
             label,
             "update-confirm".to_owned(),
-            &theme,
+            theme,
             pholix_ui::Tap::UpdateConfirm,
         ));
     }
@@ -14879,14 +14889,22 @@ fn update_view(state: &AppState, dark: bool) -> El {
     } else {
         pholix_ui::t!("update.cancel")
     };
-    buttons = buttons.child(pholix_ui::tap_button(
+    buttons.child(pholix_ui::tap_button(
         cancel,
         "update-cancel".to_owned(),
-        &theme,
+        theme,
         pholix_ui::Tap::UpdateCancel,
-    ));
-    body = body.child(buttons);
-    pholix_ui::page(&title, &theme, body)
+    ))
+}
+
+/// 各阶段主按钮的文案；没有主操作时为 `None`。
+fn update_confirm_label(stage: UpdateStage) -> Option<&'static str> {
+    match stage {
+        UpdateStage::Available => Some(pholix_ui::t!("update.confirm")),
+        UpdateStage::Ready => Some(pholix_ui::t!("update.install")),
+        UpdateStage::Failed => Some(pholix_ui::t!("update.retry")),
+        _ => None,
+    }
 }
 
 /// 网页解析进行中的播放页：系统 WebView 铺满内容区，上面只有一行状态。
