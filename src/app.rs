@@ -13612,29 +13612,10 @@ impl AppState {
 
     /// 切换直播配置源；未内联频道的源在首次切换时下载。
     fn switch_live_source(&mut self, step: i32) -> bool {
-        let total = self.live_sources.len();
-        if total < 2 {
+        let Some(index) = self.live_source_step(step) else {
             return false;
-        }
-        let index = (self.live_source as i32 + step).rem_euclid(total as i32) as usize;
-        if index == self.live_source {
-            return false;
-        }
-        if let Some(live) = self.live_sources.get_mut(index)
-            && live.groups.is_empty()
-        {
-            let name = live.name.clone();
-            let epg = live.epg.clone();
-            if let Some(text) = fetch_live_source(live) {
-                pholix_live::parser::parse_source(live, &text);
-                if live.name.is_empty() {
-                    live.name = name;
-                }
-                if live.epg.is_empty() {
-                    live.epg = epg;
-                }
-            }
-        }
+        };
+        self.load_live_source_at(index);
         if self
             .live_sources
             .get(index)
@@ -13646,54 +13627,88 @@ impl AppState {
         self.live = Some(LiveState::new(self.live_sources[index].clone()));
         self.epg.clear();
         self.epg_pending = None;
-        self.apply_live_source_label();
-        if let Some(live) = self.live.as_mut() {
-            let names = self
-                .history_db
-                .keeps(1)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|record| record.vod_name)
-                .collect::<Vec<_>>();
-            live.set_favorites(names);
-            let urls = epg_urls(live.live());
-            if !urls.is_empty() {
-                self.epg_pending = Some(load_epg(urls));
+        self.enter_live();
+        true
+    }
+
+    /// 目标源下标；只有一个源或没变化时返回 None。
+    fn live_source_step(&self, step: i32) -> Option<usize> {
+        let total = self.live_sources.len();
+        if total < 2 {
+            return None;
+        }
+        let index = (self.live_source as i32 + step).rem_euclid(total as i32) as usize;
+        (index != self.live_source).then_some(index)
+    }
+
+    /// 源配置若还没有内联频道，先取回文本并解析。
+    fn load_live_source_at(&mut self, index: usize) {
+        let Some(live) = self.live_sources.get_mut(index) else {
+            return;
+        };
+        if !live.groups.is_empty() {
+            return;
+        }
+        let name = live.name.clone();
+        let epg = live.epg.clone();
+        if let Some(text) = fetch_live_source(live) {
+            pholix_live::parser::parse_source(live, &text);
+            if live.name.is_empty() {
+                live.name = name;
+            }
+            if live.epg.is_empty() {
+                live.epg = epg;
             }
         }
+    }
+
+    /// 进入直播页：源标签、收藏台、EPG 与封面。
+    fn enter_live(&mut self) {
+        self.apply_live_source_label();
+        self.load_live_favorites();
+        self.queue_live_epg();
         self.refresh_epg_labels();
         self.epg_tick = 0.0;
         self.reset_covers();
         self.queue_live_covers();
-        true
+    }
+
+    /// 收藏的直播台名同步到当前源。
+    fn load_live_favorites(&mut self) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let names = self
+            .history_db
+            .keeps(1)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|record| record.vod_name)
+            .collect::<Vec<_>>();
+        live.set_favorites(names);
+    }
+
+    /// EPG 尚未加载时按当前源排一次下载。
+    fn queue_live_epg(&mut self) {
+        if !self.epg.is_empty() || self.epg_pending.is_some() {
+            return;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let urls = epg_urls(live.live());
+        if urls.is_empty() {
+            return;
+        }
+        self.epg_pending = Some(load_epg(urls));
     }
 
     fn open_live(&mut self) -> bool {
         if self.live.is_none() {
             self.load_live_sources();
         }
-        self.apply_live_source_label();
-        if let Some(live) = self.live.as_mut() {
-            let names = self
-                .history_db
-                .keeps(1)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|record| record.vod_name)
-                .collect::<Vec<_>>();
-            live.set_favorites(names);
-            if self.epg.is_empty() && self.epg_pending.is_none() {
-                let urls = epg_urls(live.live());
-                if !urls.is_empty() {
-                    self.epg_pending = Some(load_epg(urls));
-                }
-            }
-        }
-        self.refresh_epg_labels();
-        self.epg_tick = 0.0;
-        self.reset_covers();
         self.screen = Screen::Live;
-        self.queue_live_covers();
+        self.enter_live();
         true
     }
 }
