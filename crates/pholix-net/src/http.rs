@@ -348,6 +348,14 @@ impl HttpClient {
         finish(self.builder(request)?)
     }
 
+    /// 执行带二进制正文的请求（protobuf 等）。
+    ///
+    /// # Errors
+    /// URL、方法、头或网络失败。
+    pub fn execute_bytes(&self, request: &Request, body: &[u8]) -> Result<HttpResponse, NetError> {
+        finish(self.builder(request)?.body(body.to_vec()))
+    }
+
     /// 发起请求但不读取正文；调用方按块读取（插件 `stream`/`openStream`）。
     ///
     /// # Errors
