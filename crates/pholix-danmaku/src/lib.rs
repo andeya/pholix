@@ -4,6 +4,47 @@
 //! `<d p="时间,模式,字号,颜色,...">文本</d>`。渲染由播放器 UI 负责，
 //! 本 crate 只产出按时间排序的条目。
 
+/// 弹幕抓取或解析失败；消息保留底层原因，可直接写进界面提示。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DanmakuError(String);
+
+impl DanmakuError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+
+    /// 把任意错误的文本形式收进本类型（JSON/IO/HTTP 等）。
+    pub fn from_display(error: impl std::fmt::Display) -> Self {
+        Self(error.to_string())
+    }
+}
+
+impl std::fmt::Display for DanmakuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DanmakuError {}
+
+impl From<String> for DanmakuError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<&str> for DanmakuError {
+    fn from(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
 pub mod parser;
 pub mod source;
 

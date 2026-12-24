@@ -3,6 +3,9 @@
 //! 载荷字段取自 TV 抓取代码与同协议社区实现；未能拿到 media3 私有
 //! `*Parser` 源码，字段名按实际响应固定，未知字段忽略。
 
+
+use crate::DanmakuError;
+
 use serde_json::Value;
 
 use crate::Entry;
@@ -11,7 +14,7 @@ use crate::Entry;
 ///
 /// # Errors
 /// 正文不是 JSON，或顶层没有 `barrage_list` 数组。
-pub fn parse_qq(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+pub fn parse_qq(bytes: &[u8]) -> Result<Vec<Entry>, DanmakuError> {
     let root: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let list = root
         .get("barrage_list")
@@ -68,7 +71,7 @@ pub fn parse_qq(bytes: &[u8]) -> Result<Vec<Entry>, String> {
 ///
 /// # Errors
 /// 正文不是 JSON，或缺少 `data.items`/数组。
-pub fn parse_mgtv(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+pub fn parse_mgtv(bytes: &[u8]) -> Result<Vec<Entry>, DanmakuError> {
     let root: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let list = root
         .get("data")
@@ -103,7 +106,7 @@ pub fn parse_mgtv(bytes: &[u8]) -> Result<Vec<Entry>, String> {
 ///
 /// # Errors
 /// JSON 层缺失、`code != 1` 或条目结构非法。
-pub fn parse_youku(response: &str) -> Result<Vec<Entry>, String> {
+pub fn parse_youku(response: &str) -> Result<Vec<Entry>, DanmakuError> {
     let root: Value = serde_json::from_str(response).map_err(|error| error.to_string())?;
     let root = if let Some(inner) = root
         .get("data")
@@ -119,9 +122,9 @@ pub fn parse_youku(response: &str) -> Result<Vec<Entry>, String> {
         code.and_then(Value::as_i64) == Some(1) || code.and_then(Value::as_str) == Some("1");
     if !success {
         let snippet: String = root.to_string().chars().take(160).collect();
-        return Err(format!(
+        return Err(DanmakuError::new(format!(
             "Youku danmaku API returned a non-success result: {snippet}"
-        ));
+        )));
     }
     let list = root
         .get("data")
@@ -179,7 +182,7 @@ pub fn parse_youku(response: &str) -> Result<Vec<Entry>, String> {
 ///
 /// # Errors
 /// 载荷既不是 protobuf 也没有可解析的 XML。
-pub fn parse_iqiyi(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+pub fn parse_iqiyi(bytes: &[u8]) -> Result<Vec<Entry>, DanmakuError> {
     if bytes
         .iter()
         .find(|byte| !byte.is_ascii_whitespace())
@@ -252,7 +255,7 @@ fn iqiyi_entry(entry: &[u8]) -> Option<Entry> {
     })
 }
 
-fn parse_iqiyi_xml(xml: &str) -> Result<Vec<Entry>, String> {
+fn parse_iqiyi_xml(xml: &str) -> Result<Vec<Entry>, DanmakuError> {
     use quick_xml::Reader;
     use quick_xml::events::Event;
 

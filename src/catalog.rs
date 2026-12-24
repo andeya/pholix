@@ -1022,7 +1022,7 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
             .spawn(move || {
                 let entries = with_client(|client| {
                     pholix_danmaku::fetch::fetch(&url, 0, client)
-                        .map_err(pholix_spider::SpiderError::new)
+                        .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
                 })
                 .unwrap_or_default();
                 let _ = tx.send(entries);
@@ -1036,7 +1036,8 @@ pub fn danmaku(url: String, wake: Option<Waker>) -> Option<Receiver<Vec<pholix_d
     #[cfg(target_arch = "wasm32")]
     {
         let entries = with_client(|client| {
-            pholix_danmaku::fetch::fetch(&url, 0, client).map_err(pholix_spider::SpiderError::new)
+            pholix_danmaku::fetch::fetch(&url, 0, client)
+                .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
         })
         .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
@@ -1063,7 +1064,7 @@ pub fn search_danmaku(
             .spawn(move || {
                 let result = with_client(|client| {
                     pholix_danmaku::search::fetch(&api_url, &name, &episode, client)
-                        .map_err(pholix_spider::SpiderError::new)
+                        .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
                 })
                 .map_err(|error| error.to_string());
                 let _ = tx.send(result);
@@ -1078,7 +1079,7 @@ pub fn search_danmaku(
     {
         let result = with_client(|client| {
             pholix_danmaku::search::fetch(&api_url, &name, &episode, client)
-                .map_err(pholix_spider::SpiderError::new)
+                .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
         })
         .map_err(|error| error.to_string());
         let (tx, rx) = mpsc::channel();
@@ -1548,7 +1549,7 @@ fn client() -> Result<pholix_net::http::HttpClient, String> {
 fn with_client<T>(
     run: impl FnOnce(&pholix_net::http::HttpClient) -> Result<T, pholix_spider::SpiderError>,
 ) -> Result<T, pholix_spider::SpiderError> {
-    let client = client().map_err(pholix_spider::SpiderError::new)?;
+    let client = client().map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
     run(&client)
 }
 

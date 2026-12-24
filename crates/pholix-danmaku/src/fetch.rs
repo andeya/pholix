@@ -1,5 +1,8 @@
 //! 原生宿主的分段抓取（TV `*Fetcher` 的 `fetchBytes` 与解析链路）。
 
+
+use crate::DanmakuError;
+
 use std::collections::BTreeMap;
 
 use pholix_net::http::{HttpClient, HttpResponse, Request};
@@ -12,26 +15,26 @@ use crate::{Entry, MAX_RESPONSE_BYTES, parser, source};
 ///
 /// # Errors
 /// URL 不属于任何平台、接口失败、响应超限或载荷格式非法。
-pub fn fetch(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, String> {
+pub fn fetch(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     match source::Source::for_url(url) {
         Some(source::Source::Bili) => fetch_bili(url, client),
         Some(source::Source::Qq) => fetch_qq(url, duration_ms, client),
         Some(source::Source::Youku) => fetch_youku(url, duration_ms, client),
         Some(source::Source::Mgtv) => fetch_mgtv(url, duration_ms, client),
         Some(source::Source::Iqiyi) => fetch_iqiyi(url, duration_ms, client),
-        None => Err("unsupported danmaku source".to_owned()),
+        None => Err(DanmakuError::new("unsupported danmaku source")),
     }
 }
 
-fn fetch_bili(url: &str, client: &HttpClient) -> Result<Vec<Entry>, String> {
+fn fetch_bili(url: &str, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     let headers = headers_for(source::Source::Bili);
     let page = get_text(client, url, &headers)?;
-    let cid = crate::cid_from_html(&page).ok_or_else(|| "B 站页面没有 cid".to_owned())?;
+    let cid = crate::cid_from_html(&page).ok_or_else(|| DanmakuError::new("B 站页面没有 cid"))?;
     let xml = get_text(client, &crate::comment_url(&cid), &headers)?;
-    crate::parse_bili(&xml).map_err(|error| error.to_string())
+    crate::parse_bili(&xml).map_err(DanmakuError::from_display)
 }
 
-fn fetch_qq(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, String> {
+fn fetch_qq(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     let headers = headers_for(source::Source::Qq);
     let vid =
         source::qq_vid(url).ok_or_else(|| format!("Cannot extract vid from QQ URL: {url}"))?;
@@ -42,7 +45,7 @@ fn fetch_qq(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entr
         let seconds = source::field_digits(&info, "\"duration\"")
             .and_then(|digits| digits.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
-            .ok_or_else(|| "Cannot extract duration from QQ info response".to_owned())?;
+            .ok_or_else(|| DanmakuError::new("Cannot extract duration from QQ info response"))?;
         seconds * 1000
     };
     let mut entries = Vec::new();
@@ -54,7 +57,7 @@ fn fetch_qq(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entr
     Ok(entries)
 }
 
-fn fetch_youku(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, String> {
+fn fetch_youku(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     let headers = headers_for(source::Source::Youku);
     let content = if source::youku_show_id(url).is_some() {
         get_text(client, url, &headers)?
@@ -69,7 +72,7 @@ fn fetch_youku(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<E
         let info = get_text(client, &source::youku_info_url(&vid), &headers)?;
         json_float(&info, "duration")
             .filter(|seconds| *seconds > 0.0)
-            .ok_or_else(|| "Cannot parse duration from Youku OpenAPI response".to_owned())?
+            .ok_or_else(|| DanmakuError::new("Cannot parse duration from Youku OpenAPI response"))?
     };
     let (token, cookie) = youku_token(client)?;
     let guid = youku_guid(client);
@@ -94,7 +97,7 @@ fn fetch_youku(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<E
     Ok(entries)
 }
 
-fn fetch_mgtv(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, String> {
+fn fetch_mgtv(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     let headers = headers_for(source::Source::Mgtv);
     let (cid, vid) = source::mgtv_ids(url).ok_or_else(|| format!("Not an MGTV URL: {url}"))?;
     let duration_ms = if duration_ms > 0 {
@@ -119,7 +122,7 @@ fn fetch_mgtv(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<En
                 .map(|base| source::mgtv_segment_url(base, number))
                 .collect()
         };
-        let mut failure: Option<String> = None;
+        let mut failure: Option<DanmakuError> = None;
         let mut loaded = None;
         for segment_url in urls {
             match get_bytes(client, &segment_url, &headers)
@@ -133,14 +136,14 @@ fn fetch_mgtv(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<En
             }
         }
         let segment =
-            loaded.ok_or_else(|| failure.unwrap_or_else(|| "No MGTV danmaku URL".to_owned()))?;
+            loaded.ok_or_else(|| failure.unwrap_or_else(|| DanmakuError::new("No MGTV danmaku URL")))?;
         entries.extend(segment);
     }
     sort(&mut entries);
     Ok(entries)
 }
 
-fn fetch_iqiyi(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, String> {
+fn fetch_iqiyi(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<Entry>, DanmakuError> {
     let headers = headers_for(source::Source::Iqiyi);
     let page_url = if url.contains("mesh.if.iqiyi.com") {
         let json = get_text(client, url, &headers)?;
@@ -156,19 +159,19 @@ fn fetch_iqiyi(url: &str, duration_ms: u64, client: &HttpClient) -> Result<Vec<E
     accel_headers.insert("User-Agent".to_owned(), crate::USER_AGENT.to_owned());
     let javascript = get_text(client, source::IQIYI_ACCEL_URL, &accel_headers)?;
     let tvid = source::iqiyi_tvid(&javascript)
-        .ok_or_else(|| "Cannot extract tvid from iQIYI accelerator.js".to_owned())?;
+        .ok_or_else(|| DanmakuError::new("Cannot extract tvid from iQIYI accelerator.js"))?;
     let duration_ms = if duration_ms > 0 {
         duration_ms
     } else {
         let seconds = source::iqiyi_duration_sec(&javascript)
             .filter(|seconds| *seconds > 0)
-            .ok_or_else(|| "Cannot extract duration from iQIYI accelerator.js".to_owned())?;
+            .ok_or_else(|| DanmakuError::new("Cannot extract duration from iQIYI accelerator.js"))?;
         seconds * 1000
     };
     let mut entries = Vec::new();
     for number in 1..=source::segment_count(duration_ms) {
         let segment_url = source::iqiyi_segment_url(&tvid, number)
-            .ok_or_else(|| "Cannot build iQIYI segment URL".to_owned())?;
+            .ok_or_else(|| DanmakuError::new("Cannot build iQIYI segment URL"))?;
         let body = get_bytes(client, &segment_url, &headers)?;
         let decoded = brotli_or_text(&body)?;
         entries.extend(parser::parse_iqiyi(&decoded)?);
@@ -190,11 +193,11 @@ fn youku_guid(client: &HttpClient) -> String {
         .unwrap_or_else(|| source::YOUKU_GUID.to_owned())
 }
 
-fn youku_token(client: &HttpClient) -> Result<(String, String), String> {
+fn youku_token(client: &HttpClient) -> Result<(String, String), DanmakuError> {
     let headers = BTreeMap::from([("User-Agent".to_owned(), crate::USER_AGENT.to_owned())]);
     let response = request(client, source::YOUKU_TOKEN_URL, &headers, None)?;
     let full = set_cookie(&response, "_m_h5_tk")
-        .ok_or_else(|| "Cannot obtain _m_h5_tk cookie from Youku".to_owned())?;
+        .ok_or_else(|| DanmakuError::new("Cannot obtain _m_h5_tk cookie from Youku"))?;
     let sign = full.split('_').next().unwrap_or(&full).to_owned();
     let enc = set_cookie(&response, "_m_h5_tk_enc").unwrap_or_default();
     Ok((sign, format!("_m_h5_tk={full};_m_h5_tk_enc={enc}")))
@@ -231,7 +234,7 @@ fn get_text(
     client: &HttpClient,
     url: &str,
     headers: &BTreeMap<String, String>,
-) -> Result<String, String> {
+) -> Result<String, DanmakuError> {
     let response = request(client, url, headers, None)?;
     Ok(response.text())
 }
@@ -240,7 +243,7 @@ fn get_bytes(
     client: &HttpClient,
     url: &str,
     headers: &BTreeMap<String, String>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, DanmakuError> {
     let response = request(client, url, headers, None)?;
     Ok(response.body)
 }
@@ -250,7 +253,7 @@ fn post(
     url: &str,
     headers: &BTreeMap<String, String>,
     body: String,
-) -> Result<String, String> {
+) -> Result<String, DanmakuError> {
     let response = request(client, url, headers, Some(body))?;
     Ok(response.text())
 }
@@ -260,7 +263,7 @@ fn request(
     url: &str,
     headers: &BTreeMap<String, String>,
     body: Option<String>,
-) -> Result<HttpResponse, String> {
+) -> Result<HttpResponse, DanmakuError> {
     let mut request = Request::new(url);
     request.options.headers = headers.clone();
     if let Some(body) = body {
@@ -271,10 +274,10 @@ fn request(
         .execute(&request)
         .map_err(|error| error.to_string())?;
     if !response.is_success() {
-        return Err(format!("HTTP {} for {url}", response.status));
+        return Err(DanmakuError::new(format!("HTTP {} for {url}", response.status)));
     }
     if response.body.len() > MAX_RESPONSE_BYTES {
-        return Err(format!("Danmaku response exceeds limit for {url}"));
+        return Err(DanmakuError::new(format!("Danmaku response exceeds limit for {url}")));
     }
     Ok(response)
 }
@@ -293,7 +296,7 @@ fn json_string(text: &str, key: &str) -> Option<String> {
     value.get("data")?.get(key)?.as_str().map(str::to_owned)
 }
 
-fn brotli_or_text(bytes: &[u8]) -> Result<Vec<u8>, String> {
+fn brotli_or_text(bytes: &[u8]) -> Result<Vec<u8>, DanmakuError> {
     if bytes.first() == Some(&b'<') {
         return Ok(bytes.to_vec());
     }
