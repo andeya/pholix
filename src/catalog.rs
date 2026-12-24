@@ -1145,19 +1145,8 @@ fn live_danmaku_entry(item: &serde_json::Value) -> Option<pholix_danmaku::Entry>
     if text.trim().is_empty() || text.chars().count() > 4096 {
         return None;
     }
-    let mode = match object.get("type").and_then(serde_json::Value::as_u64) {
-        None => 1,
-        Some(1) => 1,
-        Some(4) => 4,
-        Some(5) => 5,
-        Some(6) => 1,
-        Some(_) => return None,
-    };
-    let size = match object.get("size").and_then(serde_json::Value::as_f64) {
-        None => 25.0,
-        Some(size) if (0.0..=96.0).contains(&size) => size as f32,
-        Some(_) => return None,
-    };
+    let mode = danmaku_mode(object.get("type"))?;
+    let size = danmaku_size(object.get("size"))?;
     let color = object
         .get("color")
         .and_then(serde_json::Value::as_u64)
@@ -1169,6 +1158,25 @@ fn live_danmaku_entry(item: &serde_json::Value) -> Option<pholix_danmaku::Entry>
         color,
         text: text.to_owned(),
     })
+}
+
+/// 弹幕模式：TV 只认 1/4/5，6 与缺省等同滚动，其余直接丢弃。
+fn danmaku_mode(value: Option<&serde_json::Value>) -> Option<u8> {
+    match value.and_then(serde_json::Value::as_u64) {
+        None => Some(1),
+        Some(1 | 6) => Some(1),
+        Some(4) => Some(4),
+        Some(5) => Some(5),
+        Some(_) => None,
+    }
+}
+
+/// 字号：0–96 之外视为非法，缺省 25。
+fn danmaku_size(value: Option<&serde_json::Value>) -> Option<f32> {
+    let Some(size) = value.and_then(serde_json::Value::as_f64) else {
+        return Some(25.0);
+    };
+    (0.0..=96.0).contains(&size).then_some(size as f32)
 }
 
 /// 订阅插件直播弹幕；每个条目单独回传，时间由调用方按播放进度填充。
