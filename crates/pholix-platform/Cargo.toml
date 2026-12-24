@@ -8,12 +8,18 @@ publish = false
 [dependencies]
 pholix-core = { path = "../pholix-core" }
 pholix-net = { path = "../pholix-net" }
+pholix-webview = { path = "../pholix-webview" }
 rune-notify = { workspace = true }
 serde_json = "1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 rune-core = { workspace = true }
+
+# 系统 WebView 的子视图模式只有 macOS/Windows 有（iOS/Android 见 src/webview.rs 注释）。
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+rune = { workspace = true }
+wry = "0.53"
 
 [lints]
 workspace = true

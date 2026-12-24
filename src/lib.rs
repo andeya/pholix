@@ -7,6 +7,7 @@
 pub mod app;
 mod catalog;
 mod report;
+mod webparse;
 
 /// 桌面、Android、iOS 共用的启动函数。
 pub fn start() {
