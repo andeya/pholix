@@ -1609,7 +1609,11 @@ mod tests {
                 let _ = socket.write_all(body);
             }
         });
-        format!("http://{address}/spider.js")
+        // 端口会被系统复用：给路径加随机段，避免进程级源码缓存命中上一个测试的插件。
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NONCE: AtomicU64 = AtomicU64::new(1);
+        let nonce = NONCE.fetch_add(1, Ordering::Relaxed);
+        format!("http://{address}/spider.js?nonce={nonce}")
     }
 
     fn serve_plugin() -> String {
