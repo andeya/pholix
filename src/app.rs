@@ -4501,9 +4501,26 @@ impl DialogState {
     }
 
     fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = tok::theme(dark);
-        let mut body = col().key("dialog").gap(8.0);
+        let t = tok::theme(theme.is_dark());
+        let mut body = self.view_header(col().key("dialog").gap(8.0), theme);
+        for (index, field) in self.fields.iter().enumerate() {
+            body = self.view_field(body, index, field, theme);
+        }
+        for (index, button) in self.buttons.iter().enumerate() {
+            body = body.child(dialog_button_row(self, index, button, theme));
+        }
+        body = body.child(
+            text(pholix_ui::t!("dialog.help"))
+                .key("dialog-help")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+        pholix_ui::page(&self.title, theme, body)
+    }
+
+    /// 顶部：消息正文、复制入口、二维码、图片与错误行。
+    fn view_header(&self, mut body: El, theme: &pholix_ui::Theme) -> El {
+        let t = tok::theme(theme.is_dark());
         if !self.message.is_empty() {
             body = body.child(
                 text(self.message.clone())
@@ -4547,47 +4564,35 @@ impl DialogState {
                     .color(t.indicator),
             );
         }
-        for (index, field) in self.fields.iter().enumerate() {
-            let label = if field.enabled {
-                field.label.clone()
-            } else {
-                pholix_ui::tf!("dialog.disabled", ("label", &field.label))
-            };
-            if field.kind == DialogKind::MultiSelect {
-                let choices = field
-                    .options
-                    .iter()
-                    .zip(&field.checked)
-                    .enumerate()
-                    .map(|(option, ((_, label), checked))| {
-                        let mark = if *checked { "☑" } else { "☐" };
-                        if option == field.selected {
-                            format!("▸{mark}{label}")
-                        } else {
-                            format!("{mark}{label}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                body = body.child(pholix_ui::tap_row(
-                    &pholix_ui::tf!("dialog.field_value", ("label", &label), ("value", &choices)),
-                    self.cursor == index,
-                    format!("dialog-field-{index}"),
-                    theme,
-                    pholix_ui::Tap::DialogField(index),
-                ));
-                if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
-                    body = body.child(
-                        text(error.to_owned())
-                            .key(format!("dialog-field-error-{index}"))
-                            .font(type_::LABEL)
-                            .color(t.indicator),
-                    );
-                }
-                continue;
-            }
-            if field.kind == DialogKind::Select {
-                let label = pholix_ui::tf!(
+        body
+    }
+
+    /// 一个字段：多选与单选是行，其余是输入框；错误行跟随其后。
+    fn view_field(
+        &self,
+        mut body: El,
+        index: usize,
+        field: &DialogField,
+        theme: &pholix_ui::Theme,
+    ) -> El {
+        let label = dialog_field_label(field);
+        if field.kind == DialogKind::MultiSelect {
+            body = body.child(pholix_ui::tap_row(
+                &pholix_ui::tf!(
+                    "dialog.field_value",
+                    ("label", &label),
+                    ("value", &dialog_multiselect_text(field))
+                ),
+                self.cursor == index,
+                format!("dialog-field-{index}"),
+                theme,
+                pholix_ui::Tap::DialogField(index),
+            ));
+            return dialog_field_error(body, field, index, theme);
+        }
+        if field.kind == DialogKind::Select {
+            body = body.child(pholix_ui::tap_row(
+                &pholix_ui::tf!(
                     "dialog.field_value",
                     ("label", &label),
                     (
@@ -4597,81 +4602,104 @@ impl DialogState {
                             .get(field.selected)
                             .map_or("", |(_, label)| label)
                     )
-                );
-                body = body.child(pholix_ui::tap_row(
-                    &label,
-                    self.cursor == index,
-                    format!("dialog-field-{index}"),
-                    theme,
-                    pholix_ui::Tap::DialogField(index),
-                ));
-                if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
-                    body = body.child(
-                        text(error.to_owned())
-                            .key(format!("dialog-field-error-{index}"))
-                            .font(type_::LABEL)
-                            .color(t.indicator),
-                    );
-                }
-                continue;
-            }
-            body = body.child(
-                text(label)
-                    .key(format!("dialog-label-{index}"))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            );
-            let input = text_input(&field.edit, type_::BODY.lh(24.0))
-                .key(format!("dialog-field-{index}"))
-                .w_full()
-                .disabled(self.busy())
-                .color(t.text)
-                .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
-                .on_input_key(
-                    |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
-                        Key::Down => state.move_focus(1),
-                        Key::Up => state.move_focus(-1),
-                        Key::Enter => state.activate(),
-                        _ => false,
-                    },
-                )
-                .on_submit(|state: &mut Self, _tx: &mut Tx| {
-                    state.activate();
-                });
-            body = body.child(input);
-            if let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) {
-                body = body.child(
-                    text(error.to_owned())
-                        .key(format!("dialog-field-error-{index}"))
-                        .font(type_::LABEL)
-                        .color(t.indicator),
-                );
-            }
-        }
-        for (index, button) in self.buttons.iter().enumerate() {
-            let label = if self.action == Some(index) {
-                pholix_ui::t!("dialog.processing").to_owned()
-            } else if button.enabled {
-                button.label.clone()
-            } else {
-                pholix_ui::tf!("dialog.disabled", ("label", &button.label))
-            };
-            body = body.child(pholix_ui::tap_row(
-                &label,
-                self.cursor == self.fields.len() + index,
-                format!("dialog-button-{index}"),
+                ),
+                self.cursor == index,
+                format!("dialog-field-{index}"),
                 theme,
-                pholix_ui::Tap::DialogButton(index),
+                pholix_ui::Tap::DialogField(index),
             ));
+            return dialog_field_error(body, field, index, theme);
         }
+        let t = tok::theme(theme.is_dark());
         body = body.child(
-            text(pholix_ui::t!("dialog.help"))
-                .key("dialog-help")
+            text(label)
+                .key(format!("dialog-label-{index}"))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         );
-        pholix_ui::page(&self.title, theme, body)
+        let input = text_input(&field.edit, type_::BODY.lh(24.0))
+            .key(format!("dialog-field-{index}"))
+            .w_full()
+            .disabled(self.busy())
+            .color(t.text)
+            .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
+            .on_input_key(
+                |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
+                    Key::Down => state.move_focus(1),
+                    Key::Up => state.move_focus(-1),
+                    Key::Enter => state.activate(),
+                    _ => false,
+                },
+            )
+            .on_submit(|state: &mut Self, _tx: &mut Tx| {
+                state.activate();
+            });
+        body = body.child(input);
+        dialog_field_error(body, field, index, theme)
     }
+}
+
+/// 字段标题；停用时标注出来而不是隐藏。
+fn dialog_field_label(field: &DialogField) -> String {
+    if field.enabled {
+        return field.label.clone();
+    }
+    pholix_ui::tf!("dialog.disabled", ("label", &field.label))
+}
+
+/// 多选项的一行文本：勾选位图 + 当前聚焦项的前缀。
+fn dialog_multiselect_text(field: &DialogField) -> String {
+    field
+        .options
+        .iter()
+        .zip(&field.checked)
+        .enumerate()
+        .map(|(option, ((_, label), checked))| {
+            let mark = if *checked { "☑" } else { "☐" };
+            if option == field.selected {
+                format!("▸{mark}{label}")
+            } else {
+                format!("{mark}{label}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 字段的校验错误行；没有错误就原样返回。
+fn dialog_field_error(body: El, field: &DialogField, index: usize, theme: &pholix_ui::Theme) -> El {
+    let Some(error) = field.error.as_deref().filter(|error| !error.is_empty()) else {
+        return body;
+    };
+    body.child(
+        text(error.to_owned())
+            .key(format!("dialog-field-error-{index}"))
+            .font(type_::LABEL)
+            .color(tok::theme(theme.is_dark()).indicator),
+    )
+}
+
+/// 一个按钮行：执行中显示「处理中」，停用则标注。
+fn dialog_button_row(
+    dialog: &DialogState,
+    index: usize,
+    button: &DialogButton,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let label = if dialog.action == Some(index) {
+        pholix_ui::t!("dialog.processing").to_owned()
+    } else if button.enabled {
+        button.label.clone()
+    } else {
+        pholix_ui::tf!("dialog.disabled", ("label", &button.label))
+    };
+    pholix_ui::tap_row(
+        &label,
+        dialog.cursor == dialog.fields.len() + index,
+        format!("dialog-button-{index}"),
+        theme,
+        pholix_ui::Tap::DialogButton(index),
+    )
 }
 /// 一个输入字段：名称唯一、类型合法、边界与初值可解析。
 fn dialog_field(
