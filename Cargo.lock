@@ -3580,8 +3580,10 @@ name = "pholix-platform"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "pholix-audio",
  "pholix-core",
  "pholix-net",
+ "pholix-playback",
  "pholix-webview",
  "rune",
  "rune-core",
