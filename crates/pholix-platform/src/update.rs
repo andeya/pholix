@@ -3,6 +3,8 @@
 //! 纯逻辑（选择版本、说明分段、校验和）在 `pholix-core::update`；这里负责网络、磁盘与
 //! 平台交互，并把「打开下载好的包」还是「打开发布页」交给宿主 `Tx` 执行。
 
+use crate::PlatformError;
+
 use pholix_core::update::{UpdatePackage, release_notes, select_release};
 use pholix_net::http::HttpClient;
 use pholix_net::http::Request;
@@ -21,10 +23,10 @@ pub struct ReleaseInfo {
 ///
 /// # Errors
 /// 仓库为空或含空白/控制字符。
-pub fn releases_url(repo: &str) -> Result<String, String> {
+pub fn releases_url(repo: &str) -> Result<String, PlatformError> {
     let repo = repo.trim();
     if repo.is_empty() || repo.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
-        return Err("更新仓库地址非法".to_owned());
+        return Err(PlatformError::new("更新仓库地址非法"));
     }
     Ok(format!(
         "https://api.github.com/repos/{repo}/releases?per_page=100"
@@ -46,7 +48,7 @@ pub fn parse_release(
     current_version: &str,
     asset_name: &str,
     leanback: bool,
-) -> Result<Option<ReleaseInfo>, String> {
+) -> Result<Option<ReleaseInfo>, PlatformError> {
     let value: Value = serde_json::from_str(releases_json)
         .map_err(|error| format!("解析更新列表失败：{error}"))?;
     let Some(package) = select_release(&value, current_version, asset_name)? else {
@@ -80,7 +82,7 @@ pub fn parse_release(
 ///
 /// # Errors
 /// 仓库非法、网络错误或非 2xx 响应。
-pub fn fetch_releases(client: &HttpClient, repo: &str) -> Result<String, String> {
+pub fn fetch_releases(client: &HttpClient, repo: &str) -> Result<String, PlatformError> {
     let url = releases_url(repo)?;
     let mut options = RequestOptions::default();
     options.headers.insert(
@@ -91,7 +93,7 @@ pub fn fetch_releases(client: &HttpClient, repo: &str) -> Result<String, String>
         .execute(&Request { url, options })
         .map_err(|error| format!("检查更新失败：{error}"))?;
     if !response.is_success() {
-        return Err(format!("检查更新失败：HTTP {}", response.status));
+        return Err(PlatformError::new(format!("检查更新失败：HTTP {}", response.status)));
     }
     Ok(response.text())
 }
@@ -106,7 +108,7 @@ pub fn check_releases(
     current_version: &str,
     asset_name: &str,
     leanback: bool,
-) -> Result<Option<ReleaseInfo>, String> {
+) -> Result<Option<ReleaseInfo>, PlatformError> {
     let text = fetch_releases(client, repo)?;
     parse_release(&text, current_version, asset_name, leanback)
 }
@@ -142,12 +144,12 @@ pub fn download_package(
     dir: &std::path::Path,
     mut progress: impl FnMut(u64, u64),
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<std::path::PathBuf, PlatformError> {
     use std::io::Write as _;
     use std::sync::atomic::Ordering;
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("已取消更新下载".to_owned());
+        return Err(PlatformError::new("已取消更新下载"));
     }
     std::fs::create_dir_all(dir).map_err(|error| format!("创建更新目录失败：{error}"))?;
     let target = dir.join(package.file_name());
@@ -166,7 +168,7 @@ pub fn download_package(
         std::fs::rename(&part, &target).map_err(|error| format!("保存更新包失败：{error}"))?;
         if let Err(error) = package.verify_file(&target) {
             let _ = std::fs::remove_file(&target);
-            return Err(error);
+            return Err(PlatformError::new(error.to_string()));
         }
         progress(package.size, package.size);
         return Ok(target);
@@ -187,7 +189,7 @@ pub fn download_package(
         })
         .map_err(|error| format!("下载更新失败：{error}"))?;
     if !(200..300).contains(&stream.status) {
-        return Err(format!("下载更新失败：HTTP {}", stream.status));
+        return Err(PlatformError::new(format!("下载更新失败：HTTP {}", stream.status)));
     }
     let append = offset > 0 && stream.status == 206;
     let mut file = if append {
@@ -206,7 +208,7 @@ pub fn download_package(
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = file.flush();
-            return Err("已取消更新下载".to_owned());
+            return Err(PlatformError::new("已取消更新下载"));
         }
         let read = stream
             .read(&mut buffer)
@@ -218,7 +220,7 @@ pub fn download_package(
         if written > package.size {
             drop(file);
             let _ = std::fs::remove_file(&part);
-            return Err("更新包大小不匹配".to_owned());
+            return Err(PlatformError::new("更新包大小不匹配"));
         }
         file.write_all(&buffer[..read])
             .map_err(|error| format!("保存更新包失败：{error}"))?;
@@ -228,12 +230,12 @@ pub fn download_package(
         .map_err(|error| format!("保存更新包失败：{error}"))?;
     drop(file);
     if written != package.size {
-        return Err("更新包下载不完整".to_owned());
+        return Err(PlatformError::new("更新包下载不完整"));
     }
     std::fs::rename(&part, &target).map_err(|error| format!("保存更新包失败：{error}"))?;
     if let Err(error) = package.verify_file(&target) {
         let _ = std::fs::remove_file(&target);
-        return Err(error);
+        return Err(PlatformError::new(error.to_string()));
     }
     progress(package.size, package.size);
     Ok(target)
@@ -435,7 +437,7 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let _ = std::fs::remove_file(&path);
         let error = download_package(&client, &package, &dir, |_, _| {}, &cancel);
-        assert_eq!(error, Err("已取消更新下载".to_owned()));
+        assert_eq!(error, Err(PlatformError::new("已取消更新下载")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -553,6 +553,7 @@ impl AppState {
                             pholix_platform::update::check_releases(
                                 &client, &repo, &version, &asset, true,
                             )
+                            .map_err(|error| error.to_string())
                         });
                 let _ = tx.send(UpdateEvent::Checked(result));
                 if let Some(wake) = wake {
@@ -725,6 +726,7 @@ impl AppState {
                             },
                             &cancel,
                         )
+                        .map_err(|error| error.to_string())
                     });
             let _ = tx.send(UpdateEvent::Downloaded(result));
             if let Some(wake) = wake {

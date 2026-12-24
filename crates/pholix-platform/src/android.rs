@@ -4,15 +4,17 @@
 //! 同名 Android API，不写 Java/Kotlin 胶水。上下文取 `ActivityThread.getApplication()`，
 //! 因此所有 Intent 都带 `FLAG_ACTIVITY_NEW_TASK`。其它平台返回「不支持」，由上层回退。
 
+use crate::PlatformError;
+
 use std::path::Path;
 
 /// 用系统默认应用打开 `uri`（`ACTION_VIEW`），`mime` 非空时一并设置类型。
 ///
 /// # Errors
 /// 非 Android 目标、JNI 不可用或 Activity 拒绝该 Intent。
-pub fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
+pub fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), PlatformError> {
     if uri.trim().is_empty() {
-        return Err("外部地址为空".to_owned());
+        return Err(PlatformError::new("外部地址为空"));
     }
     #[cfg(target_os = "android")]
     {
@@ -21,7 +23,7 @@ pub fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = mime;
-        Err("当前平台不支持外部拉起".to_owned())
+        Err(PlatformError::new("当前平台不支持外部拉起"))
     }
 }
 
@@ -29,7 +31,7 @@ pub fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
 ///
 /// # Errors
 /// 非 Android 目标、读包失败、缺 `REQUEST_INSTALL_PACKAGES` 或系统拒绝会话。
-pub fn install_package(path: &Path) -> Result<(), String> {
+pub fn install_package(path: &Path) -> Result<(), PlatformError> {
     #[cfg(target_os = "android")]
     {
         imp::install_package(path)
@@ -37,7 +39,7 @@ pub fn install_package(path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = path;
-        Err("当前平台不支持安装 APK".to_owned())
+        Err(PlatformError::new("当前平台不支持安装 APK"))
     }
 }
 
@@ -61,7 +63,7 @@ mod imp {
     const CHUNK: usize = 64 * 1024;
 
     /// 进程内已创建的 JVM；首次使用时向 JNI 查询。
-    static VM: LazyLock<Result<JavaVM, String>> = LazyLock::new(create_vm);
+    static VM: LazyLock<Result<JavaVM, PlatformError>> = LazyLock::new(create_vm);
 
     /// JNI 调用与本地 IO 的统一错误。
     pub(super) enum BridgeError {
@@ -103,10 +105,10 @@ mod imp {
     ///
     /// Android 应用进程不能调用 `JNI_GetCreatedJavaVMs`（NDK 不导出该符号，链接期即失败），
     /// 唯一可靠的来源是 ART 在加载 `cdylib` 时传给 `JNI_OnLoad` 的 `JavaVM*`。
-    fn create_vm() -> Result<JavaVM, String> {
+    fn create_vm() -> Result<JavaVM, PlatformError> {
         let pointer = rune_core::android_jni::notify_vm();
         if pointer.is_null() {
-            return Err("JNI_OnLoad 尚未运行，取不到 JavaVM".to_owned());
+            return Err(PlatformError::new("JNI_OnLoad 尚未运行，取不到 JavaVM"));
         }
         // SAFETY: 指针是 ART 传给 JNI_OnLoad 的进程级 JavaVM，进程存活期间不会失效；
         // jni::JavaVM 没有 Drop，进程内只存一份静态引用，不会去销毁它。
@@ -137,7 +139,7 @@ mod imp {
         Ok(context)
     }
 
-    pub(super) fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), String> {
+    pub(super) fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), PlatformError> {
         let vm = vm().map_err(|error| error.to_string())?;
         let mut env = vm
             .attach_current_thread()
@@ -192,7 +194,7 @@ mod imp {
         Ok(())
     }
 
-    pub(super) fn install_package(path: &Path) -> Result<(), String> {
+    pub(super) fn install_package(path: &Path) -> Result<(), PlatformError> {
         let file = std::fs::File::open(path).map_err(|error| format!("读取安装包失败：{error}"))?;
         let vm = vm().map_err(|error| error.to_string())?;
         let mut env = vm
@@ -310,11 +312,15 @@ mod tests {
             return;
         }
         assert_eq!(
-            start_intent("https://example.com", None).unwrap_err(),
+            start_intent("https://example.com", None)
+                .unwrap_err()
+                .message(),
             "当前平台不支持外部拉起"
         );
         assert_eq!(
-            install_package(Path::new("/tmp/app.apk")).unwrap_err(),
+            install_package(Path::new("/tmp/app.apk"))
+                .unwrap_err()
+                .message(),
             "当前平台不支持安装 APK"
         );
     }
