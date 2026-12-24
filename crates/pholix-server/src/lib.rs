@@ -16,6 +16,42 @@ pub mod upload;
 pub mod url;
 pub mod ws;
 
+/// 服务启动或请求处理失败；消息保留底层原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerError(String);
+
+impl ServerError {
+    /// 用一条说明构造错误。
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    /// 底层消息。
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ServerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ServerError {}
+
+impl From<std::io::Error> for ServerError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+impl From<String> for ServerError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -135,7 +171,9 @@ impl Server {
 ///
 /// # Errors
 /// 监听端口失败或线程创建失败。
-pub fn serve(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Result<Server, String> {
+pub fn serve(
+    handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
+) -> Result<Server, ServerError> {
     serve_on(("127.0.0.1", 0), handler)
 }
 
@@ -146,8 +184,8 @@ pub fn serve(handler: Arc<dyn Fn(Request) -> Response + Send + Sync>) -> Result<
 pub fn serve_on(
     addr: impl ToSocketAddrs,
     handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
-) -> Result<Server, String> {
-    let listener = TcpListener::bind(addr).map_err(|error| error.to_string())?;
+) -> Result<Server, ServerError> {
+    let listener = TcpListener::bind(addr).map_err(ServerError::from)?;
     serve_listener(listener, handler)
 }
 
@@ -158,8 +196,8 @@ pub fn serve_on(
 pub fn serve_listener(
     listener: TcpListener,
     handler: Arc<dyn Fn(Request) -> Response + Send + Sync>,
-) -> Result<Server, String> {
-    let addr = listener.local_addr().map_err(|error| error.to_string())?;
+) -> Result<Server, ServerError> {
+    let addr = listener.local_addr().map_err(ServerError::from)?;
     std::thread::Builder::new()
         .name("pholix-server".to_owned())
         .spawn(move || {
@@ -171,7 +209,7 @@ pub fn serve_listener(
                     .spawn(move || handle(stream, handler.as_ref()));
             }
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(ServerError::from)?;
     Ok(Server { addr })
 }
 
@@ -189,13 +227,11 @@ fn handle(mut stream: TcpStream, handler: &(dyn Fn(Request) -> Response + Send +
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
+fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, ServerError> {
     let mut head = Vec::new();
     let mut buffer = [0_u8; 4096];
     loop {
-        let read = stream
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let read = stream.read(&mut buffer).map_err(ServerError::from)?;
         if read == 0 {
             return Ok(None);
         }
@@ -204,7 +240,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
             break;
         }
         if head.len() > MAX_HEAD {
-            return Err("request header too large".to_owned());
+            return Err(ServerError::new("request header too large"));
         }
     }
     let position = head
@@ -231,13 +267,11 @@ fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(0);
     if length > MAX_BODY {
-        return Err("request body too large".to_owned());
+        return Err(ServerError::new("request body too large"));
     }
     let mut body = head[position + 4..].to_vec();
     while body.len() < length {
-        let read = stream
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
+        let read = stream.read(&mut buffer).map_err(ServerError::from)?;
         if read == 0 {
             break;
         }
@@ -266,7 +300,7 @@ fn write_response(
     stream: &mut TcpStream,
     response: &Response,
     head_only: bool,
-) -> Result<(), String> {
+) -> Result<(), ServerError> {
     if response.status == 101 {
         let mut head = String::from("HTTP/1.1 101 Switching Protocols\r\n");
         for (name, value) in &response.headers {
@@ -279,9 +313,7 @@ fn write_response(
             head.push_str("\r\n");
         }
         head.push_str("\r\n");
-        return stream
-            .write_all(head.as_bytes())
-            .map_err(|error| error.to_string());
+        return stream.write_all(head.as_bytes()).map_err(ServerError::from);
     }
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -307,21 +339,19 @@ fn write_response(
     head.push_str("\r\n");
     stream
         .write_all(head.as_bytes())
-        .map_err(|error| error.to_string())?;
+        .map_err(ServerError::from)?;
     if head_only {
         return Ok(());
     }
     if let Some(file) = &response.file {
-        let mut handle = std::fs::File::open(&file.path).map_err(|error| error.to_string())?;
+        let mut handle = std::fs::File::open(&file.path).map_err(ServerError::from)?;
         handle
             .seek(SeekFrom::Start(file.offset))
-            .map_err(|error| error.to_string())?;
-        std::io::copy(&mut handle.take(file.length), stream).map_err(|error| error.to_string())?;
+            .map_err(ServerError::from)?;
+        std::io::copy(&mut handle.take(file.length), stream).map_err(ServerError::from)?;
         return Ok(());
     }
-    stream
-        .write_all(&response.body)
-        .map_err(|error| error.to_string())
+    stream.write_all(&response.body).map_err(ServerError::from)
 }
 
 fn reason(status: u16) -> &'static str {
