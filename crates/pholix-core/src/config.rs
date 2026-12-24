@@ -535,30 +535,36 @@ impl VodConfig {
 
     /// 按 TV 规则选中首页站点：key 匹配优先，否则第一个。
     pub fn select_site(&mut self, key: &str) -> Option<&Site> {
-        let index = self
-            .sites
-            .iter()
-            .position(|site| site.key == key)
-            .filter(|index| !self.sites[*index].key.is_empty())
-            .or_else(|| (!self.sites.is_empty()).then_some(0))?;
-        for (current, site) in self.sites.iter_mut().enumerate() {
-            site.selected = current == index;
-        }
-        self.sites.get(index)
+        Self::select_first(
+            &mut self.sites,
+            |site| !site.key.is_empty() && site.key == key,
+            |site| &mut site.selected,
+        )
     }
 
     /// 按 TV 规则选中解析器：name 匹配优先，否则第一个。
     pub fn select_parse(&mut self, name: &str) -> Option<&Parse> {
-        let index = self
-            .parses
-            .iter()
-            .position(|parse| parse.name == name)
-            .filter(|index| !self.parses[*index].name.is_empty())
-            .or_else(|| (!self.parses.is_empty()).then_some(0))?;
-        for (current, parse) in self.parses.iter_mut().enumerate() {
-            parse.selected = current == index;
+        Self::select_first(
+            &mut self.parses,
+            |parse| !parse.name.is_empty() && parse.name == name,
+            |parse| &mut parse.selected,
+        )
+    }
+
+    /// 在候选列表里选中命中项，没命中就取第一个；写回 `selected` 标记。
+    fn select_first<T>(
+        items: &mut [T],
+        is_match: impl Fn(&T) -> bool,
+        flag: impl Fn(&mut T) -> &mut bool,
+    ) -> Option<&T> {
+        if items.is_empty() {
+            return None;
         }
-        self.parses.get(index)
+        let index = items.iter().position(is_match).unwrap_or(0);
+        for (current, item) in items.iter_mut().enumerate() {
+            *flag(item) = current == index;
+        }
+        items.get(index)
     }
 
     /// TV `Site.sync`：只允许数据库中的开关把站点从默认关闭变为开启。
