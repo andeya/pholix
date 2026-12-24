@@ -469,7 +469,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | --- | --- | --- | --- |
 | P1.1 | 媒体会话与后台播放 | 未开始 | TV `service/PlaybackService`（1,147 行）：系统媒体键、通知栏/锁屏控制、后台音频；Rune 当前 pin 无对应接口，需上游或 Rust JNI/FFI |
 | P1.2 | 音频翻译与语音转写 | 未开始 | TV `player/audio/*`（2,342 行）与 `player/subtitle` 语音类（约 1,500 行）：VAD 切段、流式翻译、实时字幕 |
-| P1.3 | Python 插件宿主 API | 未开始 | 现有 `http_get`、`log`、`b64_encode`、`b64_decode` 四个函数；需对照 TV `chaquo/` 补请求、存储、加密、HTML 解析 |
+| P1.3 | Python 插件宿主 API | 阻塞（需决策） | 实测：TV 把 `chaquo/src/main/python`（`base/spider.py`、`app.py`、`runtime/*.py`，共 1166 行）作为应用资产打包，插件通过 `from base.spider import Spider` 与 `runtime` 辅助模块工作；我们的 `pholix-py` 只在单一作用域里跑插件源码，原生仅 `http_get`/`log`/`b64_encode`/`b64_decode`。要兼容 TV 插件须提供同名 Python 兼容层（属 AGENTS §1「自有代码一律 Rust」的例外决策），否则只能支持不 import `base` 的插件 |
 | P1.4 | Node 内置模块 | 进行中 | 已补 `node:zlib`（`gzipSync`/`gunzipSync`/`deflateSync`/`inflateSync` 及同步回调形式，Rust `flate2` 原生 + JS 垫片，端到端测试含错误路径）；并补只读 `node:fs`（`readFileSync`/`existsSync`/`readdirSync`/`statSync` 及 `promises` 包装），根为应用数据目录（与 `local` 存储同源），`..` 与符号链接逃逸被拒绝；仍缺 `fs` 写操作、`stream`、`child_process` |
 | P1.5 | YouTube 真实响应校正 | 未开始 | `pholix-youtube` 只用合成 fixture 验证；需可访问的 YouTube 端点 |
 
@@ -487,7 +487,7 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 | # | 任务 | 状态 | 证据 / 备注 |
 | --- | --- | --- | --- |
 | P3.1 | 拆分 `src/app.rs` | 未开始 | 21,650 行，占全部代码 26%；历史/收藏/EPG/投屏/对话框/更新状态机迁到 `features/*`（`library`、`remote`、`dlna` 目前为 1 行空壳） |
-| P3.2 | 其余 `Result<_, String>` 改类型化错误 | 进行中 | `pholix-subtitle::service` 已完成（`ParseError` 三变体 `Status/Rejected/Input`，20 个签名）；余下按函数签名实测 50 处，集中在 `pholix-platform/update.rs`(5)、`pholix-danmaku/parser.rs`(4)、`pholix-subtitle/{translate,service}`(各 3)、`pholix-server`、`pholix-remote`、`pholix-py/host.rs`、`pholix-core/update.rs`（各 3） |
+| P3.2 | 其余 `Result<_, String>` 改类型化错误 | 按需（降级） | 这些 crate 都是 `publish = false` 的内部库，唯一调用方是应用层且错误只进日志/界面文本；按 rust-best-practices 的「应用代码优先简单」一档，`String` 可接受。已完成的那处（`pholix-subtitle::service::ParseError`）是因为调用方需要区分类别。仅当某处出现「调用方要分支处理不同失败」时才改 |
 | P3.3 | 删除 `crates/units/json` | 完成 | 该 crate（60 行）无人依赖，行为已由 `pholix-core::config` 覆盖；连同 `crates/units/` 与 workspace `members` 条目一起删除，`arch-check` 33 crates 通过 |
 
 ### 执行顺序
