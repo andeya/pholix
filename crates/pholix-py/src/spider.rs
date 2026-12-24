@@ -201,6 +201,26 @@ fn run(
     });
 }
 
+/// TV 的插件入口是模块导出的 `Spider` 子类实例（`runtime/loader.py::spider`）。
+/// 找到就实例化并放进 `_pholix_spider`，`_pholix_call` 据此回退到实例方法。
+fn attach_spider(vm: &VirtualMachine, scope: &Scope, base: Option<&PyTypeRef>) -> PyResult<()> {
+    let Some(base) = base else {
+        return Ok(());
+    };
+    let Some(value) = scope.globals.get_item_opt("Spider", vm)? else {
+        return Ok(());
+    };
+    let Some(class) = value.downcast_ref::<PyType>() else {
+        return Err(vm.new_type_error("Python 源码导出的 Spider 必须是类".to_owned()));
+    };
+    if !class.fast_issubclass(base) {
+        return Err(vm.new_type_error("Python 源码必须导出 base.spider.Spider 的子类".to_owned()));
+    }
+    let instance = value.call((), vm)?;
+    scope.globals.set_item("_pholix_spider", instance, vm)?;
+    Ok(())
+}
+
 fn invoke(vm: &VirtualMachine, scope: &Scope, name: &str, args: &str) -> Result<String, String> {
     let callable = scope
         .globals
@@ -337,6 +357,40 @@ def searchContent(key, quick, page):
         assert_eq!(search["list"][0]["vod_id"], "阿凡达");
         assert_eq!(search["list"][0]["quick"], false);
         assert_eq!(search["list"][0]["vod_name"], "2");
+    }
+
+    #[test]
+    fn tv_style_spider_subclass_is_instantiated_and_called() {
+        let mut spider = spider(
+            r#"
+from base.spider import Spider as BaseSpider
+
+
+class Spider(BaseSpider):
+    def init(self, extend):
+        self.extend = extend
+
+    def homeContent(self, filter):
+        return {"class": [{"type_id": "1", "type_name": "电影"}], "filter": filter}
+
+    def searchContent(self, key, quick, page="1"):
+        return {"list": [{"vod_id": key, "vod_name": page}]}
+"#,
+        );
+        let home = spider.home_content(true).unwrap();
+        let home: serde_json::Value = serde_json::from_str(&home).unwrap();
+        assert_eq!(home["filter"], true);
+        assert_eq!(home["class"][0]["type_name"], "电影");
+        let search = spider.search_content("阿凡达", false, "2").unwrap();
+        let search: serde_json::Value = serde_json::from_str(&search).unwrap();
+        assert_eq!(search["list"][0]["vod_id"], "阿凡达");
+    }
+
+    #[test]
+    fn spider_export_must_subclass_the_base() {
+        let error = PySpider::spawn("class Spider:\n    pass\n", PySpiderOptions::default())
+            .expect_err("普通类必须被拒绝");
+        assert!(error.to_string().contains("子类"), "{error}");
     }
 
     #[test]
