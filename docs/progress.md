@@ -125,6 +125,7 @@
 | 0.15 | 迅雷 XLUtil 工具 | 完成（未录制；宿主未支持） | 按 rust-anything `start_here` 第 2 个 ready 单元移植 `thunder/.../XLUtil.java` 到 `pholix-core::thunder`：随机取样由调用方闭包注入，`mac`/`imei`/`guid` 复刻字符基与长度，`peer_id_from_uuid` 去连字符取前 12 位大写加 `004V`（不足返回 `None`），`generate_app_key` 复刻字节布局与 Android `Base64.encode(bytes, 0)`（76 字符换行 + trim）；3 个 crate 测试（41 passed）；fmt、clippy、arch-check 通过；迅雷宿主仍未支持 |
 | 3.5d | YouTube SABR 会话协议 | 完成（纯协议；未录制） | 移植 NewPipe `sabr/{SabrSession,UmpReader,PoTokenState}.java` 与 `sabr.proto`：`pholix-playback::sabr` 手写 UMP 变长分帧、SABR protobuf 请求编码与响应解码（MediaHeader/NextRequest/Protection/Redirect）、PoToken 铸造/缓存/3 次上限与 `Protection` 验证状态机、`CancelToken` 取消；`SabrSession::request/read/advance` 保持 TV 字段顺序与校验语义；9 个 crate 测试（53 passed）；fmt、clippy、arch-check 通过 |
 | 3.5e | 音频音效参数 | 完成（纯参数；未录制） | 复刻 TV `player/effect/audio/{AudioEffectPreset,AudioEffectBands,AudioPresetLevels}.java` 与 `AudioSetting` 纯计算：`pholix-playback::audio_effect` 提供 0..13 预设与夹取、`Bands`（empty/standard/clamp/snap_to_step）、13 个预设逐频段电平表、对话增强曲线、应用电平（含自定义与关闭态）、有效预放与 6/8 声道中置判定；2 个 crate 测试（55 passed）；fmt、clippy、arch-check 通过；Rune 无音频特效接口，应用留给平台层 |
+| 3.5f | 音频均衡器宿主链 | 完成（纯逻辑；未接宿主输出） | 新 crate `pholix-audio`：`EqChain`（`new(sample_rate, channels, Bands)`、`set_from_settings`、`set_dialogue`、`process`）把 `pholix-playback::audio_effect` 的 `applied_levels`/`effective_preamp` 换算成 10 段 RBJ peaking biquad + 声道模式（立体声/单声道/左/右），逐帧处理交错 PCM 并限幅；9 个 crate 测试（单频段增益误差 ≤ 1 dB、预放不削顶、对话增强不重复扣预放）；宿主 `AudioOutputSpec::on_render` 播放器与 UI 接线待 Phase 10 第 2 步 |
 | 3.5b | 下一集预取接线 | 完成（无设备 E2E） | 设置页「预取下一集」开启后，点播累计播放 15 秒触发：type 4 先 `catalog::player` 解析，直链直接 `Player::preload()` 解码首帧；换集时线路/地址命中且播放器未失败则接管已解析载荷与播放器，失败则丢弃回退正常请求；离开播放页、切集、切直播递增 epoch 丢弃在途结果；1 个根测试 + 1 个 settings 测试 + 1 个 detail 测试 + playback 计时测试；headless 无媒体后端，未验真机首帧耗时 |
 | 3.5c | 播放元数据与标题接线 | 完成（系统会话未接） | `pholix-playback::metadata::MediaMetadata` 复刻 `VodPlaybackMedia`：站点 `list[0].vod_name`（URL 名回退历史名）、剧集 artist（同名清空）、subtitle、`artwork`（站点优先/历史海报兜底）、多集 `episode_label`；app 用影片名作 `player_title`、剧集名作 `player_artist`，播放页标题 `影片 · 剧集`，投屏标题带剧集，字幕搜索使用影片名；历史直链从记录恢复片名/剧集；3 个 metadata 测试 + 1 个根断言；Rune 无 MediaSession/通知栏/锁屏 API，见平台缺口矩阵 |
 | 3.5 | 播放历史与续播 | 完成 | 播放中每 2 秒写 `pholix-store` History（`position/duration/vodFlag/episodeUrl`），同集续播、片尾归零并自动下一集；`pholix-playback::history` 复刻 `VodHistoryPolicy`（按剧集名/线路 + `SourceUrl.same` 判定同集、切集清进度、5 秒保存节流）与 `SourceUrl`/`TorrentUrl` 解析，保存时保留旧记录的片头/片尾/倍速/缩放；起播位置按 `VodSkipPolicy` 取「片头/历史 opening」与续播的较大值（`skip::start_position`）；22 个根测试 + 20 个 playback 测试 |
@@ -353,8 +354,9 @@
 
 1. `pholix-ocr` 韩语语种 —— 本轮完成（`Model::Korean`、`/ocr?model=korean`、`korean` 子目录、4 个 crate 测试）。
 2. JAR/TVBUS/迅雷的结论化：`tvbus` 与 `XLDownloadManager` 只有闭源 `.so` + `native` 声明，`/tvbus` 501 与 `open_external` 是最终态，无需再动代码。
-3. Phase 9 的宿主侧（YouTube `player` 提取 + SABR HTTP + fMP4 拼接）：需要真实响应录制才能定字段常量，本机不可达时只交付 fixture 驱动部分。
-4. Phase 8（多音轨）需要 vendored `rune-media-av` 的 Apple 媒体选择 API，属下一轮独立切片。
+3. Phase 10 的 `EqChain` —— 本轮完成（3.5f，9 个 crate 测试）；剩余是 `PcmPlayer`（`AudioOutputSpec::on_render`）与 UI 接线。
+4. Phase 9 的宿主侧（YouTube `player` 提取 + SABR HTTP + fMP4 拼接）：需要真实响应录制才能定字段常量，本机不可达时只交付 fixture 驱动部分。
+5. Phase 8（多音轨）需要 vendored `rune-media-av` 的 Apple 媒体选择 API，属下一轮独立切片。
 
 ## 剩余任务盘点（2026-12-23）
 

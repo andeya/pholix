@@ -3361,6 +3361,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pholix-audio"
+version = "0.1.0"
+dependencies = [
+ "pholix-playback",
+]
+
+[[package]]
 name = "pholix-core"
 version = "0.1.0"
 dependencies = [
