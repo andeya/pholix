@@ -1,0 +1,12 @@
+# iOS 模拟器解码取证（2026-12-24，iPhone 14 / iOS 16.2，dev.pholix.app）
+# 场景：SIMCTL_CHILD_PHOLIX_SCENE=player（demo clip 经 rune-media-av → AVFoundation）
+# 采集：xcrun simctl spawn booted log show --predicate 'processImagePath CONTAINS "Pholix"'
+
+06:46:33.209 Df pholix[34391:265f06] [com.apple.coremedia:] <<<< Boss >>>> figPlaybackBossStartPrerollAndSetPlayState: (0x7f884bc07b30) called, prerollRate == 1.000, itemTime = nan, hostClockTime = nan, prerollTime = nan, useSnippetPlayback = NO, currentTimebaseTime == 0.000, newPlayState = PrerollingWillPlay
+06:46:33.209 Df pholix[34391:265f06] [com.apple.coremedia:] <<<< Boss >>>> figPlaybackBossSetRateToNonZero: (0x7f884bc07b30) playState set to PrerollingWillPlay
+06:46:33.215 Df pholix[34391:265f10] [com.apple.coremedia:] <<<< VMC >>>> vmc2GMFigLogDumpStats: VMC(0x7f884b04cc00): client pid 34391; timebase time: 0.000 s rate: 0.00. recent stats: cfq empty: 1 times; frames decoded: 1, dropped: 0; decode: mean 0.011 s, max: 0.011 s; codec service tier: 0.
+06:46:33.215 Df pholix[34391:265ed1] [com.apple.coremedia:] <<<< FigFilePlayer >>>> itemfig_DeferredFirstVideoFrameEnqueued: (0x7f884bb0b180:0x7f884c016c00) P/MM I/KYJ.01 Received first video frame enqueued notification
+CodecType: avc1, DecodedPixelBuffer: 420v, 64 x 36
+{PTS: 0.000 s, decode: 10.828 ms},
+06:46:33.219 Df pholix[34391:265efb] [com.apple.coremedia:] <<<< Boss >>>> figPlaybackBossPrerollCompleted: (0x7f884bc07b30) PrerollingWillPlay -> Playing; rate 1.0
+06:46:33.288 Df pholix[34391:265f1c] (CoreFoundation) -[MTLSimSharedEvent waitUntilSignaledValue:timeoutMS:]: unrecognized selector sent to instance 0x600002fd8060
