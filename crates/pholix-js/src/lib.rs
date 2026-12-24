@@ -35,8 +35,14 @@ pub mod spider;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsError(String);
 
+impl From<String> for JsError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 impl JsError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -533,7 +539,7 @@ impl JsEngine {
                 let html_query = Function::new(ctx.clone(), |source: String, plan: String| {
                     match html::query(&source, &plan) {
                         Ok(value) => format!("{{\"ok\":{value}}}"),
-                        Err(error) => serde_json::json!({ "err": error }).to_string(),
+                        Err(error) => serde_json::json!({ "err": error.to_string() }).to_string(),
                     }
                 })?;
                 ctx.globals().set("__pholix_html_query", html_query)?;
