@@ -6656,6 +6656,15 @@ fn poll_subtitles(state: &mut AppState, now: f64) -> bool {
 }
 
 fn poll_danmaku(state: &mut AppState) -> bool {
+    let mut dirty = poll_danmaku_retrieve(state);
+    dirty |= poll_danmaku_search(state);
+    dirty |= poll_danmaku_manual(state);
+    dirty |= poll_danmaku_stream(state);
+    dirty
+}
+
+/// 插件拉回的弹幕：按设置重算轨道后再替换当前列表。
+fn poll_danmaku_retrieve(state: &mut AppState) -> bool {
     let mut dirty = false;
     if let Some(rx) = state.danmaku_pending.take() {
         match rx.try_recv() {
@@ -6669,6 +6678,11 @@ fn poll_danmaku(state: &mut AppState) -> bool {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => dirty = true,
         }
     }
+    dirty
+}
+
+fn poll_danmaku_search(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.danmaku_search.take() {
         match rx.try_recv() {
             Ok(result) => {
@@ -6682,6 +6696,11 @@ fn poll_danmaku(state: &mut AppState) -> bool {
             }
         }
     }
+    dirty
+}
+
+fn poll_danmaku_manual(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.danmaku_manual.take() {
         match rx.try_recv() {
             Ok(result) => {
@@ -6706,6 +6725,12 @@ fn poll_danmaku(state: &mut AppState) -> bool {
             }
         }
     }
+    dirty
+}
+
+/// 弹幕流：一次取空队列，时间戳对齐当前播放位置，超量时丢最旧。
+fn poll_danmaku_stream(state: &mut AppState) -> bool {
+    let mut dirty = false;
     if let Some(rx) = state.danmaku_stream.take() {
         let now = state.media.as_ref().map_or(0.0, Player::time);
         let mut incoming = Vec::new();
