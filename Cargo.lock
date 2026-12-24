@@ -3510,6 +3510,7 @@ dependencies = [
  "cipher 0.4.4",
  "des",
  "ecb",
+ "flate2",
  "md-5 0.10.6",
  "pholix-core",
  "pholix-net",
