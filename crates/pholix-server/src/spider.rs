@@ -1060,49 +1060,72 @@ fn elapsed_ms(started: Instant) -> u64 {
 
 /// 校验方法名与参数（TV `SpiderTestSession.call`）。
 fn validate_call(method: &str, args: &[Value]) -> Result<(), Failure> {
-    let count = match method {
-        "homeVideoContent" | "manualVideoCheck" => 0,
-        "homeContent" | "detailContent" | "liveContent" | "isVideoFormat" | "action" | "proxy" => 1,
-        "searchContent" | "playerContent" => 3,
-        "categoryContent" => 4,
-        _ => {
-            return Err(Failure::BadRequest(format!(
-                "Unknown crawler method: {method}"
-            )));
-        }
+    let Some(count) = expected_arity(method) else {
+        return Err(Failure::BadRequest(format!(
+            "Unknown crawler method: {method}"
+        )));
     };
-    if args.len() != count && !(method == "searchContent" && args.len() == 2) {
+    // `searchContent` 允许省略 keyword 的两参形式（TV 语义）。
+    let two_arg_search = method == "searchContent" && args.len() == 2;
+    if args.len() != count && !two_arg_search {
         return Err(Failure::BadRequest(format!(
             "Invalid crawler arguments: {method}"
         )));
     }
+    validate_args(method, args)
+}
+
+/// 各方法的期望参数个数；未知方法返回 `None`。
+fn expected_arity(method: &str) -> Option<usize> {
     match method {
-        "homeVideoContent" | "manualVideoCheck" => {}
-        "homeContent" => require_bool(args, 0)?,
-        "categoryContent" => {
-            require_string(args, 0)?;
-            require_string(args, 1)?;
-            require_bool(args, 2)?;
-            require_string_map(args, 3)?;
+        "homeVideoContent" | "manualVideoCheck" => Some(0),
+        "homeContent" | "detailContent" | "liveContent" | "isVideoFormat" | "action" | "proxy" => {
+            Some(1)
         }
-        "detailContent" => require_strings(args, 0)?,
-        "searchContent" => {
-            require_string(args, 0)?;
-            require_bool(args, 1)?;
-            if args.len() == 3 {
-                require_string(args, 2)?;
-            }
-        }
-        "playerContent" => {
-            require_string(args, 0)?;
-            require_string(args, 1)?;
-            require_strings(args, 2)?;
-        }
-        "liveContent" | "isVideoFormat" | "action" => require_string(args, 0)?,
-        "proxy" => require_string_map(args, 0)?,
-        _ => {}
+        "searchContent" | "playerContent" => Some(3),
+        "categoryContent" => Some(4),
+        _ => None,
+    }
+}
+
+/// 各方法逐位参数的类型校验。
+fn validate_args(method: &str, args: &[Value]) -> Result<(), Failure> {
+    match method {
+        "homeVideoContent" | "manualVideoCheck" => Ok(()),
+        "homeContent" => require_bool(args, 0),
+        "categoryContent" => validate_category(args),
+        "detailContent" => require_strings(args, 0),
+        "searchContent" => validate_search(args),
+        "playerContent" => validate_player(args),
+        "liveContent" | "isVideoFormat" | "action" => require_string(args, 0),
+        "proxy" => require_string_map(args, 0),
+        _ => Ok(()),
+    }
+}
+
+/// `categoryContent(tid, page, filter, extend)`。
+fn validate_category(args: &[Value]) -> Result<(), Failure> {
+    require_string(args, 0)?;
+    require_string(args, 1)?;
+    require_bool(args, 2)?;
+    require_string_map(args, 3)
+}
+
+/// `searchContent(key, quick[, keyword])`。
+fn validate_search(args: &[Value]) -> Result<(), Failure> {
+    require_string(args, 0)?;
+    require_bool(args, 1)?;
+    if args.len() == 3 {
+        require_string(args, 2)?;
     }
     Ok(())
+}
+
+/// `playerContent(flag, id, vipFlags)`。
+fn validate_player(args: &[Value]) -> Result<(), Failure> {
+    require_string(args, 0)?;
+    require_string(args, 1)?;
+    require_strings(args, 2)
 }
 
 fn require_bool(args: &[Value], index: usize) -> Result<(), Failure> {

@@ -515,36 +515,41 @@ fn mime_for(path: &Path) -> &'static str {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    match extension.as_str() {
-        "html" | "htm" => "text/html",
-        "css" => "text/css",
-        "js" | "mjs" => "application/javascript",
-        "json" => "application/json",
-        "txt" | "log" | "m3u" | "m3u8" => "text/plain",
-        "xml" => "application/xml",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "mp4" | "m4v" => "video/mp4",
-        "mkv" => "video/x-matroska",
-        "webm" => "video/webm",
-        "ts" => "video/mp2t",
-        "mp3" => "audio/mpeg",
-        "aac" => "audio/aac",
-        "flac" => "audio/flac",
-        "srt" => "application/x-subrip",
-        "vtt" => "text/vtt",
-        "zip" => "application/zip",
-        "gz" => "application/gzip",
-        "apk" => "application/vnd.android.package-archive",
-        "pdf" => "application/pdf",
-        "wasm" => "application/wasm",
-        _ => "application/octet-stream",
-    }
+    MIME_TABLE
+        .iter()
+        .find(|(names, _)| names.contains(&extension.as_str()))
+        .map_or("application/octet-stream", |(_, mime)| *mime)
 }
+
+/// 扩展名 → 内容类型；同一类型的多个扩展名放一组，查找按组线性匹配。
+const MIME_TABLE: &[(&[&str], &str)] = &[
+    (&["html", "htm"], "text/html"),
+    (&["css"], "text/css"),
+    (&["js", "mjs"], "application/javascript"),
+    (&["json"], "application/json"),
+    (&["txt", "log", "m3u", "m3u8"], "text/plain"),
+    (&["xml"], "application/xml"),
+    (&["svg"], "image/svg+xml"),
+    (&["png"], "image/png"),
+    (&["jpg", "jpeg"], "image/jpeg"),
+    (&["gif"], "image/gif"),
+    (&["webp"], "image/webp"),
+    (&["ico"], "image/x-icon"),
+    (&["mp4", "m4v"], "video/mp4"),
+    (&["mkv"], "video/x-matroska"),
+    (&["webm"], "video/webm"),
+    (&["ts"], "video/mp2t"),
+    (&["mp3"], "audio/mpeg"),
+    (&["aac"], "audio/aac"),
+    (&["flac"], "audio/flac"),
+    (&["srt"], "application/x-subrip"),
+    (&["vtt"], "text/vtt"),
+    (&["zip"], "application/zip"),
+    (&["gz"], "application/gzip"),
+    (&["apk"], "application/vnd.android.package-archive"),
+    (&["pdf"], "application/pdf"),
+    (&["wasm"], "application/wasm"),
+];
 
 pub(crate) fn params(request: &Request) -> BTreeMap<String, String> {
     let mut params = request.query.clone();
