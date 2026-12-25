@@ -326,6 +326,7 @@ impl AppState {
                 if moved {
                     self.reset_covers();
                     self.queue_live_covers();
+                    self.refresh_live_programs();
                 }
                 moved
             }
@@ -337,14 +338,19 @@ impl AppState {
                 if changed {
                     self.reset_covers();
                     self.queue_live_covers();
+                    self.refresh_live_programs();
                 }
                 changed
             }
             pholix_ui::Tap::Live(index) => {
-                self.live
+                let selected = self
+                    .live
                     .as_mut()
-                    .is_some_and(|live| live.select_channel(index))
-                    && self.activate()
+                    .is_some_and(|live| live.select_channel(index));
+                if selected {
+                    self.refresh_live_programs();
+                }
+                selected && self.activate()
             }
             _ => false,
         }
