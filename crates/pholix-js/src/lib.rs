@@ -144,6 +144,293 @@ fn install_bytes(ctx: Ctx<'_>, fs_root: Option<PathBuf>) -> rquickjs::Result<()>
     Ok(())
 }
 
+/// 流式读取绑定：`stream_open` / `stream_read` / `stream_close`。
+fn install_stream(
+    ctx: Ctx<'_>,
+    client: pholix_net::http::HttpClient,
+    streams: Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpStream>>>,
+    next_stream: Rc<std::cell::Cell<u64>>,
+    sessions: Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpClient>>>,
+) -> rquickjs::Result<()> {
+    let stream_client = client.clone();
+    let stream_table = Rc::clone(&streams);
+    let stream_ids = Rc::clone(&next_stream);
+    let stream_sessions = Rc::clone(&sessions);
+    let open_stream = Function::new(ctx.clone(), move |url: String, options: String| -> String {
+        let client = session_client(&stream_client, &stream_sessions, &options);
+        match open_stream(&client, &stream_table, &stream_ids, &url, &options) {
+            Ok(body) => body,
+            Err(error) => serde_json::json!({ "error": error }).to_string(),
+        }
+    })?;
+    ctx.globals().set("__pholix_stream_open", open_stream)?;
+    let read_table = Rc::clone(&streams);
+    let stream_read = Function::new(
+        ctx.clone(),
+        move |token: u64, size: u32| -> Option<String> {
+            let size = usize::try_from(size).unwrap_or(0).clamp(1, 1_048_576);
+            let mut table = read_table.borrow_mut();
+            let stream = table.get_mut(&token)?;
+            let mut buffer = vec![0_u8; size];
+            match stream.read(&mut buffer) {
+                Ok(0) => None,
+                Ok(read) => Some(BASE64.encode(&buffer[..read])),
+                Err(_) => {
+                    table.remove(&token);
+                    None
+                }
+            }
+        },
+    )?;
+    ctx.globals().set("__pholix_stream_read", stream_read)?;
+    let close_table = Rc::clone(&streams);
+    let stream_close = Function::new(ctx.clone(), move |token: u64| -> bool {
+        close_table.borrow_mut().remove(&token).is_some()
+    })?;
+    ctx.globals().set("__pholix_stream_close", stream_close)?;
+    Ok(())
+}
+
+/// 杂项绑定：睡眠、base64、摘要与本地存储。
+fn install_misc(ctx: Ctx<'_>, local: Rc<RefCell<LocalStore>>) -> rquickjs::Result<()> {
+    let sleep = Function::new(ctx.clone(), |millis: u64| {
+        std::thread::sleep(Duration::from_millis(millis.min(60_000)));
+    })?;
+    ctx.globals().set("__pholix_sleep", sleep)?;
+    let base64_encode =
+        Function::new(ctx.clone(), |input: String| BASE64.encode(input.as_bytes()))?;
+    ctx.globals().set("__pholix_base64", base64_encode)?;
+    let base64_decode = Function::new(ctx.clone(), |input: String| {
+        BASE64
+            .decode(input.trim())
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    })?;
+    ctx.globals().set("__pholix_base64_decode", base64_decode)?;
+    let md5 = Function::new(ctx.clone(), |input: String| {
+        let mut hasher = Md5::new();
+        hasher.update(input.as_bytes());
+        hex(&hasher.finalize())
+    })?;
+    ctx.globals().set("__pholix_md5", md5)?;
+    let sha256 = Function::new(ctx.clone(), |input: String| {
+        let mut hasher = Sha256::new();
+        hasher.update(input.as_bytes());
+        hex(&hasher.finalize())
+    })?;
+    ctx.globals().set("__pholix_sha256", sha256)?;
+
+    let local_sink = Rc::clone(&local);
+    let local = Function::new(
+        ctx.clone(),
+        move |operation: String, key: String, value: String| -> String {
+            local_sink.borrow_mut().call(&operation, &key, &value)
+        },
+    )?;
+    ctx.globals().set("__pholix_local", local)?;
+    Ok(())
+}
+
+/// 会话与 Cookie 绑定：会话句柄用来复用连接级 Cookie 存储。
+fn install_session_cookie(
+    ctx: Ctx<'_>,
+    client: pholix_net::http::HttpClient,
+    sessions: Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpClient>>>,
+    next_session: Rc<std::cell::Cell<u64>>,
+) -> rquickjs::Result<()> {
+    let session_ids = Rc::clone(&next_session);
+    let open_sessions = Rc::clone(&sessions);
+    let cookie_client = client.clone();
+    let set_cookie_client = client;
+    let session_open = Function::new(ctx.clone(), move || -> u64 {
+        let Ok(client) =
+            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+        else {
+            return 0;
+        };
+        let id = session_ids.get() + 1;
+        session_ids.set(id);
+        open_sessions.borrow_mut().insert(id, client);
+        id
+    })?;
+    ctx.globals().set("__pholix_session_open", session_open)?;
+    let close_sessions = Rc::clone(&sessions);
+    let session_close = Function::new(ctx.clone(), move |id: u64| -> bool {
+        close_sessions.borrow_mut().remove(&id).is_some()
+    })?;
+    ctx.globals().set("__pholix_session_close", session_close)?;
+    let cookie_sessions = Rc::clone(&sessions);
+    let get_cookie = Function::new(ctx.clone(), move |url: String, id: Option<u64>| -> String {
+        let client = id
+            .and_then(|id| cookie_sessions.borrow().get(&id).cloned())
+            .unwrap_or_else(|| cookie_client.clone());
+        client.cookies(&url)
+    })?;
+    ctx.globals().set("__pholix_get_cookie", get_cookie)?;
+    let set_cookie_sessions = Rc::clone(&sessions);
+    let set_cookie = Function::new(
+        ctx.clone(),
+        move |url: String, cookie: String, id: Option<u64>| -> bool {
+            let client = id
+                .and_then(|id| set_cookie_sessions.borrow().get(&id).cloned())
+                .unwrap_or_else(|| set_cookie_client.clone());
+            client.add_cookie(&url, &cookie)
+        },
+    )?;
+    ctx.globals().set("__pholix_set_cookie", set_cookie)?;
+    Ok(())
+}
+
+/// 代理播放地址绑定：站点键参与拼接，其余取本机监听地址。
+fn install_proxy(ctx: Ctx<'_>, site_key: String) -> rquickjs::Result<()> {
+    let proxy_url = Function::new(ctx.clone(), move |params: String, local: bool| -> String {
+        proxy_url(
+            proxy_local_base(),
+            proxy_lan_base(),
+            &site_key,
+            &params,
+            local,
+        )
+    })?;
+    ctx.globals().set("__pholix_proxy_url", proxy_url)?;
+    Ok(())
+}
+
+/// 网络类绑定：`req` / `download` / 原生 WebSocket（`ws` 与 socket 句柄族）/ 代理地址。
+fn install_net(
+    ctx: Ctx<'_>,
+    client: pholix_net::http::HttpClient,
+    sessions: Rc<RefCell<std::collections::HashMap<u64, pholix_net::http::HttpClient>>>,
+    sockets: Arc<pholix_net::socket::Hub>,
+    request_log: Rc<RefCell<Vec<String>>>,
+) -> rquickjs::Result<()> {
+    let download_client = client.clone();
+    let request_client = client.clone();
+    let request_sessions = Rc::clone(&sessions);
+    let request = Function::new(ctx.clone(), move |url: String, options: String| -> String {
+        let client = session_client(&request_client, &request_sessions, &options);
+        match send(&client, &url, &options) {
+            Ok(body) => body,
+            Err(error) => {
+                let mut lines = request_log.borrow_mut();
+                if lines.len() >= 200 {
+                    lines.remove(0);
+                }
+                lines.push(format!("req {url}: {error}"));
+                serde_json::json!({
+                    "code": "",
+                    "headers": {},
+                    "content": "",
+                    "error": error,
+                })
+                .to_string()
+            }
+        }
+    })?;
+    ctx.globals().set("__pholix_req", request)?;
+    let download_sessions = Rc::clone(&sessions);
+    let download = Function::new(
+        ctx.clone(),
+        move |url: String, path: String, options: String| -> Option<String> {
+            let client = session_client(&download_client, &download_sessions, &options);
+            download_file(&client, &url, &path, &options).err()
+        },
+    )?;
+    ctx.globals().set("__pholix_download", download)?;
+    let websocket = Function::new(ctx.clone(), move |url: String, options: String| -> String {
+        websocket(&url, &options)
+    })?;
+    ctx.globals().set("__pholix_ws", websocket)?;
+    let socket_hub = Arc::clone(&sockets);
+    let socket_open = Function::new(ctx.clone(), move |url: String, options: String| -> i32 {
+        socket_hub.open(url, socket_headers(&options))
+    })?;
+    ctx.globals().set("__pholix_socket_open", socket_open)?;
+    let socket_send_hub = Arc::clone(&sockets);
+    let socket_send = Function::new(
+        ctx.clone(),
+        move |id: i32, text: Option<String>, bytes: Option<String>| -> bool {
+            let bytes = bytes.and_then(|bytes| serde_json::from_str::<Vec<u8>>(&bytes).ok());
+            socket_send_hub.send(id, text.as_deref(), bytes.as_deref())
+        },
+    )?;
+    ctx.globals().set("__pholix_socket_send", socket_send)?;
+    let socket_close_hub = Arc::clone(&sockets);
+    let socket_close = Function::new(ctx.clone(), move |id: i32, cancel: bool| {
+        socket_close_hub.close(id, cancel);
+    })?;
+    ctx.globals().set("__pholix_socket_close", socket_close)?;
+    let socket_events_hub = Arc::clone(&sockets);
+    let socket_events = Function::new(ctx.clone(), move |id: i32| -> String {
+        socket_events_json(&socket_events_hub.events(id))
+    })?;
+    ctx.globals().set("__pholix_socket_events", socket_events)?;
+    Ok(())
+}
+
+/// 宿主 UI 类绑定：日志、对话框、UA、弹幕转发、网页/提示回调。
+fn install_host_ui(
+    ctx: Ctx<'_>,
+    sink: Rc<RefCell<Vec<String>>>,
+    dialog_deadline: Arc<AtomicU64>,
+    danmaku: Rc<
+        RefCell<std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>>,
+    >,
+) -> rquickjs::Result<()> {
+    let log = Function::new(ctx.clone(), move |line: String| {
+        record_plugin_log(&line);
+        let mut lines = sink.borrow_mut();
+        if lines.len() >= 200 {
+            lines.remove(0);
+        }
+        lines.push(line);
+    })?;
+    ctx.globals().set("__pholix_log", log)?;
+    let dialog = Function::new(
+        ctx.clone(),
+        move |ctx: rquickjs::Ctx, options: String, id: String| -> Result<String, rquickjs::Error> {
+            // 对话框等待用户输入，可能远超脚本超时；期间暂停中断处理器。
+            let previous = dialog_deadline.swap(0, Ordering::Relaxed);
+            let answer = run_dialog(&ctx, &options, &id);
+            dialog_deadline.store(previous, Ordering::Relaxed);
+            answer
+        },
+    )?;
+    ctx.globals().set("__pholix_dialog", dialog)?;
+    let user_agent = Function::new(ctx.clone(), || {
+        user_agent_handler().map_or_else(
+            || pholix_net::DEFAULT_USER_AGENT.to_owned(),
+            |handler| handler(),
+        )
+    })?;
+    ctx.globals().set("__pholix_user_agent", user_agent)?;
+    let emit_danmaku = Function::new(ctx.clone(), {
+        let danmaku = Rc::clone(&danmaku);
+        move |token: u64, item: String| -> bool {
+            let Ok(item) = serde_json::from_str::<serde_json::Value>(&item) else {
+                return false;
+            };
+            let senders = danmaku.borrow();
+            senders
+                .get(&token)
+                .is_some_and(|sender| sender.send(item).is_ok())
+        }
+    })?;
+    ctx.globals().set("__pholix_emit_danmaku", emit_danmaku)?;
+    let open_web = Function::new(ctx.clone(), move |options: String| -> bool {
+        web_handler().is_some_and(|handler| handler(&options))
+    })?;
+    ctx.globals().set("__pholix_open_web", open_web)?;
+    let toast = Function::new(ctx.clone(), move |message: String| -> bool {
+        toast_handler().is_some_and(|handler| {
+            handler(&message);
+            true
+        })
+    })?;
+    ctx.globals().set("__pholix_toast", toast)?;
+    Ok(())
+}
+
 /// 加密与文本类原生函数：只依赖 `ctx`，无宿主状态。
 fn install_crypto_and_text(ctx: Ctx<'_>) -> rquickjs::Result<()> {
     let aes = Function::new(
@@ -311,268 +598,37 @@ impl JsEngine {
         let next_session = Rc::new(std::cell::Cell::new(0_u64));
         context
             .with(|ctx| {
-                let log = Function::new(ctx.clone(), move |line: String| {
-                    record_plugin_log(&line);
-                    let mut lines = sink.borrow_mut();
-                    if lines.len() >= 200 {
-                        lines.remove(0);
-                    }
-                    lines.push(line);
-                })?;
-                ctx.globals().set("__pholix_log", log)?;
-                let dialog = Function::new(
+                install_host_ui(
                     ctx.clone(),
-                    move |ctx: rquickjs::Ctx,
-                          options: String,
-                          id: String|
-                          -> Result<String, rquickjs::Error> {
-                        // 对话框等待用户输入，可能远超脚本超时；期间暂停中断处理器。
-                        let previous = dialog_deadline.swap(0, Ordering::Relaxed);
-                        let answer = run_dialog(&ctx, &options, &id);
-                        dialog_deadline.store(previous, Ordering::Relaxed);
-                        answer
-                    },
+                    Rc::clone(&sink),
+                    Arc::clone(&dialog_deadline),
+                    Rc::clone(&danmaku),
                 )?;
-                ctx.globals().set("__pholix_dialog", dialog)?;
-                let user_agent = Function::new(ctx.clone(), || {
-                    user_agent_handler()
-                        .map_or_else(|| pholix_net::DEFAULT_USER_AGENT.to_owned(), |handler| handler())
-                })?;
-                ctx.globals().set("__pholix_user_agent", user_agent)?;
-                let emit_danmaku = Function::new(ctx.clone(), {
-                    let danmaku = Rc::clone(&danmaku);
-                    move |token: u64, item: String| -> bool {
-                        let Ok(item) = serde_json::from_str::<serde_json::Value>(&item) else {
-                            return false;
-                        };
-                        let senders = danmaku.borrow();
-                        senders
-                            .get(&token)
-                            .is_some_and(|sender| sender.send(item).is_ok())
-                    }
-                })?;
-                ctx.globals()
-                    .set("__pholix_emit_danmaku", emit_danmaku)?;
-                let open_web = Function::new(ctx.clone(), move |options: String| -> bool {
-                    web_handler().is_some_and(|handler| handler(&options))
-                })?;
-                ctx.globals().set("__pholix_open_web", open_web)?;
-                let toast = Function::new(ctx.clone(), move |message: String| -> bool {
-                    toast_handler().is_some_and(|handler| {
-                        handler(&message);
-                        true
-                    })
-                })?;
-                ctx.globals().set("__pholix_toast", toast)?;
-                let stream_client = client.clone();
-                let download_client = client.clone();
-                let cookie_client = client.clone();
-                let set_cookie_client = client.clone();
-                let request_client = client.clone();
-                let request_sessions = Rc::clone(&sessions);
-                let request = Function::new(
+                install_net(
                     ctx.clone(),
-                    move |url: String, options: String| -> String {
-                        let client = session_client(&request_client, &request_sessions, &options);
-                        match send(&client, &url, &options) {
-                            Ok(body) => body,
-                            Err(error) => {
-                                let mut lines = request_log.borrow_mut();
-                                if lines.len() >= 200 {
-                                    lines.remove(0);
-                                }
-                                lines.push(format!("req {url}: {error}"));
-                                serde_json::json!({
-                                    "code": "",
-                                    "headers": {},
-                                    "content": "",
-                                    "error": error,
-                                })
-                                .to_string()
-                            }
-                        }
-                    },
+                    client.clone(),
+                    Rc::clone(&sessions),
+                    Arc::clone(&sockets),
+                    Rc::clone(&request_log),
                 )?;
-                ctx.globals().set("__pholix_req", request)?;
-                let download_sessions = Rc::clone(&sessions);
-                let download = Function::new(
+                install_proxy(ctx.clone(), site_key.to_owned())?;
+                install_stream(
                     ctx.clone(),
-                    move |url: String, path: String, options: String| -> Option<String> {
-                        let client =
-                            session_client(&download_client, &download_sessions, &options);
-                        download_file(&client, &url, &path, &options).err()
-                    },
+                    client.clone(),
+                    Rc::clone(&streams),
+                    Rc::clone(&next_stream),
+                    Rc::clone(&sessions),
                 )?;
-                ctx.globals().set("__pholix_download", download)?;
-                let websocket = Function::new(
+                install_session_cookie(
                     ctx.clone(),
-                    move |url: String, options: String| -> String { websocket(&url, &options) },
+                    client.clone(),
+                    Rc::clone(&sessions),
+                    Rc::clone(&next_session),
                 )?;
-                ctx.globals().set("__pholix_ws", websocket)?;
-                let socket_hub = Arc::clone(&sockets);
-                let socket_open = Function::new(
-                    ctx.clone(),
-                    move |url: String, options: String| -> i32 {
-                        socket_hub.open(url, socket_headers(&options))
-                    },
-                )?;
-                ctx.globals().set("__pholix_socket_open", socket_open)?;
-                let socket_send_hub = Arc::clone(&sockets);
-                let socket_send = Function::new(
-                    ctx.clone(),
-                    move |id: i32, text: Option<String>, bytes: Option<String>| -> bool {
-                        let bytes = bytes.and_then(|bytes| {
-                            serde_json::from_str::<Vec<u8>>(&bytes).ok()
-                        });
-                        socket_send_hub.send(id, text.as_deref(), bytes.as_deref())
-                    },
-                )?;
-                ctx.globals().set("__pholix_socket_send", socket_send)?;
-                let socket_close_hub = Arc::clone(&sockets);
-                let socket_close = Function::new(ctx.clone(), move |id: i32, cancel: bool| {
-                    socket_close_hub.close(id, cancel);
-                })?;
-                ctx.globals().set("__pholix_socket_close", socket_close)?;
-                let socket_events_hub = Arc::clone(&sockets);
-                let socket_events =
-                    Function::new(ctx.clone(), move |id: i32| -> String {
-                        socket_events_json(&socket_events_hub.events(id))
-                    })?;
-                ctx.globals().set("__pholix_socket_events", socket_events)?;
-                let proxy_site = site_key.to_owned();
-                let proxy_url = Function::new(
-                    ctx.clone(),
-                    move |params: String, local: bool| -> String {
-                        proxy_url(
-                            proxy_local_base(),
-                            proxy_lan_base(),
-                            &proxy_site,
-                            &params,
-                            local,
-                        )
-                    },
-                )?;
-                ctx.globals().set("__pholix_proxy_url", proxy_url)?;
-                let stream_table = Rc::clone(&streams);
-                let stream_ids = Rc::clone(&next_stream);
-                let stream_sessions = Rc::clone(&sessions);
-                let open_stream = Function::new(
-                    ctx.clone(),
-                    move |url: String, options: String| -> String {
-                        let client =
-                            session_client(&stream_client, &stream_sessions, &options);
-                        match open_stream(&client, &stream_table, &stream_ids, &url, &options) {
-                            Ok(body) => body,
-                            Err(error) => serde_json::json!({ "error": error }).to_string(),
-                        }
-                    },
-                )?;
-                ctx.globals().set("__pholix_stream_open", open_stream)?;
-                let read_table = Rc::clone(&streams);
-                let stream_read = Function::new(
-                    ctx.clone(),
-                    move |token: u64, size: u32| -> Option<String> {
-                        let size = usize::try_from(size).unwrap_or(0).clamp(1, 1_048_576);
-                        let mut table = read_table.borrow_mut();
-                        let stream = table.get_mut(&token)?;
-                        let mut buffer = vec![0_u8; size];
-                        match stream.read(&mut buffer) {
-                            Ok(0) => None,
-                            Ok(read) => Some(BASE64.encode(&buffer[..read])),
-                            Err(_) => {
-                                table.remove(&token);
-                                None
-                            }
-                        }
-                    },
-                )?;
-                ctx.globals().set("__pholix_stream_read", stream_read)?;
-                let close_table = Rc::clone(&streams);
-                let stream_close =
-                    Function::new(ctx.clone(), move |token: u64| -> bool {
-                        close_table.borrow_mut().remove(&token).is_some()
-                    })?;
-                ctx.globals().set("__pholix_stream_close", stream_close)?;
-                let open_sessions = Rc::clone(&sessions);
-                let session_ids = Rc::clone(&next_session);
-                let session_open = Function::new(ctx.clone(), move || -> u64 {
-                    let Ok(client) = pholix_net::http::HttpClient::new(
-                        &pholix_net::http::ClientConfig::default(),
-                    ) else {
-                        return 0;
-                    };
-                    let id = session_ids.get() + 1;
-                    session_ids.set(id);
-                    open_sessions.borrow_mut().insert(id, client);
-                    id
-                })?;
-                ctx.globals().set("__pholix_session_open", session_open)?;
-                let close_sessions = Rc::clone(&sessions);
-                let session_close = Function::new(ctx.clone(), move |id: u64| -> bool {
-                    close_sessions.borrow_mut().remove(&id).is_some()
-                })?;
-                ctx.globals().set("__pholix_session_close", session_close)?;
-                let cookie_sessions = Rc::clone(&sessions);
-                let get_cookie = Function::new(
-                    ctx.clone(),
-                    move |url: String, id: Option<u64>| -> String {
-                        let client = id
-                            .and_then(|id| cookie_sessions.borrow().get(&id).cloned())
-                            .unwrap_or_else(|| cookie_client.clone());
-                        client.cookies(&url)
-                    },
-                )?;
-                ctx.globals().set("__pholix_get_cookie", get_cookie)?;
-                let set_cookie_sessions = Rc::clone(&sessions);
-                let set_cookie = Function::new(
-                    ctx.clone(),
-                    move |url: String, cookie: String, id: Option<u64>| -> bool {
-                        let client = id
-                            .and_then(|id| set_cookie_sessions.borrow().get(&id).cloned())
-                            .unwrap_or_else(|| set_cookie_client.clone());
-                        client.add_cookie(&url, &cookie)
-                    },
-                )?;
-                ctx.globals().set("__pholix_set_cookie", set_cookie)?;
-                let sleep = Function::new(ctx.clone(), |millis: u64| {
-                    std::thread::sleep(Duration::from_millis(millis.min(60_000)));
-                })?;
-                ctx.globals().set("__pholix_sleep", sleep)?;
-                let base64_encode = Function::new(ctx.clone(), |input: String| {
-                    BASE64.encode(input.as_bytes())
-                })?;
-                ctx.globals().set("__pholix_base64", base64_encode)?;
-                let base64_decode = Function::new(ctx.clone(), |input: String| {
-                    BASE64
-                        .decode(input.trim())
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                        .unwrap_or_default()
-                })?;
-                ctx.globals().set("__pholix_base64_decode", base64_decode)?;
-                let md5 = Function::new(ctx.clone(), |input: String| {
-                    let mut hasher = Md5::new();
-                    hasher.update(input.as_bytes());
-                    hex(&hasher.finalize())
-                })?;
-                ctx.globals().set("__pholix_md5", md5)?;
-                let sha256 = Function::new(ctx.clone(), |input: String| {
-                    let mut hasher = Sha256::new();
-                    hasher.update(input.as_bytes());
-                    hex(&hasher.finalize())
-                })?;
-                ctx.globals().set("__pholix_sha256", sha256)?;
-
-                // `node:zlib`：输入/输出用 base64，返回 `{"data":…}` 或 `{"error":…}`，
+                // `node:zlib` 与加密/文本绑定：只依赖 `ctx`（`fs` 另需数据目录）。
                 install_bytes(ctx.clone(), fs_root.clone())?;
                 install_crypto_and_text(ctx.clone())?;
-                let local_sink = Rc::clone(&local);
-                let local = Function::new(
-                    ctx.clone(),
-                    move |operation: String, key: String, value: String| -> String {
-                        local_sink.borrow_mut().call(&operation, &key, &value)
-                    },
-                )?;
-                ctx.globals().set("__pholix_local", local)?;
+                install_misc(ctx.clone(), Rc::clone(&local))?;
                 ctx.eval::<(), _>(
                     r#"globalThis.console = {
                         log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
