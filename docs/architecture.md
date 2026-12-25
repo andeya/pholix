@@ -162,8 +162,8 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | 单元 | 做什么 | 判据 |
 |---|---|---|
 | ~~A. 应用层切分~~ **已完成** | `src/app.rs` 12,271 → 986 行；测试体 5,948 行移入 `app/tests.rs`；拆出 config/cast/chatgpt/covers/fonts/translation/dialog_state/state/playback/open_url/update/setup/core 等模块 | app 219 项测试全过、clippy `-D warnings` 干净 |
-| B. 复杂函数清零 | 剩余 CC > 10 的 164 个函数按 crate 分批：先 `pholix-server`/`pholix-js`/`pholix-remote`（交互真值），每次拆到 CC ≤ 10 并补行为测试 | `crapper` 该 crate 内 CC>10 = 0 |
-| C. 错误类型化收口 | 46 处 `Result<_, String>` 按 crate 分批：`js/html`(12) → `js/lib`(8) → `server/spider`(7) → `remote`(7) → 其余 | 每批 `clippy -D warnings` + crate 测试 |
-| D. 重复消除 | `dup_ge_090` 余下 6 组逐组抽公共函数；允许的 3 组保留并写明理由 | `dryer` ≥0.90 只剩已解释的组 |
-| E. 长片语音流式解码 | `src/speech.rs` 改为按分段喂 `Windows`（不再整段拼接），内存上界与 `MAX_SOURCE_BYTES` 解耦 | 新增流式测试（分段输入 → 与整段一致的分窗序列） |
-| F. 音频翻译 UI 接线 | 播放页「语音字幕」：自解码出声（`PcmPlayer` + 平台播放静音）、`realtime` 送流、`caption` 出轨 | 回环协议 + 真机 mac 手测 |
+| B. 复杂函数清零（**进行中**） | 164 个 CC>10 函数按 crate 分批拆；已完成 `pholix-remote::dispatch_with` 85 → 49（其余 163 待办，逐 crate 推进） | `crapper` 该 crate 内 CC>10 = 0 |
+| C. 错误类型化收口（**进行中**） | 46 处 `Result<_, String>` 按 crate 分批（`pholix-subtitle` 16 处已完成：`ParseError`） | 每批 `clippy -D warnings` + crate 测试 |
+| ~~D. 重复消除~~ **已完成** | `dup_ge_090` 10 → 4：store 列清单/写语句/历史查询、cast Web 桩、EPG 抓取、字体测试夹具均已收敛；余 4 组为跨域同名匹配与薄委托，保留 | `dryer` ≥0.90 只剩已解释的组 |
+| ~~E. 长片语音流式解码~~ **已完成** | `speech_windows` 逐段解码喂同一 `Windows`，内存上界＝「初始化段＋单段」 | `hls_segments_are_streamed_one_at_a_time`（逐段请求、顺序、不预取） |
+| F. 音频翻译（**驱动已完成，UI 待接**） | `speech::translate` 已串起「解码→24 kHz 分帧→会话→字幕」并落 `parse` 测试；播放页入口与静音播放尚未接线 | 真机 mac 手测（尚未执行） |

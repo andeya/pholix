@@ -1,7 +1,7 @@
-cc_over_10=164 dup_ge_080=189 dup_ge_090=10
-
-# 2026-12-25 更新（§9 执行中）：
-#   app.rs 12,271 → 986 行（24 个子模块），cc_over_10 仍 164：
-#   拆分只搬位置不改函数内部分支，故计数不变；已实测清零 1 项：
-#   pholix_remote::dispatch_with 85 → 49（send_param/enqueue 收敛 9 条重复臂）。
-#   下一步按 §9-B 以 crate 为单位逐函数拆到 CC ≤ 10。
+cc_over_10=164 dup_ge_080=175 dup_ge_090=4
+# 2026-12-25 第二轮（§9 D/E/F 后）：
+#   dup_ge_090 10 → 4，dup_ge_080 190 → 175。余 4 组：sabr/proto 与
+#   youtube/testing 的常量块、audio/dlna 的 TransportState 串、
+#   delete_config/delete_history 的薄委托、两处跨域同名枚举串。
+#   cc_over_10 仍 164（只有跨过阈值才计入；dispatch_with 85→49 仍 >10）。
+#   Result<_, String> 46 → 30（pholix-subtitle 16 处改为 ParseError）。
