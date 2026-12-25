@@ -3428,10 +3428,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pholix-feature-dlna"
-version = "0.1.0"
-
-[[package]]
 name = "pholix-feature-home"
 version = "0.1.0"
 dependencies = [
@@ -3439,10 +3435,6 @@ dependencies = [
  "pholix-ui",
  "rune",
 ]
-
-[[package]]
-name = "pholix-feature-library"
-version = "0.1.0"
 
 [[package]]
 name = "pholix-feature-list"
@@ -3478,10 +3470,6 @@ dependencies = [
  "pholix-ui",
  "rune",
 ]
-
-[[package]]
-name = "pholix-feature-remote"
-version = "0.1.0"
 
 [[package]]
 name = "pholix-feature-search"
