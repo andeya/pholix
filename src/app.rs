@@ -20,6 +20,7 @@ mod covers;
 mod danmaku;
 mod dialog;
 mod dialog_session;
+mod fonts;
 mod keys;
 mod library;
 mod live;
@@ -29,22 +30,21 @@ mod services;
 mod store;
 mod subtitle;
 mod subtitle_services;
-// 字幕/翻译的网络层对 app 的其他子模块同样可见：这里做一次模块内再导出。
-pub(crate) use subtitle_services::*;
-// 本地落盘同样对子模块可见。
-pub(crate) use store::*;
-// 配置读取同样对子模块可见。
-pub(crate) use config::*;
-// 投屏与接收端同样对子模块可见。
-pub(crate) use cast::*;
-// ChatGPT 登录流程同样对子模块可见。
-pub(crate) use chatgpt::*;
-// 直播配置与节目单加载同样对子模块可见。
-pub(crate) use live::*;
-
 mod tap;
+mod translation;
 mod view;
 mod web;
+
+// 子模块对 `app` 内其它子模块同样可见：统一在此再导出。
+pub(crate) use cast::*;
+pub(crate) use chatgpt::*;
+pub(crate) use config::*;
+pub(crate) use covers::*;
+pub(crate) use fonts::*;
+pub(crate) use live::*;
+pub(crate) use store::*;
+pub(crate) use subtitle_services::*;
+pub(crate) use translation::*;
 
 use keys::on_key;
 #[cfg(not(target_arch = "wasm32"))]
@@ -80,7 +80,6 @@ use crate::report;
 
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
-
 
 /// 播放地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
 fn playable_media_url(url: &str) -> bool {
@@ -130,138 +129,6 @@ const MAX_LOCAL_SUBTITLE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 外部字体上限；超过视为误选文件。
 const MAX_SUBTITLE_FONT_BYTES: usize = 32 * 1024 * 1024;
-
-/// 外部字体槽位：字幕与弹幕各自独立选择。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FontSlot {
-    Subtitle,
-    Danmaku,
-}
-
-impl FontSlot {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Subtitle => pholix_ui::t!("font.slot_subtitle"),
-            Self::Danmaku => pholix_ui::t!("font.slot_danmaku"),
-        }
-    }
-}
-
-/// 文件名清洗：去掉路径分隔符、Windows 保留字符与控制字符；空则用 `fallback`。
-fn sanitize_file_stem(text: &str, fallback: &str) -> String {
-    let cleaned: String = text
-        .chars()
-        .filter(|ch| {
-            !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !ch.is_control()
-        })
-        .collect();
-    let cleaned = cleaned.trim().trim_matches('.').trim();
-    if cleaned.is_empty() {
-        fallback.to_owned()
-    } else {
-        cleaned.to_owned()
-    }
-}
-
-/// 导出字幕的默认文件名（不含扩展名）。
-fn subtitle_export_stem(title: &str) -> String {
-    sanitize_file_stem(title, "subtitle")
-}
-
-/// 字体扩展名是否受支持（TTF/OTF/TTC/OTC）。
-fn is_font_file(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [".ttf", ".otf", ".ttc", ".otc"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-/// 落盘字体文件名：清洗主名、限制 48 字符，保留受支持的扩展名（未知按 `.ttf`）。
-fn subtitle_font_file_name(name: &str) -> String {
-    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let lower = name.to_ascii_lowercase();
-    let extension = [".ttf", ".otf", ".ttc", ".otc"]
-        .iter()
-        .find(|ext| lower.ends_with(*ext))
-        .copied()
-        .unwrap_or(".ttf");
-    let stem: String = name[..name.len() - extension.len()]
-        .chars()
-        .take(48)
-        .collect();
-    format!("{}{extension}", sanitize_file_stem(&stem, "font"))
-}
-
-/// 字幕字体目录：数据目录下的 `fonts/`。
-#[cfg(not(target_arch = "wasm32"))]
-fn subtitle_font_dir() -> Option<std::path::PathBuf> {
-    catalog::data_dir().map(|dir| dir.join("fonts"))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn subtitle_font_dir() -> Option<std::path::PathBuf> {
-    None
-}
-
-/// 读取已保存的字幕字体字节；未设置、文件缺失或超限时返回 `None`。
-#[cfg(not(target_arch = "wasm32"))]
-fn load_subtitle_font(file: &str) -> Option<Vec<u8>> {
-    read_subtitle_font(&subtitle_font_dir()?, file)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn load_subtitle_font(_file: &str) -> Option<Vec<u8>> {
-    None
-}
-
-/// 从指定目录读取字体文件；文件名必须是受支持的字体扩展名。
-#[cfg(not(target_arch = "wasm32"))]
-fn read_subtitle_font(dir: &std::path::Path, file: &str) -> Option<Vec<u8>> {
-    let file = file.trim();
-    if file.is_empty() || !is_font_file(file) {
-        return None;
-    }
-    let path = dir.join(file);
-    let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SUBTITLE_FONT_BYTES as u64 {
-        return None;
-    }
-    std::fs::read(path).ok()
-}
-
-/// 把字体字节写入 `dir` 下的 `file`（覆盖同名）。
-fn save_subtitle_font(
-    dir: Option<&std::path::Path>,
-    file: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let dir = dir.ok_or_else(|| pholix_ui::t!("font.err_no_data_dir").to_owned())?;
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        std::fs::write(dir.join(file), bytes).map_err(|error| error.to_string())
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (dir, file, bytes);
-        Err(pholix_ui::t!("font.err_save_unsupported").to_owned())
-    }
-}
-
-/// 解析本地字幕文件：按扩展名选格式，BOM/UTF-8/GBK 解码。
-fn local_subtitle(name: &str, bytes: &[u8]) -> Result<Vec<pholix_subtitle::Cue>, String> {
-    let format = pholix_subtitle::Format::detect(name)
-        .ok_or_else(|| pholix_ui::t!("subtitle.err_format").to_owned())?;
-    if bytes.len() > MAX_LOCAL_SUBTITLE_BYTES {
-        return Err(pholix_ui::t!("subtitle.err_too_large").to_owned());
-    }
-    let cues = pholix_subtitle::parse(&pholix_subtitle::decode(bytes), format)
-        .map_err(|error| error.to_string())?;
-    if cues.is_empty() {
-        return Err(pholix_ui::t!("subtitle.err_empty").to_owned());
-    }
-    Ok(cues)
-}
 
 /// 当前页面。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,7 +232,6 @@ struct EpgRow {
     start_ms: i64,
     end_ms: i64,
 }
-
 
 type SubtitleSearch = Box<
     dyn Fn(
@@ -598,614 +464,6 @@ fn fetch_online_subtitles(
     Ok((found, more))
 }
 
-/// 复刻 TV `ImgUtil.getUrl`：封面尾部可带 `@Headers=`/`@Cookie=`/`@Referer=`/`@User-Agent=`。
-/// 只接受绝对 HTTP(S) 地址或协议相对地址；相对路径没有可用基准，直接忽略。
-fn cover_spec(value: &str) -> Option<(String, std::collections::BTreeMap<String, String>)> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let url = value.split('@').next().unwrap_or_default().trim();
-    if url.is_empty() {
-        return None;
-    }
-    let url = if let Some(rest) = url.strip_prefix("//") {
-        format!("https://{rest}")
-    } else if url.starts_with("http://") || url.starts_with("https://") {
-        url.to_owned()
-    } else {
-        return None;
-    };
-    Some((url, cover_headers(value)))
-}
-
-/// 内嵌图片：`data:image/png;base64,…`；超过 8 MiB 或不是 base64 时忽略。
-fn decode_data_uri(value: &str) -> Option<Vec<u8>> {
-    pholix_core::data_uri::decode_image(value).map(|image| image.bytes)
-}
-
-fn cover_headers(value: &str) -> std::collections::BTreeMap<String, String> {
-    let mut headers = std::collections::BTreeMap::new();
-    if let Some(raw) = cover_param(value, "@Headers=")
-        && let Ok(extra) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
-    {
-        headers.extend(extra);
-    }
-    for (marker, name) in [
-        ("@Cookie=", "Cookie"),
-        ("@Referer=", "Referer"),
-        ("@User-Agent=", "User-Agent"),
-    ] {
-        if let Some(raw) = cover_param(value, marker) {
-            headers.insert(name.to_owned(), raw.to_owned());
-        }
-    }
-    headers
-}
-
-fn cover_param<'a>(value: &'a str, marker: &str) -> Option<&'a str> {
-    let rest = value.split_once(marker)?.1;
-    Some(rest.split('@').next().unwrap_or_default())
-}
-
-/// 下载封面字节；站点 `header` 一并带上（不少图床校验 UA/Referer）。
-#[cfg(not(target_arch = "wasm32"))]
-fn spawn_cover(
-    url: String,
-    headers: std::collections::BTreeMap<String, String>,
-    wake: Option<Waker>,
-) -> Option<Receiver<Result<Vec<u8>, String>>> {
-    let (tx, rx) = mpsc::channel();
-    let cache_headers = headers.clone();
-    std::thread::Builder::new()
-        .name("pholix-cover".to_owned())
-        .spawn(move || {
-            let cached = cover_cache_slot(&url, &cache_headers)
-                .and_then(|path| std::fs::read(path).ok())
-                .filter(|bytes| is_image_bytes(bytes));
-            let result = cached.map_or_else(
-                || {
-                    let result = fetch_cover_bytes(&url, headers);
-                    if let Ok(bytes) = &result {
-                        store_cover(&url, &cache_headers, bytes);
-                    }
-                    result
-                },
-                Ok,
-            );
-            let _ = tx.send(result);
-            if let Some(wake) = wake {
-                wake();
-            }
-        })
-        .ok()?;
-    Some(rx)
-}
-
-/// 封面缓存目录：与 JS 插件 `local` 复用 `PHOLIX_DATA_DIR`/用户数据目录。
-#[cfg(not(target_arch = "wasm32"))]
-fn cover_cache_dir() -> Option<std::path::PathBuf> {
-    let root = if let Ok(path) = std::env::var("PHOLIX_DATA_DIR")
-        && !path.trim().is_empty()
-    {
-        std::path::PathBuf::from(path)
-    } else if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        std::path::PathBuf::from(home).join(".local/share/pholix")
-    } else {
-        std::path::PathBuf::from("/data/user/0/dev.pholix.app/files")
-    };
-    Some(root.join("covers"))
-}
-
-/// 缓存键含请求头：同一地址在不同站点 Referer 下可能返回不同图。
-#[cfg(not(target_arch = "wasm32"))]
-fn cover_cache_name(url: &str, headers: &std::collections::BTreeMap<String, String>) -> String {
-    fn feed(hash: &mut u64, bytes: &[u8]) {
-        for byte in bytes {
-            *hash ^= u64::from(*byte);
-            *hash = hash.wrapping_mul(0x100_0000_01b3);
-        }
-        *hash ^= 0;
-        *hash = hash.wrapping_mul(0x100_0000_01b3);
-    }
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    feed(&mut hash, url.as_bytes());
-    for (name, value) in headers {
-        feed(&mut hash, name.to_ascii_lowercase().as_bytes());
-        feed(&mut hash, b"=");
-        feed(&mut hash, value.as_bytes());
-    }
-    format!("{hash:016x}.img")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn cover_cache_slot(
-    url: &str,
-    headers: &std::collections::BTreeMap<String, String>,
-) -> Option<std::path::PathBuf> {
-    let dir = cover_cache_dir()?;
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(cover_cache_name(url, headers)))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn is_image_bytes(bytes: &[u8]) -> bool {
-    const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10];
-    bytes.starts_with(PNG)
-        || bytes.starts_with(&[0xff, 0xd8, 0xff])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
-        || bytes.starts_with(b"BM")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn store_cover(url: &str, headers: &std::collections::BTreeMap<String, String>, bytes: &[u8]) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    if bytes.len() > 8 * 1024 * 1024 || !is_image_bytes(bytes) {
-        return;
-    }
-    let Some(path) = cover_cache_slot(url, headers) else {
-        return;
-    };
-    let temp = path.with_extension("part");
-    if std::fs::write(&temp, bytes).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
-    }
-    static WRITES: AtomicUsize = AtomicUsize::new(0);
-    if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
-        prune_cover_cache(&path);
-    }
-}
-
-/// 缓存上限 64 MiB / 512 张；按修改时间删最旧的 1/4。
-#[cfg(not(target_arch = "wasm32"))]
-fn prune_cover_cache(recent: &std::path::Path) {
-    const MAX_BYTES: u64 = 64 * 1024 * 1024;
-    const MAX_FILES: usize = 512;
-    let Some(dir) = recent.parent() else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("img") {
-                return None;
-            }
-            let meta = entry.metadata().ok()?;
-            Some((meta.modified().ok()?, meta.len(), path))
-        })
-        .collect();
-    let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
-    if files.len() <= MAX_FILES && total <= MAX_BYTES {
-        return;
-    }
-    files.sort_by_key(|(time, _, _)| *time);
-    let target = files.len() * 3 / 4;
-    for (_, _, path) in files.iter().take(files.len() - target.min(files.len())) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-fn fetch_cover_bytes(
-    url: &str,
-    mut headers: std::collections::BTreeMap<String, String>,
-) -> Result<Vec<u8>, String> {
-    const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
-    let config = pholix_net::http::ClientConfig {
-        user_agent: pholix_net::user_agent(),
-        ..pholix_net::http::ClientConfig::default()
-    };
-    let client = pholix_net::http::HttpClient::new(&config)
-        .map_err(|error| pholix_ui::tf!("subtitle.err_cover_request", ("error", &error)))?;
-    headers
-        .entry("User-Agent".to_owned())
-        .or_insert_with(|| config.user_agent.clone());
-    headers
-        .entry("Accept".to_owned())
-        .or_insert_with(|| "image/*".to_owned());
-    let mut request = pholix_net::http::Request::new(url);
-    request.options.headers = headers;
-    let response = client
-        .execute(&request)
-        .map_err(|error| pholix_ui::tf!("subtitle.err_cover_request", ("error", &error)))?;
-    if !response.is_success() {
-        return Err(pholix_ui::tf!(
-            "subtitle.err_cover_http",
-            ("status", &response.status)
-        ));
-    }
-    if response.body.len() > MAX_COVER_BYTES {
-        return Err(pholix_ui::t!("subtitle.err_cover_too_large").to_owned());
-    }
-    Ok(response.body)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn spawn_cover(
-    url: String,
-    headers: std::collections::BTreeMap<String, String>,
-    wake: Option<Waker>,
-) -> Option<Receiver<Result<Vec<u8>, String>>> {
-    let (tx, rx) = mpsc::channel();
-    let result = fetch_cover_bytes(&url, headers);
-    tx.send(result).ok()?;
-    if let Some(wake) = wake {
-        wake();
-    }
-    Some(rx)
-}
-
-/// 翻译整份字幕：按设置页启用的服务顺序尝试，每个服务按能力批量翻译，
-/// 全部失败返回最后一个错误；成功时同时返回命中的配置下标。
-/// 一次翻译尝试的后端：普通服务配置或 ChatGPT 账号。
-#[derive(Debug, Clone)]
-pub(crate) enum TranslationBackend {
-    Config(pholix_subtitle::translate::Config),
-    ChatGpt(ChatGptSession),
-}
-
-/// ChatGPT 账号翻译会话；刷新或作废后的账号状态随任务返回。
-#[derive(Debug, Clone)]
-pub(crate) struct ChatGptSession {
-    client_id: String,
-    token: pholix_subtitle::translate::chatgpt::Token,
-    account: pholix_subtitle::translate::chatgpt::AccountState,
-    model: Option<String>,
-}
-
-impl TranslationBackend {
-    fn service(&self) -> pholix_subtitle::translate::Service {
-        match self {
-            Self::Config(config) => config.service,
-            Self::ChatGpt(_) => pholix_subtitle::translate::Service::ChatGpt,
-        }
-    }
-}
-
-/// 内存中保留的翻译缓存条数。
-const TRANSLATION_CACHE_MEMORY: usize = 8;
-/// 磁盘翻译缓存最多保留的文件数（TV `SubtitleTranslationCache.MAX_FILES`）。
-#[cfg(not(target_arch = "wasm32"))]
-const TRANSLATION_CACHE_FILES: usize = 32;
-/// 单个翻译缓存文件上限（TV `SubtitleTranslationCache.MAX_FILE_BYTES`）。
-#[cfg(not(target_arch = "wasm32"))]
-const TRANSLATION_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
-
-/// 磁盘上的译文条目。
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CachedCue {
-    start: f64,
-    end: f64,
-    text: String,
-}
-
-#[cfg(target_arch = "wasm32")]
-fn read_translation_cache(_key: &str, _expected: usize) -> Option<Vec<pholix_subtitle::Cue>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn write_translation_cache(_key: &str, _cues: &[pholix_subtitle::Cue]) {}
-
-/// ChatGPT 账号翻译一批文本（TV `ChatGptSubtitleTranslation`）：逐条流式请求。
-fn translate_texts_chatgpt(
-    client: &pholix_net::http::HttpClient,
-    session: &mut ChatGptSession,
-    texts: &[String],
-    language: &str,
-    task: &TranslationTask,
-) -> Result<Vec<String>, String> {
-    use pholix_subtitle::translate::chatgpt;
-
-    if texts.is_empty() {
-        return Ok(Vec::new());
-    }
-    refresh_chatgpt_token(client, session)?;
-    if session.model.is_none() {
-        let request = chatgpt::models_request(&session.token.access);
-        let (status, body) = send_chatgpt_request(client, &request)?;
-        if status == 401 {
-            expire_chatgpt_token(session);
-            return Err(chatgpt::AuthError::NotConnected.to_string());
-        }
-        if !(200..300).contains(&status) {
-            return Err(chatgpt::error_for(status, &body).to_string());
-        }
-        session.model = Some(chatgpt::parse_models(&body).map_err(|error| error.to_string())?);
-    }
-    let model = session.model.clone().unwrap_or_default();
-    let total = texts.len();
-    let mut translated = Vec::with_capacity(total);
-    for text in texts {
-        ensure_not_cancelled(task)?;
-        let request = chatgpt::translate_request(&session.token.access, &model, text, language);
-        let (status, body) = send_chatgpt_request(client, &request)?;
-        if status == 401 {
-            expire_chatgpt_token(session);
-            return Err(chatgpt::AuthError::NotConnected.to_string());
-        }
-        if !(200..300).contains(&status) {
-            return Err(chatgpt::error_for(status, &body).to_string());
-        }
-        let result = chatgpt::parse_stream(&body).map_err(|error| error.to_string())?;
-        if result.trim().is_empty() {
-            return Err(pholix_ui::t!("translate.err_empty").to_owned());
-        }
-        translated.push(result);
-        task.report(translated.len(), total);
-    }
-    Ok(translated)
-}
-
-/// 访问令牌剩余不足 1 分钟时刷新；刷新失效或缺少套餐权限时更新账号状态。
-fn refresh_chatgpt_token(
-    client: &pholix_net::http::HttpClient,
-    session: &mut ChatGptSession,
-) -> Result<(), String> {
-    use pholix_subtitle::translate::chatgpt;
-
-    let now_ms = u64::try_from(now_millis()).unwrap_or(0);
-    if session.token.expiry_ms > now_ms.saturating_add(60_000) {
-        return Ok(());
-    }
-    let request = pholix_subtitle::service::Request {
-        method: pholix_subtitle::service::Method::Post,
-        url: chatgpt::oauth_url("token"),
-        headers: Vec::new(),
-        body: Some(pholix_subtitle::service::RequestBody::Form(vec![
-            ("grant_type".to_owned(), "refresh_token".to_owned()),
-            ("client_id".to_owned(), session.client_id.clone()),
-            ("resource".to_owned(), chatgpt::RESOURCE.to_owned()),
-            ("refresh_token".to_owned(), session.token.refresh.clone()),
-        ])),
-    };
-    let (status, body) = send_chatgpt_request(client, &request)?;
-    if !(200..300).contains(&status) {
-        let code = chatgpt::oauth_error_code(&body);
-        if chatgpt::is_invalid_refresh(&code) {
-            session.account.sign_in_required(&session.client_id, false);
-            return Err(chatgpt::AuthError::NotConnected.to_string());
-        }
-        return Err(chatgpt::AuthError::OAuth { status, code }.to_string());
-    }
-    match chatgpt::parse_token_response(&body, &session.token.identity, now_ms)
-        .map_err(|error| error.to_string())?
-    {
-        chatgpt::TokenGrant::Granted(token) => {
-            session.account.refreshed(&session.client_id, token.clone());
-            session.token = token;
-            Ok(())
-        }
-        chatgpt::TokenGrant::PermissionMissing => {
-            session.account.sign_in_required(&session.client_id, true);
-            Err(chatgpt::AuthError::PermissionMissing.to_string())
-        }
-    }
-}
-
-/// 服务端拒绝访问令牌时清零过期时间，下次翻译强制刷新。
-fn expire_chatgpt_token(session: &mut ChatGptSession) {
-    if session
-        .account
-        .expire_access_token(&session.client_id, &session.token.access)
-        .is_ok()
-    {
-        session.token.expiry_ms = 0;
-    }
-}
-
-/// 发送 ChatGPT 账号请求（流式响应整段读入，超时放宽到 30 秒）。
-fn send_chatgpt_request(
-    client: &pholix_net::http::HttpClient,
-    request: &pholix_subtitle::service::Request,
-) -> Result<(u16, String), String> {
-    use pholix_subtitle::service::Method;
-
-    let mut options = pholix_net::options::RequestOptions {
-        method: match request.method {
-            Method::Get => "GET".to_owned(),
-            Method::Post => "POST".to_owned(),
-        },
-        timeout_ms: 30_000,
-        redirect: false,
-        ..pholix_net::options::RequestOptions::default()
-    };
-    for (name, value) in &request.headers {
-        options.headers.insert(name.clone(), value.clone());
-    }
-    if let Some(body) = &request.body {
-        options
-            .headers
-            .insert("content-type".to_owned(), body.content_type().to_owned());
-        options.body = Some(body.as_text());
-    }
-    let response = client
-        .execute(&pholix_net::http::Request {
-            url: request.url.clone(),
-            options,
-        })
-        .map_err(|error| error.to_string())?;
-    Ok((response.status, response.text()))
-}
-
-/// 翻译连通测试的例句（TV `SubtitleTranslationProbe.sample`）。
-fn translation_probe_sample(language: &str) -> &'static str {
-    if language == "en" {
-        "早安。請把門關上。"
-    } else {
-        "Good morning. Please close the door."
-    }
-}
-
-/// 用一句例句测试翻译配置（TV `SubtitleTranslationProbe.run`）。
-fn probe_translation(
-    config: &pholix_subtitle::translate::Config,
-    text: &str,
-    language: &str,
-) -> Result<String, String> {
-    use pholix_subtitle::translate;
-
-    let request =
-        translate::request_for(config, text, language).map_err(|error| error.to_string())?;
-    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| error.to_string())?;
-    let body = send_translation_request(&client, config.service, &request)?;
-    translate::parse_for(config, &body).map_err(|error| error.to_string())
-}
-
-/// 模型目录内存缓存容量（TV `TranslationModelCatalog.cache` 的 LruCache 大小）。
-const MODEL_CATALOG_CAPACITY: usize = 16;
-
-/// 模型目录快照：上次成功/失败时的模型列表与检查时间（TV `Snapshot`）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ModelSnapshot {
-    models: Vec<String>,
-    checked_ms: i64,
-    failed: bool,
-}
-
-/// 原生端持久化的模型目录快照（每个服务只保留最近一次成功的来源）。
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredModelSnapshot {
-    source: String,
-    models: Vec<String>,
-    checked_ms: i64,
-}
-
-/// 模型目录持久化文件：`<data>/translation-models.json`。
-#[cfg(not(target_arch = "wasm32"))]
-fn translation_models_path() -> Option<std::path::PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    catalog::data_dir().map(|dir| dir.join("translation-models.json"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn load_model_snapshots() -> std::collections::BTreeMap<String, StoredModelSnapshot> {
-    let Some(path) = translation_models_path() else {
-        return std::collections::BTreeMap::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return std::collections::BTreeMap::new();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
-}
-
-/// 读取某服务最近一次成功且来源一致的模型目录（TV `snapshot`）。
-#[cfg(not(target_arch = "wasm32"))]
-fn load_model_snapshot(
-    service: pholix_subtitle::translate::Service,
-    source: &str,
-) -> Option<ModelSnapshot> {
-    let stored = load_model_snapshots().remove(service.name())?;
-    if stored.source != source {
-        return None;
-    }
-    Some(ModelSnapshot {
-        models: stored.models,
-        checked_ms: stored.checked_ms,
-        failed: false,
-    })
-}
-
-#[cfg(target_arch = "wasm32")]
-fn load_model_snapshot(
-    _service: pholix_subtitle::translate::Service,
-    _source: &str,
-) -> Option<ModelSnapshot> {
-    None
-}
-
-/// 保存某服务最近一次成功的模型目录（TV `saveSnapshot`）。
-#[cfg(not(target_arch = "wasm32"))]
-fn save_model_snapshot(
-    service: pholix_subtitle::translate::Service,
-    source: &str,
-    models: &[String],
-    checked_ms: i64,
-) {
-    let Some(path) = translation_models_path() else {
-        return;
-    };
-    let mut all = load_model_snapshots();
-    all.insert(
-        service.name().to_owned(),
-        StoredModelSnapshot {
-            source: source.to_owned(),
-            models: models.to_vec(),
-            checked_ms,
-        },
-    );
-    let Ok(text) = serde_json::to_string(&all) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(path, text);
-}
-
-#[cfg(target_arch = "wasm32")]
-fn save_model_snapshot(
-    _service: pholix_subtitle::translate::Service,
-    _source: &str,
-    _models: &[String],
-    _checked_ms: i64,
-) {
-}
-
-/// 拉取翻译服务的模型列表（最多 `MAX_PAGES` 页）；任一页失败即视为失败。
-fn fetch_translation_models(
-    config: &pholix_subtitle::translate::Config,
-) -> Result<Vec<String>, String> {
-    use pholix_subtitle::translate::models;
-
-    let Some(first) = models::models_url(config) else {
-        return Ok(Vec::new());
-    };
-    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-        .map_err(|error| error.to_string())?;
-    let mut collected = Vec::new();
-    let mut next = Some(first.clone());
-    let mut page = 1;
-    while let Some(url) = next.take() {
-        let request = models::models_request(config, &url);
-        let (status, body) = send_subtitle_request(&client, &request)?;
-        if !(200..300).contains(&status) {
-            return Err(pholix_ui::tf!(
-                "translate.err_models_http",
-                ("status", &status)
-            ));
-        }
-        if body.len() > models::MAX_RESPONSE_BYTES {
-            return Err(pholix_ui::t!("translate.err_models_too_large").to_owned());
-        }
-        let parsed =
-            models::parse_models_page(config, &first, page, &body).map_err(|e| e.to_string())?;
-        for model in parsed.models {
-            if !collected.contains(&model) {
-                collected.push(model);
-            }
-        }
-        next = parsed.next;
-        page += 1;
-        if page > models::MAX_PAGES {
-            break;
-        }
-    }
-    Ok(collected)
-}
-
 fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
     let format = pholix_subtitle::Format::detect(&item.name)
         .or_else(|| pholix_subtitle::Format::detect(&item.url))
@@ -1281,7 +539,6 @@ fn soap_call_text(
     }
     Ok(text)
 }
-
 
 fn format_seconds(seconds: i64) -> String {
     let seconds = seconds.max(0);
@@ -2026,7 +1283,6 @@ pub struct AppState {
     update_back: Screen,
 }
 
-
 /// 插件对话框的输入类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
@@ -2724,7 +1980,6 @@ fn play_source(play: &VodResult) -> Option<String> {
     (!source.is_empty()).then_some(source)
 }
 
-
 #[cfg(target_arch = "wasm32")]
 fn web_query_param(name: &str) -> Option<String> {
     let href = web_sys::window()?.location().href().ok()?;
@@ -2766,8 +2021,6 @@ fn save_settings(settings: Settings) {
         let _ = storage.set_item(WEB_SETTINGS_KEY, &text);
     }
 }
-
-
 
 impl AppState {
     /// 打开播放页的线路/选集浮层；直播与纯投屏没有可选项。
