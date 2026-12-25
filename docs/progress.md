@@ -438,6 +438,36 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 - **静态基址与正则只解析一次**：9 个字幕站基址改 `LazyLock<Url>`，`parse_episode_input`/`split_episode` 的两个正则改 `LazyLock<Regex>`（原先每次搜索都重新编译）。业务函数内可达的 `expect` 从 22 处降到 14 处，剩余全部是静态量首次初始化。
 - 门禁：`cargo fmt --all --check`、14 个 crate `clippy --all-targets -D warnings`、`scripts/arch-check.sh`、`cargo test`（app 212 / settings 47 / detail 8 / live 9 / list 5 / home 4 / search 3 / browse 3 / player 4 / ui 7 / plugins 2 / subtitle 55）全绿，golden 逐字节一致。提交 `d348e36`（UI + `ParseError`）、`4a22f77`（`LazyLock`）。
 
+## UI 视觉重做（2026-12-26，第二轮：TV 页面/组件对齐）
+
+以旧项目 FongMi/TV 的 leanback/mobile 布局、drawable 与 Activity 为基准，逐页拆解并二次对齐；
+完整页面/组件映射、设计 token 表与剩余缺口见 [`docs/ui-parity.md`](ui-parity.md)。
+盘点工具：`rust-anything analyze` 对 TV UI 源码给出 leanback 101 文件/11,802 LOC/9 unit（3 ready、6 caution）、
+mobile 105 文件/11,178 LOC/10 unit（4 ready、6 caution）；视觉契约逐项对照 TV 的 XML/Java 资源。
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| TV 设计 token | 完成 | 新增 `crates/pholix-ui/src/tv.rs`：`Palette`（深色取 TV `black_20/40/50/80/90`、`white_20/30/60/80` 透明度阶梯，浅色为墨色叠层）、`RADIUS_ITEM=4`/`RADIUS_CARD=8`/`RADIUS_SHEET=28`、`FOCUS_STROKE=1.5`、`POSTER_ASPECT=0.75`（`Style.rect()`）、`TILE_SIZE=100`、`LOGO_SIZE=48`、24/18/16/14sp 字号；`Theme::tv()` 暴露调色板；页面底色改 TV `splash_background` #141218（浅色 #f6f5f8） |
+| 共享原语 | 完成 | `page_with_background`/`page_bare`/`page_with_toolbar`/`tv_toolbar`/`function_tile`；`menu_row`、`tap_row*`、`tap_chip`、`tap_button` 改 TV 填充 + 焦点 1.5dp 描边；`setting_row` 改 52pt 高、18sp 标签 + 16sp 弱化值；`section_header` 24sp；`vod_card`/`PosterCard`（3:4 封面、年份/站点/备注角标、底部名称条、固定列宽左对齐、无封面文字占位）与 `poster_metrics`；`grid_of` 改左对齐不拉伸 |
+| Home | 完成 | TV 工具栏（48pt logo + 24sp 标题）；5 个功能入口改 100×100 方块（手机 3 列）；站点区加「点播源」24sp 分节 + TV 海报卡 |
+| Browse/List | 完成 | 分类/筛选改 TV 4dp 标签网格；列表改 3:4 海报卡（年份/备注角标、名称条、焦点描边、左对齐固定列宽；封面缺失显示标题占位） |
+| Detail | 完成 | 无标题骨架 `page_bare` + TV VideoActivity 式信息区（标题 24sp、备注、元数据/导演演员/简介、收藏动作胶囊、160×213 封面）+ 线路/剧集 4dp 标签网格 |
+| Search | 完成 | 24pt 圆角搜索条（18sp 输入、描边）+ 结果改 TV 海报卡（年份/站点/备注角标）；新增 `search` headless 场景 |
+| Live | 完成 | 分组/直播源 TV 标签工具条；频道行 56pt、48×36 台标、两位序号、收藏 ★、当前节目、焦点描边；新增 `live-list` headless 场景 |
+| Settings/Plugins/History/Favorites | 完成 | 设置主列表新增 8 个 24sp 分节（不改 `Tap::Settings(row)` 下标）；历史/收藏改 `vod_card`（进度/站点角标）；插件行/提示随新原语更新 |
+| Player | 完成 | 舞台圆角 8、字幕统一白字；全部控制行收进 28pt 圆角 `player-control-sheet` 深色底板；按钮统一 TV 28pt 胶囊；既有元素键与首屏可见性测试保持 |
+| 测试 | 完成 | 新增 `vod_card_exposes_badges_and_keeps_the_placeholder_keyless`；ui 10 / detail 8 / live 9 / settings 47 / app 224 等全部通过；headless 10 个暗色场景与 5 个浅色场景布局 `warnings: []`（`home-sites` 新场景用于站点卡取证） |
+| golden | 已重铸 | `bash scripts/rune-pkg.sh verify --bless` 重写 `packaging/golden/home.png`，随后 `verify` 通过（workspace 测试 + 字节比对） |
+
+门禁：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + 9 个 feature + `pholix-app`，`--all-targets -D warnings`）、
+`bash scripts/arch-check.sh`（ok (31 crates)）、`cargo test`（ui 10 / home 4 / list 5 / search 3 / browse 3 / detail 8 /
+live 9 / settings 47 / plugins 2 / app 224）、`bash scripts/rune-pkg.sh verify`（home golden 逐字节一致）、
+`cargo check -p pholix-ui -p pholix-feature-* --target wasm32-unknown-unknown`（本次改动的 UI crate 层通过）。
+
+已知无关失败：`cargo check -p pholix-app --target wasm32-unknown-unknown` 在 `src/app/voice_subtitle.rs`
+（`pholix_audio` 未在 wasm 目标编译）与 `src/app/cast.rs`（`pholix_dlna`/`soap_call_text`）报错，属本轮未触及的
+wasm cfg 缺口，未在本次 UI 改动中修复。
+
 ## 下一步计划（2026-12-25）
 
 依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。

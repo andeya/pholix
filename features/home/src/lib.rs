@@ -2,8 +2,7 @@
 
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
-use rune::tok::type_;
-use rune::{El, col, el, row, text};
+use rune::{El, col, text};
 
 /// 首页状态。
 #[derive(Debug, Default)]
@@ -86,94 +85,92 @@ impl HomeState {
     /// 空列表也要有明确提示，不能只渲染标题。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
-        let bar = menu_bar(theme, menu);
+        let pal = theme.tv();
         let help = || {
             text(pholix_ui::t!("home.help"))
                 .key("home-help")
                 .w_full()
-                .font(type_::LABEL)
-                .color(theme.kit().c.text_muted)
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
                 .wrap()
         };
-        if self.sites.is_empty() {
-            return pholix_ui::page_with_background(
-                pholix_ui::t!("home.title"),
-                theme,
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .child(bar)
-                    .child(
-                        text(pholix_ui::t!("home.empty"))
-                            .key("home-empty")
-                            .w_full()
-                            .wrap()
-                            .font(type_::BODY)
-                            .color(theme.kit().c.text_muted),
-                    )
-                    .child(help()),
-                self.wall.as_ref(),
-            );
-        }
-        let mut rows = col().w_full().gap(16.0).child(bar);
-        if let Some(logo) = &self.logo {
-            rows = rows.child(
-                el().key("home-logo")
-                    .w(56.0)
-                    .h(56.0)
-                    .radius(28.0)
-                    .pixels_fit(logo.pixels(), rune::SurfaceFit::Fill),
-            );
-        }
+        let mut rows = col().w_full().gap(16.0).child(menu_bar(theme, menu));
         if let Some(notice) = &self.notice {
             rows = rows.child(
                 text(notice.clone())
                     .key("home-notice")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(theme.kit().c.text_muted),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
-        let columns = pholix_ui::responsive::current_columns();
-        let cards = self
-            .sites
-            .iter()
-            .enumerate()
-            .map(|(index, site)| {
-                let label = if site.name.is_empty() {
-                    site.key.clone()
-                } else {
-                    site.name.clone()
-                };
-                pholix_ui::poster_card(
-                    &label,
+        if self.sites.is_empty() {
+            rows = rows.child(
+                text(pholix_ui::t!("home.empty"))
+                    .key("home-empty")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
+            );
+        } else {
+            rows = rows
+                .child(pholix_ui::section_header(
+                    "home-sites-title",
+                    pholix_ui::t!("home.section_sites"),
                     None,
-                    None,
-                    Some(index) == self.cursor.selected(),
-                    format!("site-{index}"),
                     theme,
-                    pholix_ui::Tap::Home(index),
-                )
-            })
-            .collect();
-        rows = rows.child(pholix_ui::poster_grid(cards, columns));
-        pholix_ui::page_with_background(
-            pholix_ui::t!("home.title"),
+                ))
+                .child(site_grid(self, theme));
+        }
+        pholix_ui::page_with_toolbar(
             theme,
+            self.logo.as_ref(),
+            pholix_ui::t!("home.title"),
+            None,
             rows.child(help()),
             self.wall.as_ref(),
         )
     }
 }
 
-/// 首页动作条：五项固定入口，横向排列，触屏可直接点。
+/// 站点卡网格：首页把配置里的站点排成 TV 海报墙。
+fn site_grid(state: &HomeState, theme: &pholix_ui::Theme) -> El {
+    let columns = pholix_ui::responsive::current_columns();
+    let cards = state
+        .sites
+        .iter()
+        .enumerate()
+        .map(|(index, site)| {
+            let label = if site.name.is_empty() {
+                site.key.clone()
+            } else {
+                site.name.clone()
+            };
+            let key = format!("site-{index}");
+            pholix_ui::vod_card(
+                pholix_ui::PosterCard {
+                    title: &label,
+                    remark: None,
+                    year: None,
+                    site: None,
+                    cover: None,
+                },
+                Some(index) == state.cursor.selected(),
+                key,
+                theme,
+                pholix_ui::Tap::Home(index),
+            )
+        })
+        .collect();
+    pholix_ui::poster_grid(cards, columns)
+}
+
+/// TV 首页功能入口：100×100 方块，宽屏一行五个，手机竖屏三列。
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
-    let k = theme.kit();
-    // 窄屏下每个入口等分一行宽度，避免横向溢出。
     let compact = pholix_ui::responsive::current().uses_bottom_nav();
-    let mut bar = row().w_full().gap(8.0).key("home-menu");
-    for (index, label) in [
+    let tiles = [
         pholix_ui::t!("home.menu_live"),
         pholix_ui::t!("home.menu_history"),
         pholix_ui::t!("home.menu_search"),
@@ -182,30 +179,21 @@ fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     ]
     .into_iter()
     .enumerate()
-    {
-        let selected = menu == Some(index);
-        bar = bar.child(
-            el().key(format!("home-menu-{index}"))
-                .h(36.0)
-                .px(if compact { 4.0 } else { 16.0 })
-                .grow(1.0)
-                .shrink()
-                .radius(18.0)
-                .fill(if selected { k.c.bg_accent } else { k.c.bg_base })
-                .center()
-                .child(
-                    text(label.to_owned())
-                        .font(type_::LABEL)
-                        .color(if selected {
-                            k.c.submit_fg
-                        } else {
-                            k.c.text_base
-                        }),
-                )
-                .on_press(theme.press(pholix_ui::Tap::HomeMenu(index))),
-        );
-    }
-    bar
+    .map(|(index, label)| {
+        pholix_ui::function_tile(
+            label,
+            menu == Some(index),
+            format!("home-menu-{index}"),
+            theme,
+            pholix_ui::Tap::HomeMenu(index),
+        )
+    })
+    .collect();
+    col().key("home-menu").w_full().child(pholix_ui::grid_of(
+        tiles,
+        if compact { 3 } else { 5 },
+        8.0,
+    ))
 }
 
 #[cfg(test)]

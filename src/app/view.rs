@@ -48,8 +48,10 @@ pub(super) fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, 
         theme,
         text(message.to_owned())
             .key(key.to_owned())
-            .font(type_::BODY)
-            .color(theme.kit().c.text_muted),
+            .w_full()
+            .wrap()
+            .font(pholix_ui::tv::body_style())
+            .color(theme.tv().ink_muted),
     )
 }
 /// 主题设置：0 跟随系统、1 深色、2 浅色。
@@ -1048,294 +1050,300 @@ fn player_view(state: &AppState, dark: bool) -> El {
         - f32::from(state.settings.subtitle_bottom())
         - subtitle_style.line_px())
     .max(0.0);
+    let pal = theme.tv();
     let picker_controls = player_picker_controls(state, &theme);
+    let stage = el()
+        .key("player-stage")
+        .w_full()
+        .h(PLAYER_STAGE_HEIGHT)
+        .radius(pholix_ui::tv::RADIUS_CARD)
+        .fill(Color::BLACK)
+        .on_drag(player_drag)
+        .child(el().key("player-video").w_full().h_full().video(clip, fit))
+        .child(
+            el().key("player-subtitle-layer")
+                .absolute(0.0, subtitle_top)
+                .w_full()
+                .center()
+                .child(
+                    text(subtitle)
+                        .key("player-subtitle")
+                        .font(subtitle_style)
+                        .color(Color::WHITE),
+                ),
+        )
+        .child(player_danmaku_layer(state, clip));
+    let controls = row()
+        .key("player-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .child(pholix_ui::tap_button(
+            if state.player_from_live {
+                pholix_ui::t!("player.prev_channel")
+            } else {
+                pholix_ui::t!("player.prev_episode")
+            },
+            "player-prev".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerPrev,
+        ))
+        .child(pholix_ui::tap_button(
+            if clip.state() == rune::PlayerState::Playing {
+                pholix_ui::t!("player.pause")
+            } else {
+                pholix_ui::t!("player.resume")
+            },
+            "player-toggle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerToggle,
+        ))
+        .child(pholix_ui::tap_button(
+            if state.player_from_live {
+                pholix_ui::t!("player.next_channel")
+            } else {
+                pholix_ui::t!("player.next_episode")
+            },
+            "player-next".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerNext,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.share"),
+            "player-share".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerShare,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.audio_effect"),
+            "player-audio-effect".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerAudioEffect,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.voice_subtitle"),
+            "player-voice-subtitle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerVoiceSubtitle,
+        ));
+    let mut switch_controls = row()
+        .key("player-switch-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .child(pholix_ui::tap_button(
+            if state.subtitle_on {
+                pholix_ui::t!("player.subtitle_on")
+            } else {
+                pholix_ui::t!("player.subtitle_off")
+            },
+            "player-subtitle-toggle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitle,
+        ))
+        .child(pholix_ui::tap_button(
+            &state
+                .subtitle_track_label()
+                .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
+            "player-subtitle-track".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleTrack,
+        ))
+        .child(pholix_ui::tap_button(
+            if state.danmaku_on {
+                pholix_ui::t!("player.danmaku_on")
+            } else {
+                pholix_ui::t!("player.danmaku_off")
+            },
+            "player-danmaku-toggle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerDanmaku,
+        ))
+        .child(pholix_ui::tap_button(
+            scale_label(state.scale_mode()),
+            "player-scale-toggle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerScale,
+        ))
+        .child(pholix_ui::tap_button(
+            if state.media.as_ref().is_some_and(rune::Player::muted) {
+                pholix_ui::t!("player.unmute")
+            } else {
+                pholix_ui::t!("player.mute")
+            },
+            "player-mute".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerMute,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.slower"),
+            "player-slower".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSlower,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.faster"),
+            "player-faster".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerFaster,
+        ));
+    if let Some(label) = state.danmaku_track_label() {
+        switch_controls = switch_controls.child(pholix_ui::tap_button(
+            &label,
+            "player-danmaku-track".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerDanmakuTrack,
+        ));
+    }
+    if !state.player_from_live {
+        switch_controls = switch_controls.child(pholix_ui::tap_button(
+            pholix_ui::t!("danmaku_search.title"),
+            "player-danmaku-search".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerDanmakuSearch,
+        ));
+    }
+    let subtitle_controls = row()
+        .key("player-subtitle-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.local_subtitle"),
+            "player-local-subtitle".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerLocalSubtitle,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.export_subtitle"),
+            "player-subtitle-export".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleExport,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.translate_subtitle"),
+            "player-subtitle-translate".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleTranslate,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.subtitle_earlier"),
+            "player-subtitle-earlier".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleEarlier,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.subtitle_later"),
+            "player-subtitle-later".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleLater,
+        ));
+    let skip_controls = row()
+        .key("player-skip-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .child(pholix_ui::tap_button(
+            &skip_label(
+                pholix_ui::t!("player.opening"),
+                pholix_ui::t!("player.opening_auto"),
+                state.skip_opening,
+            ),
+            "player-opening".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerOpening,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.opening_reset"),
+            "player-opening-reset".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerOpeningReset,
+        ))
+        .child(pholix_ui::tap_button(
+            &skip_label(
+                pholix_ui::t!("player.ending"),
+                pholix_ui::t!("player.ending_auto"),
+                state.skip_ending,
+            ),
+            "player-ending".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerEnding,
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.ending_reset"),
+            "player-ending-reset".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerEndingReset,
+        ));
+    let frame_controls = row()
+        .key("player-frame-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.prev_frame"),
+            "player-step-back".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerStep(-1),
+        ))
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("player.next_frame"),
+            "player-step-forward".to_owned(),
+            &theme,
+            pholix_ui::Tap::PlayerStep(1),
+        ))
+        .child(
+            if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
+                pholix_ui::tap_button(
+                    if clip.is_picture_in_picture() {
+                        pholix_ui::t!("player.exit_pip")
+                    } else {
+                        pholix_ui::t!("player.pip")
+                    },
+                    "player-pip".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerPip,
+                )
+            } else {
+                el()
+            },
+        );
+    // TV `shape_controller.xml`：底部控制面板统一放在 28pt 圆角深色底板上。
+    let sheet = col()
+        .key("player-control-sheet")
+        .w_full()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(pholix_ui::tv::RADIUS_SHEET)
+        .fill(pal.sheet)
+        .border(1.0, pal.stroke_soft)
+        .child(player_scrub(state, clip, &t))
+        .child(controls)
+        .child(switch_controls)
+        .child(subtitle_controls)
+        .child(skip_controls)
+        .child(frame_controls);
     let mut body = col()
         .key("player")
         .gap(8.0)
-        .child(
-            el().key("player-stage")
-                .w_full()
-                .h(PLAYER_STAGE_HEIGHT)
-                .radius(8.0)
-                .fill(Color::BLACK)
-                .on_drag(player_drag)
-                .child(el().key("player-video").w_full().h_full().video(clip, fit))
-                .child(
-                    el().key("player-subtitle-layer")
-                        .absolute(0.0, subtitle_top)
-                        .w_full()
-                        .center()
-                        .child(
-                            text(subtitle)
-                                .key("player-subtitle")
-                                .font(subtitle_style)
-                                .color(t.text),
-                        ),
-                )
-                .child(player_danmaku_layer(state, clip)),
-        )
-        .child(player_scrub(state, clip, &t))
-        .child(
-            row()
-                .key("player-controls")
-                .flex_wrap()
-                .w_full()
-                .gap(8.0)
-                .child(pholix_ui::tap_button(
-                    if state.player_from_live {
-                        pholix_ui::t!("player.prev_channel")
-                    } else {
-                        pholix_ui::t!("player.prev_episode")
-                    },
-                    "player-prev".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerPrev,
-                ))
-                .child(pholix_ui::tap_button(
-                    if clip.state() == rune::PlayerState::Playing {
-                        pholix_ui::t!("player.pause")
-                    } else {
-                        pholix_ui::t!("player.resume")
-                    },
-                    "player-toggle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerToggle,
-                ))
-                .child(pholix_ui::tap_button(
-                    if state.player_from_live {
-                        pholix_ui::t!("player.next_channel")
-                    } else {
-                        pholix_ui::t!("player.next_episode")
-                    },
-                    "player-next".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerNext,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.share"),
-                    "player-share".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerShare,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.audio_effect"),
-                    "player-audio-effect".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerAudioEffect,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.voice_subtitle"),
-                    "player-voice-subtitle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerVoiceSubtitle,
-                )),
-        )
-        .child({
-            let mut switch_controls = row()
-                .key("player-switch-controls")
-                .flex_wrap()
-                .w_full()
-                .gap(8.0)
-                .child(pholix_ui::tap_button(
-                    if state.subtitle_on {
-                        pholix_ui::t!("player.subtitle_on")
-                    } else {
-                        pholix_ui::t!("player.subtitle_off")
-                    },
-                    "player-subtitle-toggle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitle,
-                ))
-                .child(pholix_ui::tap_button(
-                    &state
-                        .subtitle_track_label()
-                        .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
-                    "player-subtitle-track".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitleTrack,
-                ))
-                .child(pholix_ui::tap_button(
-                    if state.danmaku_on {
-                        pholix_ui::t!("player.danmaku_on")
-                    } else {
-                        pholix_ui::t!("player.danmaku_off")
-                    },
-                    "player-danmaku-toggle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerDanmaku,
-                ))
-                .child(pholix_ui::tap_button(
-                    scale_label(state.scale_mode()),
-                    "player-scale-toggle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerScale,
-                ))
-                .child(pholix_ui::tap_button(
-                    if state.media.as_ref().is_some_and(rune::Player::muted) {
-                        pholix_ui::t!("player.unmute")
-                    } else {
-                        pholix_ui::t!("player.mute")
-                    },
-                    "player-mute".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerMute,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.slower"),
-                    "player-slower".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSlower,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.faster"),
-                    "player-faster".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerFaster,
-                ));
-            if let Some(label) = state.danmaku_track_label() {
-                switch_controls = switch_controls.child(pholix_ui::tap_button(
-                    &label,
-                    "player-danmaku-track".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerDanmakuTrack,
-                ));
-            }
-            if !state.player_from_live {
-                switch_controls = switch_controls.child(pholix_ui::tap_button(
-                    pholix_ui::t!("danmaku_search.title"),
-                    "player-danmaku-search".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerDanmakuSearch,
-                ));
-            }
-            switch_controls
-        })
-        .child(
-            row()
-                .key("player-subtitle-controls")
-                .flex_wrap()
-                .w_full()
-                .gap(8.0)
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.local_subtitle"),
-                    "player-local-subtitle".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerLocalSubtitle,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.export_subtitle"),
-                    "player-subtitle-export".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitleExport,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.translate_subtitle"),
-                    "player-subtitle-translate".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitleTranslate,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.subtitle_earlier"),
-                    "player-subtitle-earlier".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitleEarlier,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.subtitle_later"),
-                    "player-subtitle-later".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerSubtitleLater,
-                )),
-        )
-        .child(
-            row()
-                .key("player-skip-controls")
-                .flex_wrap()
-                .w_full()
-                .gap(8.0)
-                .child(pholix_ui::tap_button(
-                    &skip_label(
-                        pholix_ui::t!("player.opening"),
-                        pholix_ui::t!("player.opening_auto"),
-                        state.skip_opening,
-                    ),
-                    "player-opening".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerOpening,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.opening_reset"),
-                    "player-opening-reset".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerOpeningReset,
-                ))
-                .child(pholix_ui::tap_button(
-                    &skip_label(
-                        pholix_ui::t!("player.ending"),
-                        pholix_ui::t!("player.ending_auto"),
-                        state.skip_ending,
-                    ),
-                    "player-ending".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerEnding,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.ending_reset"),
-                    "player-ending-reset".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerEndingReset,
-                )),
-        )
-        .child(
-            row()
-                .key("player-frame-controls")
-                .flex_wrap()
-                .w_full()
-                .gap(8.0)
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.prev_frame"),
-                    "player-step-back".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerStep(-1),
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("player.next_frame"),
-                    "player-step-forward".to_owned(),
-                    &theme,
-                    pholix_ui::Tap::PlayerStep(1),
-                ))
-                .child(
-                    if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
-                        pholix_ui::tap_button(
-                            if clip.is_picture_in_picture() {
-                                pholix_ui::t!("player.exit_pip")
-                            } else {
-                                pholix_ui::t!("player.pip")
-                            },
-                            "player-pip".to_owned(),
-                            &theme,
-                            pholix_ui::Tap::PlayerPip,
-                        )
-                    } else {
-                        el()
-                    },
-                ),
-        )
+        .child(stage)
+        .child(sheet)
         .child(
             text(title)
                 .key("player-title")
                 .w_full()
                 .wrap()
-                .font(type_::TITLE)
-                .color(t.text),
+                .font(pholix_ui::tv::title_style())
+                .color(pal.ink),
         )
         .child(
             text(status)
                 .key("player-status")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
         );
     if let Some(controls) = picker_controls {
         body = body.child(controls);
@@ -1345,8 +1353,8 @@ fn player_view(state: &AppState, dark: bool) -> El {
             .key("player-help")
             .w_full()
             .wrap()
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+            .font(pholix_ui::tv::label_style())
+            .color(pal.ink_muted),
     );
     pholix_ui::page(pholix_ui::t!("player.title"), &theme, body)
 }

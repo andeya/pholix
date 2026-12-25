@@ -2,13 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::tok::type_;
-use rune::{El, SurfaceFit, TxHandler, col, el, row, text};
+use rune::{Align, Color, El, SurfaceFit, TxHandler, col, el, row, text};
 use rune_kit::Kit;
 
 pub mod i18n;
 pub mod responsive;
 pub mod theme;
+pub mod tv;
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -95,25 +95,58 @@ pub fn page_with_background(
 
     wall: Option<&rune::Image>,
 ) -> El {
-    let k = &theme.kit;
-    let class = responsive::current();
-    // 内容区限宽并居中：宽屏不拉成长条；手机竖屏贴边只留 16pt 边距。
-    let pad = if class.uses_bottom_nav() { 16.0 } else { 24.0 };
-    let content = col()
-        .key("page-content")
-        .w_full()
-        .max_w(class.content_max_width())
-        .gap(16.0)
-        .px(pad)
-        .py(pad)
+    let pal = theme.tv();
+    let content = content_column()
         .child(
             text(title.to_owned())
                 .key("page-title")
-                .font(type_::TITLE)
-                .color(k.c.text_base),
+                .font(tv::title_style())
+                .color(pal.ink),
         )
         .child(body);
-    let mut root = col().w_full().h_full().fill(k.c.page);
+    page_root(theme, wall, content)
+}
+
+/// 无标题页面骨架：详情等把标题放进信息区的页面使用；背景、滚动与限宽同 [`page`]。
+#[must_use]
+pub fn page_bare(theme: &Theme, body: El) -> El {
+    page_root(theme, None, content_column().child(body))
+}
+
+/// 带 TV 工具栏的页面：48pt 标志 + 24sp 标题 + 可选右侧内容，支持壁纸。
+#[must_use]
+pub fn page_with_toolbar(
+    theme: &Theme,
+    logo: Option<&rune::Image>,
+    title: &str,
+    trailing: Option<El>,
+    body: El,
+    wall: Option<&rune::Image>,
+) -> El {
+    let toolbar = tv_toolbar(theme, logo, title, trailing);
+    page_root(theme, wall, content_column().child(toolbar).child(body))
+}
+
+/// 内容列：TV 24dp 页边距（手机 16pt），限宽居中，纵向 16pt 间距。
+fn content_column() -> El {
+    let class = responsive::current();
+    let pad = if class.uses_bottom_nav() {
+        tv::PAGE_PAD_COMPACT
+    } else {
+        tv::PAGE_PAD
+    };
+    col()
+        .key("page-content")
+        .w_full()
+        .max_w(class.content_max_width())
+        .gap(tv::PAGE_GAP)
+        .px(pad)
+        .py(pad)
+}
+
+/// 页面根：页面底色 + 可选壁纸 + 可滚动内容区。
+fn page_root(theme: &Theme, wall: Option<&rune::Image>, content: El) -> El {
+    let mut root = col().w_full().h_full().fill(theme.tv().screen);
     if let Some(wall) = wall {
         root = root.child(
             el().key("page-wall")
@@ -135,23 +168,78 @@ pub fn page_with_background(
     )
 }
 
-/// 菜单行：选中项用强调色背景，普通项透明。
+/// TV 工具栏：48pt 标志 + 24sp 标题 + 可选右侧内容（TV `activity_home.xml`）。
+#[must_use]
+pub fn tv_toolbar(
+    theme: &Theme,
+    logo: Option<&rune::Image>,
+    title: &str,
+    trailing: Option<El>,
+) -> El {
+    let pal = theme.tv();
+    let mut bar = row().key("page-toolbar").w_full().items_center().gap(12.0);
+    if let Some(logo) = logo {
+        bar = bar.child(
+            el().key("home-logo")
+                .w(tv::LOGO_SIZE)
+                .h(tv::LOGO_SIZE)
+                .radius(tv::RADIUS_CARD)
+                .pixels_fit(logo.pixels(), SurfaceFit::Fit),
+        );
+    }
+    bar = bar.child(
+        text(title.to_owned())
+            .key("page-title")
+            .font(tv::title_style())
+            .color(pal.ink)
+            .grow(1.0)
+            .max_lines(1),
+    );
+    if let Some(trailing) = trailing {
+        bar = bar.child(trailing);
+    }
+    bar
+}
+
+/// 首页功能入口：TV `adapter_func.xml` 的 100×100 方块（18sp 文字 + 焦点描边）。
+#[must_use]
+pub fn function_tile(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .w(tv::TILE_SIZE)
+        .h(tv::TILE_SIZE)
+        .radius(tv::RADIUS_ITEM)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .center()
+        .child(
+            text(label.to_owned())
+                .font(tv::setting_style())
+                .color(pal.ink)
+                .align(Align::Center)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 菜单行：TV 列表项（`black_20` 普通 / `black_40` + 1.5dp 白描边选中）。
 #[must_use]
 pub fn menu_row(label: &str, selected: bool, key: String, theme: &Theme) -> El {
-    let k = &theme.kit;
-    let (fill, color) = if selected {
-        (k.c.bg_accent, k.c.submit_fg)
-    } else {
-        (k.c.bg_base, k.c.text_base)
-    };
+    let pal = theme.tv();
     col()
         .key(key)
         .w_full()
         .h(44.0)
-        .radius(8.0)
-        .fill(fill)
+        .radius(tv::RADIUS_ITEM)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .center()
-        .child(text(label.to_owned()).font(type_::BODY).color(color))
+        .child(
+            text(label.to_owned())
+                .font(tv::body_style())
+                .color(pal.ink)
+                .max_lines(1),
+        )
 }
 
 #[cfg(test)]
@@ -219,6 +307,41 @@ mod tests {
         assert_eq!(cursor.selected(), None);
         assert!(!cursor.move_next());
         assert!(!cursor.move_prev());
+    }
+
+    #[test]
+    fn vod_card_exposes_badges_and_keeps_the_placeholder_keyless() {
+        use rune::{Env, Runtime};
+        struct Card;
+        let mut rt = Runtime::new(
+            Card,
+            |_: &Card, _cx: &mut rune::Cx<Card>| {
+                let theme = pholix_ui_theme(true);
+                col().w_full().child(vod_card(
+                    PosterCard {
+                        title: "示例影片",
+                        remark: Some("已完结"),
+                        year: Some("2026"),
+                        site: Some("站点甲"),
+                        cover: None,
+                    },
+                    true,
+                    "vod-0".to_owned(),
+                    &theme,
+                    Tap::List(0),
+                ))
+            },
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in ["vod-0", "vod-0-year", "vod-0-site", "vod-0-remark"] {
+            assert!(rt.find(key).is_some(), "TV 海报卡应渲染 {key}");
+        }
+        assert!(
+            rt.find("vod-0-cover").is_none(),
+            "无封面时不生成封面节点（沿用列表测试的约定）"
+        );
     }
 }
 
@@ -444,6 +567,12 @@ impl Theme {
         &self.kit
     }
 
+    /// TV 视觉调色板：页面视觉的唯一颜色来源。
+    #[must_use]
+    pub fn tv(&self) -> tv::Palette {
+        tv::Palette::new(self.dark)
+    }
+
     /// 把一次点击排进队列并请求下一帧。
     #[must_use]
     pub fn press(&self, tap: Tap) -> TxHandler {
@@ -455,20 +584,22 @@ impl Theme {
     }
 }
 
-/// 紧凑按钮：一行放得下多个，用于播放控制等需要首屏可见的操作。
+/// TV 按钮/胶囊：28pt 圆角、1dp 柔描边、14sp 文字（TV `shape_button_normal.xml`）。
 #[must_use]
 pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
-    let k = &theme.kit;
+    let pal = theme.tv();
     el().key(key)
         .h(36.0)
-        .px(16.0)
-        .radius(8.0)
-        .fill(k.c.bg_accent)
+        .px(14.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
         .center()
         .child(
             text(label.to_owned())
-                .font(type_::BODY)
-                .color(k.c.submit_fg),
+                .font(tv::label_style())
+                .color(pal.ink)
+                .max_lines(1),
         )
         .on_press(theme.press(tap))
 }
@@ -501,7 +632,7 @@ pub fn tap_row_with_cover(
     )
 }
 
-/// 带 28×28 图标的可点行（直播频道台标）；图标按比例落在方框内。
+/// 带 48×36 台标的可点行（TV `adapter_channel.xml`）；图标按比例落在方框内。
 #[must_use]
 pub fn tap_row_with_icon(
     label: &str,
@@ -514,7 +645,7 @@ pub fn tap_row_with_icon(
     tap_row_with_image(
         label,
         icon,
-        (28.0, 28.0),
+        (48.0, 36.0),
         SurfaceFit::Fit,
         selected,
         key,
@@ -534,28 +665,30 @@ fn tap_row_with_image(
     theme: &Theme,
     tap: Tap,
 ) -> El {
-    let k = &theme.kit;
-    let (fill, color) = if selected {
-        (k.c.bg_accent, k.c.submit_fg)
-    } else {
-        (k.c.bg_base, k.c.text_base)
-    };
-    let mut content = row().w_full().h_full().px(8.0).gap(8.0).items_center();
+    let pal = theme.tv();
+    let mut content = row().w_full().h_full().px(12.0).gap(12.0).items_center();
     if let Some(image) = image {
         content = content.child(
             el().key(format!("{key}-cover"))
                 .w(size.0)
                 .h(size.1)
-                .radius(4.0)
+                .radius(tv::RADIUS_ITEM)
                 .pixels_fit(image.pixels(), fit),
         );
     }
-    content = content.child(text(label.to_owned()).font(type_::BODY).color(color));
+    content = content.child(
+        text(label.to_owned())
+            .font(tv::body_style())
+            .color(pal.ink)
+            .grow(1.0)
+            .max_lines(1),
+    );
     el().key(key)
         .w_full()
         .h(56.0)
-        .radius(6.0)
-        .fill(fill)
+        .radius(tv::RADIUS_ITEM)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(content)
         .on_press(theme.press(tap))
 }
@@ -575,9 +708,7 @@ pub fn tap_row_h(
         .on_press(theme.press(tap))
 }
 
-/// 设置行（设计系统 `ListRow`）：标签在左、当前值弱化靠右；选中态由 `ListRow` 焦点样式呈现。
-///
-/// 替代原先把值用四个空格拼进标签的 `"名称    值"` 文本行。
+/// TV 设置行（`activity_setting.xml`）：18sp 标签居左、16sp 当前值弱化靠右，选中行高亮描边。
 #[must_use]
 pub fn setting_row(
     label: &str,
@@ -587,33 +718,51 @@ pub fn setting_row(
     theme: &Theme,
     tap: Tap,
 ) -> El {
-    let k = &theme.kit;
-    let mut row = rune_kit::ListRow::new(label.to_owned())
-        .key(key)
-        .selected(selected);
+    let pal = theme.tv();
+    let mut content = row()
+        .w_full()
+        .h_full()
+        .px(12.0)
+        .gap(12.0)
+        .items_center()
+        .child(
+            text(label.to_owned())
+                .font(tv::setting_style())
+                .color(pal.ink)
+                .grow(1.0)
+                .max_lines(1),
+        );
     if !value.is_empty() {
-        row = row.trailing_accessory(
+        content = content.child(
             text(value.to_owned())
-                .font(type_::LABEL)
-                .color(k.c.text_muted),
+                .font(tv::body_style())
+                .color(pal.ink_muted)
+                .max_lines(1),
         );
     }
-    row.on_press(theme.press(tap)).build(k)
+    el().key(key)
+        .w_full()
+        .h(52.0)
+        .radius(tv::RADIUS_ITEM)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .child(content)
+        .on_press(theme.press(tap))
 }
 
 /// 分节标题：大标题 + 可选右侧操作（「更多 / 加载下一页」）。
 #[must_use]
 pub fn section_header(key: &str, title: &str, trailing: Option<El>, theme: &Theme) -> El {
-    let k = &theme.kit;
+    let pal = theme.tv();
     let mut head = row()
         .w_full()
-        .h(32.0)
+        .h(36.0)
         .items_center()
         .key(key.to_owned())
         .child(
             text(title.to_owned())
-                .font(rune::TextStyle::new(18.0, 600.0))
-                .color(k.c.text_base),
+                .font(tv::section_style())
+                .color(pal.ink),
         );
     if let Some(trailing) = trailing {
         head = head.child(el().grow(1.0)).child(trailing);
@@ -621,12 +770,124 @@ pub fn section_header(key: &str, title: &str, trailing: Option<El>, theme: &Them
     head
 }
 
-/// 单张海报卡的宽度上限：末行卡片拉伸铺满时，超过这个宽度会让 2:3 封面显得过宽。
+/// 单张海报卡的宽度上限：宽屏 6 列时卡片较窄，超过这个宽度会让封面显得过宽。
 const CARD_MAX_WIDTH: f32 = 320.0;
 
-/// 单张海报卡（2:3 封面 + 标题 + 副标题）：列表 / 收藏 / 搜索的结果单元。
-///
-/// 选中态用焦点描边。封面缺失时留一块同尺寸底色块，保持卡片高度一致。
+/// 当前视口下 TV 海报卡的（卡片宽, 封面高）：按列数、页边距与 16pt 间距均分可用宽度，
+/// 封面高由 TV 默认比例 0.75（宽/高）计算。
+fn poster_metrics() -> (f32, f32) {
+    let class = responsive::current();
+    let window_w = rune::memo::window_size().map_or(960.0, |(w, _)| w);
+    let width = window_w.min(class.content_max_width());
+    let pad = if class.uses_bottom_nav() {
+        tv::PAGE_PAD_COMPACT
+    } else {
+        tv::PAGE_PAD
+    };
+    let columns = responsive::columns(class) as f32;
+    let usable = (width - 2.0 * pad - tv::PAGE_GAP * (columns - 1.0)).max(64.0);
+    let card_w = (usable / columns).clamp(96.0, CARD_MAX_WIDTH);
+    let cover_h = (card_w / tv::POSTER_ASPECT).clamp(128.0, 480.0);
+    (card_w, cover_h)
+}
+
+/// TV 海报卡字段：标题、备注角标、年份/站点角标与封面。
+#[derive(Debug, Clone, Copy)]
+pub struct PosterCard<'a> {
+    /// 卡片名称（名称条）。
+    pub title: &'a str,
+    /// 封面右下角备注角标（如「已完结」「更新至 12 集」）。
+    pub remark: Option<&'a str>,
+    /// 封面左上角年份角标（TV `adapter_vod.xml` 的 `year`）。
+    pub year: Option<&'a str>,
+    /// 封面左上角站点角标（TV `adapter_vod.xml` 的 `site`）。
+    pub site: Option<&'a str>,
+    /// 封面图；缺失时留同尺寸底色块。
+    pub cover: Option<&'a rune::Image>,
+}
+
+/// TV 海报卡（`adapter_vod.xml`）：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
+#[must_use]
+pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    let (card_width, cover_height) = poster_metrics();
+    let cover_key = format!("{key}-cover");
+    let cover_box = match card.cover {
+        Some(image) => el()
+            .key(cover_key)
+            .w_full()
+            .h(cover_height)
+            .radius(tv::RADIUS_CARD)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => el()
+            .w_full()
+            .h(cover_height)
+            .radius(tv::RADIUS_CARD)
+            .fill(pal.fill_normal)
+            .center()
+            .px(8.0)
+            .child(
+                text(card.title.to_owned())
+                    .w_full()
+                    .font(tv::body_style())
+                    .color(pal.ink_faint)
+                    .align(Align::Center)
+                    .max_lines(3),
+            ),
+    };
+    let mut stack = col().w_full().h(cover_height).child(cover_box);
+    let mut tags = row().absolute(6.0, 6.0).gap(4.0);
+    let mut has_tags = false;
+    if let Some(year) = card.year.filter(|value| !value.is_empty()) {
+        tags = tags.child(card_badge(format!("{key}-year"), year, pal.badge_year, pal));
+        has_tags = true;
+    }
+    if let Some(site) = card.site.filter(|value| !value.is_empty()) {
+        tags = tags.child(card_badge(format!("{key}-site"), site, pal.badge_site, pal));
+        has_tags = true;
+    }
+    if has_tags {
+        stack = stack.child(tags);
+    }
+    if let Some(remark) = card.remark.filter(|value| !value.is_empty()) {
+        let badge = card_badge(format!("{key}-remark"), remark, pal.badge, pal);
+        stack = stack.child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .justify_end()
+                .items_end()
+                .pr(6.0)
+                .pb(6.0)
+                .child(badge),
+        );
+    }
+    let name = el()
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .fill(pal.fill_normal)
+        .center()
+        .child(
+            text(card.title.to_owned())
+                .w_full()
+                .font(tv::card_name_style())
+                .color(pal.ink)
+                .align(Align::Center)
+                .max_lines(1),
+        );
+    col()
+        .key(key)
+        .w(card_width)
+        .radius(tv::RADIUS_CARD)
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .on_press(theme.press(tap))
+        .child(stack)
+        .child(name)
+}
+
+/// 单张海报卡（简化接口）：`subtitle` 作备注角标；需要年份/站点角标时用 [`vod_card`]。
 #[allow(
     clippy::too_many_arguments,
     reason = "卡片需要标题/副题/封面/选中/键/主题/点击队列/动作"
@@ -641,54 +902,40 @@ pub fn poster_card(
     theme: &Theme,
     tap: Tap,
 ) -> El {
-    let k = &theme.kit;
-    let cover_key = format!("{key}-cover");
-    let border = if selected {
-        k.c.border_focus
-    } else {
-        k.c.bg_base
-    };
-    let mut card = col()
-        .key(key)
-        .grow(1.0)
-        .min_w(0.0)
-        .max_w(CARD_MAX_WIDTH)
-        .max_w(CARD_MAX_WIDTH)
-        .radius(12.0)
-        .fill(k.c.bg_base)
-        .border(if selected { 2.0 } else { 0.0 }, border)
-        .px(8.0)
-        .py(8.0)
-        .gap(6.0);
-    let art = match cover {
-        Some(image) => el()
-            .key(cover_key)
-            .w_full()
-            .h(200.0)
-            .radius(8.0)
-            .pixels_fit(image.pixels(), SurfaceFit::Fill),
-        None => el().w_full().h(200.0).radius(8.0).fill(k.c.layer_02),
-    };
-    card = card.child(art);
-    card = card.child(
-        text(title.to_owned())
-            .font(type_::LABEL)
-            .color(k.c.text_base),
-    );
-    if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
-        card = card.child(
-            text(subtitle.to_owned())
-                .font(type_::LABEL)
-                .color(k.c.text_muted),
-        );
-    }
-    card.on_press(theme.press(tap))
+    vod_card(
+        PosterCard {
+            title,
+            remark: subtitle,
+            year: None,
+            site: None,
+            cover,
+        },
+        selected,
+        key,
+        theme,
+        tap,
+    )
 }
 
-/// 海报网格：把排好序的卡片按 `columns` 列分行。
+/// 封面角标：半透明底 + 白字单行（TV `shape_vod_remark/year/site.xml`）。
+fn card_badge(key: String, label: &str, fill: Color, pal: tv::Palette) -> El {
+    el().key(key)
+        .px(6.0)
+        .py(2.0)
+        .radius(tv::RADIUS_ITEM)
+        .fill(fill)
+        .child(
+            text(label.to_owned())
+                .font(tv::badge_style())
+                .color(pal.on_badge)
+                .max_lines(1),
+        )
+}
+
+/// 海报网格：把排好序的卡片按 `columns` 列分行（TV 16dp 间距）。
 #[must_use]
 pub fn poster_grid(cards: Vec<El>, columns: usize) -> El {
-    grid_of(cards, columns, 12.0)
+    grid_of(cards, columns, tv::PAGE_GAP)
 }
 
 /// 通用网格：把 `items` 每行放 `columns` 个；末行的卡片等分拉伸铺满，不留空位末行的项拉伸铺满并整行居中，不补空位。
@@ -696,43 +943,40 @@ pub fn poster_grid(cards: Vec<El>, columns: usize) -> El {
 pub fn grid_of(items: Vec<El>, columns: usize, gap: f32) -> El {
     let columns = columns.max(1);
     let mut rows = col().w_full().gap(gap);
-    let mut r = row().w_full().justify_center().gap(gap);
+    let mut r = row().w_full().justify_start().gap(gap);
     let mut count = 0usize;
     for item in items {
         r = r.child(item);
         count += 1;
         if count == columns {
             rows = rows.child(r);
-            r = row().w_full().justify_center().gap(gap);
+            r = row().w_full().justify_start().gap(gap);
             count = 0;
         }
     }
-    // 末行不补空位：剩下的卡片按等分拉伸，避免稀疏时右侧留大片空白；
-    // 列对齐由固定列数决定，单行内容不足一整行时优先铺满。
+    // 末行不补空位、不拉伸：列对齐与 TV 海报墙一致（左对齐，卡片宽度固定）。
     if count > 0 {
         rows = rows.child(r);
     }
     rows
 }
 
-/// 胶囊按钮/标签（线路、剧集、菜单项）：选中态用强调色填充。
+/// TV 标签（线路、剧集、分类）：4dp 圆角、`black_20/40` 填充、选中态 1.5dp 白描边。
 #[must_use]
 pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
-    let k = &theme.kit;
+    let pal = theme.tv();
     el().key(key)
-        .h(34.0)
-        .px(14.0)
-        .radius(17.0)
-        .fill(if selected { k.c.bg_accent } else { k.c.bg_base })
+        .h(36.0)
+        .px(12.0)
+        .radius(tv::RADIUS_ITEM)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .center()
         .child(
             text(label.to_owned())
-                .font(type_::LABEL)
-                .color(if selected {
-                    k.c.submit_fg
-                } else {
-                    k.c.text_base
-                }),
+                .font(tv::body_style())
+                .color(pal.ink)
+                .max_lines(1),
         )
         .on_press(theme.press(tap))
 }

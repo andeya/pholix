@@ -2,8 +2,7 @@
 
 use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
-use rune::tok::type_;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 
 /// 一条跨站搜索结果。
 #[derive(Debug, Clone)]
@@ -117,14 +116,13 @@ impl SearchState {
     /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
-        let field = text_input(&self.input, type_::BODY.lh(26.0))
+        let pal = theme.tv();
+        let field = text_input(&self.input, pholix_ui::tv::setting_style().lh(26.0))
             .key("search-input")
             .single_line()
             .grow(1.0)
-            .color(t.text)
-            .placeholder(pholix_ui::t!("search.placeholder"), t.text_secondary)
+            .color(pal.ink)
+            .placeholder(pholix_ui::t!("search.placeholder"), pal.ink_faint)
             .on_edit(|state: &mut Self| &mut state.input)
             .on_input_key(
                 |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
@@ -138,15 +136,26 @@ impl SearchState {
                 },
             )
             .on_submit(|state: &mut Self, _tx: &mut Tx| state.submit());
-        let mut rows = col().key("search").gap(6.0);
+        let search_bar = row()
+            .key("search-bar")
+            .w_full()
+            .h(48.0)
+            .px(16.0)
+            .gap(8.0)
+            .items_center()
+            .radius(24.0)
+            .fill(pal.fill_normal)
+            .border(1.0, pal.stroke_soft)
+            .child(field);
+        let mut rows = col().key("search").w_full().gap(8.0);
         if self.loading {
             rows = rows.child(
                 text(pholix_ui::t!("search.loading"))
                     .key("search-loading")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         } else if self.hits.is_empty() {
             rows = rows.child(
@@ -154,8 +163,8 @@ impl SearchState {
                     .key("search-empty")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
         let mut cards = Vec::new();
@@ -165,10 +174,14 @@ impl SearchState {
             } else {
                 hit.vod.vod_name.as_str()
             };
-            cards.push(pholix_ui::poster_card(
-                name,
-                Some(hit.site.name.as_str()),
-                None,
+            cards.push(pholix_ui::vod_card(
+                pholix_ui::PosterCard {
+                    title: name,
+                    remark: Some(&hit.vod.vod_remarks),
+                    year: Some(&hit.vod.vod_year),
+                    site: Some(&hit.site.name),
+                    cover: None,
+                },
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),
                 theme,
@@ -180,8 +193,8 @@ impl SearchState {
             theme,
             col()
                 .w_full()
-                .gap(10.0)
-                .child(field)
+                .gap(12.0)
+                .child(search_bar)
                 .child(rows)
                 .child(pholix_ui::poster_grid(
                     cards,

@@ -3,7 +3,7 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, SurfaceFit, col, el, text};
+use rune::{El, SurfaceFit, col, el, row, text};
 
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
@@ -220,8 +220,7 @@ impl DetailState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let title = if self.vod.vod_name.is_empty() {
             pholix_ui::t!("detail.title").to_owned()
         } else {
@@ -233,43 +232,86 @@ impl DetailState {
                 theme,
                 text(pholix_ui::t!("detail.empty"))
                     .key("detail-empty")
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
-        let meta = [self.vod.vod_year.as_str(), self.vod.vod_area.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let mut body = col().w_full().gap(8.0);
-        if let Some(cover) = self.cover.as_ref() {
-            body = body.child(
-                el().key("detail-cover")
-                    .w(120.0)
-                    .h(180.0)
-                    .radius(6.0)
-                    .pixels_fit(cover.pixels(), SurfaceFit::Fill),
-            );
-        }
-        body = body.child(
-            text(if self.favorite {
-                pholix_ui::t!("detail.favorite_on")
-            } else {
-                pholix_ui::t!("detail.favorite_off")
-            })
-            .key("detail-favorite")
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+        let meta = [
+            self.vod.vod_year.as_str(),
+            self.vod.vod_area.as_str(),
+            self.vod.type_name.as_str(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let mut info = col().gap(8.0).child(
+            text(title)
+                .key("page-title")
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::title_style())
+                .color(pal.ink),
         );
+        // TV VideoActivity 的动作行：收藏/换源都是与选集同款的可聚焦标签。
+        info = info.child(
+            row().w_full().child(
+                el().key("detail-favorite")
+                    .h(36.0)
+                    .px(14.0)
+                    .radius(pholix_ui::tv::RADIUS_SHEET)
+                    .fill(pal.fill_normal)
+                    .border(1.0, pal.stroke_soft)
+                    .center()
+                    .child(
+                        text(if self.favorite {
+                            pholix_ui::t!("detail.favorite_on")
+                        } else {
+                            pholix_ui::t!("detail.favorite_off")
+                        })
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink),
+                    ),
+            ),
+        );
+        info = info.child(
+            row().w_full().child(
+                el().key("detail-favorite")
+                    .h(36.0)
+                    .px(14.0)
+                    .radius(pholix_ui::tv::RADIUS_SHEET)
+                    .fill(pal.fill_normal)
+                    .border(1.0, pal.stroke_soft)
+                    .center()
+                    .child(
+                        text(if self.favorite {
+                            pholix_ui::t!("detail.favorite_on")
+                        } else {
+                            pholix_ui::t!("detail.favorite_off")
+                        })
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink),
+                    ),
+            ),
+        );
+        if !self.vod.vod_remarks.is_empty() {
+            info = info.child(
+                text(self.vod.vod_remarks.clone())
+                    .key("detail-remark")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
+            );
+        }
         if !meta.is_empty() {
-            body = body.child(
+            info = info.child(
                 text(meta)
                     .key("detail-meta")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
         let people = [
@@ -285,26 +327,52 @@ impl DetailState {
         .collect::<Vec<_>>()
         .join(" · ");
         if !people.is_empty() {
-            body = body.child(
+            info = info.child(
                 text(people)
                     .key("detail-people")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
         let plot = collapse_plot(&self.vod.vod_content, 160);
         if !plot.is_empty() {
-            body = body.child(
+            info = info.child(
                 text(plot)
                     .key("detail-plot")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
+        let cover_width = if pholix_ui::responsive::current().uses_bottom_nav() {
+            120.0
+        } else {
+            160.0
+        };
+        let cover = self.cover.as_ref().map(|cover| {
+            el().key("detail-cover")
+                .w(cover_width)
+                .h(cover_width / pholix_ui::tv::POSTER_ASPECT)
+                .radius(pholix_ui::tv::RADIUS_CARD)
+                .pixels_fit(cover.pixels(), SurfaceFit::Fill)
+        });
+        let header = if pholix_ui::responsive::current().uses_bottom_nav() {
+            let mut stack = col().w_full().gap(12.0);
+            if let Some(cover) = cover {
+                stack = stack.child(cover);
+            }
+            stack.child(info.w_full())
+        } else {
+            let mut line = row().w_full().gap(24.0).items_start();
+            if let Some(cover) = cover {
+                line = line.child(cover);
+            }
+            line.child(info.grow(1.0).min_w(0.0))
+        };
+        let mut body = col().w_full().gap(16.0).child(header);
         let flag_chips = self
             .flags
             .iter()
@@ -323,16 +391,16 @@ impl DetailState {
         body = body.child(
             text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::section_style())
+                .color(pal.ink),
         );
         if let Some(flag) = self.selected_flag() {
             if flag.episodes.is_empty() {
                 body = body.child(
                     text(pholix_ui::t!("detail.picker_empty"))
                         .key("episode-empty")
-                        .font(type_::BODY)
-                        .color(t.text_secondary),
+                        .font(pholix_ui::tv::body_style())
+                        .color(pal.ink_muted),
                 );
             }
             let episode_chips = flag
@@ -351,7 +419,7 @@ impl DetailState {
                 .collect();
             body = body.child(pholix_ui::grid_of(episode_chips, 5, 8.0));
         }
-        pholix_ui::page(&title, theme, body)
+        pholix_ui::page_bare(theme, body)
     }
 }
 

@@ -78,7 +78,7 @@ use pholix_feature_list::ListState;
 use pholix_feature_live::LiveState;
 use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
 use pholix_feature_plugins::{PluginEntry, PluginsState};
-use pholix_feature_search::{SearchAction, SearchState};
+use pholix_feature_search::{SearchAction, SearchHit, SearchState};
 use pholix_feature_settings::{
     ChatGptAccountAction, ChatGptAccountState, Settings, SettingsAction, SettingsState,
     SubtitleKeysState, SubtitleServicesState, TextSettingKind, TextSettingState,
@@ -809,6 +809,84 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 assert!(list.set_cover(1, cache.load(bytes)));
                 s.list = Some(list);
                 s.screen = Screen::List;
+            }),
+            ("home-sites", |s: &mut AppState| {
+                s.home = HomeState::new(vec![
+                    Site {
+                        key: "a".to_owned(),
+                        name: "示例站点甲".to_owned(),
+                        kind: Some(3),
+                        ..Site::default()
+                    },
+                    Site {
+                        key: "b".to_owned(),
+                        name: "示例站点乙".to_owned(),
+                        kind: Some(1),
+                        ..Site::default()
+                    },
+                    Site {
+                        key: "c".to_owned(),
+                        name: "示例站点丙".to_owned(),
+                        ..Site::default()
+                    },
+                ]);
+                s.screen = Screen::Home;
+            }),
+            ("search", |s: &mut AppState| {
+                let hit = |site: &str, name: &str, remark: &str, year: &str| SearchHit {
+                    site: Site {
+                        key: site.to_owned(),
+                        name: site.to_owned(),
+                        ..Site::default()
+                    },
+                    vod: pholix_core::model::Vod {
+                        vod_name: name.to_owned(),
+                        vod_remarks: remark.to_owned(),
+                        vod_year: year.to_owned(),
+                        ..pholix_core::model::Vod::default()
+                    },
+                };
+                let mut search = SearchState::with_keyword("示例");
+                search.set_hits(vec![
+                    hit("站点甲", "示例影片一", "已完结", "2026"),
+                    hit("站点乙", "示例影片二", "更新至 12 集", "2025"),
+                ]);
+                s.search = Some(search);
+                s.screen = Screen::Search;
+            }),
+            ("live-list", |s: &mut AppState| {
+                use pholix_live::model::{Channel, Group, Live};
+                s.live = Some(LiveState::new(Live {
+                    groups: vec![
+                        Group {
+                            name: "央视".to_owned(),
+                            channel: vec![
+                                Channel {
+                                    name: "CCTV1".to_owned(),
+                                    number: "1".to_owned(),
+                                    ..Channel::default()
+                                },
+                                Channel {
+                                    name: "CCTV2".to_owned(),
+                                    number: "2".to_owned(),
+                                    ..Channel::default()
+                                },
+                            ],
+                            ..Group::default()
+                        },
+                        Group {
+                            name: "卫视".to_owned(),
+                            channel: vec![Channel {
+                                name: "湖南卫视".to_owned(),
+                                number: "3".to_owned(),
+                                ..Channel::default()
+                            }],
+                            ..Group::default()
+                        },
+                    ],
+                    ..Live::default()
+                }));
+                s.screen = Screen::Live;
             }),
             ("live", |s: &mut AppState| {
                 s.open_live();

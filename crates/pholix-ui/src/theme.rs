@@ -13,10 +13,10 @@ pub(crate) fn kit(dark: bool) -> Kit {
     Kit::neutral(dark)
 }
 
-/// 页面背景色：只画背景的根节点（如应用外壳）用，页面内容一律走 [`crate::Theme::kit`]。
+/// 页面背景色：只画背景的根节点（如应用外壳）用；取 TV `splash_background` 对应的调色板底色。
 #[must_use]
 pub fn page_background(dark: bool) -> rune::Color {
-    Kit::neutral(dark).c.page
+    crate::tv::Palette::new(dark).screen
 }
 
 #[cfg(test)]

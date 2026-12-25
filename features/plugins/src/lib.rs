@@ -1,7 +1,6 @@
 //! `plugins` 页面：列出 type 3 JS 插件站点及磁盘缓存状态，供用户清理后重新下载。
 
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, col, row, text};
 
 /// 一个 JS 插件的展示状态；由宿主从站点配置与插件缓存读取。
@@ -112,8 +111,7 @@ impl PluginsState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0);
         if self.entries.is_empty() {
@@ -122,8 +120,8 @@ impl PluginsState {
                     .key("plugins-empty")
                     .w_full()
                     .wrap()
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
         for (row, entry) in self.entries.iter().enumerate() {
@@ -142,8 +140,8 @@ impl PluginsState {
                     .key("plugin-source")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
         if !self.entries.is_empty() {
@@ -158,8 +156,8 @@ impl PluginsState {
             body = body.child(
                 text(pholix_ui::t!("plugins.crashes"))
                     .key("plugin-crashes-title")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
             for (row, line) in self.crashes.iter().enumerate() {
                 body = body.child(
@@ -167,8 +165,8 @@ impl PluginsState {
                         .key(format!("plugin-crash-{row}"))
                         .w_full()
                         .wrap()
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
                 );
             }
         }
@@ -177,8 +175,8 @@ impl PluginsState {
                 .key("plugins-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
         );
         if !self.note.is_empty() {
             body = body.child(
@@ -186,8 +184,8 @@ impl PluginsState {
                     .key("plugins-note")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.plugins"), theme, body)

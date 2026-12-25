@@ -2,7 +2,6 @@
 
 use pholix_core::model::Vod;
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, col, row, text};
 
 /// 列表状态；`title` 用于从分类返回时保持上下文。
@@ -92,8 +91,7 @@ impl ListState {
     }
 
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let mut title = if self.title.is_empty() {
             pholix_ui::t!("list.title").to_owned()
         } else {
@@ -110,8 +108,8 @@ impl ListState {
                     .key("list-empty")
                     .w_full()
                     .wrap()
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
         let columns = pholix_ui::responsive::current_columns();
@@ -125,13 +123,17 @@ impl ListState {
                 } else {
                     vod.vod_name.clone()
                 };
-                let subtitle = vod.vod_remarks.clone();
-                pholix_ui::poster_card(
-                    &name,
-                    Some(&subtitle),
-                    self.covers.get(index).and_then(Option::as_ref),
+                let key = format!("vod-{index}");
+                pholix_ui::vod_card(
+                    pholix_ui::PosterCard {
+                        title: &name,
+                        remark: Some(&vod.vod_remarks),
+                        year: Some(&vod.vod_year),
+                        site: None,
+                        cover: self.covers.get(index).and_then(Option::as_ref),
+                    },
                     Some(index) == self.cursor.selected(),
-                    format!("vod-{index}"),
+                    key,
                     theme,
                     pholix_ui::Tap::List(index),
                 )
@@ -139,7 +141,7 @@ impl ListState {
             .collect();
         let mut body = col()
             .w_full()
-            .gap(12.0)
+            .gap(16.0)
             .child(pholix_ui::poster_grid(cards, columns));
         if self.has_more() {
             body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(

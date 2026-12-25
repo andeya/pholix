@@ -67,6 +67,7 @@ impl HistoryState {
                 "history-empty",
             );
         }
+        let pal = theme.tv();
         let cards = self
             .records
             .iter()
@@ -77,10 +78,14 @@ impl HistoryState {
                     .as_deref()
                     .unwrap_or(pholix_ui::t!("history.unknown"));
                 let progress = format_seconds(record.position / 1000);
-                pholix_ui::poster_card(
-                    name,
-                    Some(&progress),
-                    self.covers.get(index).and_then(Option::as_ref),
+                pholix_ui::vod_card(
+                    pholix_ui::PosterCard {
+                        title: name,
+                        remark: Some(&progress),
+                        year: None,
+                        site: None,
+                        cover: self.covers.get(index).and_then(Option::as_ref),
+                    },
                     self.cursor.selected() == Some(index),
                     format!("history-{index}"),
                     theme,
@@ -90,7 +95,7 @@ impl HistoryState {
             .collect();
         let body = col()
             .key("history")
-            .gap(12.0)
+            .gap(16.0)
             .child(pholix_ui::poster_grid(
                 cards,
                 pholix_ui::responsive::current_columns(),
@@ -106,8 +111,8 @@ impl HistoryState {
                     .key("history-help")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(theme.kit().c.text_muted),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         pholix_ui::page(pholix_ui::t!("history.title"), theme, body)
     }
@@ -175,7 +180,8 @@ impl FavoritesState {
                 "favorites-empty",
             );
         }
-        let mut body = col().key("favorites").gap(12.0);
+        let pal = theme.tv();
+        let mut body = col().key("favorites").gap(16.0);
         let mut section = None;
         let mut section_cards = Vec::new();
         let columns = pholix_ui::responsive::current_columns();
@@ -206,15 +212,15 @@ impl FavoritesState {
                 .as_deref()
                 .unwrap_or(pholix_ui::t!("history.unknown"));
             let site = record.site_name.as_deref().unwrap_or("");
-            let subtitle = if record.kind == 1 || site.is_empty() {
-                None
-            } else {
-                Some(site)
-            };
-            section_cards.push(pholix_ui::poster_card(
-                name,
-                subtitle,
-                self.covers.get(index).and_then(Option::as_ref),
+            let site = (record.kind != 1 && !site.is_empty()).then_some(site);
+            section_cards.push(pholix_ui::vod_card(
+                pholix_ui::PosterCard {
+                    title: name,
+                    remark: None,
+                    year: None,
+                    site,
+                    cover: self.covers.get(index).and_then(Option::as_ref),
+                },
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
                 theme,
@@ -233,8 +239,8 @@ impl FavoritesState {
                 .key("favorites-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(theme.kit().c.text_muted),
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
         );
         pholix_ui::page(pholix_ui::t!("favorites.title"), theme, body)
     }
