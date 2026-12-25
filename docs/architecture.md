@@ -26,7 +26,7 @@ Linux、Web。硬约束（`scripts/arch-check.sh` 每次机检）：
 运行时补丁  vendor/（rune-staging、rustpython-host_env，只改 cfg 不改行为）
 ```
 
-实测规模（`wc -l`）：根包 27,516 行（`src/app.rs` 12,271 + `src/app/` 10,398 + 其它 4,847）；
+实测规模（`wc -l`）：根包 25,784 行（`src/app.rs` 986 + `src/app/` 21,824 含测试体 5,953 + 其它 2,974）；
 `features/` 7,040 行；`crates/` 22 个 crate。
 
 ## 3. crate 依赖图（实测，只有这些边）
@@ -61,20 +61,39 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 
 ## 4. 应用层模块图（`src/app/`）
 
-| 文件 | 职责 |
+| 文件 | 行数 |
 |---|---|
-| `app.rs` | 门面：`AppState` 定义、`view`/`on_key`/`poll` 顶层分派、依赖装配 |
-| `app/actions.rs` | 播放动作：起播、切线路、上下集、预加载、投屏推送 |
-| `app/player.rs` | 播放器状态同步：字幕轨、音轨、进度、弹窗触发 |
-| `app/keys.rs` | 按键 → 屏幕/动作分派，快捷键族 |
-| `app/tap.rs` | 指针点击 → 屏幕/控件动作 |
-| `app/poll.rs` | 每条后台通道的消费（目录、封面、字幕、投屏、更新、遥控、语音） |
-| `app/view.rs` | 各屏视图装配、状态页、媒体叠层 |
-| `app/dialog.rs` | 对话解析与补丁应用 |
-| `app/bootstrap.rs` | 启动：配置候选、Depot、设置加载、首次订阅 |
-| `app/services.rs` | 外部服务：遥控、ChatGPT 登录、更新、DLNA |
-| `app/store.rs` | 本地持久化：设置、历史、收藏、缓存 |
-| `app/subtitle.rs` / `app/subtitle_services.rs` | 字幕检索、下载、字体、导出、翻译编排 |
+| `app/actions.rs` | 970 |
+| `app/bootstrap.rs` | 751 |
+| `app/cast.rs` | 701 |
+| `app/chatgpt.rs` | 353 |
+| `app/config.rs` | 140 |
+| `app/core.rs` | 1165 |
+| `app/covers.rs` | 413 |
+| `app/danmaku.rs` | 251 |
+| `app/dialog.rs` | 812 |
+| `app/dialog_session.rs` | 81 |
+| `app/dialog_state.rs` | 519 |
+| `app/fonts.rs` | 140 |
+| `app/keys.rs` | 649 |
+| `app/library.rs` | 387 |
+| `app/live.rs` | 788 |
+| `app/open_url.rs` | 141 |
+| `app/playback.rs` | 199 |
+| `app/player.rs` | 784 |
+| `app/poll.rs` | 533 |
+| `app/services.rs` | 950 |
+| `app/setup.rs` | 306 |
+| `app/state.rs` | 198 |
+| `app/store.rs` | 529 |
+| `app/subtitle.rs` | 1023 |
+| `app/subtitle_services.rs` | 744 |
+| `app/tap.rs` | 534 |
+| `app/tests.rs` | 5932 |
+| `app/translation.rs` | 372 |
+| `app/update.rs` | 68 |
+| `app/view.rs` | 1276 |
+| `app/web.rs` | 115 |
 
 页面状态在 `features/*` 里只保留纯视图；`features/{dlna,library,remote}` 仍是占位（后续单元）。
 
@@ -142,7 +161,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 
 | 单元 | 做什么 | 判据 |
 |---|---|---|
-| A. 应用层继续切分 | `src/app.rs` 按 concern 再抽出 `catalog.rs`（由根 `src/catalog.rs` 迁入）、`covers.rs`、`cast.rs`、`update.rs`、`remote.rs`、`danmaku.rs`；`app.rs` 目标 < 1,500 行 | app 219 项测试 + golden 逐字节不变 |
+| ~~A. 应用层切分~~ **已完成** | `src/app.rs` 12,271 → 986 行；测试体 5,948 行移入 `app/tests.rs`；拆出 config/cast/chatgpt/covers/fonts/translation/dialog_state/state/playback/open_url/update/setup/core 等模块 | app 219 项测试全过、clippy `-D warnings` 干净 |
 | B. 复杂函数清零 | 剩余 CC > 10 的 164 个函数按 crate 分批：先 `pholix-server`/`pholix-js`/`pholix-remote`（交互真值），每次拆到 CC ≤ 10 并补行为测试 | `crapper` 该 crate 内 CC>10 = 0 |
 | C. 错误类型化收口 | 46 处 `Result<_, String>` 按 crate 分批：`js/html`(12) → `js/lib`(8) → `server/spider`(7) → `remote`(7) → 其余 | 每批 `clippy -D warnings` + crate 测试 |
 | D. 重复消除 | `dup_ge_090` 余下 6 组逐组抽公共函数；允许的 3 组保留并写明理由 | `dryer` ≥0.90 只剩已解释的组 |
