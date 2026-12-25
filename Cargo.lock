@@ -3315,8 +3315,10 @@ dependencies = [
  "base64 0.22.1",
  "console_error_panic_hook",
  "js-sys",
+ "pholix-audio",
  "pholix-core",
  "pholix-danmaku",
+ "pholix-decode",
  "pholix-dlna",
  "pholix-feature-browse",
  "pholix-feature-detail",
@@ -3349,6 +3351,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "url",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -3384,6 +3387,14 @@ dependencies = [
  "serde_json",
  "url",
  "urlencoding",
+]
+
+[[package]]
+name = "pholix-decode"
+version = "0.1.0"
+dependencies = [
+ "symphonia",
+ "url",
 ]
 
 [[package]]
@@ -3700,10 +3711,10 @@ version = "0.1.0"
 dependencies = [
  "brotli 8.0.4",
  "flate2",
+ "pholix-decode",
  "pholix-net",
  "pholix-playback",
  "serde_json",
- "symphonia",
  "url",
 ]
 
