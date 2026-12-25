@@ -7,6 +7,8 @@
 pub mod app;
 mod catalog;
 mod report;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod speech;
 mod webparse;
 
 /// 桌面、Android、iOS 共用的启动函数。

@@ -26,8 +26,16 @@
 - `rune::Player`（平台解码）**不暴露 PCM 抽样点**：`src/app/actions.rs` 的
   `audio_pcm_available()` 恒为 `false`，音效面板因此禁用。
 - 可用的 PCM 只有**自解码路径**：`pholix-platform/src/audio.rs` 的
-  `AudioOutputSpec::on_render` 拉模式 + `pholix_audio::EqChain`。而自解码管线目前没有
-  解码器（无 `symphonia` 等依赖），所以"从播放地址解出 PCM"这一步也还没落地。
+  `AudioOutputSpec::on_render` 拉模式 + `pholix_audio::EqChain`。
+- **P0 已落地（本次）**：`crates/pholix-decode` 负责「容器/码流 → PCM」
+  （symphonia AAC + ISO-MP4；`Pcm`/`Pcm.duration_ms`、错误类型 `DecodeError`），
+  `src/speech.rs` 负责「播放地址 → 语音段」：解析直连音频或 HLS 主/媒体列表
+  （`EXT-X-MEDIA TYPE=AUDIO` 优先 `DEFAULT=YES`）、取数、解码、折算 16 kHz 单声道、
+  过 `pholix_audio::windows`。回环站点测试覆盖直连、主列表展开、媒体列表直用、
+  404、加密列表、请求头透传。
+- **仍缺**：MP3 与 MPEG-TS 解复用（symphonia 0.5 无 TS 解复用器，需新依赖；
+  见 `docs/platform-matrix.md` 解码器覆盖）；把 PCM 送进设备播放（`PcmPlayer`
+  已有，未接入播放页）；转写客户端（第 2 步）。
 
 ### 方案（三步，均纯 Rust）
 
@@ -48,8 +56,8 @@
 - 落地第 1 步与第 3 步（分窗 + 字幕累积），带单元测试：静音不出窗、语音出窗边界、
   尾部保护、字幕合并与时间对齐。
 - 第 2 步（网络协议）留接口与 TODO 记录，等 PCM 源（自解码或 Rune 抽样点）接通后再接。
-- 前置依赖（PCM 源）单独记为 P0 项：`symphonia` 音频解码 + `AudioOutput` 拉模式已具备，
-  缺"从播放地址到 PCM"的解码器接线。
+- 前置依赖（PCM 源）**已完成**：`crates/pholix-decode` + `src/speech.rs`（见上「P0 已落地」）；
+  第 2 步因此不再被 PCM 源阻塞，只等协议客户端与 UI 接入。
 
 ## 2. 系统级集成（后台播放、媒体会话、Android Auto、多音轨、DRM）
 
