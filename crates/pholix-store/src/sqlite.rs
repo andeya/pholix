@@ -68,6 +68,13 @@ impl std::fmt::Debug for Database {
     }
 }
 
+/// 历史表的列清单只写一处：新增列时同时改这里与 `history_row`。
+macro_rules! history_select {
+    ($tail:literal) => {
+        concat!("SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History ", $tail)
+    };
+}
+
 impl Database {
     /// 打开（或创建）v36 库。
     ///
@@ -178,11 +185,27 @@ impl Database {
     /// # Errors
     /// 删除失败。
     pub fn delete_config(&self, url: &str, kind: i32) -> Result<()> {
-        self.conn.execute(
+        self.run(
             "DELETE FROM Config WHERE url=?1 AND type=?2",
             params![url, kind],
-        )?;
+        )
+    }
+
+    /// 单条写语句的公共收尾。
+    fn run(&self, sql: &str, params: impl rusqlite::Params) -> Result<()> {
+        self.conn.execute(sql, params)?;
         Ok(())
+    }
+
+    /// 历史表按条件取行：列清单由 `history_select` 保证唯一。
+    fn histories_where(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<HistoryRecord>> {
+        let mut statement = self.conn.prepare(sql)?;
+        let rows = statement.query_map(params, history_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     // History
@@ -192,11 +215,10 @@ impl Database {
     /// # Errors
     /// 查询失败。
     pub fn histories(&self, cid: i32, since: i64) -> Result<Vec<HistoryRecord>> {
-        let mut statement = self.conn.prepare(
-            "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History WHERE cid=?1 AND createTime>=?2 ORDER BY createTime DESC LIMIT 60",
-        )?;
-        let rows = statement.query_map(params![cid, since], history_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.histories_where(
+            history_select!("WHERE cid=?1 AND createTime>=?2 ORDER BY createTime DESC LIMIT 60"),
+            params![cid, since],
+        )
     }
 
     /// 按配置与片名查同名历史（TV `History.findByName`）。
@@ -204,11 +226,10 @@ impl Database {
     /// # Errors
     /// 查询失败。
     pub fn histories_named(&self, cid: i32, name: &str) -> Result<Vec<HistoryRecord>> {
-        let mut statement = self.conn.prepare(
-            "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History WHERE cid=?1 AND vodName=?2 ORDER BY createTime DESC",
-        )?;
-        let rows = statement.query_map(params![cid, name], history_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.histories_where(
+            history_select!("WHERE cid=?1 AND vodName=?2 ORDER BY createTime DESC"),
+            params![cid, name],
+        )
     }
 
     /// 全部观看历史，备份用。
@@ -216,9 +237,9 @@ impl Database {
     /// # Errors
     /// 查询失败。
     pub fn all_histories(&self) -> Result<Vec<HistoryRecord>> {
-        let mut statement = self.conn.prepare(
-            "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History ORDER BY createTime DESC",
-        )?;
+        let mut statement = self
+            .conn
+            .prepare(history_select!("ORDER BY createTime DESC"))?;
         let rows = statement.query_map([], history_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -241,11 +262,7 @@ impl Database {
     pub fn history(&self, key: &str) -> Result<Option<HistoryRecord>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History WHERE `key`=?1",
-                [key],
-                history_row,
-            )
+            .query_row(history_select!("WHERE `key`=?1"), [key], history_row)
             .optional()?)
     }
 
@@ -269,11 +286,10 @@ impl Database {
     /// # Errors
     /// 删除失败。
     pub fn delete_history(&self, cid: i32, key: &str) -> Result<()> {
-        self.conn.execute(
+        self.run(
             "DELETE FROM History WHERE cid=?1 AND `key`=?2",
             params![cid, key],
-        )?;
-        Ok(())
+        )
     }
 
     /// 局域网同步历史：按主键 upsert，保留 `createTime` 较新的记录；`force` 先清空全部。
