@@ -1,0 +1,47 @@
+# 发布体积与性能预算
+
+> 每次改 `Cargo.toml` 的档位、改 `scripts/rune-pkg.sh` 的打包 flag、或升级主要依赖后，
+> 重新跑本页命令并更新数字。命令都可复制重跑。
+
+## 1. 档位与 flag（一个决定一处）
+
+| 目标 | 用哪档 | 额外 flag | 依据 |
+|---|---|---|---|
+| macOS / Windows / Linux 发布 | `release` | `rune-pkg bundle`（保留默认）；建议加 `--no-default-features` 去掉开发工具 | 桌面交互吃帧率，`opt-level=3 + lto=fat + cgu=1` |
+| Android APK | `release`（`rune android` 只认这一档） | `--strip=symbols --compress-native-libs --split-per-abi`（脚本默认） | 体积主因是 `libpholix.so` 与 dex |
+| iOS | `release` | 默认（xcframework 内嵌静态库） | 由 Xcode 侧 strip |
+| Web | `release` | `wasm-opt -Oz`（`rune-pkg wasm` 固定） | 浏览器下载体积 |
+| 需要更小、能接受峰值性能下降 | `release-size` | `cargo build --profile release-size` | `opt-level="s"`，热路径按包提回 3 |
+
+`Cargo.toml` 的两档定义见文件中 `[profile.release]` / `[profile.release-size]` 的注释。
+根包 `default = ["dev-tools"]`：`dev-tools` 才加挂 `rune/{headless,devtools,cpu-boot}`，
+发布打包用 `--no-default-features` 关掉，验证与取证保持默认开启。
+
+## 2. 实测（2026-12-25，Intel Mac / macOS 12.6）
+
+| 产物 | 命令 | 体积 | 备注 |
+|---|---|---|---|
+| 桌面 release 可执行（含 dev-tools） | `cargo build --release && ls -l target/release/pholix` | **65,903,680 B (62.8 MiB)** | `profile.release`，fat LTO；总构建 38 min |
+| Android arm64-v8a APK | `bash scripts/rune-pkg.sh android --abi arm64-v8a --debug`（debug） | 125.5 MB | 旧 debug 产物，**release 数字待补** |
+| Android armeabi-v7a APK | 同上 | 96.0 MB | 同上 |
+| Web wasm | `bash scripts/rune-pkg.sh wasm`（debug） | 25.2 MB | 同上 |
+| `dist/` 汇总 | `bash scripts/rune-pkg.sh size` | ios 735 MB / android 336 MB / mac 132 MB / web 25 MB | 均为当前目录内产物（含 debug） |
+
+## 3. 待测清单（改了档位或 flag 后按行补齐）
+
+| 项 | 命令 | 状态 |
+|---|---|---|
+| `release-size` 桌面可执行 | `cargo build --profile release-size && ls -l target/release-size/pholix` | 待补（首次构建约 15–20 min） |
+| 桌面 release + `--no-default-features` | `cargo build --release --no-default-features && ls -l target/release/pholix` | 待补 |
+| Android **release** APK（arm64） | `bash scripts/rune-pkg.sh android --abi arm64-v8a` | 待补（release 打包，含 `--strip=symbols --compress-native-libs`） |
+| iOS release zip | `bash scripts/rune-pkg.sh ios` | 待补 |
+| Web release wasm | `bash scripts/rune-pkg.sh wasm` | 待补（`wasm-opt -Oz` 已固定生效） |
+
+## 4. 性能侧
+
+- 桌面发布档已开 `lto="fat"` + `codegen-units=1`（每帧布局/绘制在 `rune-text`、`rune-paint`、
+  `rune-layout` 内联进调用者），这两项的收益由 `rune-pkg verify` 的首帧数据观察：
+  `1 frames at 60 fps, gpu init 0.3 ms, first frame 18.91 ms, layout nodes 19`（headless 基准）。
+- `release-size` 档只降体积，不降这三个热 crate 的 `opt-level`（见 Cargo.toml 的按包覆盖）。
+- 基准口径：`bash scripts/rune-pkg.sh verify` 的 “frame cpu p99 / over budget” 行；
+  改档后与上一行数字比较，出现 `over budget` 即为回退。
