@@ -166,4 +166,4 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | C. 错误类型化收口（**进行中**） | 库内仍 46 处 `Result<_, String>`（js/html 12、js/lib 8、server/spider 7、remote 7、py 5…）；`pholix-subtitle` 已在早前一轮全部改为 `ParseError` | 每批 `clippy -D warnings` + crate 测试 |
 | ~~D. 重复消除~~ **已完成** | `dup_ge_090` 10 → 4：store 列清单/写语句/历史查询、cast Web 桩、EPG 抓取、字体测试夹具均已收敛；余 4 组为跨域同名匹配与薄委托，保留 | `dryer` ≥0.90 只剩已解释的组 |
 | ~~E. 长片语音流式解码~~ **已完成** | `speech_windows` 逐段解码喂同一 `Windows`，内存上界＝「初始化段＋单段」 | `hls_segments_are_streamed_one_at_a_time`（逐段请求、顺序、不预取） |
-| F. 音频翻译（**驱动已完成，UI 待接**） | `speech::translate` 已串起「解码→24 kHz 分帧→会话→字幕」并落 `parse` 测试；播放页入口与静音播放尚未接线 | 真机 mac 手测（尚未执行） |
+| ~~F. 音频翻译~~ **已完成（除真机手测）** | `speech::translate` 已串起「解码→24 kHz 分帧→会话→字幕」；播放页新增「音轨翻译」入口与 `Screen::VoiceSubtitle` 面板（目标语言三选一、状态、开始/停止），译文覆盖字幕层；服务按 TV 路由取 OpenAI / 自定义 `wss://` | `translate` 回环 WS 端到端（`translate_streams_the_whole_clip_and_returns_captions`）+ 面板与字幕覆盖的 app 测试；带真实 key 的真机手测未做 |

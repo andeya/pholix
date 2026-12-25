@@ -2692,6 +2692,76 @@ fn audio_effect_panel_explains_the_missing_pcm_path() {
 }
 
 #[test]
+fn voice_subtitle_page_cycles_target_language_and_returns() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        episode_url: "https://example.test/clip.m4a".to_owned(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-voice-subtitle").is_some(),
+        "播放页应有音轨翻译入口"
+    );
+    assert!(rt.state.apply_tap(pholix_ui::Tap::PlayerVoiceSubtitle));
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::VoiceSubtitle);
+    assert!(rt.find("voice-action").is_some(), "面板应有开始按钮");
+    assert!(rt.find("voice-language").is_some(), "面板应有目标语言行");
+
+    // 目标语言按 TV 口径三选一循环；光标不在语言行时左右键不生效。
+    let start = rt.state.voice.language_label();
+    assert!(!rt.state.voice_step(1), "光标在操作行时左右键不改语言");
+    assert_eq!(rt.state.voice.language_label(), start);
+    assert!(rt.state.voice_move(1));
+    assert_eq!(rt.state.voice.cursor(), VOICE_LANGUAGE_ROW);
+    assert!(rt.state.voice_step(1));
+    let next = rt.state.voice.language_label();
+    assert_ne!(next, start, "左右键应切换目标语言");
+    assert!(["en", "zh-CN", "zh-TW"].contains(&next));
+
+    // 没有配置实时服务时：状态行给出可执行的提示，而不是静默。
+    assert!(rt.state.voice_toggle());
+    let VoiceStatus::Failed(reason) = rt.state.voice.status() else {
+        panic!("无服务时应报失败：{:?}", rt.state.voice.status());
+    };
+    assert!(
+        reason.contains("OpenAI") || reason.contains("wss"),
+        "{reason}"
+    );
+    rt.frame(0.2);
+    assert!(rt.find("voice-status").is_some());
+
+    assert!(rt.state.back());
+    assert_eq!(rt.state.screen, Screen::Player);
+}
+
+#[test]
+fn voice_captions_override_the_subtitle_layer() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.screen = Screen::VoiceSubtitle;
+    let captions = vec![pholix_audio::caption::Caption {
+        start_ms: 1_000,
+        end_ms: 3_000,
+        text: "译好的台词".to_owned(),
+    }];
+    assert!(state.voice.apply_result(Ok(captions)));
+    assert_eq!(
+        state.voice.caption_at(2.0),
+        Some("译好的台词"),
+        "播放进度落在字幕区间内应返回译文"
+    );
+    assert_eq!(state.voice.caption_at(0.5), None, "区间外没有译文");
+    assert!(matches!(state.voice.status(), VoiceStatus::Done(1)));
+}
+
+#[test]
 fn player_toggle_row_pauses_and_resumes() {
     let mut state = AppState {
         screen: Screen::Player,

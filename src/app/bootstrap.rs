@@ -143,6 +143,7 @@ impl AppState {
             search: None,
             settings: SettingsState::new(prefs),
             audio_effect: pholix_feature_settings::audio::AudioEffectPanel::new(),
+            voice: VoiceSubtitle::new(),
             plugins: None,
             keys: None,
             subtitle_services: None,
@@ -497,7 +498,7 @@ impl AppState {
             Screen::Detail => Screen::List,
             Screen::Cast => Screen::Settings,
             Screen::Epg => Screen::Live,
-            Screen::AudioEffect => Screen::Player,
+            Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
             _ => Screen::Home,
         };
         true

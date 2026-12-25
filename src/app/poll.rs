@@ -14,6 +14,7 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_covers(state);
     dirty |= poll_subtitles(state, now);
     dirty |= poll_danmaku(state);
+    dirty |= poll_voice_subtitle(state);
     dirty |= poll_page_load(state);
     dirty |= poll_tick(state, now);
     dirty |= poll_playback(state, now);
@@ -169,6 +170,10 @@ fn poll_page_actions(state: &mut AppState) -> bool {
         dirty |= state.handle_danmaku_search_action(action);
     }
     dirty
+}
+/// 音轨翻译结果到达：写入字幕行并让播放页重绘字幕层。
+fn poll_voice_subtitle(state: &mut AppState) -> bool {
+    state.voice.take_result().is_some()
 }
 fn poll_cast_channels(state: &mut AppState) -> bool {
     let mut dirty = false;

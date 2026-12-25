@@ -12,7 +12,7 @@
 
 剩余缺口集中在三块：
 
-1. 音频翻译/语音转写：**分窗、PCM 源、OpenAI 实时协议已落地**
+1. 音频翻译/语音转写：**分窗、PCM 源、OpenAI 实时协议、播放页接线已落地**（真机手测待做）
    （`pholix-audio::{vad,windows,caption,realtime}`、`pholix-decode`、`src/speech.rs`）；
    剩 UI 接线（送流/出字幕/自解码出声）与 Gemini/Doubao/自定义三家。
 2. Android/iOS 系统级集成：逐项登记在 `docs/platform-matrix.md`（上游阻塞 / 需平台胶水，
@@ -49,7 +49,7 @@
 | `nodejs` Node 运行时 | 2,543 | `pholix-node` 118 行 | 部分：缺 `fs`、`zlib`、`stream`、`child_process` |
 | `chaquo` Python 运行时 | 1,100 | `pholix-py` | 部分：宿主只有 `http_get`、`log` 和两个 base64 函数 |
 | `thunder`、`tvbus`、`hook` | 2,091 | 只解析直链，其余交给外部应用 | 最终态：闭源 `.so`/`.aar`，没有 Rust 实现路径 |
-| `player/audio` 音频翻译 | 2,342 | `pholix-audio::{realtime,vad,windows,caption}` + `pholix-decode` + `src/speech.rs` | 协议层（OpenAI）+ PCM 源 + 分窗/字幕累积完成；UI 接线与另三家提供方未完 |
+| `player/audio` 音频翻译 | 2,342 | `pholix-audio::{realtime,vad,windows,caption}` + `pholix-decode` + `src/speech.rs` + `src/app/voice_subtitle.rs` | OpenAI 实时协议 + PCM 源 + 分窗/字幕累积 + 播放页入口与面板（译文覆盖字幕层）完成；另三家提供方（Gemini/Doubao/Cloudflare 定时窗口）仍在 `docs/gaps-plan.md` §1 |
 | `player/subtitle` 中的语音类 | 约 1,500 | 无（文字翻译部分已完成） | 未开始 |
 | `service`（`PlaybackService` 等） | 1,958 | 无 | 未开始 |
 | `newpipe` YouTube | 457 | `pholix-youtube`：SABR 协议、传输、解码 | 代码完成，未用真实 YouTube 响应验证 |

@@ -40,6 +40,7 @@ mod tap;
 mod translation;
 mod update;
 mod view;
+mod voice_subtitle;
 mod web;
 
 // 子模块对 `app` 内其它子模块同样可见：统一在此再导出。
@@ -59,6 +60,7 @@ pub(crate) use subtitle::*;
 pub(crate) use subtitle_services::*;
 pub(crate) use translation::*;
 pub(crate) use update::*;
+pub(crate) use voice_subtitle::*;
 
 use keys::on_key;
 #[cfg(not(target_arch = "wasm32"))]
@@ -170,6 +172,8 @@ pub(crate) enum Screen {
     Picker,
     /// 播放页的「音效」面板。
     AudioEffect,
+    /// 播放页的「音轨翻译」面板（TV `TrackTranslationDialog` 音频分支）。
+    VoiceSubtitle,
     /// 播放页的弹幕库手动搜索；媒体继续播放。
     DanmakuSearch,
     /// 软件更新页。
@@ -234,6 +238,8 @@ pub struct AppState {
     player_title: String,
     /// 播放页「音效」面板（仅自解码 PCM 播放时可用）。
     audio_effect: pholix_feature_settings::audio::AudioEffectPanel,
+    /// 播放页「音轨翻译」：目标语言、任务状态与产出的字幕行。
+    voice: VoiceSubtitle,
     /// Episode name when it differs from the film title.
     player_artist: String,
     /// Episode label used as the subtitle season/episode input.
@@ -813,6 +819,12 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("player", |s: &mut AppState| {
                 s.ensure_media();
                 s.screen = Screen::Player;
+            }),
+            // 取证：播放页「音轨翻译」面板（状态、目标语言、接线后的字幕层）。
+            ("voice-subtitle", |s: &mut AppState| {
+                s.episode_url = "https://example.com/clip.m4a".to_owned();
+                s.ensure_media();
+                s.open_voice_subtitle();
             }),
             ("danmaku-search", |s: &mut AppState| {
                 s.player_title = "示例影片".to_owned();

@@ -692,6 +692,59 @@ seg.m4s
         );
     }
 
+    /// 回环 WebSocket 服务端：按报文类型回复协议事件（`session.update` → Ready，
+    /// `append` → delta，`session.close` → closed 后断开）。
+    fn realtime_server() -> (String, thread::JoinHandle<()>) {
+        use pholix_net::ws::tungstenite::{Message, accept};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(mut socket) = accept(stream) else {
+                return;
+            };
+            while let Ok(Message::Text(text)) = socket.read() {
+                let reply = if text.contains("session.update") {
+                    r#"{"type":"session.updated"}"#
+                } else if text.contains("session.close") {
+                    r#"{"type":"session.closed"}"#
+                } else {
+                    r#"{"type":"session.output_transcript.delta","delta":"译文","elapsed_ms":300}"#
+                };
+                if socket.send(Message::Text(reply.to_owned())).is_err() {
+                    return;
+                }
+                if text.contains("session.close") {
+                    let _ = socket.close(None);
+                    return;
+                }
+            }
+        });
+        (format!("ws://{addr}/realtime"), handle)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translate_streams_the_whole_clip_and_returns_captions() {
+        let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
+        let (endpoint, server) = realtime_server();
+        let config = pholix_audio::realtime::Config {
+            endpoint,
+            key: "sk-test".to_owned(),
+            target_language: "zh-CN".to_owned(),
+        };
+        let captions = translate(&client(), &site.url("/clip.m4a"), &[], &config).unwrap();
+        assert_eq!(site.requests(), vec!["/clip.m4a"], "整轨只取一次");
+        assert!(!captions.is_empty(), "静音轨也该产出增量字幕行");
+        assert!(
+            captions.iter().all(|caption| caption.text.contains("译文")),
+            "字幕文本取自服务端增量；相邻增量按合并规则接续"
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn headers_reach_the_catalog_request() {
         let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
