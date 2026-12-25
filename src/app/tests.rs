@@ -5927,7 +5927,17 @@ fn fixture_site_end_to_end() {
         rt.find("episode-0").is_some() && rt.find("flag-1").is_some(),
         "详情页应渲染剧集与两条线路"
     );
-    assert!(site.requested("/cover.png"), "详情页封面应从语料站点下载");
+    // 封面是后台任务：等它真的发出请求，而不是赌一次断言时已经到站。
+    let mut covered = site.requested("/cover.png");
+    for _ in 0..200 {
+        if covered {
+            break;
+        }
+        rt.frame(0.05);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        covered = site.requested("/cover.png");
+    }
+    assert!(covered, "详情页封面应从语料站点下载");
 
     // 详情 Enter → 播放：type 0 直链直接交给播放器（无 playerContent 请求）。
     assert!(rt.state.play_selected(), "详情页 Enter 应起播");
