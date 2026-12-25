@@ -836,9 +836,13 @@ impl AppState {
         self.start_player(&url, &header, true);
         true
     }
-    /// 搜索页保留上次关键词与结果。
+    /// 搜索页保留上次关键词、搜索记录与结果。
     pub(crate) fn open_search(&mut self) -> bool {
+        let records = self.settings.settings().search_records;
         self.search.get_or_insert_with(SearchState::default);
+        if let Some(search) = self.search.as_mut() {
+            search.set_records(records);
+        }
         self.screen = Screen::Search;
         true
     }
@@ -849,14 +853,21 @@ impl AppState {
                 if keyword.is_empty() {
                     return false;
                 }
-                let sites = self.home.sites().to_vec();
                 let Some(search) = self.search.as_mut() else {
                     return false;
                 };
-                search.set_loading(true);
+                search.begin_search(&keyword);
+                let mut settings = self.settings.settings();
+                settings.record_search(&keyword);
+                search.set_records(settings.search_records.clone());
+                self.settings.replace_settings(settings.clone());
+                save_settings(settings);
+                let sites = self.home.sites().to_vec();
                 let pending = catalog::search_all(sites, keyword, self.wake.0.clone());
                 if pending.is_none() {
-                    search.set_loading(false);
+                    if let Some(search) = self.search.as_mut() {
+                        search.set_loading(false);
+                    }
                     self.set_error(pholix_ui::t!("search.unavailable"));
                     return true;
                 }

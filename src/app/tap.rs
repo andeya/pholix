@@ -329,6 +329,17 @@ impl AppState {
                 }
                 moved
             }
+            pholix_ui::Tap::LiveGroupAt(index) => {
+                let changed = self
+                    .live
+                    .as_mut()
+                    .is_some_and(|live| live.select_group(index));
+                if changed {
+                    self.reset_covers();
+                    self.queue_live_covers();
+                }
+                changed
+            }
             pholix_ui::Tap::Live(index) => {
                 self.live
                     .as_mut()
