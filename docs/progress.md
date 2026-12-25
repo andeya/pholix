@@ -493,3 +493,17 @@ Android 模拟器备注：本机 Intel Mac 需 `rustup target add x86_64-linux-a
 ### 执行顺序
 
 P0.1 → P0.2 → P0.3，随后 P1.1 与 P1.2 并行，P2、P3 穿插进行。先做 P0 的原因：未验证任务中可能已有用户可见缺陷，验收结果决定 P1 各项的实际优先级。
+
+## 2026-12-25 各平台构建缺口与自解码 PCM 源
+
+- `feat(decode)`：新增 `crates/pholix-decode`（AAC/ISO-MP4 解码、HLS 列表解析与音频选路、
+  16 kHz 单声道折算）与 `src/speech.rs`（播放地址 → 取数 → 解码 → 分窗）；`pholix-youtube`
+  删除重复解码器改用它。测试：decode 14 项、speech 6 项回环站点测试。
+- **修复 Web 目标编译**（此前 `cargo check --target wasm32` 38 个错误）：投屏/DLNA/网页遥控
+  相关项加 `#[cfg(not(target_arch = "wasm32"))]`（app.rs、app/keys.rs、app/services.rs、
+  catalog.rs 共 17 处）；`check_update` 的 wasm 分支补上 `PlatformError → String` 转换；
+  `pholix-net` 的 wasm 分支去掉多余 `u16::try_from`。现 `cargo check` 与 `clippy -D warnings`
+  在 wasm32 下**零警告**。
+- **修复 Android 目标编译**（此前未验证过）：`android.rs` 的 `mod imp` 缺 `PlatformError`
+  导入、`BridgeError::Message` 与返回类型仍在用 `String`，收敛为 `PlatformError`。
+  现 `cargo check --target x86_64-linux-android` 通过；iOS `aarch64-apple-ios` 也通过。

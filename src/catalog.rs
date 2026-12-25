@@ -1162,6 +1162,7 @@ fn live_danmaku_entry(item: &serde_json::Value) -> Option<pholix_danmaku::Entry>
 }
 
 /// 弹幕模式：TV 只认 1/4/5，6 与缺省等同滚动，其余直接丢弃。
+#[cfg(not(target_arch = "wasm32"))]
 fn danmaku_mode(value: Option<&serde_json::Value>) -> Option<u8> {
     match value.and_then(serde_json::Value::as_u64) {
         None => Some(1),
@@ -1173,6 +1174,7 @@ fn danmaku_mode(value: Option<&serde_json::Value>) -> Option<u8> {
 }
 
 /// 字号：0–96 之外视为非法，缺省 25。
+#[cfg(not(target_arch = "wasm32"))]
 fn danmaku_size(value: Option<&serde_json::Value>) -> Option<f32> {
     let Some(size) = value.and_then(serde_json::Value::as_f64) else {
         return Some(25.0);

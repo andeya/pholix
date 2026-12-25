@@ -56,6 +56,7 @@ impl AppState {
         false
     }
     /// 同步上传的结果通道。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_sync_send(&mut self) -> bool {
         let Some(rx) = self.sync_send.take() else {
             return false;
@@ -80,6 +81,7 @@ impl AppState {
         }
     }
     /// 远端回调（截图等）与 REST 动作通道。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_remote_actions(&mut self, tx: &mut Tx) -> bool {
         let mut dirty = false;
         let mut actions = Vec::new();
@@ -100,6 +102,7 @@ impl AppState {
         dirty
     }
     /// 一条遥控命令：先播放控制，再视图开关，最后映射成键盘事件。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_remote_command(
         &mut self,
         command: &pholix_remote::Command,
@@ -124,6 +127,7 @@ impl AppState {
         )
     }
     /// 播放、跳转、倍速、音量；`None` 表示不是这类命令。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn remote_playback(&mut self, command: &pholix_remote::Command) -> Option<bool> {
         use pholix_remote::Command;
         Some(match command {
@@ -150,6 +154,7 @@ impl AppState {
         })
     }
     /// 字幕、弹幕、连播、缩放等开关；`None` 表示不是这类命令。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn remote_view_switch(&mut self, command: &pholix_remote::Command) -> Option<bool> {
         use pholix_remote::Command;
         Some(match command {
@@ -171,6 +176,7 @@ impl AppState {
         })
     }
     /// 把域内倍速命令落地到播放器与设置。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn remote_speed(&mut self, percent: u16) -> bool {
         let Some(clip) = self.media.as_ref() else {
             return false;
@@ -184,6 +190,7 @@ impl AppState {
         true
     }
     /// 把字幕/弹幕开关设成指定值；已经是目标值就不算脏。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_play_pref(&mut self, pref: PlayPref, on: bool) -> bool {
         let flag = match pref {
             PlayPref::Subtitle => &mut self.subtitle_on,
@@ -197,6 +204,7 @@ impl AppState {
         true
     }
     /// 音量同时写设置并落盘，有无播放器都生效。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn remote_volume(&mut self, percent: u8) -> bool {
         if let Some(clip) = self.media.as_ref() {
             clip.set_volume(f32::from(percent) / 100.0);
@@ -206,6 +214,7 @@ impl AppState {
         true
     }
     /// 有播放器才执行；没有就返回 `false`（命令仍算已消费）。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_media(&self, action: impl FnOnce(&Player)) -> bool {
         let Some(clip) = self.media.as_ref() else {
             return false;
@@ -358,6 +367,7 @@ impl AppState {
         dirty
     }
     /// 远端换了片源：空地址即停止，否则按地址起播。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_cast_uri(&mut self, uri: &str, previous_uri: &str) -> bool {
         if uri == previous_uri {
             return false;
@@ -375,6 +385,7 @@ impl AppState {
         true
     }
     /// 本机播放器跟随远端：播放态、进度、音量与总时长双向同步。
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mirror_cast_transport(
         &mut self,
         renderer: &std::sync::Arc<std::sync::Mutex<pholix_dlna::renderer::Renderer>>,
@@ -571,6 +582,7 @@ impl AppState {
                         pholix_platform::update::check_releases(
                             &client, &repo, &version, &asset, true,
                         )
+                        .map_err(|error| error.to_string())
                     });
             self.apply_update_event(UpdateEvent::Checked(result))
         }

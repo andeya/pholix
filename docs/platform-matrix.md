@@ -33,7 +33,7 @@
 | Android | 模拟器实跑通过（SwiftShader Vulkan） | 需 `RUNE_GPU_BACKEND`/模拟器 GPU 模式为 swiftshader |
 | iOS | 模拟器实跑通过（AVFoundation 解码） | 多音轨/DRM 受上表限制 |
 | macOS | 12.6 实机首屏通过；GPU 出画需 macOS 13+ | Rune Metal 后端要求 macOS 13 |
-| Web | 构建通过，首屏在 Chrome 验证 | — |
+| Web | 构建通过，首屏在 Chrome 验证；`cargo check`/`clippy --target wasm32-unknown-unknown` 全绿 | — |
 | Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `scripts/rune-pkg.sh` |
 
 ## 打包产物
