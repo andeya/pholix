@@ -10,6 +10,12 @@ publish = false
 name = "pholix"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+# 开发工具链（headless 渲染、devtools/inspect、cpu-boot）。发布打包用
+# `--no-default-features` 关掉，桌面产物体积因此变小；验证与取证保持默认开启。
+default = ["dev-tools"]
+dev-tools = ["rune/headless", "rune/devtools", "rune/cpu-boot"]
+
 [[bin]]
 name = "pholix"
 path = "src/main.rs"
@@ -72,10 +78,11 @@ pholix-js = { path = "crates/pholix-js" }
 pholix-py = { path = "crates/pholix-py" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
-# 桌面宿主：`desktop-shell` 提供窗口与菜单，`headless`/`devtools`/`cpu-boot` 供 `--scene`
-# 取证与 `rune-pkg headless` 使用。Android/iOS 不带这些特性（`rune-staging` 的布局断言
-# 在 aarch64-linux-android 上不成立，且移动端用不到）。
-rune = { workspace = true, features = ["headless", "devtools", "desktop-shell", "cpu-boot"] }
+# 桌面宿主：`desktop-shell` 提供窗口与菜单。`headless`/`devtools`/`cpu-boot` 只在开发工具
+# 里用（`--scene` 取证、`rune-pkg headless/verify`、inspect），由默认开启的 `dev-tools`
+# 特性加挂 —— 发布包用 `--no-default-features` 构建就不带它们，桌面产物因此更小。
+# Android/iOS 不带这些特性（`rune-staging` 的布局断言在 aarch64-linux-android 上不成立）。
+rune = { workspace = true, features = ["desktop-shell"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # Apple 宿主通过 CAMetalLayer 出画；不启用 metal-backend 时 rune 会拒绝 attach。
@@ -133,11 +140,41 @@ opt-level = 3
 [profile.dev.package.rune-paint]
 opt-level = 3
 
+# 发布档：桌面/移动默认走这一档（性能优先）。三条与体积相关的开关都已打开：
+# `lto = "fat"` 跨 crate 内联（性能与体积双赢）、`codegen-units = 1`（最优内联）、
+# `strip = "symbols"`（去掉符号表，动辄省几十兆）、`panic = "abort"`（去掉展开表）。
 [profile.release]
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+incremental = false
+
+# 体积档：只在包体积比峰值性能更重要、且工具链允许选 profile 的目标上用
+# （`cargo build --profile release-size`）。`opt-level = "s"` 让 LLVM 偏向小代码；
+# 热路径靠下面按包提回 `opt-level = 3`。移动端 APK 走的是 `release` + rune 的
+# `--strip symbols --compress-native-libs`（`rune android` 不接受自定义 profile）。
+[profile.release-size]
+inherits = "release"
+opt-level = "s"
+
+# 热路径按包提回 3：LTO 会把它们内联进调用者，单独降档得不偿失。
+# 文本整形与光栅化决定每帧耗时，Python/JS 运行时决定插件与解析的吞吐。
+[profile.release-size.package.rune-text]
+opt-level = 3
+
+[profile.release-size.package.rune-paint]
+opt-level = 3
+
+[profile.release-size.package.rune-layout]
+opt-level = 3
+
+[profile.release-size.package.rustpython-vm]
+opt-level = 3
+
+[profile.release-size.package.rquickjs]
+opt-level = 3
 
 # iOS 编译补丁：见 vendor/rustpython-host_env/README.md（只改 cfg，不改行为）。
 [patch.crates-io]

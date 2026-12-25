@@ -1318,7 +1318,7 @@ fn proxy_url(
     let mut url = format!(
         "{}/proxy?do=js&siteKey={}",
         base.trim_end_matches('/'),
-        percent_encode(site_key)
+        pholix_spider::plain::encode(site_key)
     );
     if let Ok(serde_json::Value::Object(values)) = serde_json::from_str::<serde_json::Value>(params)
     {
@@ -1328,25 +1328,12 @@ fn proxy_url(
             }
             let value = value.as_str().unwrap_or_default();
             url.push('&');
-            url.push_str(&percent_encode(&name));
+            url.push_str(&pholix_spider::plain::encode(&name));
             url.push('=');
-            url.push_str(&percent_encode(value));
+            url.push_str(&pholix_spider::plain::encode(value));
         }
     }
     url
-}
-
-fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(char::from(byte));
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 fn socket_headers(options: &str) -> BTreeMap<String, String> {

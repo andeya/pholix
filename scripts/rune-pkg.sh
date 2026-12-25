@@ -19,6 +19,30 @@ else
   exit 1
 fi
 
+# Android 打包默认打开体积开关：release 档 + 去符号 + 压缩 .so/dex。
+# `rune android` 不支持自定义 cargo profile，所以体积只能靠这两条 flag 与
+# Cargo.toml 的 release 档开关（lto/strip/panic=abort）。调用方显式给了就不重复。
+# 必须放在多 ABI 循环之前：那个循环会 shift 后自行 exit。
+if [ "${1:-}" = android ]; then
+  is_run=""
+  has_debug=""
+  has_strip=""
+  has_compress=""
+  for arg in "$@"; do
+    case "$arg" in
+      run) is_run=1 ;;
+      --debug|--debug=true) has_debug=1 ;;
+      --strip|--strip=*) has_strip=1 ;;
+      --compress-native-libs) has_compress=1 ;;
+    esac
+  done
+  if [ -z "$is_run" ] && [ -z "$has_debug" ]; then
+    set -- "$@" --release
+    [ -n "$has_strip" ] || set -- "$@" --strip=symbols
+    [ -n "$has_compress" ] || set -- "$@" --compress-native-libs
+  fi
+fi
+
 # Android：上游 `rune android build` 在一次调用里串行构建多个 ABI，而 bindgen 的
 # `BINDGEN_EXTRA_CLANG_ARGS` 只能指定一个 `--target`（rquickjs-sys 每个 ABI 都要重新生成
 # 绑定，32/64 位结构体布局不同）。所以没有显式 `--abi` 时按 rune.toml 的 `[android] abis`
