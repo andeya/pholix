@@ -25,10 +25,7 @@ fn category(id: &str, name: &str) -> Category {
 }
 
 /// 无回调对话框：把 `tx` 接成 Reply 通道。
-fn parse_dialog(
-    options: &str,
-    tx: mpsc::Sender<Option<String>>,
-) -> Result<DialogState, String> {
+fn parse_dialog(options: &str, tx: mpsc::Sender<Option<String>>) -> Result<DialogState, String> {
     let mut dialog = DialogState::parse(options, Screen::Home, false)?;
     dialog.link = Some(DialogLink::Reply(tx));
     Ok(dialog)
@@ -102,9 +99,9 @@ fn dialog_custom_buttons_are_not_duplicated() {
 #[test]
 fn dialog_renders_base64_images_and_rejects_other_sources() {
     const PNG: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-        8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-        0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     use base64::Engine as _;
     let inline = format!(
@@ -112,8 +109,7 @@ fn dialog_renders_base64_images_and_rejects_other_sources() {
         base64::engine::general_purpose::STANDARD.encode(PNG)
     );
     let (tx, _rx) = mpsc::channel();
-    let dialog =
-        parse_dialog(&format!(r#"{{"title":"扫码","image":"{inline}"}}"#), tx).unwrap();
+    let dialog = parse_dialog(&format!(r#"{{"title":"扫码","image":"{inline}"}}"#), tx).unwrap();
     assert!(dialog.image.is_some());
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
     state.dialog = Some(dialog);
@@ -717,9 +713,9 @@ fn detail_enter_opens_the_player_screen() {
 fn data_uri_covers_decode_base64_only() {
     use base64::Engine as _;
     const PNG: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-        8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-        0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
     let inline = format!("data:image/png;base64,{encoded}");
@@ -1901,29 +1897,32 @@ fn settings_screen_opens_navigates_and_returns() {
 
 #[test]
 fn language_row_switches_locale_and_persists_preference() {
-    let previous = pholix_ui::i18n::current_locale();
-    let mut state = AppState {
-        screen: Screen::Settings,
-        ..AppState::default()
-    };
-    assert!(state.settings.select(42));
-    assert!(state.settings.activate());
-    assert!(state.handle_settings_action());
-    assert_eq!(state.settings.settings().language, "zh-Hans");
-    assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hans");
-    assert_eq!(
-        pholix_ui::i18n::language_label(&state.settings.settings().language),
-        "简体中文"
-    );
-    assert!(state.settings.cycle(1));
-    assert!(state.handle_settings_action());
-    assert_eq!(state.settings.settings().language, "zh-Hant");
-    assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hant");
-    assert!(state.settings.cycle(1));
-    assert!(state.handle_settings_action());
-    assert_eq!(state.settings.settings().language, "en");
-    assert_eq!(pholix_ui::i18n::current_locale(), "en");
-    assert!(pholix_ui::i18n::set_locale(previous));
+    // 语言是进程级全局：并行的其它测试会改它，故整段在锁内执行。
+    pholix_ui::i18n::with_locale("zh-Hans", || {
+        let previous = pholix_ui::i18n::current_locale();
+        let mut state = AppState {
+            screen: Screen::Settings,
+            ..AppState::default()
+        };
+        assert!(state.settings.select(42));
+        assert!(state.settings.activate());
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "zh-Hans");
+        assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hans");
+        assert_eq!(
+            pholix_ui::i18n::language_label(&state.settings.settings().language),
+            "简体中文"
+        );
+        assert!(state.settings.cycle(1));
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "zh-Hant");
+        assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hant");
+        assert!(state.settings.cycle(1));
+        assert!(state.handle_settings_action());
+        assert_eq!(state.settings.settings().language, "en");
+        assert_eq!(pholix_ui::i18n::current_locale(), "en");
+        assert!(pholix_ui::i18n::set_locale(previous));
+    });
 }
 
 #[test]
@@ -3079,9 +3078,9 @@ fn preload_waits_for_the_setting_and_targets_the_adjacent_episode() {
 #[test]
 fn covers_only_apply_to_the_visible_page() {
     const PNG: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-        8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-        0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     let mut state = AppState {
         screen: Screen::List,
@@ -3475,13 +3474,8 @@ fn applying_a_subtitle_font_registers_and_persists_it() {
     rt.frame(0.0);
     let mut applied = false;
     rt.update(|state: &mut AppState, tx: &mut Tx| {
-        applied = state.apply_external_font(
-            FontSlot::Subtitle,
-            tx,
-            "测试 字体.ttf",
-            &bytes,
-            Some(&dir),
-        );
+        applied =
+            state.apply_external_font(FontSlot::Subtitle, tx, "测试 字体.ttf", &bytes, Some(&dir));
     });
     assert!(applied);
     let family = rt.state.subtitle_font_family.clone().unwrap();
@@ -3527,13 +3521,8 @@ fn applying_a_danmaku_font_registers_and_resets_it() {
     rt.frame(0.0);
     let mut applied = false;
     rt.update(|state: &mut AppState, tx: &mut Tx| {
-        applied = state.apply_external_font(
-            FontSlot::Danmaku,
-            tx,
-            "弹幕 字体.OTF",
-            &bytes,
-            Some(&dir),
-        );
+        applied =
+            state.apply_external_font(FontSlot::Danmaku, tx, "弹幕 字体.OTF", &bytes, Some(&dir));
     });
     assert!(applied);
     assert!(rt.state.danmaku_font_family.is_some());
@@ -4288,8 +4277,7 @@ fn manual_danmaku_search_queries_the_api_with_converted_terms() {
     let result = rx.recv().unwrap();
     let request = server.join().unwrap();
     assert!(
-        request
-            .starts_with("GET /s?name=%E6%B1%89%E5%AD%97&episode=%E7%AC%AC1%E9%9B%86 HTTP/1.1"),
+        request.starts_with("GET /s?name=%E6%B1%89%E5%AD%97&episode=%E7%AC%AC1%E9%9B%86 HTTP/1.1"),
         "{request}"
     );
     let items = result.unwrap();
@@ -4729,9 +4717,7 @@ fn fallback_episode_prefers_the_same_name_then_first_available() {
 #[test]
 fn remote_search_action_opens_the_search_page_with_the_word() {
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
-    assert!(
-        state.apply_remote_action(pholix_remote::Action::Search(" 漫长的季节 ".to_owned()))
-    );
+    assert!(state.apply_remote_action(pholix_remote::Action::Search(" 漫长的季节 ".to_owned())));
     assert_eq!(state.screen, Screen::Search);
     assert_eq!(
         state.search.as_ref().map(SearchState::keyword),
@@ -4943,8 +4929,7 @@ fn cast_history_extracts_playback_fields_and_rejects_bad_urls() {
 #[test]
 fn remote_file_loads_a_local_subtitle_on_the_player_screen() {
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
-    let path =
-        std::env::temp_dir().join(format!("pholix-remote-sub-{}.srt", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pholix-remote-sub-{}.srt", std::process::id()));
     std::fs::write(&path, "1\n00:00:01,000 --> 00:00:03,000\n遥控字幕\n").unwrap();
     let text = path.to_string_lossy().into_owned();
     assert!(!state.apply_remote_file(&text));
@@ -5012,8 +4997,7 @@ fn refresh_without_context_is_ignored() {
 
 #[test]
 fn refresh_home_selects_the_named_site_and_opens_browse() {
-    let mut state =
-        AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
     assert!(state.apply_refresh(pholix_remote::Refresh::Home("b".to_owned())));
     assert_eq!(state.screen, Screen::Browse);
     assert_eq!(

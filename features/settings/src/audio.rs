@@ -316,13 +316,15 @@ mod tests {
 
     #[test]
     fn names_cover_every_preset_and_channel_mode() {
-        pholix_ui::i18n::set_locale("zh-Hans");
-        assert_eq!(preset_name(0), "关闭");
-        assert_eq!(preset_name(13), "自定义");
-        assert_eq!(preset_name(99), "关闭", "越界回退关闭");
-        assert_eq!(
-            channel_name(pholix_audio::ChannelMode::RightOnly),
-            "仅右声道"
-        );
+        // 语言是进程级全局：用 with_locale 并保持到断言结束，避免与其它测试互改。
+        pholix_ui::i18n::with_locale("zh-Hans", || {
+            assert_eq!(preset_name(0), "关闭");
+            assert_eq!(preset_name(13), "自定义");
+            assert_eq!(preset_name(99), "关闭", "越界回退关闭");
+            assert_eq!(
+                channel_name(pholix_audio::ChannelMode::RightOnly),
+                "仅右声道"
+            );
+        });
     }
 }

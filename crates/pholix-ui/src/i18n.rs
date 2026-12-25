@@ -49,6 +49,24 @@ pub fn set_locale(id: &str) -> bool {
     I18N.set_locale(locale)
 }
 
+/// 在锁内临时切换语言，退出时恢复原语言。
+///
+/// 语言保存在进程级全局里，并行测试会互相覆盖：切换语言后要断言具体文案的
+/// 测试都应走这里，断言才不受其它测试影响。
+pub fn with_locale<R>(id: &str, f: impl FnOnce() -> R) -> R {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Restore(&'static str);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = set_locale(self.0);
+        }
+    }
+    let _guard = LOCK.lock().expect("locale lock poisoned");
+    let _restore = Restore(current_locale());
+    let _ = set_locale(id);
+    f()
+}
+
 /// 语言偏好对应的显示名：跟随系统用当前语言文案，其余用该语言的自称。
 #[must_use]
 pub fn language_label(preference: &str) -> String {
