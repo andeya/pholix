@@ -26,7 +26,7 @@ mod url;
 use md5::{Digest as _, Md5};
 use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::trans;
-use rquickjs::{Context, Function, Module, Runtime, Value};
+use rquickjs::{Context, Ctx, Function, Module, Runtime, Value};
 use sha2::Sha256;
 
 pub mod spider;
@@ -103,6 +103,97 @@ impl Drop for JsEngine {
     fn drop(&mut self) {
         self.sockets.close_all();
     }
+}
+
+/// 加密与文本类原生函数：只依赖 `ctx`，无宿主状态。
+fn install_crypto_and_text(ctx: Ctx<'_>) -> rquickjs::Result<()> {
+    let aes = Function::new(
+        ctx.clone(),
+        |mode: String,
+         encrypt: bool,
+         input: String,
+         input_base64: bool,
+         key: String,
+         iv: String,
+         output_base64: bool|
+         -> String {
+            crypto::aes(
+                &mode,
+                encrypt,
+                &input,
+                input_base64,
+                &key,
+                &iv,
+                output_base64,
+            )
+        },
+    )?;
+    ctx.globals().set("__pholix_aes", aes)?;
+    let des = Function::new(
+        ctx.clone(),
+        |mode: String,
+         encrypt: bool,
+         input: String,
+         input_base64: bool,
+         key: String,
+         iv: String,
+         output_base64: bool|
+         -> String {
+            crypto::des(
+                &mode,
+                encrypt,
+                &input,
+                input_base64,
+                &key,
+                &iv,
+                output_base64,
+            )
+        },
+    )?;
+    ctx.globals().set("__pholix_des", des)?;
+    let rsa = Function::new(
+        ctx.clone(),
+        |mode: String,
+         public_key: bool,
+         encrypt: bool,
+         input: String,
+         input_base64: bool,
+         key: String,
+         output_base64: bool|
+         -> String {
+            crypto::rsa(
+                &mode,
+                public_key,
+                encrypt,
+                &input,
+                input_base64,
+                &key,
+                output_base64,
+            )
+        },
+    )?;
+    ctx.globals().set("__pholix_rsa", rsa)?;
+    let random = Function::new(ctx.clone(), |size: u32| {
+        crypto::random_url_safe(size as usize)
+    })?;
+    ctx.globals().set("__pholix_random", random)?;
+    let html_query = Function::new(
+        ctx.clone(),
+        |source: String, plan: String| match html::query(&source, &plan) {
+            Ok(value) => format!("{{\"ok\":{value}}}"),
+            Err(error) => serde_json::json!({ "err": error.to_string() }).to_string(),
+        },
+    )?;
+    ctx.globals().set("__pholix_html_query", html_query)?;
+    let join_url = Function::new(ctx.clone(), |parent: String, child: String| {
+        url::resolve(Some(&parent), Some(&child))
+    })?;
+    ctx.globals().set("__pholix_join_url", join_url)?;
+    let to_traditional = Function::new(ctx.clone(), |text: String| trans::s2t(&text))?;
+    ctx.globals().set("__pholix_s2t", to_traditional)?;
+    let to_simplified = Function::new(ctx.clone(), |text: String| trans::t2s(&text))?;
+    ctx.globals().set("__pholix_t2s", to_simplified)?;
+    Ok(())
 }
 
 impl JsEngine {
@@ -466,91 +557,7 @@ impl JsEngine {
                         }
                     })?;
                 ctx.globals().set("__pholix_fs", fs_native)?;
-                let aes = Function::new(
-                    ctx.clone(),
-                    |mode: String,
-                     encrypt: bool,
-                     input: String,
-                     input_base64: bool,
-                     key: String,
-                     iv: String,
-                     output_base64: bool|
-                     -> String {
-                        crypto::aes(
-                            &mode,
-                            encrypt,
-                            &input,
-                            input_base64,
-                            &key,
-                            &iv,
-                            output_base64,
-                        )
-                    },
-                )?;
-                ctx.globals().set("__pholix_aes", aes)?;
-                let des = Function::new(
-                    ctx.clone(),
-                    |mode: String,
-                     encrypt: bool,
-                     input: String,
-                     input_base64: bool,
-                     key: String,
-                     iv: String,
-                     output_base64: bool|
-                     -> String {
-                        crypto::des(
-                            &mode,
-                            encrypt,
-                            &input,
-                            input_base64,
-                            &key,
-                            &iv,
-                            output_base64,
-                        )
-                    },
-                )?;
-                ctx.globals().set("__pholix_des", des)?;
-                let rsa = Function::new(
-                    ctx.clone(),
-                    |mode: String,
-                     public_key: bool,
-                     encrypt: bool,
-                     input: String,
-                     input_base64: bool,
-                     key: String,
-                     output_base64: bool|
-                     -> String {
-                        crypto::rsa(
-                            &mode,
-                            public_key,
-                            encrypt,
-                            &input,
-                            input_base64,
-                            &key,
-                            output_base64,
-                        )
-                    },
-                )?;
-                ctx.globals().set("__pholix_rsa", rsa)?;
-                let random = Function::new(ctx.clone(), |size: u32| {
-                    crypto::random_url_safe(size as usize)
-                })?;
-                ctx.globals().set("__pholix_random", random)?;
-                let html_query = Function::new(ctx.clone(), |source: String, plan: String| {
-                    match html::query(&source, &plan) {
-                        Ok(value) => format!("{{\"ok\":{value}}}"),
-                        Err(error) => serde_json::json!({ "err": error.to_string() }).to_string(),
-                    }
-                })?;
-                ctx.globals().set("__pholix_html_query", html_query)?;
-                let join_url = Function::new(ctx.clone(), |parent: String, child: String| {
-                    url::resolve(Some(&parent), Some(&child))
-                })?;
-                ctx.globals().set("__pholix_join_url", join_url)?;
-                let to_traditional = Function::new(ctx.clone(), |text: String| trans::s2t(&text))?;
-                ctx.globals().set("__pholix_s2t", to_traditional)?;
-                let to_simplified = Function::new(ctx.clone(), |text: String| trans::t2s(&text))?;
-                ctx.globals().set("__pholix_t2s", to_simplified)?;
+                install_crypto_and_text(ctx.clone())?;
                 let local_sink = Rc::clone(&local);
                 let local = Function::new(
                     ctx.clone(),
