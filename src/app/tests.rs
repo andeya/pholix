@@ -3453,25 +3453,37 @@ fn subtitle_font_bytes_are_read_from_the_font_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn applying_a_subtitle_font_registers_and_persists_it() {
-    let Some(bytes) = [
+/// 字体用例的公共夹具：挑一个系统字体，给一个与本测试线程绑定的临时目录。
+fn font_fixture(tag: &str) -> Option<(Vec<u8>, std::path::PathBuf)> {
+    let bytes = [
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
     .iter()
-    .find_map(|path| std::fs::read(path).ok()) else {
-        return;
-    };
+    .find_map(|path| std::fs::read(path).ok())?;
     let dir = std::env::temp_dir().join(format!(
-        "pholix-font-apply-{}-{:?}",
+        "pholix-font-{tag}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
+    Some((bytes, dir))
+}
+
+/// 字体应用用例的运行时：首页 + 真实 view/poll。
+fn font_runtime() -> Runtime<AppState> {
     let state = AppState::with_home(HomeState::new(Vec::new()));
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn applying_a_subtitle_font_registers_and_persists_it() {
+    let Some((bytes, dir)) = font_fixture("apply") else {
+        return;
+    };
+    let mut rt = font_runtime();
     let mut applied = false;
     rt.update(|state: &mut AppState, tx: &mut Tx| {
         applied =
@@ -3502,23 +3514,10 @@ fn applying_a_subtitle_font_registers_and_persists_it() {
 
 #[test]
 fn applying_a_danmaku_font_registers_and_resets_it() {
-    let Some(bytes) = [
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    .iter()
-    .find_map(|path| std::fs::read(path).ok()) else {
+    let Some((bytes, dir)) = font_fixture("danmaku") else {
         return;
     };
-    let dir = std::env::temp_dir().join(format!(
-        "pholix-danmaku-font-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let state = AppState::with_home(HomeState::new(Vec::new()));
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
-    rt.poll = Some(poll);
-    rt.frame(0.0);
+    let mut rt = font_runtime();
     let mut applied = false;
     rt.update(|state: &mut AppState, tx: &mut Tx| {
         applied =
