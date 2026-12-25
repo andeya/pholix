@@ -1,0 +1,449 @@
+//! 播放地址 → 语音 PCM → 语音分窗（音频翻译链路在项目内的输入端）。
+//!
+//! Rune 的 `Player` 不暴露解码后 PCM，所以转写只能吃「自己解出来的音频」：本模块把
+//! 播放地址（直连音频或 HLS 播放列表）取回来交给 [`pholix_decode`] 解码，折算成 16 kHz
+//! 单声道后过 [`pholix_audio::windows`]。转写/翻译协议的传输不在这里。
+
+use pholix_audio::vad::EnergyVad;
+use pholix_audio::windows::{Event, SpeechWindow, Windows};
+use pholix_decode::hls::{self, Playlist};
+use pholix_decode::speech::to_speech_pcm;
+use pholix_decode::{DecodeError, Pcm, container::decode_audio};
+use pholix_net::http::{HttpClient, HttpResponse, NetError, Request};
+use url::Url;
+
+/// 单次分析的字节上限。语音分窗不需要整片，超限即停，避免把一部电影的音频读进内存。
+pub const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+
+/// 一次解析出的音频来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioSource {
+    /// 已经取到手的直连音频字节。
+    Direct {
+        bytes: Vec<u8>,
+        mime: Option<String>,
+    },
+    /// HLS 媒体列表：初始化段（fMP4 才有）与分段，按播放顺序。
+    Segments {
+        init: Option<String>,
+        segments: Vec<String>,
+    },
+}
+
+/// 解析/解码失败原因。
+#[derive(Debug)]
+pub enum SpeechError {
+    /// 取数失败（超时、TLS、连接）。
+    Net(NetError),
+    /// 服务端返回非 2xx。
+    Status(u16),
+    /// 播放列表无法解析或用到未支持特性。
+    Playlist(hls::PlaylistError),
+    /// 容器/编解码器不支持、无音轨或码流损坏。
+    Decode(DecodeError),
+    /// 主列表里没有可用的音频轨或变体。
+    NoAudio,
+    /// 播放地址不是合法 URL。
+    BadUrl,
+    /// 取数总量超过 [`MAX_SOURCE_BYTES`]。
+    TooLarge,
+}
+
+impl std::fmt::Display for SpeechError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Net(error) => write!(f, "{error}"),
+            Self::Status(status) => write!(f, "http status {status}"),
+            Self::Playlist(error) => write!(f, "{error}"),
+            Self::Decode(error) => write!(f, "{error}"),
+            Self::NoAudio => f.write_str("no audio track in the playlist"),
+            Self::BadUrl => f.write_str("unusable play url"),
+            Self::TooLarge => f.write_str("audio source exceeds the analysis budget"),
+        }
+    }
+}
+
+impl std::error::Error for SpeechError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Net(error) => Some(error),
+            Self::Playlist(error) => Some(error),
+            Self::Decode(error) => Some(error),
+            Self::Status(_) | Self::NoAudio | Self::BadUrl | Self::TooLarge => None,
+        }
+    }
+}
+
+impl From<NetError> for SpeechError {
+    fn from(error: NetError) -> Self {
+        Self::Net(error)
+    }
+}
+
+impl From<hls::PlaylistError> for SpeechError {
+    fn from(error: hls::PlaylistError) -> Self {
+        Self::Playlist(error)
+    }
+}
+
+impl From<DecodeError> for SpeechError {
+    fn from(error: DecodeError) -> Self {
+        Self::Decode(error)
+    }
+}
+
+/// 解析播放地址：直连音频直接取回字节，`#EXTM3U` 则按主列表/媒体列表展开成分段。
+///
+/// 只做取数与播放列表展开，不解码；HLS 的分段留给调用方按需逐段处理。
+///
+/// # Errors
+/// 取数失败、播放列表不可解析、地址非法或总量超过预算。
+pub fn resolve(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<AudioSource, SpeechError> {
+    let response = fetch(client, url, headers)?;
+    let mime = response_mime(&response);
+    let body = response.body;
+    if !looks_like_playlist(&body) {
+        return Ok(AudioSource::Direct { bytes: body, mime });
+    }
+    let base = Url::parse(url).map_err(|_| SpeechError::BadUrl)?;
+    let playlist = hls::parse(&text(&body), &base)?;
+    let media = match playlist {
+        Playlist::Media(media) => media,
+        Playlist::Master(_) => {
+            let media_url = playlist
+                .best_audio()
+                .ok_or(SpeechError::NoAudio)?
+                .to_owned();
+            let response = fetch(client, &media_url, headers)?;
+            let base = Url::parse(&media_url).map_err(|_| SpeechError::BadUrl)?;
+            match hls::parse(&text(&response.body), &base)? {
+                Playlist::Media(media) => media,
+                // 两级主列表（主 → 主）不在站点实践里出现，按不可解析处理。
+                Playlist::Master(_) => {
+                    return Err(SpeechError::Playlist(hls::PlaylistError::NotPlaylist));
+                }
+            }
+        }
+    };
+    Ok(AudioSource::Segments {
+        init: media.init,
+        segments: media.segments,
+    })
+}
+
+/// 把播放地址解成语音段：解析 → 取数 → 解码 → 16 kHz 单声道 → 分窗。
+///
+/// # Errors
+/// 同 [`resolve`]，外加解码失败。
+pub fn speech_windows(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Vec<SpeechWindow>, SpeechError> {
+    let pcm = match resolve(client, url, headers)? {
+        AudioSource::Direct { bytes, mime } => decode_audio(bytes, mime.as_deref())?,
+        AudioSource::Segments { init, segments } => {
+            let mut blob = Vec::new();
+            if let Some(init) = init {
+                blob.extend(fetch(client, &init, headers)?.body);
+            }
+            for segment in segments {
+                if blob.len() >= MAX_SOURCE_BYTES {
+                    return Err(SpeechError::TooLarge);
+                }
+                blob.extend(fetch(client, &segment, headers)?.body);
+            }
+            decode_audio(blob, Some("audio/mp4"))?
+        }
+    };
+    Ok(windows_of(&pcm))
+}
+
+/// 语音分窗；静音间隙不返回（调用方用字幕行的间隔自行判断）。
+#[must_use]
+pub fn windows_of(pcm: &Pcm) -> Vec<SpeechWindow> {
+    let speech = to_speech_pcm(pcm);
+    let mut windows = Windows::new(EnergyVad::default());
+    let mut events = windows.push(&speech);
+    events.append(&mut windows.finish());
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            // 只保留语音段：字幕行之间靠 `Event::Silence` 判断，但调用方拿不到
+            // 静音段就不需要它，这里丢弃以免产生无用的空窗。
+            Event::Speech(window) => Some(window),
+            Event::Silence { .. } => None,
+        })
+        .collect()
+}
+
+fn fetch(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<HttpResponse, SpeechError> {
+    let mut request = Request::new(url);
+    for (name, value) in headers {
+        request.options.headers.insert(name.clone(), value.clone());
+    }
+    let response = client.execute(&request)?;
+    if !response.is_success() {
+        return Err(SpeechError::Status(response.status));
+    }
+    if response.body.len() > MAX_SOURCE_BYTES {
+        return Err(SpeechError::TooLarge);
+    }
+    Ok(response)
+}
+
+/// 媒体类型取自响应；symphonia 只把它当读取器提示。
+fn response_mime(response: &HttpResponse) -> Option<String> {
+    response
+        .header("content-type")
+        .map(|value| value.split(';').next().unwrap_or(value).trim().to_owned())
+}
+
+/// 正文按 UTF-8 读出（播放列表是纯文本）。
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// 正文是否以 `#EXTM3U` 开头（HLS 的唯一判据，不看扩展名：站点常用 `?fmt=m3u8` 等）。
+///
+/// 直接按字节比较：媒体正文可达数十兆，为判类型复制成 `String` 不值得。
+fn looks_like_playlist(bytes: &[u8]) -> bool {
+    const MAGIC: &[u8] = b"#EXTM3U";
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    bytes[start..].starts_with(MAGIC)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use pholix_net::http::ClientConfig;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    /// 回环 HTTP 站点：按路径回固定响应，并记录收到的路径。
+    struct Site {
+        addr: SocketAddr,
+        paths: Arc<Mutex<Vec<String>>>,
+        heads: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Site {
+        fn start(routes: Vec<(&'static str, &'static str, Vec<u8>)>) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&paths);
+            let heads = Arc::new(Mutex::new(Vec::new()));
+            let recorded_heads = Arc::clone(&heads);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0_u8; 1024];
+                    // 读到请求行结束即可：测试只发 GET，无正文。
+                    while !buffer.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => buffer.extend_from_slice(&chunk[..count]),
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&buffer).to_string();
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    recorded.lock().unwrap().push(path.clone());
+                    recorded_heads.lock().unwrap().push(line.clone());
+                    let (mime, body) = routes
+                        .iter()
+                        .find(|(route, _, _)| *route == path)
+                        .map_or(("text/plain", b"not found".to_vec()), |(_, mime, body)| {
+                            (*mime, body.clone())
+                        });
+                    let status = if routes.iter().any(|(route, _, _)| *route == path) {
+                        "200 OK"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.write_all(&body);
+                }
+            });
+            Self { addr, paths, heads }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.addr)
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.paths.lock().unwrap().clone()
+        }
+
+        fn head_of(&self, path: &str) -> String {
+            self.heads
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|head| head.contains(&format!("GET {path} ")))
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    fn client() -> HttpClient {
+        HttpClient::new(&ClientConfig::default()).unwrap()
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/assets/media/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn direct_audio_url_is_decoded_and_windowed() {
+        let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
+        let windows = speech_windows(&client(), &site.url("/clip.m4a"), &[]).unwrap();
+        // 静音码流不该产出语音段；能走到这里说明取数、解码、折算、分窗都通了。
+        assert!(windows.is_empty(), "静音不应产生语音段");
+        assert_eq!(site.requests(), vec!["/clip.m4a"]);
+    }
+
+    #[test]
+    fn hls_master_resolves_the_default_audio_playlist_into_segments() {
+        let master = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"国语\",DEFAULT=YES,URI=\"audio/index.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=900000,AUDIO=\"aud\"
+video/low.m3u8
+";
+        let media = "\
+#EXTM3U
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXTINF:4.0,
+seg-1.m4s
+#EXTINF:2.0,
+seg-2.m4s
+";
+        let site = Site::start(vec![
+            (
+                "/master.m3u8",
+                "application/vnd.apple.mpegurl",
+                master.as_bytes().to_vec(),
+            ),
+            (
+                "/audio/index.m3u8",
+                "application/vnd.apple.mpegurl",
+                media.as_bytes().to_vec(),
+            ),
+        ]);
+        let source = resolve(&client(), &site.url("/master.m3u8"), &[]).unwrap();
+        let AudioSource::Segments { init, segments } = source else {
+            panic!("主列表应展开成分段");
+        };
+        assert_eq!(
+            init.as_deref(),
+            Some(site.url("/audio/init.mp4").as_str()),
+            "初始化段要按媒体列表的相对地址解析"
+        );
+        assert_eq!(
+            segments,
+            vec![site.url("/audio/seg-1.m4s"), site.url("/audio/seg-2.m4s")]
+        );
+        assert_eq!(
+            site.requests(),
+            vec!["/master.m3u8", "/audio/index.m3u8"],
+            "解析阶段只取播放列表，不预取分段"
+        );
+    }
+
+    #[test]
+    fn media_playlist_url_is_used_directly() {
+        let media = "#EXTM3U\n#EXTINF:4.0,\nseg-1.m4s\n";
+        let site = Site::start(vec![(
+            "/list.m3u8",
+            "application/vnd.apple.mpegurl",
+            media.as_bytes().to_vec(),
+        )]);
+        let source = resolve(&client(), &site.url("/list.m3u8"), &[]).unwrap();
+        let AudioSource::Segments { init, segments } = source else {
+            panic!("媒体列表应展开成分段");
+        };
+        assert_eq!(init, None);
+        assert_eq!(segments, vec![site.url("/seg-1.m4s")]);
+        assert_eq!(
+            site.requests(),
+            vec!["/list.m3u8"],
+            "媒体列表不该被再取一遍"
+        );
+    }
+
+    #[test]
+    fn http_failure_and_empty_master_surface_distinct_errors() {
+        let empty_master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nonly.m3u8\n";
+        let site = Site::start(vec![(
+            "/empty.m3u8",
+            "application/vnd.apple.mpegurl",
+            empty_master.as_bytes().to_vec(),
+        )]);
+        let missing = speech_windows(&client(), &site.url("/missing.m4a"), &[]).unwrap_err();
+        assert!(matches!(missing, SpeechError::Status(404)), "{missing}");
+        // 只有变体、没有音轨与 `EXT-X-MEDIA` 的主列表：`best_audio` 退到带宽最高的变体，
+        // 变体指向的播放列表不存在 → 404，而不是「无音轨」。
+        let no_media = resolve(&client(), &site.url("/empty.m3u8"), &[]).unwrap_err();
+        assert!(matches!(no_media, SpeechError::Status(404)), "{no_media}");
+    }
+
+    #[test]
+    fn unsupported_playlists_are_reported_as_playlist_errors() {
+        let encrypted = "\
+#EXTM3U
+#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"
+#EXTINF:4.0,
+seg.m4s
+";
+        let site = Site::start(vec![(
+            "/enc.m3u8",
+            "application/vnd.apple.mpegurl",
+            encrypted.as_bytes().to_vec(),
+        )]);
+        let error = resolve(&client(), &site.url("/enc.m3u8"), &[]).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SpeechError::Playlist(hls::PlaylistError::Unsupported)
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn headers_reach_the_catalog_request() {
+        let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
+        let headers = [("Referer".to_owned(), "https://example.com/".to_owned())];
+        speech_windows(&client(), &site.url("/clip.m4a"), &headers).unwrap();
+        assert_eq!(site.requests(), vec!["/clip.m4a"]);
+        let head = site.head_of("/clip.m4a");
+        assert!(
+            head.to_lowercase()
+                .contains("referer: https://example.com/"),
+            "请求头应随请求发出：{head}"
+        );
+    }
+}
