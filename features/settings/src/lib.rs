@@ -1199,8 +1199,7 @@ impl SettingsState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let index = self.cursor.index();
         let rows = [
             (
@@ -1362,6 +1361,14 @@ impl SettingsState {
         ];
         let mut body = col().w_full().gap(2.0);
         for (row, (name, value)) in rows.into_iter().enumerate() {
+            if let Some(title) = section_title(row) {
+                body = body.child(pholix_ui::section_header(
+                    &format!("settings-section-{row}"),
+                    title,
+                    None,
+                    theme,
+                ));
+            }
             body = body.child(pholix_ui::setting_row(
                 name,
                 &value,
@@ -1376,8 +1383,8 @@ impl SettingsState {
                 .key("settings-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
         );
         if !self.note.is_empty() {
             body = body.child(
@@ -1385,11 +1392,26 @@ impl SettingsState {
                     .key("settings-note")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.title"), theme, body)
+    }
+}
+
+/// 设置页分节标题：只插在已有行号边界上，不改动 `Tap::Settings(row)` 的下标。
+fn section_title(row: usize) -> Option<&'static str> {
+    match row {
+        0 => Some(pholix_ui::t!("settings.section_playback")),
+        3 => Some(pholix_ui::t!("settings.section_data")),
+        11 => Some(pholix_ui::t!("settings.section_privacy")),
+        14 => Some(pholix_ui::t!("settings.section_experience")),
+        25 => Some(pholix_ui::t!("settings.section_extensions")),
+        27 => Some(pholix_ui::t!("settings.section_live")),
+        31 => Some(pholix_ui::t!("settings.section_content")),
+        42 => Some(pholix_ui::t!("settings.section_app")),
+        _ => None,
     }
 }
 

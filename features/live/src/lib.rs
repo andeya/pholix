@@ -2,7 +2,6 @@
 
 use pholix_live::model::{Channel, Live};
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, col, row, text};
 use std::collections::BTreeSet;
 
@@ -232,8 +231,7 @@ impl LiveState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let title = pholix_ui::t!("live.title").to_owned();
         let Some(group) = self.selected_group() else {
             return pholix_ui::page(
@@ -243,8 +241,8 @@ impl LiveState {
                     .key("live-empty")
                     .w_full()
                     .wrap()
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         };
         let (position, total) = self.group_position();
@@ -258,7 +256,7 @@ impl LiveState {
         } else {
             group.name.clone()
         };
-        let mut body = col().w_full().gap(12.0);
+        let mut body = col().w_full().gap(16.0);
         // 顶部工具条：直播源 + 当前分组（胶囊，触屏直接点）。
         let mut bar = row().w_full().gap(8.0).items_center().key("live-bar");
         if let Some((name, index, total)) = &self.source {
@@ -284,13 +282,19 @@ impl LiveState {
         ));
         body = body.child(bar);
         for (index, channel) in group.channel.iter().enumerate() {
-            let mut label = if channel.name.is_empty() {
-                channel.number.clone()
-            } else if self.favorites.contains(&channel.name) {
-                format!("★ {}", channel.name)
+            let number = if channel.number.is_empty() {
+                format!("{:02}", index + 1)
             } else {
-                channel.name.clone()
+                channel.number.clone()
             };
+            let mut label = if channel.name.is_empty() {
+                number.clone()
+            } else {
+                format!("{number}  {}", channel.name)
+            };
+            if self.favorites.contains(&channel.name) {
+                label.insert(0, '★');
+            }
             if let Some(program) = self.now.get(&channel.name) {
                 label.push_str("  ·  ");
                 label.push_str(program);
@@ -307,8 +311,10 @@ impl LiveState {
         body = body.child(
             text(pholix_ui::t!("live.help"))
                 .key("live-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
         );
         pholix_ui::page(&title, theme, body)
     }

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use pholix_core::model::{Category, Filter};
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, col, text};
 
 /// 当前分类的筛选条件；`index` 指向已选值。
@@ -188,8 +187,7 @@ impl BrowseState {
     }
 
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let title = if self.site_name.is_empty() {
             pholix_ui::t!("browse.title").to_owned()
         } else {
@@ -203,11 +201,11 @@ impl BrowseState {
                     .key("browse-empty")
                     .w_full()
                     .wrap()
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::body_style())
+                    .color(pal.ink_muted),
             );
         }
-        let mut rows = col().w_full().gap(10.0);
+        let mut rows = col().w_full().gap(12.0);
         let category_chips = self
             .categories
             .iter()
