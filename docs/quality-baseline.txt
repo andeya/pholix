@@ -1,1 +1,7 @@
-cc_over_10=170 dup_ge_080=179 dup_ge_090=8
+# 2026-12-25 基线（bash scripts/quality.sh）
+cc_over_10=164 dup_ge_080=190 dup_ge_090=9
+# 附注（人工判读，避免每次重跑都要重新解释）：
+# - dup_ge_090 的 3 组是**允许的重复**：store 的 delete_config/delete_history 只是同样
+#   调用 conn.execute（不同 SQL，抽象反而制造间接）；sabr/proto 与 youtube/testing 的
+#   0.93 是测试侧的字面量编码辅助。其余 6 组待逐组消除。
+# - 库内 Result<_, String> 现为 46 处（此前 76），集中：js/html 12、js/lib 8、server/spider 7、remote 7。

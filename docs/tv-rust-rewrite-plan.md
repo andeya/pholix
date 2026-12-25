@@ -1,5 +1,7 @@
 # Pholix 技术方案（TV → Rune 全平台重写）
 
+> 迁移期的历史决策记录；**当前架构以 `docs/architecture.md` 为准**，本文与之冲突处以架构文档为准并回改此处。
+
 ## Context
 
 把 `/Users/andeya/programming/workpath/src/TV`（FongMi/TV，Android Java，116,526 行，零测试）重写为当前 `pholix` 仓库中的 Rune Rust 项目，产出一份可直接开工的技术方案，落到 `docs/tv-rust-rewrite-plan.md`。

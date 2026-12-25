@@ -1,5 +1,7 @@
 # 三块硬缺口：技术方案
 
+> 架构与分层以 `docs/architecture.md` 为准；本文只登记状态与缺口。
+
 > 口径：`docs/migration-status.md` 的三块缺口（音频翻译、系统级集成、Node/Python 子集）。
 > 约束：`AGENTS.md` §1（100% Rust，禁止自写平台语言胶水）、§2（Rune 优先，先核对 pin 的
 > `12d3a1cf` 源码）、§5（七平台一等）。
