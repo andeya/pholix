@@ -105,6 +105,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::History | Screen::Favorites | Screen::Search => library_view(state, &theme),
         Screen::Settings
         | Screen::AudioEffect
+        | Screen::VoiceSubtitle
         | Screen::Keys
         | Screen::SubtitleServices
         | Screen::TranslationServices
@@ -199,6 +200,7 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             }
         }
         Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
+        Screen::VoiceSubtitle => voice_view(state, theme),
         Screen::Keys => state.keys.as_ref().map_or_else(
             || {
                 status_page(
@@ -948,6 +950,70 @@ fn player_scrub_set(state: &mut AppState, value: f64, _: &mut Tx) {
         clip.seek(value);
     }
 }
+/// 播放页「音轨翻译」面板：状态、目标语言、开始/停止。
+fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let k = theme.kit();
+    let running = matches!(state.voice.status(), VoiceStatus::Running);
+    let action = if running {
+        pholix_ui::t!("voice.action_stop")
+    } else {
+        pholix_ui::t!("voice.action_start")
+    };
+    let status = match state.voice.status() {
+        VoiceStatus::Idle => pholix_ui::t!("voice.status_idle").to_owned(),
+        VoiceStatus::Running => pholix_ui::t!("voice.status_running").to_owned(),
+        VoiceStatus::Done(count) => pholix_ui::tf!("voice.status_done", ("count", &count)),
+        VoiceStatus::Failed(error) => pholix_ui::tf!("voice.status_failed", ("error", &error)),
+    };
+    let language = pholix_ui::tf!(
+        "voice.target_language",
+        ("language", &state.voice.language_label())
+    );
+    let mut body = col().key("voice-body").gap(8.0).w_full().max_w(520.0);
+    for (row, label, key) in [
+        (VOICE_ACTION_ROW, action.to_owned(), "voice-action"),
+        (VOICE_LANGUAGE_ROW, language, "voice-language"),
+    ] {
+        let tap = if row == VOICE_LANGUAGE_ROW {
+            pholix_ui::Tap::VoiceLanguage
+        } else {
+            pholix_ui::Tap::VoiceToggle
+        };
+        body = body.child(pholix_ui::tap_row(
+            &label,
+            row == state.voice.cursor(),
+            key.to_owned(),
+            theme,
+            tap,
+        ));
+    }
+    pholix_ui::page(
+        pholix_ui::t!("voice.title"),
+        theme,
+        col()
+            .key("voice-layout")
+            .gap(10.0)
+            .child(body)
+            .child(
+                text(status)
+                    .key("voice-status")
+                    .w_full()
+                    .max_w(520.0)
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(k.c.text_muted),
+            )
+            .child(
+                text(pholix_ui::t!("voice.help"))
+                    .key("voice-help")
+                    .w_full()
+                    .max_w(520.0)
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(k.c.text_muted),
+            ),
+    )
+}
 fn player_view(state: &AppState, dark: bool) -> El {
     let theme = pholix_ui::Theme::new(dark, &state.taps);
     let t = tok::theme(dark);
@@ -968,7 +1034,11 @@ fn player_view(state: &AppState, dark: bool) -> El {
         );
     };
     let status = player_status(state, clip);
-    let subtitle = state.subtitle_at(clip.time()).to_owned();
+    // 音轨翻译有当前译文时覆盖字幕层；否则用普通字幕轨。
+    let subtitle = state
+        .voice
+        .caption_at(clip.time())
+        .map_or_else(|| state.subtitle_at(clip.time()).to_owned(), str::to_owned);
     let fit = player_fit(state.scale_mode());
     let subtitle_style = subtitle_style(
         state.settings.subtitle_size(),
@@ -1052,6 +1122,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
                     "player-audio-effect".to_owned(),
                     &theme,
                     pholix_ui::Tap::PlayerAudioEffect,
+                ))
+                .child(pholix_ui::tap_button(
+                    pholix_ui::t!("player.voice_subtitle"),
+                    "player-voice-subtitle".to_owned(),
+                    &theme,
+                    pholix_ui::Tap::PlayerVoiceSubtitle,
                 )),
         )
         .child({

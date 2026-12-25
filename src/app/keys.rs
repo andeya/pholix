@@ -149,7 +149,9 @@ fn key_down(state: &mut AppState) -> bool {
         Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
             key_down_library(state)
         }
-        Screen::Settings | Screen::AudioEffect | Screen::Dialog => key_down_settings(state),
+        Screen::Settings | Screen::AudioEffect | Screen::VoiceSubtitle | Screen::Dialog => {
+            key_down_settings(state)
+        }
         _ => key_down_rest(state),
     }
 }
@@ -201,6 +203,7 @@ fn key_down_settings(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Settings => state.settings.move_down(),
         Screen::AudioEffect => state.audio_effect_move(1),
+        Screen::VoiceSubtitle => state.voice_move(1),
         _ => state
             .dialog
             .as_mut()
@@ -235,7 +238,9 @@ fn key_up(state: &mut AppState) -> bool {
         Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
             key_up_library(state)
         }
-        Screen::Settings | Screen::AudioEffect | Screen::Dialog => key_up_settings(state),
+        Screen::Settings | Screen::AudioEffect | Screen::VoiceSubtitle | Screen::Dialog => {
+            key_up_settings(state)
+        }
         _ => key_up_rest(state),
     }
 }
@@ -287,6 +292,7 @@ fn key_up_settings(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Settings => state.settings.move_up(),
         Screen::AudioEffect => state.audio_effect_move(-1),
+        Screen::VoiceSubtitle => state.voice_move(-1),
         _ => state
             .dialog
             .as_mut()
@@ -347,9 +353,11 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
         Screen::Browse => key_horizontal_browse(state, dir),
         Screen::Detail | Screen::Picker => key_horizontal_flag(state, dir),
         Screen::Live => key_horizontal_live(state, dir),
-        Screen::Settings | Screen::AudioEffect | Screen::TranslationServices | Screen::Dialog => {
-            key_horizontal_settings(state, dir)
-        }
+        Screen::Settings
+        | Screen::AudioEffect
+        | Screen::VoiceSubtitle
+        | Screen::TranslationServices
+        | Screen::Dialog => key_horizontal_settings(state, dir),
         Screen::Player => key_horizontal_player(state, dir),
         _ => false,
     }
@@ -394,6 +402,7 @@ fn key_horizontal_settings(state: &mut AppState, dir: Dir) -> bool {
     match state.screen {
         Screen::Settings => state.settings.cycle(dir.step()) && state.handle_settings_action(),
         Screen::AudioEffect => state.audio_effect_step(dir.step()),
+        Screen::VoiceSubtitle => state.voice_step(dir.step()),
         Screen::TranslationServices => {
             state
                 .translation_services

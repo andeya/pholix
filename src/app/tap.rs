@@ -25,7 +25,8 @@ impl AppState {
             | Screen::Picker
             | Screen::Live
             | Screen::Epg
-            | Screen::AudioEffect => self.activate_playback(),
+            | Screen::AudioEffect
+            | Screen::VoiceSubtitle => self.activate_playback(),
             Screen::Settings
             | Screen::SubtitleServices
             | Screen::TranslationServices
@@ -64,6 +65,7 @@ impl AppState {
             Screen::Detail | Screen::Picker => self.play_selected(),
             Screen::Live => self.play_channel(),
             Screen::Epg => self.play_epg_selected(),
+            Screen::VoiceSubtitle => self.voice_toggle(),
             _ => self.audio_effect_step(1),
         }
     }
@@ -268,6 +270,9 @@ impl AppState {
         match tap {
             pholix_ui::Tap::PlayerScale => self.cycle_scale(),
             pholix_ui::Tap::PlayerAudioEffect => self.open_audio_effect(),
+            pholix_ui::Tap::PlayerVoiceSubtitle => self.open_voice_subtitle(),
+            pholix_ui::Tap::VoiceToggle => self.voice_toggle(),
+            pholix_ui::Tap::VoiceLanguage => self.voice.cycle_language(1),
             pholix_ui::Tap::PlayerMute => self.media.as_ref().is_some_and(|clip| {
                 clip.set_muted(!clip.muted());
                 true

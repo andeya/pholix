@@ -275,6 +275,12 @@ pub enum Tap {
     PlayerLines,
     /// 播放页的「音效」。
     PlayerAudioEffect,
+    /// 播放页「音轨翻译」入口。
+    PlayerVoiceSubtitle,
+    /// 音轨翻译面板：开始/停止。
+    VoiceToggle,
+    /// 音轨翻译面板：切换目标语言。
+    VoiceLanguage,
     /// 音效面板的行。
     AudioEffectRow(usize),
     /// 把当前位置设为片头。
