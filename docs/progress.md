@@ -507,3 +507,12 @@ P0.1 → P0.2 → P0.3，随后 P1.1 与 P1.2 并行，P2、P3 穿插进行。�
 - **修复 Android 目标编译**（此前未验证过）：`android.rs` 的 `mod imp` 缺 `PlatformError`
   导入、`BridgeError::Message` 与返回类型仍在用 `String`，收敛为 `PlatformError`。
   现 `cargo check --target x86_64-linux-android` 通过；iOS `aarch64-apple-ios` 也通过。
+
+## 2026-12-25 实时翻译客户端（OpenAI）与 WS 长连接
+
+- `pholix-net::ws`：新增 `WsSession`（一次握手、多轮收发、读超时，明文与 rustls 都能
+  设超时）与类型化 `WsError`；`request` 也迁到 `WsError`（`pholix-js` 一处适配）。
+  测试：一问一答、对端先关闭、多轮收发、超时四条。
+- `pholix-audio::realtime`：OpenAI 实时翻译协议（报文编解码 + `Session`），错误码折算
+  `Limit`/`Access`；回环 WS 服务端测试覆盖 `session.update`、音频 base64、delta、closed。
+  只在原生端编译（wasm 下浏览器 WebSocket 适配未做，已登记）。

@@ -3360,7 +3360,10 @@ dependencies = [
 name = "pholix-audio"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "pholix-net",
  "pholix-playback",
+ "serde_json",
 ]
 
 [[package]]

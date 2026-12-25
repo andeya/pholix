@@ -9,4 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+base64 = "0.22"
+pholix-net = { path = "../pholix-net" }
 pholix-playback = { path = "../pholix-playback" }
+serde_json = "1"

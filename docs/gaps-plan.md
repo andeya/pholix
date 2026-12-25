@@ -45,9 +45,14 @@
    - 输出：`SpeechWindow { start_ms, end_ms, pcm }`，以及与 TV 一致的「静音间隙」标记。
    - `Scorer` 默认实现为能量 VAD（零依赖、可测）；模型版（Silero ONNX）作为
      第二实现，后续用 `tract`（纯 Rust ONNX）加载，模型文件按需下载，不进仓库。
-2. **转写/翻译客户端**：`pholix-audio::realtime`（协议编解码 + 一条 WS 传输）
-   - 复用 `pholix-net::ws`（`request()` 已有，待类型化）与 `HttpClient`。
-   - 提供方按能力矩阵：OpenAI/Gemini/Doubao 实时；Custom/OpenAI/Cloudflare/Gemini 预取。
+2. **转写/翻译客户端**：`pholix-audio::realtime`（协议编解码 + 长连接会话）
+   - 已落地 **OpenAI 实时翻译**一种：`session.update` / `session.input_audio_buffer.append`
+     / `session.close` 报文与 `session.updated` / `delta` / `error` / `session.closed`
+     事件（形状取自 TV `OpenAiAudioTranslation.java`），`Session::{open,send_audio,finish,next_event}`；
+     `error.code` 折算为 `Limit`（额度/频率）与 `Access`（key/权限）。
+   - 传输由 `pholix-net::ws::WsSession` 提供（带 `WsError` 类型化错误与读超时）。
+   - 待补：Gemini / Doubao / 自定义三家（同一接口后追加）；`Config` 的 key 取自
+     `pholix-core::config` 的 `translation.audio.providers`。
 3. **字幕落地**：`pholix-audio::caption` 把转写片段拼成带时间的 `Cue`，接到现有
    `sub_tracks` 作为「实时轨道」，不写历史、不落盘。
 
@@ -55,7 +60,8 @@
 
 - 落地第 1 步与第 3 步（分窗 + 字幕累积），带单元测试：静音不出窗、语音出窗边界、
   尾部保护、字幕合并与时间对齐。
-- 第 2 步（网络协议）留接口与 TODO 记录，等 PCM 源（自解码或 Rune 抽样点）接通后再接。
+- 第 2 步（网络协议）**OpenAI 一家已落地**（见上），其余三家待补；
+  UI 接线（送 24 kHz 帧、把 `Delta` 拼成实时字幕轨）尚未开始。
 - 前置依赖（PCM 源）**已完成**：`crates/pholix-decode` + `src/speech.rs`（见上「P0 已落地」）；
   第 2 步因此不再被 PCM 源阻塞，只等协议客户端与 UI 接入。
 

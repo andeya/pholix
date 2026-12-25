@@ -1653,7 +1653,7 @@ fn websocket(url: &str, options_text: &str) -> String {
             "code": "",
             "headers": {},
             "content": "",
-            "error": error,
+            "error": error.to_string(),
         })
         .to_string(),
     }
