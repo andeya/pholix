@@ -105,6 +105,45 @@ impl Drop for JsEngine {
     }
 }
 
+/// 字节类原生函数：`node:zlib` 与 `node:fs`。`fs` 的根是应用数据目录，未绑定时报错。
+fn install_bytes(ctx: Ctx<'_>, fs_root: Option<PathBuf>) -> rquickjs::Result<()> {
+    // `node:zlib`：输入/输出用 base64，返回 `{"data":…}` 或 `{"error":…}`，
+    // 由 JS 侧（`pholix-node` 的 zlib 垫片）转成 Buffer 或抛出。
+    let zlib = Function::new(ctx.clone(), |operation: String, input: String| -> String {
+        let bytes = match BASE64.decode(input.trim()) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return serde_json::json!({ "error": format!("base64: {error}") }).to_string();
+            }
+        };
+        match zlib_apply(&operation, &bytes) {
+            Ok(out) => serde_json::json!({ "data": BASE64.encode(out) }).to_string(),
+            Err(error) => serde_json::json!({ "error": error }).to_string(),
+        }
+    })?;
+    ctx.globals().set("__pholix_zlib", zlib)?;
+
+    // `node:fs`：只读，根为应用数据目录（与 `local` 存储同源）；未绑定时一律报错。
+    let fs_root_for_native = fs_root.clone();
+    let fs_native = Function::new(
+        ctx.clone(),
+        move |operation: String, payload: String| -> String {
+            let Some(root) = fs_root_for_native.as_deref() else {
+                return serde_json::json!({ "error": "fs 不可用：未绑定插件数据目录" }).to_string();
+            };
+            match serde_json::from_str::<serde_json::Value>(&payload) {
+                Ok(request) => fs_call(root, &operation, &request).to_string(),
+                Err(error) => serde_json::json!({
+                    "error": format!("fs 参数不是合法 JSON：{error}")
+                })
+                .to_string(),
+            }
+        },
+    )?;
+    ctx.globals().set("__pholix_fs", fs_native)?;
+    Ok(())
+}
+
 /// 加密与文本类原生函数：只依赖 `ctx`，无宿主状态。
 fn install_crypto_and_text(ctx: Ctx<'_>) -> rquickjs::Result<()> {
     let aes = Function::new(
@@ -524,39 +563,7 @@ impl JsEngine {
                 ctx.globals().set("__pholix_sha256", sha256)?;
 
                 // `node:zlib`：输入/输出用 base64，返回 `{"data":…}` 或 `{"error":…}`，
-                // 由 JS 侧（`pholix-node` 的 zlib 垫片）转成 Buffer 或抛出。
-                let zlib = Function::new(ctx.clone(), |operation: String, input: String| -> String {
-                    let bytes = match BASE64.decode(input.trim()) {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            return serde_json::json!({ "error": format!("base64: {error}") })
-                                .to_string();
-                        }
-                    };
-                    match zlib_apply(&operation, &bytes) {
-                        Ok(out) => serde_json::json!({ "data": BASE64.encode(out) }).to_string(),
-                        Err(error) => serde_json::json!({ "error": error }).to_string(),
-                    }
-                })?;
-                ctx.globals().set("__pholix_zlib", zlib)?;
-
-                // `node:fs`：只读，根为应用数据目录（与 `local` 存储同源）；未绑定时一律报错。
-                let fs_root_for_native = fs_root.clone();
-                let fs_native =
-                    Function::new(ctx.clone(), move |operation: String, payload: String| -> String {
-                        let Some(root) = fs_root_for_native.as_deref() else {
-                            return serde_json::json!({ "error": "fs 不可用：未绑定插件数据目录" })
-                                .to_string();
-                        };
-                        match serde_json::from_str::<serde_json::Value>(&payload) {
-                            Ok(request) => fs_call(root, &operation, &request).to_string(),
-                            Err(error) => serde_json::json!({
-                                "error": format!("fs 参数不是合法 JSON：{error}")
-                            })
-                            .to_string(),
-                        }
-                    })?;
-                ctx.globals().set("__pholix_fs", fs_native)?;
+                install_bytes(ctx.clone(), fs_root.clone())?;
                 install_crypto_and_text(ctx.clone())?;
                 let local_sink = Rc::clone(&local);
                 let local = Function::new(
