@@ -144,24 +144,59 @@ pub fn speech_windows(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<Vec<SpeechWindow>, SpeechError> {
-    let pcm = match resolve(client, url, headers)? {
-        AudioSource::Direct { bytes, mime } => decode_media(bytes, mime.as_deref())?,
-        AudioSource::Segments { init, segments } => {
-            let mut blob = Vec::new();
-            if let Some(init) = init {
-                blob.extend(fetch(client, &init, headers)?.body);
-            }
-            for segment in segments {
-                if blob.len() >= MAX_SOURCE_BYTES {
-                    return Err(SpeechError::TooLarge);
-                }
-                blob.extend(fetch(client, &segment, headers)?.body);
-            }
-            // HLS 分段可能是 fMP4、裸 ADTS 或 MPEG-TS：统一入口按字节分流。
-            decode_media(blob, Some("audio/mp4"))?
+    match resolve(client, url, headers)? {
+        AudioSource::Direct { bytes, mime } => {
+            let pcm = decode_media(bytes, mime.as_deref())?;
+            Ok(windows_of(&pcm))
         }
+        AudioSource::Segments { init, segments } => {
+            segmented_windows(client, init, &segments, headers)
+        }
+    }
+}
+
+/// HLS 分段流式分窗：逐段取数、解码、喂给同一个分窗器。
+///
+/// 内存上界是「初始化段 + 单个分段」，与整段时长无关；分窗器状态跨段保留，
+/// 因此段边界不会切出额外的静音间隙。
+fn segmented_windows(
+    client: &HttpClient,
+    init: Option<String>,
+    segments: &[String],
+    headers: &[(String, String)],
+) -> Result<Vec<SpeechWindow>, SpeechError> {
+    let init_body = match init {
+        Some(url) => Some(fetch(client, &url, headers)?.body),
+        None => None,
     };
-    Ok(windows_of(&pcm))
+    let mut windows = Windows::new(EnergyVad::default());
+    let mut speech_windows = Vec::new();
+    for segment in segments {
+        let body = fetch(client, segment, headers)?.body;
+        if body.len() > MAX_SOURCE_BYTES {
+            return Err(SpeechError::TooLarge);
+        }
+        // fMP4 分段缺初始化段就解不出来；ADTS/TS 分段自带完整帧，忽略 init。
+        let blob = match &init_body {
+            Some(init) => [init.as_slice(), body.as_slice()].concat(),
+            None => body,
+        };
+        let pcm = decode_media(blob, Some("audio/mp4"))?;
+        let mut events = windows.push(&to_speech_pcm(&pcm));
+        drain_speech(&mut events, &mut speech_windows);
+    }
+    let mut tail = windows.finish();
+    drain_speech(&mut tail, &mut speech_windows);
+    Ok(speech_windows)
+}
+
+/// 只留下语音段：静音事件用来判断间隔，调用方拿不到静音段。
+fn drain_speech(events: &mut Vec<Event>, out: &mut Vec<SpeechWindow>) {
+    for event in events.drain(..) {
+        if let Event::Speech(window) = event {
+            out.push(window);
+        }
+    }
 }
 
 /// 语音分窗；静音间隙不返回（调用方用字幕行的间隔自行判断）。
@@ -315,6 +350,34 @@ mod tests {
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/assets/media/{name}", env!("CARGO_MANIFEST_DIR"));
         std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn hls_segments_are_streamed_one_at_a_time() {
+        let media = "\
+#EXTM3U
+#EXTINF:4.0,
+seg-1.m4s
+#EXTINF:2.0,
+seg-2.m4s
+";
+        let site = Site::start(vec![
+            (
+                "/list.m3u8",
+                "application/vnd.apple.mpegurl",
+                media.as_bytes().to_vec(),
+            ),
+            ("/seg-1.m4s", "audio/mp4", fixture("silence.m4a")),
+            ("/seg-2.m4s", "audio/mp4", fixture("silence.m4a")),
+        ]);
+        let windows = speech_windows(&client(), &site.url("/list.m3u8"), &[]).unwrap();
+        // 两段静音：分窗器逐段喂入，不该产出语音段，也不该重复请求。
+        assert!(windows.is_empty());
+        assert_eq!(
+            site.requests(),
+            vec!["/list.m3u8", "/seg-1.m4s", "/seg-2.m4s"],
+            "分段应逐个取，不预取整段拼接"
+        );
     }
 
     #[test]
