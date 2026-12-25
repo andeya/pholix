@@ -8,6 +8,8 @@
 //! 逐声道过滤，但不额外抬中置。
 
 pub mod caption;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod realtime;
 pub mod vad;
 pub mod windows;
 
