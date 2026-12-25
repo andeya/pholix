@@ -139,6 +139,7 @@ impl AppState {
                 self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
             }
             pholix_ui::Tap::Home(index) => self.home.select(index) && self.activate(),
+            pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             _ => false,
         }

@@ -31,6 +31,7 @@ impl AppState {
             screen: Screen::Home,
             home,
             home_menu: None,
+            home_clock_sec: 0,
             depot: None,
             parses: Vec::new(),
             web_parse: None,
@@ -141,6 +142,8 @@ impl AppState {
             history_state: None,
             favorites_state: None,
             search: None,
+            search_words_rx: None,
+            search_word_query: None,
             settings: SettingsState::new(prefs),
             audio_effect: pholix_feature_settings::audio::AudioEffectPanel::new(),
             voice: VoiceSubtitle::new(),
@@ -266,6 +269,7 @@ impl AppState {
         self.config_danmaku = config.danmaku;
         self.home = HomeState::new(config.sites);
         self.home.set_notice(&config.notice);
+        self.refresh_home_history();
         self.home_menu = None;
         self.queue_wall(&config.wallpaper);
         self.queue_logo(&config.logo);
@@ -501,6 +505,9 @@ impl AppState {
             Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
             _ => Screen::Home,
         };
+        if self.screen == Screen::Home {
+            self.refresh_home_history();
+        }
         true
     }
     /// 浮层页面：清掉浮层状态再回到宿主屏幕。
@@ -567,6 +574,9 @@ impl AppState {
                     clip.pause();
                 }
                 self.screen = self.player_back;
+                if self.screen == Screen::Home {
+                    self.refresh_home_history();
+                }
                 true
             }
         }

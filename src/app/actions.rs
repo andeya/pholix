@@ -767,6 +767,45 @@ impl AppState {
         }
         true
     }
+    /// 刷新首页「最近观看」横条（最多 8 条），并排队封面。
+    pub(crate) fn refresh_home_history(&mut self) {
+        let records: Vec<_> = self
+            .history_db
+            .recent()
+            .unwrap_or_default()
+            .into_iter()
+            .take(8)
+            .collect();
+        let previews = records
+            .iter()
+            .map(|record| HistoryPreview {
+                name: record
+                    .vod_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| pholix_ui::t!("history.unknown").to_owned()),
+                remark: format_seconds(record.position / 1000),
+            })
+            .collect();
+        self.home.set_history(previews);
+        // 丢掉上一批首页历史封面任务，避免旧下标贴到新条目上。
+        self.cover_queue
+            .retain(|job| !matches!(job.slot, CoverSlot::HomeHistory(_)));
+        if matches!(
+            self.cover_pending.as_ref().map(|(_, slot, _)| slot),
+            Some(CoverSlot::HomeHistory(_))
+        ) {
+            self.cover_pending = None;
+        }
+        let headers = std::collections::BTreeMap::new();
+        let pics: Vec<String> = records
+            .iter()
+            .map(|record| record.vod_pic.clone().unwrap_or_default())
+            .collect();
+        for (index, pic) in pics.iter().enumerate() {
+            self.enqueue_cover(CoverSlot::HomeHistory(index), pic, &headers);
+        }
+    }
     /// 读取最近 60 条历史并切到历史页。
     pub(crate) fn open_history(&mut self) -> bool {
         let records = self.history_db.recent().unwrap_or_default();
@@ -793,6 +832,27 @@ impl AppState {
         else {
             return false;
         };
+        self.play_history_record(record, Screen::History)
+    }
+    /// 首页最近观看横条第 `index` 条直接续播。
+    pub(crate) fn play_home_history(&mut self, index: usize) -> bool {
+        let Some(record) = self
+            .history_db
+            .recent()
+            .unwrap_or_default()
+            .into_iter()
+            .nth(index)
+        else {
+            return false;
+        };
+        self.play_history_record(record, Screen::Home)
+    }
+    /// 起播一条历史记录；返回 `back` 决定退出播放后回到哪一页。
+    fn play_history_record(
+        &mut self,
+        record: pholix_store::model::HistoryRecord,
+        back: Screen,
+    ) -> bool {
         let Some((site_key, _vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
         else {
             return false;
@@ -819,7 +879,7 @@ impl AppState {
         self.player_episode_label.clear();
         self.player_artwork = record.vod_pic.unwrap_or_default();
         self.player_from_live = false;
-        self.player_back = Screen::History;
+        self.player_back = back;
         self.error = None;
         self.screen = Screen::Player;
         if let Some(site) = site
@@ -836,13 +896,18 @@ impl AppState {
         self.start_player(&url, &header, true);
         true
     }
-    /// 搜索页保留上次关键词、搜索记录与结果。
+    /// 搜索页保留上次关键词、搜索记录、热词与注音键盘设置。
     pub(crate) fn open_search(&mut self) -> bool {
-        let records = self.settings.settings().search_records;
+        let settings = self.settings.settings();
         self.search.get_or_insert_with(SearchState::default);
         if let Some(search) = self.search.as_mut() {
-            search.set_records(records);
+            search.set_records(settings.search_records);
+            search.set_zhuyin(settings.search_zhuyin);
+            if search.keyword().is_empty() {
+                search.set_words(settings.hot_words, false);
+            }
         }
+        self.search_word_query = None;
         self.screen = Screen::Search;
         true
     }
@@ -872,6 +937,13 @@ impl AppState {
                     return true;
                 }
                 self.pending = pending;
+                true
+            }
+            SearchAction::Zhuyin(enabled) => {
+                let mut settings = self.settings.settings();
+                settings.search_zhuyin = enabled;
+                self.settings.replace_settings(settings.clone());
+                save_settings(settings);
                 true
             }
             SearchAction::Open(index) => {
