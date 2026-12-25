@@ -10,3 +10,9 @@
 
 用途：`pholix-youtube::audio` 的 AAC-in-MP4 解码 fixture（symphonia `aac` + `isomp4`），
 断言采样率/声道数/样本数，不依赖网络与真实 YouTube 音频。
+
+`silence.aac` 由本机 `afconvert -f adts -d aac silence.m4a silence.aac` 生成
+（同一份静音素材，Apple 编码器写的是 **MPEG-2 ADTS**，`sync=0xFFF9`）。
+
+用途：真实 ADTS 素材，验证 `pholix-decode` 能识别 MPEG-2 ADTS 并把它规范成 MPEG-4
+再解码；也是 `pholix-decode::ts` 的 TS 封装测试素材（PAT/PMT/PES 由测试侧构造）。

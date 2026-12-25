@@ -142,3 +142,136 @@ mod tests {
         assert_eq!(error, DecodeError::Unsupported);
     }
 }
+
+#[cfg(test)]
+pub(crate) fn adts_fixture_for_tests() -> Vec<u8> {
+    adts_tests::adts_stream()
+}
+
+#[cfg(test)]
+mod adts_tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+
+    /// 把 M4A 里的 AAC 帧重新包成 ADTS：symphonia 的 AAC 解码器在 `aac` 特性下已注册
+    /// ADTS 读取器，因此 HLS 的 `.aac`（裸 ADTS）应当不经我们改造就能解码。
+    pub(super) fn adts_stream() -> Vec<u8> {
+        let path = format!(
+            "{}/../../assets/media/silence.m4a",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let data = std::fs::read(path).unwrap();
+        let stream = symphonia::core::io::MediaSourceStream::new(
+            Box::new(std::io::Cursor::new(data)),
+            Default::default(),
+        );
+        let mut hint = Hint::default();
+        hint.mime_type("audio/mp4");
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .unwrap();
+        let mut format = probed.format;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|track| track.codec_params.sample_rate.is_some())
+            .unwrap();
+        let sample_rate = track.codec_params.sample_rate.unwrap();
+        // M4A 的 `esds` 不声明声道配置（与 SABR 同情形），测试素材是单声道静音。
+        let channels = 1_u8;
+        let mut out = Vec::new();
+        while let Ok(packet) = format.next_packet() {
+            let payload = packet.data;
+            let header_len = 7;
+            let frame_len = header_len + payload.len();
+            let rate_index = rate_index(sample_rate);
+            let mut header = Vec::with_capacity(header_len);
+            header.extend_from_slice(&[0xFF, 0xF1]);
+            // 2 位 profile：01 = AAC LC（ADTS 该字段是 profile 减一）。
+            header.push((0b01 << 6) | (rate_index << 2) | ((channels >> 2) & 1));
+            header.push(((channels & 3) << 6) | (((frame_len >> 11) & 3) as u8));
+            header.extend_from_slice(&[
+                (((frame_len >> 3) & 0xFF) as u8),
+                ((((frame_len & 7) << 5) | 0x1F) as u8),
+                // buffer_fullness 低 6 位取满 + raw_data_blocks = 0（VBR 的通行写法）。
+                0xFC,
+            ]);
+            out.extend_from_slice(&header);
+            out.extend_from_slice(&payload);
+        }
+        out
+    }
+
+    fn rate_index(rate: u32) -> u8 {
+        match rate {
+            96_000 => 0,
+            88_200 => 1,
+            64_000 => 2,
+            48_000 => 3,
+            44_100 => 4,
+            32_000 => 5,
+            24_000 => 6,
+            22_050 => 7,
+            16_000 => 8,
+            12_000 => 9,
+            11_025 => 10,
+            8_000 => 11,
+            other => panic!("unexpected rate {other}"),
+        }
+    }
+
+    #[test]
+    fn real_mpeg2_adts_fixture_decodes_through_decode_media() {
+        let path = format!(
+            "{}/../../assets/media/silence.aac",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bytes = std::fs::read(path).unwrap();
+        let pcm = decode_media(bytes, None).unwrap();
+        assert_eq!(pcm.sample_rate, 22_050);
+        assert!(!pcm.samples.is_empty(), "MPEG-2 ADTS 规范后应能解出样本");
+    }
+
+    #[test]
+    fn raw_adts_stream_is_decodable_through_the_default_probe() {
+        let pcm = decode_audio(adts_stream(), Some("audio/aac")).unwrap();
+        assert_eq!(pcm.sample_rate, 22_050);
+        assert_eq!(pcm.channels, 1);
+        assert!(!pcm.samples.is_empty(), "裸 ADTS 应解出样本");
+    }
+}
+
+/// 解一段媒体字节：MPEG-TS 先解复用再解码，其它容器直接交给 symphonia。
+///
+/// HLS 的 `.ts` 分段与直连 `mp4/m4a` 都走这一个入口；`mime_hint` 只对非 TS 生效。
+///
+/// # Errors
+/// 容器/编码不支持、没有音轨、TS 里没有音频 ES 或码流损坏。
+pub fn decode_media(bytes: Vec<u8>, mime_hint: Option<&str>) -> Result<Pcm, DecodeError> {
+    if crate::ts::looks_like_transport_stream(&bytes) {
+        let demuxed = crate::ts::demux(&bytes)?;
+        let mime = demuxed.mime();
+        return decode_elementary(demuxed.elementary, mime);
+    }
+    if crate::adts::looks_like_adts(&bytes) {
+        return decode_elementary(bytes, Some("audio/aac"));
+    }
+    decode_audio(bytes, mime_hint)
+}
+
+/// 裸码流（ADTS / MP3）解码：MPEG-2 ADTS 先规范成 MPEG-4，symphonia 才认。
+fn decode_elementary(mut bytes: Vec<u8>, mime: Option<&str>) -> Result<Pcm, DecodeError> {
+    if crate::adts::looks_like_adts(&bytes) {
+        let _rewritten = crate::adts::normalize(&mut bytes);
+    }
+    decode_audio(bytes, mime)
+}

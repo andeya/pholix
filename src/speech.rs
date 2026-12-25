@@ -8,7 +8,7 @@ use pholix_audio::vad::EnergyVad;
 use pholix_audio::windows::{Event, SpeechWindow, Windows};
 use pholix_decode::hls::{self, Playlist};
 use pholix_decode::speech::to_speech_pcm;
-use pholix_decode::{DecodeError, Pcm, container::decode_audio};
+use pholix_decode::{DecodeError, Pcm, container::decode_media};
 use pholix_net::http::{HttpClient, HttpResponse, NetError, Request};
 use url::Url;
 
@@ -145,7 +145,7 @@ pub fn speech_windows(
     headers: &[(String, String)],
 ) -> Result<Vec<SpeechWindow>, SpeechError> {
     let pcm = match resolve(client, url, headers)? {
-        AudioSource::Direct { bytes, mime } => decode_audio(bytes, mime.as_deref())?,
+        AudioSource::Direct { bytes, mime } => decode_media(bytes, mime.as_deref())?,
         AudioSource::Segments { init, segments } => {
             let mut blob = Vec::new();
             if let Some(init) = init {
@@ -157,7 +157,8 @@ pub fn speech_windows(
                 }
                 blob.extend(fetch(client, &segment, headers)?.body);
             }
-            decode_audio(blob, Some("audio/mp4"))?
+            // HLS 分段可能是 fMP4、裸 ADTS 或 MPEG-TS：统一入口按字节分流。
+            decode_media(blob, Some("audio/mp4"))?
         }
     };
     Ok(windows_of(&pcm))

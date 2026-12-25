@@ -8,10 +8,10 @@ publish = false
 [dependencies]
 # 分段播放列表（HLS）按 RFC 8216 解析，URL 拼接复用 `url` 的 join 语义。
 
-# 只启用到目前有证据需要的容器/编解码器：AAC + ISO-MP4（含 fMP4 分段与 M4A）。
-# MP3 与 MPEG-TS 需要额外依赖（symphonia-0.5 无 TS 解复用器），已在
-# docs/platform-matrix.md 的「解码器覆盖」登记为待补；新增格式必须同步那张表。
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
+# 与 TV（ExoPlayer）对齐的音频容器/编码：AAC（ISO-MP4 与裸 ADTS）+ MP3。
+# MPEG-TS 由本 crate 自带解复用（`ts`），交回 symphonia 的 ADTS/MP3 读取器解码。
+# 新增格式必须同步 docs/platform-matrix.md 的「解码器覆盖」。
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3"] }
 url = "2"
 
 [lints]
