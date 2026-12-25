@@ -764,3 +764,257 @@ impl AppState {
         true
     }
 }
+
+pub(crate) type SubtitleSearch = Box<
+    dyn Fn(
+            &pholix_subtitle::service::Query,
+        ) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String>
+        + Send,
+>;
+
+/// 有分页的字幕站游标；`None` 表示没有更多。
+#[derive(Debug, Clone)]
+pub(crate) enum SubtitleCursor {
+    SubtitleDb(pholix_subtitle::service::Query, u32),
+    Assrt(pholix_subtitle::service::Query, u32),
+}
+
+pub(crate) type SubtitleMore = Option<SubtitleCursor>;
+
+/// 一次在线字幕搜索的结果：字幕轨 + 下一页。
+pub(crate) type SubtitleBatch = Result<(Vec<pholix_core::model::Sub>, SubtitleMore), String>;
+
+/// 单条字幕轨拉取结果；zip 包返回包内全部文本轨，由宿主展开成多条轨道。
+pub(crate) enum SubtitlePayload {
+    Cues(Vec<pholix_subtitle::Cue>),
+    /// OpenSubtitles 占位轨：解析出真实链接后顺带缓存，下次切换不再消耗下载配额。
+    Resolved {
+        placeholder: String,
+        link: String,
+        cues: Vec<pholix_subtitle::Cue>,
+    },
+    Archive {
+        url: String,
+        entries: Vec<pholix_subtitle::archive::Extracted>,
+    },
+    /// 翻译完成的字幕轨：目标语言与逐条译文（时间轴与原文一致）。
+    Translated {
+        target: String,
+        cues: Vec<pholix_subtitle::Cue>,
+        /// 成功服务对应的缓存键；测试/无配置时为 `None`。
+        cache_key: Option<String>,
+        /// ChatGPT 账号翻译后的最新账号状态（刷新令牌或作废时更新）。
+        chatgpt: Option<pholix_subtitle::translate::chatgpt::AccountState>,
+    },
+    Failed(String),
+}
+
+/// 正在进行的字幕翻译：取消标志与进度（已完成/总数）。
+#[derive(Debug, Default)]
+pub(crate) struct TranslationTask {
+    cancel: AtomicBool,
+    progress: Mutex<(usize, usize)>,
+}
+
+impl TranslationTask {
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn report(&self, done: usize, total: usize) {
+        *self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (done, total);
+    }
+
+    pub(crate) fn progress(&self) -> (usize, usize) {
+        *self
+            .progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// 其它站点只有一页；统一成「条目 + 下一页 offset」。
+pub(crate) fn one_page(
+    result: Result<Vec<pholix_subtitle::service::Item>, String>,
+) -> Result<(Vec<pholix_subtitle::service::Item>, Option<u32>), String> {
+    result.map(|items| (items, None))
+}
+
+/// 片名 + 剧集标签 → 字幕查询；标签无法识别时退回片名解析。
+pub(crate) fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::service::Query {
+    let query = pholix_subtitle::service::Query::from_keyword(keyword);
+    if episode_label.trim().is_empty() {
+        return query;
+    }
+    query
+        .with_episode_input(episode_label)
+        .unwrap_or_else(|_| query.clone())
+}
+
+/// 字幕站清单：按 TV 排序（中文名、免密优先）与设置里的启用开关筛选；免密站默认启用，
+/// 付费站配置有效 token 才启用。ASSRT 有 token 走 API，没有 token 时退回免密镜像页。
+pub(crate) fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)> {
+    use pholix_subtitle::service::Service;
+
+    let mut searches: Vec<(&'static str, SubtitleSearch)> = Vec::new();
+    if settings.subtitle_service_enabled(Service::Shooter) {
+        searches.push(("Shooter", Box::new(|query| one_page(search_shooter(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::Assrt) {
+        let token = settings.subtitle_token(Service::Assrt).trim().to_owned();
+        if token.is_empty() {
+            searches.push((
+                "ASSRT",
+                Box::new(|query| one_page(search_assrt_mirror(query))),
+            ));
+        } else {
+            searches.push((
+                "ASSRT",
+                Box::new(move |query| search_assrt_page(query, &token, 0)),
+            ));
+        }
+    }
+    if settings.subtitle_service_enabled(Service::Xunlei) {
+        searches.push(("迅雷", Box::new(|query| one_page(search_xunlei(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::Gestdown) {
+        searches.push((
+            "Gestdown",
+            Box::new(|query| one_page(search_gestdown(query))),
+        ));
+    }
+    if settings.subtitle_service_enabled(Service::Subtis) {
+        searches.push(("Subtis", Box::new(|query| one_page(search_subtis(query)))));
+    }
+    if settings.subtitle_service_enabled(Service::SubtitleDb) {
+        searches.push((
+            "SubtitleDB",
+            Box::new(|query| search_subtitle_db_page(query, 0)),
+        ));
+    }
+    if settings.subtitle_service_ready(Service::OpenSubtitles) {
+        let key = settings
+            .subtitle_token(Service::OpenSubtitles)
+            .trim()
+            .to_owned();
+        searches.push((
+            "OpenSubtitles",
+            Box::new(move |query| one_page(search_open_subtitles(query, &key))),
+        ));
+    }
+    if settings.subtitle_service_ready(Service::Subdl) {
+        let key = settings.subtitle_token(Service::Subdl).trim().to_owned();
+        searches.push((
+            "SubDL",
+            Box::new(move |query| one_page(search_subdl(query, &key))),
+        ));
+    }
+    if settings.subtitle_service_ready(Service::SubSource) {
+        let key = settings
+            .subtitle_token(Service::SubSource)
+            .trim()
+            .to_owned();
+        searches.push((
+            "SubSource",
+            Box::new(move |query| one_page(search_sub_source(query, &key))),
+        ));
+    }
+    searches
+}
+
+/// 字幕站搜索：原生并行，浏览器单线程顺序执行。单站失败不影响其他站；结果按 URL 去重。
+pub(crate) fn fetch_online_subtitles(
+    query: pholix_subtitle::service::Query,
+    settings: &Settings,
+) -> SubtitleBatch {
+    let searches = subtitle_searches(settings);
+    if searches.is_empty() {
+        return Err(pholix_ui::t!("subtitle.err_services_disabled").to_owned());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let outcomes = std::thread::scope(|scope| {
+        searches
+            .into_iter()
+            .map(|(name, search)| {
+                let query = query.clone();
+                let handle = scope.spawn(move || search(&query));
+                (
+                    name,
+                    handle.join().unwrap_or_else(|_| {
+                        Err(pholix_ui::t!("subtitle.err_thread_exited").to_owned())
+                    }),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    #[cfg(target_arch = "wasm32")]
+    let outcomes = searches
+        .into_iter()
+        .map(|(name, search)| (name, search(&query)))
+        .collect::<Vec<_>>();
+
+    let mut found = Vec::new();
+    let mut errors = Vec::new();
+    let mut more = None;
+    let mut seen = std::collections::HashSet::new();
+    for (name, outcome) in outcomes {
+        match outcome {
+            Ok((items, next)) => {
+                if let Some(offset) = next {
+                    more = Some(match name {
+                        "ASSRT" => SubtitleCursor::Assrt(query.clone(), offset),
+                        _ => SubtitleCursor::SubtitleDb(query.clone(), offset),
+                    });
+                }
+                for item in items {
+                    let sub = sub_from_item(item);
+                    if sub.url.is_empty() || !seen.insert(sub.url.clone()) {
+                        continue;
+                    }
+                    found.push(sub);
+                }
+            }
+            Err(error) => {
+                errors.push(pholix_ui::tf!(
+                    "subtitle.err_site_error",
+                    ("site", &name),
+                    ("error", &error)
+                ));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err(if errors.is_empty() {
+            pholix_ui::t!("subtitle.err_not_found").to_owned()
+        } else {
+            errors.join(pholix_ui::t!("app.error_separator"))
+        });
+    }
+    Ok((found, more))
+}
+
+pub(crate) fn sub_from_item(item: pholix_subtitle::service::Item) -> pholix_core::model::Sub {
+    let format = pholix_subtitle::Format::detect(&item.name)
+        .or_else(|| pholix_subtitle::Format::detect(&item.url))
+        .map(format_name)
+        .unwrap_or_default()
+        .to_owned();
+    let url = if item.url.is_empty()
+        && item.service == pholix_subtitle::service::Service::OpenSubtitles
+        && item.id > 0
+    {
+        pholix_subtitle::service::open_subtitles_placeholder(item.id)
+    } else {
+        item.url
+    };
+    pholix_core::model::Sub {
+        url,
+        name: item.name,
+        lang: item.language,
+        format,
+        flag: 0,
+    }
+}

@@ -160,3 +160,123 @@ pub(crate) fn save_chatgpt_account(state: &pholix_subtitle::translate::chatgpt::
         let _ = storage.set_item(WEB_CHATGPT_KEY, &text);
     }
 }
+
+/// Web 历史与收藏：`localStorage` 里的 JSON 数组，语义对齐 SQLite 表。
+#[cfg(target_arch = "wasm32")]
+pub(crate) const WEB_HISTORY_KEY: &str = "pholix.history";
+#[cfg(target_arch = "wasm32")]
+pub(crate) const WEB_KEEPS_KEY: &str = "pholix.keeps";
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn web_records<T: serde::de::DeserializeOwned>(key: &str) -> Vec<T> {
+    web_storage()
+        .and_then(|storage| storage.get_item(key).ok().flatten())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn web_store_records<T: serde::Serialize>(key: &str, records: &[T]) {
+    let Some(storage) = web_storage() else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string(records) {
+        let _ = storage.set_item(key, &text);
+    }
+}
+
+/// 压缩包字幕：站点给的是 zip（SubDL/SubSource），需下载后解压。
+pub(crate) fn is_zip_track(sub: &pholix_core::model::Sub) -> bool {
+    sub.name.to_ascii_lowercase().ends_with(".zip")
+        || sub.url.to_ascii_lowercase().ends_with(".zip")
+}
+
+/// 每次安装只生成一次的 DLNA UDN；缺 `uuid:` 前缀。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn new_renderer_uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut first = std::collections::hash_map::RandomState::new().build_hasher();
+    first.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos()),
+    );
+    first.write_u32(std::process::id());
+    let seed = first.finish();
+    let mut second = std::collections::hash_map::RandomState::new().build_hasher();
+    second.write_u64(seed);
+    format!("uuid:{seed:016x}-{:016x}", second.finish())
+}
+
+/// TV 遥控 `/remote` 的播放会话 key：每次起播生成 32 位小写十六进制。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn new_media_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut first = std::collections::hash_map::RandomState::new().build_hasher();
+    first.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos()),
+    );
+    first.write_u32(std::process::id());
+    let seed = first.finish();
+    let mut second = std::collections::hash_map::RandomState::new().build_hasher();
+    second.write_u64(seed);
+    format!("{seed:016x}{:016x}", second.finish())
+}
+
+/// 毫秒时间戳；历史表与 TV 一致用 Unix 毫秒。
+/// TV `Constant.HISTORY_TIME`：历史页只展示最近 60 天。
+pub(crate) const HISTORY_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1000;
+
+/// wasm 没有系统时钟（`std::time::SystemTime` 直接 panic），改读浏览器 `Date`。
+pub(crate) fn now_millis() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| {
+                i64::try_from(value.as_millis()).unwrap_or(i64::MAX)
+            })
+    }
+}
+
+/// 数据库候选：显式环境变量，再用户数据目录，最后当前目录。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn history_path() -> Option<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(path) = std::env::var("PHOLIX_DB")
+        && !path.trim().is_empty()
+    {
+        paths.push(std::path::PathBuf::from(path));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        paths.push(
+            std::path::PathBuf::from(home)
+                .join(".local/share/pholix")
+                .join("pholix.db"),
+        );
+    }
+    paths.push(std::path::PathBuf::from(
+        "/data/user/0/dev.pholix.app/files/pholix.db",
+    ));
+    paths.push(std::path::PathBuf::from("pholix.db"));
+    paths.into_iter().find(|path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        pholix_store::Database::open(path).is_ok()
+    })
+}
+
+impl fmt::Debug for Wake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Wake")
+    }
+}
