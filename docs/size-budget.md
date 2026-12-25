@@ -22,6 +22,7 @@
 | 产物 | 命令 | 体积 | 备注 |
 |---|---|---|---|
 | 桌面 release 可执行（含 dev-tools） | `cargo build --release && ls -l target/release/pholix` | **65,903,680 B (62.8 MiB)** | `profile.release`，fat LTO；总构建 38 min |
+| 桌面 `release-size` 可执行（同特性集） | `cargo build --profile release-size && ls -l target/release-size/pholix` | **54,606,464 B (52.1 MiB)** | `opt-level="s"` + 热路径按包提回 3；构建 29 min；**比 release 小 17.1%（−10.8 MiB）** |
 | Android arm64-v8a APK | `bash scripts/rune-pkg.sh android --abi arm64-v8a --debug`（debug） | 125.5 MB | 旧 debug 产物，**release 数字待补** |
 | Android armeabi-v7a APK | 同上 | 96.0 MB | 同上 |
 | Web wasm | `bash scripts/rune-pkg.sh wasm`（debug） | 25.2 MB | 同上 |
@@ -31,7 +32,7 @@
 
 | 项 | 命令 | 状态 |
 |---|---|---|
-| `release-size` 桌面可执行 | `cargo build --profile release-size && ls -l target/release-size/pholix` | 待补（首次构建约 15–20 min） |
+| `release-size` 桌面可执行 | `cargo build --profile release-size && ls -l target/release-size/pholix` | ✅ 52.1 MiB（−17.1%） |
 | 桌面 release + `--no-default-features` | `cargo build --release --no-default-features && ls -l target/release/pholix` | 待补 |
 | Android **release** APK（arm64） | `bash scripts/rune-pkg.sh android --abi arm64-v8a` | 待补（release 打包，含 `--strip=symbols --compress-native-libs`） |
 | iOS release zip | `bash scripts/rune-pkg.sh ios` | 待补 |
