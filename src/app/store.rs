@@ -280,3 +280,250 @@ impl fmt::Debug for Wake {
         f.write_str("Wake")
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct LocalDb(pub(crate) Option<pholix_store::Database>);
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Default)]
+pub(crate) struct LocalDb;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl fmt::Debug for LocalDb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalDb")
+            .field("open", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl LocalDb {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open() -> Self {
+        let Some(path) = history_path() else {
+            return Self(None);
+        };
+        Self(pholix_store::Database::open(&path).ok())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn open() -> Self {
+        Self
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn load(&self, key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        self.0.as_ref()?.history(key).ok().flatten()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn load(&self, key: &str) -> Option<pholix_store::model::HistoryRecord> {
+        web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+            .into_iter()
+            .find(|record| record.key == key)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
+        self.0.as_ref()?.histories(0, since).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn recent(&self) -> Option<Vec<pholix_store::model::HistoryRecord>> {
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
+        let mut records: Vec<_> =
+            web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+                .into_iter()
+                .filter(|record| record.cid == 0 && record.create_time >= since)
+                .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        records.truncate(60);
+        Some(records)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn named(&self, name: &str) -> Vec<pholix_store::model::HistoryRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.histories_named(0, name).ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn named(&self, name: &str) -> Vec<pholix_store::model::HistoryRecord> {
+        let mut records: Vec<_> =
+            web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+                .into_iter()
+                .filter(|record| record.cid == 0 && record.vod_name.as_deref() == Some(name))
+                .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        records
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn all_histories(&self) -> Vec<pholix_store::model::HistoryRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.all_histories().ok())
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn all_vod_keeps(&self) -> Vec<pholix_store::model::KeepRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.keeps().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|record| record.kind == 0)
+            .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
+        Some(
+            self.0
+                .as_ref()?
+                .keeps()
+                .ok()?
+                .into_iter()
+                .filter(|record| record.kind == kind)
+                .collect(),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn keeps(&self, kind: i32) -> Option<Vec<pholix_store::model::KeepRecord>> {
+        let mut records: Vec<_> = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+            .into_iter()
+            .filter(|record| record.kind == kind)
+            .collect();
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
+        Some(records)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_favorite(&self, key: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|database| database.keep(key).ok().flatten().is_some())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn is_favorite(&self, key: &str) -> bool {
+        web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+            .iter()
+            .any(|record| record.key == key)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_favorite(&self, record: &pholix_store::model::KeepRecord) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.save_keep(record);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn set_favorite(&self, record: &pholix_store::model::KeepRecord) {
+        let mut records = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY);
+        records.retain(|item| item.key != record.key);
+        records.push(record.clone());
+        web_store_records(WEB_KEEPS_KEY, &records);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_favorite(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_keep(key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn clear_favorite(&self, key: &str) {
+        self.delete_keep(key);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn delete_history(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_history(0, key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn delete_history(&self, key: &str) {
+        let mut records = web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY);
+        records.retain(|record| !(record.cid == 0 && record.key == key));
+        web_store_records(WEB_HISTORY_KEY, &records);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn delete_keep(&self, key: &str) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.delete_keep(key);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn delete_keep(&self, key: &str) {
+        let mut records = web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY);
+        records.retain(|record| record.key != key);
+        web_store_records(WEB_KEEPS_KEY, &records);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_history(&self) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_history();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn clear_history(&self) {
+        web_store_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY, &[]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_favorites(&self) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_keeps();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn clear_favorites(&self) {
+        web_store_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY, &[]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sync_history(&self, records: &[pholix_store::model::HistoryRecord], force: bool) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.sync_history(records, force);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn sync_keeps(&self, records: &[pholix_store::model::KeepRecord], force: bool) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.sync_keeps(records, force);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save(&self, record: &pholix_store::model::HistoryRecord) {
+        if let Some(database) = &self.0 {
+            let _ = database.save_history(record);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn save(&self, record: &pholix_store::model::HistoryRecord) {
+        let mut records = web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY);
+        records.retain(|item| item.key != record.key);
+        records.push(record.clone());
+        web_store_records(WEB_HISTORY_KEY, &records);
+    }
+}
