@@ -321,27 +321,69 @@ impl AppState {
     /// 拿已解析的 EPG 重算每个频道“正在播”的节目名。
     pub(crate) fn refresh_epg_labels(&mut self) {
         if self.epg.is_empty() {
+            if let Some(live) = self.live.as_mut() {
+                live.set_programs(Vec::new());
+            }
             return;
         }
-        let Some(live) = self.live.as_mut() else {
+        {
+            let Some(live) = self.live.as_mut() else {
+                return;
+            };
+            let now = now_millis();
+            let mut labels = std::collections::BTreeMap::new();
+            for group in &live.live().groups {
+                for channel in &group.channel {
+                    if let Some(program) = pholix_live::epg::current_program(
+                        &self.epg,
+                        &channel.tvg_id,
+                        &channel.tvg_name,
+                        &channel.name,
+                        now,
+                    ) {
+                        labels.insert(channel.name.clone(), program.title.clone());
+                    }
+                }
+            }
+            live.set_now(labels);
+        }
+        self.refresh_live_programs();
+    }
+    /// 刷新当前选中频道的节目单列（TV 直播页 `epgData`）。
+    pub(crate) fn refresh_live_programs(&mut self) {
+        let Some(channel) = self
+            .live
+            .as_ref()
+            .and_then(LiveState::selected_channel)
+            .cloned()
+        else {
             return;
         };
         let now = now_millis();
-        let mut labels = std::collections::BTreeMap::new();
-        for group in &live.live().groups {
-            for channel in &group.channel {
-                if let Some(program) = pholix_live::epg::current_program(
-                    &self.epg,
-                    &channel.tvg_id,
-                    &channel.tvg_name,
-                    &channel.name,
-                    now,
-                ) {
-                    labels.insert(channel.name.clone(), program.title.clone());
-                }
-            }
+        let programs = pholix_live::epg::find_channel(
+            &self.epg,
+            &channel.tvg_id,
+            &channel.tvg_name,
+            &channel.name,
+        )
+        .map(|epg| {
+            epg.programs
+                .iter()
+                .map(|program| ProgramPreview {
+                    time: format!(
+                        "{}–{}",
+                        pholix_live::epg::format_clock(program.start_ms),
+                        pholix_live::epg::format_clock(program.end_ms)
+                    ),
+                    title: program.title.clone(),
+                    live: program.start_ms <= now && now < program.end_ms,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+        if let Some(live) = self.live.as_mut() {
+            live.set_programs(programs);
         }
-        live.set_now(labels);
     }
     /// 首次进入直播时装载配置；启动时已装载则不重复读盘。
     pub(crate) fn load_live_sources(&mut self) -> bool {

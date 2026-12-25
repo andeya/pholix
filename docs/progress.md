@@ -490,6 +490,26 @@ wasm cfg 缺口，未在本次 UI 改动中修复。
 已知无关失败同第二轮：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
 的 wasm cfg 依赖上报错。
 
+## UI 视觉重做（2026-12-26，第四轮：Live 三列节目单与 Detail 16:9 预览）
+
+继续补齐 `docs/ui-parity.md` §4 中代价小、可直接对齐的部分：
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| Live 节目单列 | 完成 | 新增 `features/live::ProgramPreview`（时间/标题/正在播），`LiveState.programs/set_programs`；宽屏三列布局：分组列 200pt + 频道列 + 节目单列 280pt（`live-programs-title`、`live-program-{index}`、正在播高亮白描边）；手机竖屏保留原两列（隐藏分组/节目单列） |
+| Live EPG 刷新 | 完成 | app 新增 `refresh_live_programs`：按当前频道从 `state.epg` 取节目单并格式化时间；在 `refresh_epg_labels`（每分钟）、进入直播、分组切换、频道上下/点击切换、直播源切换后刷新；`live-list` headless 场景加入示例 EPG 以便截图取证 |
+| Detail 16:9 预览 | 完成 | 复刻 TV `VideoActivity` 顶部预览：`detail-preview` 宽屏 400×225、手机按屏宽 16:9；封面填充 + `detail-play` ▶ 叠层；可播放时点击播放当前选中剧集（复用 `Tap::Episode`）；保留 `detail-cover` 键与无封面占位 |
+| 文档 | 完成 | `docs/ui-parity.md` 更新页面状态与 §4（Live 控制条、Player 叠加控件、Setting 图标、热词等）；新增第四轮验证记录 |
+| 测试 | 完成 | live 13（节目单列渲染/正在播）、detail 9（预览与播放叠层）、app 225 全过；headless `live-list`/`detail` 在 960×600 与 390×844 布局 `warnings: []` |
+| 取证 | 完成 | 截图 `target/dev/headless/{live-list,detail}-dark.png`、`target/dev/headless-compact/headless/{live-list,detail}-dark.png` |
+
+门禁：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + `live/detail` feature + `pholix-app`，`--all-targets -D warnings`）、
+`bash scripts/arch-check.sh`（ok (31 crates)）、`cargo test`（ui 10 / search 9 / live 13 / detail 9 / settings 47 / app 225）、
+`bash scripts/rune-pkg.sh verify`（home golden 仍逐字节一致）。
+
+已知无关失败同第二轮：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
+的 wasm cfg 依赖上报错。
+
 ## 下一步计划（2026-12-25）
 
 依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。

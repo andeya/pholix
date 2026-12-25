@@ -5,6 +5,17 @@ use pholix_ui::ListCursor;
 use rune::{El, col, el, row, text};
 use std::collections::BTreeSet;
 
+/// 当前选中频道的节目单条目（TV `activity_live.xml` 第三列 `epgData`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramPreview {
+    /// 起止时间，如 `19:00–20:00`。
+    pub time: String,
+    /// 节目名。
+    pub title: String,
+    /// 是否正在播出。
+    pub live: bool,
+}
+
 /// 直播状态；隐藏分组（名字带 `_密码`）与空分组不进入列表。
 #[derive(Debug, Default)]
 pub struct LiveState {
@@ -16,6 +27,7 @@ pub struct LiveState {
     now: std::collections::BTreeMap<String, String>,
     covers: Vec<Option<rune::Image>>,
     source: Option<(String, usize, usize)>,
+    programs: Vec<ProgramPreview>,
 }
 
 impl LiveState {
@@ -49,6 +61,7 @@ impl LiveState {
             now: std::collections::BTreeMap::new(),
             covers,
             source: None,
+            programs: Vec::new(),
         }
     }
 
@@ -93,6 +106,16 @@ impl LiveState {
     pub fn channels(&self) -> &[Channel] {
         self.selected_group()
             .map_or(&[], |group| group.channel.as_slice())
+    }
+
+    /// 当前频道的节目单（TV 直播页 `epgData` 列）；由宿主按 EPG 刷新。
+    pub fn set_programs(&mut self, programs: Vec<ProgramPreview>) {
+        self.programs = programs;
+    }
+
+    #[must_use]
+    pub fn programs(&self) -> &[ProgramPreview] {
+        &self.programs
     }
 
     /// 多源配置的当前源（名称、序号、总数）；单源不调用。
@@ -323,7 +346,7 @@ impl LiveState {
         if pholix_ui::responsive::current().uses_bottom_nav() {
             body = body.child(channels);
         } else {
-            // TV `activity_live.xml`：左侧分组列 + 右侧频道列（正好把分组与频道分开）。
+            // TV `activity_live.xml`：左侧分组列 + 中间频道列 + 右侧节目单列。
             let mut groups = col().w(200.0).gap(4.0);
             for (position, index) in self.groups.iter().enumerate() {
                 let Some(group) = self.live.groups.get(*index) else {
@@ -351,6 +374,50 @@ impl LiveState {
                         .on_press(theme.press(pholix_ui::Tap::LiveGroupAt(position))),
                 );
             }
+            let mut programs = col().w(280.0).gap(4.0);
+            if self.programs.is_empty() {
+                programs = programs.child(
+                    text(pholix_ui::t!("live.program_empty"))
+                        .key("live-programs-empty")
+                        .w_full()
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
+                );
+            }
+            for (index, program) in self.programs.iter().enumerate() {
+                programs = programs.child(
+                    col()
+                        .key(format!("live-program-{index}"))
+                        .w_full()
+                        .h(54.0)
+                        .px(12.0)
+                        .py(6.0)
+                        .gap(2.0)
+                        .radius(pholix_ui::tv::RADIUS_ITEM)
+                        .fill(if program.live {
+                            pal.fill_focus
+                        } else {
+                            pal.fill_normal
+                        })
+                        .border(
+                            pholix_ui::tv::Palette::focus_width(program.live),
+                            pal.stroke_focus,
+                        )
+                        .child(
+                            text(program.time.clone())
+                                .font(pholix_ui::tv::label_style())
+                                .color(pal.ink_muted)
+                                .max_lines(1),
+                        )
+                        .child(
+                            text(program.title.clone())
+                                .font(pholix_ui::tv::body_style())
+                                .color(pal.ink)
+                                .max_lines(1),
+                        ),
+                );
+            }
             body = body.child(
                 row()
                     .w_full()
@@ -368,7 +435,31 @@ impl LiveState {
                             ))
                             .child(groups),
                     )
-                    .child(col().grow(1.0).min_w(0.0).child(channels)),
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(8.0)
+                            .child(pholix_ui::section_header(
+                                "live-channels-title",
+                                pholix_ui::t!("live.channels"),
+                                None,
+                                theme,
+                            ))
+                            .child(channels),
+                    )
+                    .child(
+                        col()
+                            .w(280.0)
+                            .gap(8.0)
+                            .child(pholix_ui::section_header(
+                                "live-programs-title",
+                                pholix_ui::t!("live.programs"),
+                                None,
+                                theme,
+                            ))
+                            .child(programs),
+                    ),
             );
         }
         body = body.child(
@@ -547,6 +638,37 @@ mod tests {
         assert_eq!(state.selected_channel_name().as_deref(), Some("湖南"));
         assert!(!state.select_group(9), "越界分组不变");
         assert_eq!(state.selected_group().unwrap().name, "卫视");
+    }
+
+    #[test]
+    fn programs_column_renders_the_selected_channel_schedule() {
+        let mut state = LiveState::new(live());
+        state.set_programs(vec![
+            ProgramPreview {
+                time: "19:00–20:00".to_owned(),
+                title: "新闻联播".to_owned(),
+                live: true,
+            },
+            ProgramPreview {
+                time: "20:00–21:00".to_owned(),
+                title: "电视剧".to_owned(),
+                live: false,
+            },
+        ]);
+        assert_eq!(state.programs().len(), 2);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("live-programs-title").is_some());
+        assert!(rt.find("live-program-0").is_some());
+        assert!(rt.find("live-program-1").is_some());
+        assert!(rt.find("live-programs-empty").is_none());
     }
 
     #[test]

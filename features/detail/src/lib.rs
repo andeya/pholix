@@ -3,7 +3,7 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, El, SurfaceFit, Tx, col, el, row, text};
 
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
@@ -361,30 +361,61 @@ impl DetailState {
                     .color(pal.ink_muted),
             );
         }
-        let cover_width = if pholix_ui::responsive::current().uses_bottom_nav() {
-            120.0
+        // TV `activity_video.xml`：左上 16:9 预览（点击播放当前选中剧集）。
+        let compact = pholix_ui::responsive::current().uses_bottom_nav();
+        let stage_width = if compact {
+            rune::memo::window_size().map_or(358.0, |(width, _)| {
+                (width - 2.0 * pholix_ui::tv::PAGE_PAD_COMPACT).max(160.0)
+            })
         } else {
-            160.0
+            400.0
         };
-        let cover = self.cover.as_ref().map(|cover| {
-            el().key("detail-cover")
-                .w(cover_width)
-                .h(cover_width / pholix_ui::tv::POSTER_ASPECT)
-                .radius(pholix_ui::tv::RADIUS_CARD)
-                .pixels_fit(cover.pixels(), SurfaceFit::Fill)
-        });
-        let header = if pholix_ui::responsive::current().uses_bottom_nav() {
-            let mut stack = col().w_full().gap(12.0);
-            if let Some(cover) = cover {
-                stack = stack.child(cover);
-            }
-            stack.child(info.w_full())
+        let stage_height = stage_width * 9.0 / 16.0;
+        let playable = self
+            .selected_flag()
+            .is_some_and(|flag| !flag.episodes.is_empty());
+        let mut preview = el()
+            .key("detail-preview")
+            .w(stage_width)
+            .h(stage_height)
+            .radius(pholix_ui::tv::RADIUS_CARD)
+            .fill(pal.fill_normal)
+            .role("button")
+            .label(pholix_ui::t!("detail.play"));
+        if playable {
+            preview = preview.on_press(theme.press(pholix_ui::Tap::Episode(
+                self.episode_cursor.selected().unwrap_or(0),
+            )));
+        }
+        if let Some(cover) = self.cover.as_ref() {
+            preview = preview.child(
+                el().key("detail-cover")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .radius(pholix_ui::tv::RADIUS_CARD)
+                    .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+            );
+        }
+        if playable {
+            preview = preview.child(
+                el().absolute(0.0, 0.0).w_full().h_full().center().child(
+                    text("▶".to_owned())
+                        .key("detail-play")
+                        .font(rune::TextStyle::new(44.0, 700.0))
+                        .color(Color::WHITE.alpha(0.92)),
+                ),
+            );
+        }
+        let header = if compact {
+            col().w_full().gap(12.0).child(preview).child(info.w_full())
         } else {
-            let mut line = row().w_full().gap(24.0).items_start();
-            if let Some(cover) = cover {
-                line = line.child(cover);
-            }
-            line.child(info.grow(1.0).min_w(0.0))
+            row()
+                .w_full()
+                .gap(24.0)
+                .items_start()
+                .child(preview)
+                .child(info.grow(1.0).min_w(0.0))
         };
         let mut body = col().w_full().gap(16.0).child(header);
         let flag_chips = self
@@ -578,7 +609,9 @@ mod tests {
             rune::Env::new(true, 2.0),
         );
         rt.frame(0.0);
+        assert!(rt.find("detail-preview").is_some());
         assert!(rt.find("detail-cover").is_some());
+        assert!(rt.find("detail-play").is_some());
     }
 
     #[test]

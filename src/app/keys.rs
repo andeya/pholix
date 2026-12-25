@@ -164,10 +164,7 @@ fn key_down_pages(state: &mut AppState) -> bool {
             .detail
             .as_mut()
             .is_some_and(|detail| detail.move_episode(true)),
-        Screen::Live => state
-            .live
-            .as_mut()
-            .is_some_and(|live| live.move_channel(true)),
+        Screen::Live => move_live_channel(state, true),
         Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_down),
         _ => match state.picker {
             Some(PickerKind::Episode) => state
@@ -253,10 +250,7 @@ fn key_up_pages(state: &mut AppState) -> bool {
             .detail
             .as_mut()
             .is_some_and(|detail| detail.move_episode(false)),
-        Screen::Live => state
-            .live
-            .as_mut()
-            .is_some_and(|live| live.move_channel(false)),
+        Screen::Live => move_live_channel(state, false),
         Screen::Epg => state.epg_state.as_mut().is_some_and(EpgState::move_up),
         _ => match state.picker {
             Some(PickerKind::Episode) => state
@@ -385,6 +379,17 @@ fn key_horizontal_flag(state: &mut AppState, dir: Dir) -> bool {
         .as_mut()
         .is_some_and(|detail| detail.move_flag(dir.is_next()))
 }
+/// 直播页上下移动频道：移动后刷新右侧节目单列。
+fn move_live_channel(state: &mut AppState, forward: bool) -> bool {
+    let moved = state
+        .live
+        .as_mut()
+        .is_some_and(|live| live.move_channel(forward));
+    if moved {
+        state.refresh_live_programs();
+    }
+    moved
+}
 /// 直播分组切换后要重排封面。
 fn key_horizontal_live(state: &mut AppState, dir: Dir) -> bool {
     let moved = state
@@ -394,6 +399,7 @@ fn key_horizontal_live(state: &mut AppState, dir: Dir) -> bool {
     if moved {
         state.reset_covers();
         state.queue_live_covers();
+        state.refresh_live_programs();
     }
     moved
 }

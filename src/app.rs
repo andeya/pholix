@@ -75,7 +75,7 @@ use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
 use pholix_feature_home::HomeState;
 use pholix_feature_list::ListState;
-use pholix_feature_live::LiveState;
+use pholix_feature_live::{LiveState, ProgramPreview};
 use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchHit, SearchState};
@@ -886,6 +886,24 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     ],
                     ..Live::default()
                 }));
+                let now = now_millis();
+                s.epg = vec![pholix_live::epg::EpgChannel {
+                    display_names: vec!["CCTV1".to_owned()],
+                    programs: vec![
+                        pholix_live::epg::Program {
+                            title: "早间新闻".to_owned(),
+                            start_ms: now - 3_600_000,
+                            end_ms: now - 1_800_000,
+                        },
+                        pholix_live::epg::Program {
+                            title: "电视剧".to_owned(),
+                            start_ms: now - 60_000,
+                            end_ms: now + 60_000,
+                        },
+                    ],
+                    ..pholix_live::epg::EpgChannel::default()
+                }];
+                s.refresh_epg_labels();
                 s.screen = Screen::Live;
             }),
             ("live", |s: &mut AppState| {
