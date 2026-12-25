@@ -107,77 +107,141 @@ fn google_retry_info_millis(detail: &Value) -> i64 {
 ///
 /// 负时长返回 `Some(-1)`；非法返回 `None`。
 fn parse_retry_delay_millis(value: &str) -> Option<i64> {
-    let bytes = value.trim().as_bytes();
-    let mut pos = 0;
+    let mut scan = DurationScan::new(value);
     let mut seconds: i128 = 0;
     let mut nanos: i128 = 0;
     let mut any = false;
-    while pos < bytes.len() {
-        let sign = match bytes[pos] {
-            b'+' => {
-                pos += 1;
-                1
-            }
-            b'-' => {
-                pos += 1;
-                -1
-            }
-            _ => 1,
-        };
-        let start = pos;
-        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        if pos == start {
+    while !scan.done() {
+        let sign = scan.sign();
+        let (whole, fraction) = scan.number()?;
+        if scan.done() {
             return None;
         }
-        let whole: i128 = std::str::from_utf8(&bytes[start..pos]).ok()?.parse().ok()?;
-        let mut fraction_nanos: i128 = 0;
-        if pos < bytes.len() && bytes[pos] == b'.' {
-            pos += 1;
-            let fraction_start = pos;
-            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            if pos == fraction_start || pos - fraction_start > 9 {
-                return None;
-            }
-            let fraction = std::str::from_utf8(&bytes[fraction_start..pos]).ok()?;
-            let mut value: i128 = fraction.parse().ok()?;
-            for _ in fraction.len()..9 {
-                value *= 10;
-            }
-            fraction_nanos = value;
-        }
-        if pos >= bytes.len() {
-            return None;
-        }
-        let unit = bytes[pos].to_ascii_uppercase();
-        pos += 1;
-        match unit {
-            b'H' => {
-                if fraction_nanos != 0 {
-                    return None;
-                }
-                seconds = seconds.checked_add(sign * whole * 3600)?;
-            }
-            b'M' => {
-                if fraction_nanos != 0 {
-                    return None;
-                }
-                seconds = seconds.checked_add(sign * whole * 60)?;
-            }
-            b'S' => {
-                seconds = seconds.checked_add(sign * whole)?;
-                nanos = nanos.checked_add(sign * fraction_nanos)?;
-            }
-            _ => return None,
-        }
+        add_component(
+            &mut seconds,
+            &mut nanos,
+            sign,
+            whole,
+            fraction,
+            scan.unit()?,
+        )?;
         any = true;
     }
     if !any {
         return None;
     }
+    millis_of(seconds, nanos)
+}
+
+/// Go `time.ParseDuration` 风格的顺序扫描器：只需要前进一步的光标与三个取词动作。
+struct DurationScan<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> DurationScan<'a> {
+    fn new(value: &'a str) -> Self {
+        Self {
+            bytes: value.trim().as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    /// 可选正负号。
+    fn sign(&mut self) -> i128 {
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                1
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                -1
+            }
+            _ => 1,
+        }
+    }
+
+    /// 整数部分与小数部分的纳秒值（小数最多 9 位）。
+    fn number(&mut self) -> Option<(i128, i128)> {
+        let whole_start = self.pos;
+        self.skip_digits();
+        if self.pos == whole_start {
+            return None;
+        }
+        let whole: i128 = std::str::from_utf8(&self.bytes[whole_start..self.pos])
+            .ok()?
+            .parse()
+            .ok()?;
+        if self.peek() != Some(b'.') {
+            return Some((whole, 0));
+        }
+        self.pos += 1;
+        let fraction_start = self.pos;
+        self.skip_digits();
+        let digits = self.pos - fraction_start;
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        let mut value: i128 = std::str::from_utf8(&self.bytes[fraction_start..self.pos])
+            .ok()?
+            .parse()
+            .ok()?;
+        for _ in digits..9 {
+            value *= 10;
+        }
+        Some((whole, value))
+    }
+
+    fn skip_digits(&mut self) {
+        while self.peek().is_some_and(|byte| byte.is_ascii_digit()) {
+            self.pos += 1;
+        }
+    }
+
+    /// 单位字母（大小写归一）。
+    fn unit(&mut self) -> Option<u8> {
+        let unit = self.peek()?.to_ascii_uppercase();
+        self.pos += 1;
+        Some(unit)
+    }
+}
+
+/// 把一段 `value+单位` 累加进秒/纳秒；时分不允许小数。
+fn add_component(
+    seconds: &mut i128,
+    nanos: &mut i128,
+    sign: i128,
+    whole: i128,
+    fraction: i128,
+    unit: u8,
+) -> Option<()> {
+    match unit {
+        b'H' if fraction == 0 => {
+            *seconds = seconds.checked_add(sign * whole * 3600)?;
+        }
+        b'M' if fraction == 0 => {
+            *seconds = seconds.checked_add(sign * whole * 60)?;
+        }
+        b'S' => {
+            *seconds = seconds.checked_add(sign * whole)?;
+            *nanos = nanos.checked_add(sign * fraction)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// 秒 + 纳秒 → 毫秒（毫秒向上取整）；负数按 TV 语义统一成 `-1`。
+fn millis_of(seconds: i128, nanos: i128) -> Option<i64> {
     let mut total_seconds = seconds + nanos / 1_000_000_000;
     let mut remainder = nanos % 1_000_000_000;
     if remainder < 0 {
