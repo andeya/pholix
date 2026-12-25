@@ -15,7 +15,7 @@
 | 多音轨切换（`AVMediaSelectionGroup` / `TrackSelectionOverride`） | 不支持 | Rune `Player` 未暴露音轨枚举与选择 | 使用默认音轨；文档记"多音轨不可用" | 上游 |
 | DRM（Widevine/PlayReady） | 不支持 | 需商业 SDK 与平台集成 | 只播无 DRM 内容 | 上游 / 商业授权 |
 | 自解码 PCM 抽样（音效、实时语音） | 解码已就绪，未接入播放页 | `crates/pholix-decode`（AAC/ISO-MP4、HLS 列表）+ `src/speech.rs`（地址 → 16 kHz 单声道 → 分窗），回环站点测试覆盖；`PcmPlayer` 未接入播放页 | 平台解码无音效 | 播放页接入自解码（静音平台播放、`PcmPlayer` 出声），见 `docs/gaps-plan.md` §1 |
-| 解码器覆盖 | AAC + ISO-MP4（fMP4/M4A） | MP3 与 MPEG-TS（HLS 的 .ts 分段）**不支持**：symphonia 0.5 无 TS 解复用器，需新增依赖 | 直连 MP4/M4A 与 fMP4 HLS 可用；TS 站点不可用 | 引入 TS 解复用器后同步本行 |
+| 解码器覆盖 | **AAC（ISO-MP4 / 裸 ADTS）+ MP3 + MPEG-TS 解复用** | ADTS 读取器随 symphonia `aac` 特性注册；`pholix-decode::ts` 自带 PAT/PMT/PES 解复用；MPEG-2 ADTS（Apple 编码器）按 ID 位规范成 MPEG-4；MP3 解码器随 `mp3` 特性注册但**无素材**因而未验证解码 | AC-3/E-AC-3、H.265 视频、DRM 不在范围（上游无解码器） | 新增格式同步本行并在测试里加素材 |
 
 ## 插件运行时
 

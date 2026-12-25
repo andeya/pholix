@@ -33,9 +33,11 @@
   （`EXT-X-MEDIA TYPE=AUDIO` 优先 `DEFAULT=YES`）、取数、解码、折算 16 kHz 单声道、
   过 `pholix_audio::windows`。回环站点测试覆盖直连、主列表展开、媒体列表直用、
   404、加密列表、请求头透传。
-- **仍缺**：MP3 与 MPEG-TS 解复用（symphonia 0.5 无 TS 解复用器，需新依赖；
-  见 `docs/platform-matrix.md` 解码器覆盖）；把 PCM 送进设备播放（`PcmPlayer`
-  已有，未接入播放页）；转写客户端（第 2 步）。
+- **解码覆盖已与 TV 对齐**（本轮补齐）：裸 ADTS（含 Apple 的 MPEG-2 ADTS，按 ID 位规范成
+  MPEG-4）、MP3（symphonia `mp3` 特性）、MPEG-TS 解复用（`pholix-decode::ts` 自带
+  PAT/PMT/PES）。`decode_media` 按字节分流 TS / 裸 ADTS / 普通容器。
+- **仍缺**：AC-3 与 DRM（上游无解码器）；把 PCM 送进设备播放（`PcmPlayer` 已有，
+  未接入播放页）；转写客户端另三家提供方。
 
 ### 方案（三步，均纯 Rust）
 

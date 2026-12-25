@@ -4,9 +4,11 @@
 //! 解码后 PCM，所以音频翻译只能用**自解码**路径 —— 本 crate 负责「容器/码流 → PCM」
 //! 一段，`pholix-audio` 负责分窗、均衡与字幕累积，`pholix-platform` 负责把 PCM 送进设备。
 
+pub mod adts;
 pub mod container;
 pub mod hls;
 pub mod speech;
+pub mod ts;
 
 /// 语音识别（转写/翻译）要求的采样率；TV `SpeechAudioWindows` 同样固定 16 kHz。
 pub const SPEECH_RATE: u32 = 16_000;
