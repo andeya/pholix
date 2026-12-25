@@ -288,53 +288,82 @@ fn rsa_impl(
         "RSA/None/NoPadding" => (0, false),
         _ => return None,
     };
-    let no_padding = overhead == 0;
-    let mut output = Vec::new();
+    let padding = Padding {
+        overhead,
+        oaep,
+        no_padding: overhead == 0,
+    };
     match (public_key, encrypt) {
-        (true, true) => {
-            let key = RsaPublicKey::from_public_key_der(&der).ok()?;
-            let size = key.size();
-            for chunk in data.chunks(size.checked_sub(overhead)?) {
-                let block = if no_padding {
-                    raw_op(chunk, key.e(), key.n(), size)
-                } else if oaep {
-                    key.encrypt(&mut rng, Oaep::new::<Sha1>(), chunk).ok()?
-                } else {
-                    key.encrypt(&mut rng, Pkcs1v15Encrypt, chunk).ok()?
-                };
-                output.extend_from_slice(&block);
-            }
-        }
-        (false, false) => {
-            let key = RsaPrivateKey::from_pkcs8_der(&der).ok()?;
-            let size = key.size();
-            for chunk in data.chunks(size) {
-                let block = if no_padding {
-                    raw_op(chunk, key.d(), key.n(), size)
-                } else if oaep {
-                    key.decrypt(Oaep::new::<Sha1>(), chunk).ok()?
-                } else {
-                    key.decrypt(Pkcs1v15Encrypt, chunk).ok()?
-                };
-                output.extend_from_slice(&block);
-            }
-        }
+        (true, true) => rsa_encrypt(&der, &data, padding, &mut rng),
+        (false, false) => rsa_decrypt(&der, &data, padding),
         // 私钥加密 / 公钥解密是 Java Cipher 允许的方向；无填充时按 RSA 原语直接做模幂。
-        (false, true) if no_padding => {
+        (false, true) if padding.no_padding => {
             let key = RsaPrivateKey::from_pkcs8_der(&der).ok()?;
             let size = key.size();
+            let mut output = Vec::new();
             for chunk in data.chunks(size) {
                 output.extend_from_slice(&raw_op(chunk, key.d(), key.n(), size));
             }
+            Some(output)
         }
-        (true, false) if no_padding => {
+        (true, false) if padding.no_padding => {
             let key = RsaPublicKey::from_public_key_der(&der).ok()?;
             let size = key.size();
+            let mut output = Vec::new();
             for chunk in data.chunks(size) {
                 output.extend_from_slice(&raw_op(chunk, key.e(), key.n(), size));
             }
+            Some(output)
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+/// RSA 填充参数：块开销字节数、是否 OAEP、是否无填充。
+#[derive(Clone, Copy)]
+struct Padding {
+    overhead: usize,
+    oaep: bool,
+    no_padding: bool,
+}
+
+/// 公钥加密：按 `size - overhead` 分块，逐块填充后拼回。
+fn rsa_encrypt(
+    der: &[u8],
+    data: &[u8],
+    padding: Padding,
+    rng: &mut (impl rand::RngCore + rand::CryptoRng),
+) -> Option<Vec<u8>> {
+    let key = RsaPublicKey::from_public_key_der(der).ok()?;
+    let size = key.size();
+    let mut output = Vec::new();
+    for chunk in data.chunks(size.checked_sub(padding.overhead)?) {
+        let block = if padding.no_padding {
+            raw_op(chunk, key.e(), key.n(), size)
+        } else if padding.oaep {
+            key.encrypt(rng, Oaep::new::<Sha1>(), chunk).ok()?
+        } else {
+            key.encrypt(rng, Pkcs1v15Encrypt, chunk).ok()?
+        };
+        output.extend_from_slice(&block);
+    }
+    Some(output)
+}
+
+/// 私钥解密：按整块长分块，逐块去填充后拼回。
+fn rsa_decrypt(der: &[u8], data: &[u8], padding: Padding) -> Option<Vec<u8>> {
+    let key = RsaPrivateKey::from_pkcs8_der(der).ok()?;
+    let size = key.size();
+    let mut output = Vec::new();
+    for chunk in data.chunks(size) {
+        let block = if padding.no_padding {
+            raw_op(chunk, key.d(), key.n(), size)
+        } else if padding.oaep {
+            key.decrypt(Oaep::new::<Sha1>(), chunk).ok()?
+        } else {
+            key.decrypt(Pkcs1v15Encrypt, chunk).ok()?
+        };
+        output.extend_from_slice(&block);
     }
     Some(output)
 }
