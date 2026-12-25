@@ -294,6 +294,20 @@ pub(crate) fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<
     rx
 }
 
+/// Web 宿主的一次性「不支持投屏」结果。
+#[cfg(target_arch = "wasm32")]
+fn unsupported() -> Receiver<CastMsg> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(unsupported_status());
+    rx
+}
+
+/// Web 宿主的固定文案：局域网投屏需要 UDP。
+#[cfg(target_arch = "wasm32")]
+fn unsupported_status() -> CastMsg {
+    CastMsg::Status(pholix_ui::t!("cast.web_unsupported").to_owned())
+}
+
 /// Web 宿主暂时没有 UDP/局域网投屏。
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn spawn_cast_volume(
@@ -301,11 +315,7 @@ pub(crate) fn spawn_cast_volume(
     _volume: u8,
     _wake: Option<Waker>,
 ) -> Receiver<CastMsg> {
-    let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status(
-        pholix_ui::t!("cast.web_unsupported").to_owned(),
-    ));
-    rx
+    unsupported()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -314,11 +324,7 @@ pub(crate) fn spawn_cast_seek(
     _seconds: u64,
     _wake: Option<Waker>,
 ) -> Receiver<CastMsg> {
-    let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status(
-        pholix_ui::t!("cast.web_unsupported").to_owned(),
-    ));
-    rx
+    unsupported()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -328,11 +334,7 @@ pub(crate) fn spawn_cast_position(_control: String, _wake: Option<Waker>) -> Rec
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn spawn_cast_stop(_control: String, _wake: Option<Waker>) -> Receiver<CastMsg> {
-    let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status(
-        pholix_ui::t!("cast.web_unsupported").to_owned(),
-    ));
-    rx
+    unsupported()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -344,19 +346,13 @@ pub(crate) fn spawn_cast(
 ) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(CastMsg::Devices(Vec::new()));
-    let _ = tx.send(CastMsg::Status(
-        pholix_ui::t!("cast.web_unsupported").to_owned(),
-    ));
+    let _ = tx.send(unsupported_status());
     rx
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn spawn_cast_search(_wake: Option<Waker>) -> Receiver<CastMsg> {
-    let (tx, rx) = mpsc::channel();
-    let _ = tx.send(CastMsg::Status(
-        pholix_ui::t!("cast.web_unsupported").to_owned(),
-    ));
-    rx
+    unsupported()
 }
 
 /// 投屏候选设备。

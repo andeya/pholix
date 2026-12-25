@@ -593,7 +593,10 @@ pub(crate) fn load_live(config_url: &str) -> Option<LiveLoad> {
 }
 
 /// 直播配置文本：`lives` JSON 保留全部源与顶层网络字段，其余按 M3U/TXT 解析成单源。
-pub(crate) fn live_from_text(source: &str, text: &str) -> Option<(pholix_live::config::LiveConfig, usize)> {
+pub(crate) fn live_from_text(
+    source: &str,
+    text: &str,
+) -> Option<(pholix_live::config::LiveConfig, usize)> {
     if let Ok(object) = serde_json::from_str::<serde_json::Value>(text)
         && let Some(object) = object.as_object()
         && object.contains_key("lives")
@@ -683,6 +686,35 @@ pub(crate) fn live_catchup(
     }
 }
 
+/// 逐 URL 抓取节目单并匹配频道；两平台共用（仅线程模型不同）。
+fn collect_programs(
+    urls: Vec<String>,
+    tvg_id: &str,
+    tvg_name: &str,
+    name: &str,
+) -> Vec<pholix_live::epg::Program> {
+    let offset = pholix_live::epg::local_offset_minutes();
+    let mut programs = Vec::new();
+    for url in urls {
+        if let Some(text) = catalog::fetch_text(&url)
+            && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
+        {
+            let matched = pholix_live::epg::find_channel(&channels, tvg_id, tvg_name, name)
+                .or_else(|| {
+                    (channels.len() == 1
+                        && channels[0].id.is_empty()
+                        && channels[0].display_names.is_empty())
+                    .then(|| &channels[0])
+                });
+            if let Some(channel) = matched {
+                programs.extend(channel.programs.iter().cloned());
+            }
+        }
+    }
+    programs.sort_by_key(|program| program.start_ms);
+    programs
+}
+
 /// 下载并匹配频道级 EPG；JSON 节目单没有频道 id 时直接取唯一频道。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn load_channel_epg(
@@ -693,25 +725,7 @@ pub(crate) fn load_channel_epg(
 ) -> Receiver<Vec<pholix_live::epg::Program>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let offset = pholix_live::epg::local_offset_minutes();
-        let mut programs = Vec::new();
-        for url in urls {
-            if let Some(text) = catalog::fetch_text(&url)
-                && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
-            {
-                let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
-                    .or_else(|| {
-                        (channels.len() == 1
-                            && channels[0].id.is_empty()
-                            && channels[0].display_names.is_empty())
-                        .then(|| &channels[0])
-                    });
-                if let Some(channel) = matched {
-                    programs.extend(channel.programs.iter().cloned());
-                }
-            }
-        }
-        programs.sort_by_key(|program| program.start_ms);
+        let programs = collect_programs(urls, &tvg_id, &tvg_name, &name);
         let _ = tx.send(programs);
     });
     rx
@@ -725,25 +739,7 @@ pub(crate) fn load_channel_epg(
     tvg_name: String,
     name: String,
 ) -> Receiver<Vec<pholix_live::epg::Program>> {
-    let offset = pholix_live::epg::local_offset_minutes();
-    let mut programs = Vec::new();
-    for url in urls {
-        if let Some(text) = catalog::fetch_text(&url)
-            && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
-        {
-            let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
-                .or_else(|| {
-                    (channels.len() == 1
-                        && channels[0].id.is_empty()
-                        && channels[0].display_names.is_empty())
-                    .then(|| &channels[0])
-                });
-            if let Some(channel) = matched {
-                programs.extend(channel.programs.iter().cloned());
-            }
-        }
-    }
-    programs.sort_by_key(|program| program.start_ms);
+    let programs = collect_programs(urls, &tvg_id, &tvg_name, &name);
     let (tx, rx) = std::sync::mpsc::channel();
     let _ = tx.send(programs);
     rx
