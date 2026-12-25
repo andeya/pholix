@@ -537,6 +537,28 @@ fn device_payload(device: &DeviceInfo, address: &str) -> String {
     )
 }
 
+/// 单参数命令的统一应答：解析成功入队 200，解析失败 400，队列关闭 503。
+fn send_param<T>(
+    request: &Request,
+    key: &str,
+    parse: impl Fn(Option<&String>) -> Option<T>,
+    wrap: impl Fn(T) -> Command,
+    commands: &Sender<Command>,
+) -> Response {
+    match parse(request.query.get(key)) {
+        Some(value) => enqueue(wrap(value), commands),
+        None => Response::text(400, "application/json", r#"{"ok":false}"#),
+    }
+}
+
+/// 无参数命令的统一应答。
+fn enqueue(command: Command, commands: &Sender<Command>) -> Response {
+    match commands.send(command) {
+        Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
+        Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+    }
+}
+
 /// 测试用的无载荷入口：只有控制类请求能发命令，动作请求会被丢弃。
 #[cfg(test)]
 fn handle(
@@ -673,97 +695,80 @@ fn dispatch_with(
             remote_media(request, actions, status, RemoteMedia::Subtitle)
         }
         ("POST", "/remote/danmaku") => remote_media(request, actions, status, RemoteMedia::Danmaku),
-        ("GET", "/remote/key") => match request
-            .query
-            .get("code")
-            .and_then(|code| Command::parse(code))
-        {
-            Some(command) => match commands.send(command) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+        ("GET", "/remote/key") => send_param(
+            request,
+            "code",
+            |code| code.and_then(|code| Command::parse(code)),
+            std::convert::identity,
+            commands,
+        ),
+        ("GET", "/remote/seek") => send_param(
+            request,
+            "t",
+            |value| {
+                value
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|value| *value >= 0)
             },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/seek") => match request
-            .query
-            .get("t")
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|value| *value >= 0)
-        {
-            Some(position) => match commands.send(Command::Seek(position)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            Command::Seek,
+            commands,
+        ),
+        ("GET", "/remote/volume") => send_param(
+            request,
+            "v",
+            |value| {
+                value
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .filter(|value| *value <= 100)
             },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/volume") => match request
-            .query
-            .get("v")
-            .and_then(|value| value.parse::<u8>().ok())
-            .filter(|value| *value <= 100)
-        {
-            Some(volume) => match commands.send(Command::Volume(volume)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            Command::Volume,
+            commands,
+        ),
+        ("GET", "/remote/speed") => send_param(
+            request,
+            "r",
+            |value| {
+                value
+                    .and_then(|value| value.parse::<f32>().ok())
+                    .filter(|value| (0.25..=4.0).contains(value))
             },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/speed") => match request
-            .query
-            .get("r")
-            .and_then(|value| value.parse::<f32>().ok())
-            .filter(|value| (0.25..=4.0).contains(value))
-        {
-            Some(rate) => {
-                let rate = (rate * 100.0).round() as u16;
-                match commands.send(Command::Speed(rate)) {
-                    Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                    Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-                }
-            }
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/subtitle") => match bool_param(request.query.get("on")) {
-            Some(on) => match commands.send(Command::Subtitle(on)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+            |rate| Command::Speed((rate * 100.0).round() as u16),
+            commands,
+        ),
+        ("GET", "/remote/subtitle") => send_param(
+            request,
+            "on",
+            bool_param,
+            Command::Subtitle,
+            commands,
+        ),
+        ("GET", "/remote/danmaku") => send_param(
+            request,
+            "on",
+            bool_param,
+            Command::Danmaku,
+            commands,
+        ),
+        ("GET", "/remote/repeat") => send_param(
+            request,
+            "on",
+            bool_param,
+            Command::Repeat,
+            commands,
+        ),
+        ("GET", "/remote/subtitle-track") => enqueue(Command::NextSubtitle, commands),
+        ("GET", "/remote/danmaku-track") => enqueue(Command::NextDanmaku, commands),
+        ("GET", "/remote/scale") => send_param(
+            request,
+            "mode",
+            |value| {
+                value
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .filter(|value| *value <= 2)
             },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/danmaku") => match bool_param(request.query.get("on")) {
-            Some(on) => match commands.send(Command::Danmaku(on)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-            },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/repeat") => match bool_param(request.query.get("on")) {
-            Some(on) => match commands.send(Command::Repeat(on)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-            },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/subtitle-track") => match commands.send(Command::NextSubtitle) {
-            Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-            Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/danmaku-track") => match commands.send(Command::NextDanmaku) {
-            Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-            Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-        },
-        ("GET", "/remote/scale") => match request
-            .query
-            .get("mode")
-            .and_then(|value| value.parse::<u8>().ok())
-            .filter(|value| *value <= 2)
-        {
-            Some(mode) => match commands.send(Command::Scale(mode)) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-            },
-            None => Response::text(400, "application/json", r#"{"ok":false}"#),
-        },
+            Command::Scale,
+            commands,
+        ),
         ("GET", "/remote/artwork") => {
             let artwork = status
                 .lock()
