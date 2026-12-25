@@ -735,27 +735,15 @@ fn dispatch_with(
             |rate| Command::Speed((rate * 100.0).round() as u16),
             commands,
         ),
-        ("GET", "/remote/subtitle") => send_param(
-            request,
-            "on",
-            bool_param,
-            Command::Subtitle,
-            commands,
-        ),
-        ("GET", "/remote/danmaku") => send_param(
-            request,
-            "on",
-            bool_param,
-            Command::Danmaku,
-            commands,
-        ),
-        ("GET", "/remote/repeat") => send_param(
-            request,
-            "on",
-            bool_param,
-            Command::Repeat,
-            commands,
-        ),
+        ("GET", "/remote/subtitle") => {
+            send_param(request, "on", bool_param, Command::Subtitle, commands)
+        }
+        ("GET", "/remote/danmaku") => {
+            send_param(request, "on", bool_param, Command::Danmaku, commands)
+        }
+        ("GET", "/remote/repeat") => {
+            send_param(request, "on", bool_param, Command::Repeat, commands)
+        }
         ("GET", "/remote/subtitle-track") => enqueue(Command::NextSubtitle, commands),
         ("GET", "/remote/danmaku-track") => enqueue(Command::NextDanmaku, commands),
         ("GET", "/remote/scale") => send_param(

@@ -55,7 +55,10 @@ pub(crate) fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
 
 /// 从 `Config` 表挑出与当前地址匹配的最新记录；地址为空或不是 http(s) 时不复用。
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn cached_config(records: &[pholix_store::model::ConfigRecord], url: &str) -> Option<VodConfig> {
+pub(crate) fn cached_config(
+    records: &[pholix_store::model::ConfigRecord],
+    url: &str,
+) -> Option<VodConfig> {
     let url = url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return None;

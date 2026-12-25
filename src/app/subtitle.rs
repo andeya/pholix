@@ -844,7 +844,10 @@ pub(crate) fn one_page(
 }
 
 /// 片名 + 剧集标签 → 字幕查询；标签无法识别时退回片名解析。
-pub(crate) fn subtitle_query(keyword: &str, episode_label: &str) -> pholix_subtitle::service::Query {
+pub(crate) fn subtitle_query(
+    keyword: &str,
+    episode_label: &str,
+) -> pholix_subtitle::service::Query {
     let query = pholix_subtitle::service::Query::from_keyword(keyword);
     if episode_label.trim().is_empty() {
         return query;
