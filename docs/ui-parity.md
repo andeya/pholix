@@ -47,9 +47,9 @@ TV 只有深色主题；Pholix 保留深/浅两外观：深色直接用 TV 透�
 | --- | --- | --- | --- | --- |
 | 1 | `HomeActivity`（`activity_home.xml`、FuncPresenter/HeaderPresenter/HistoryPresenter/VodPresenter） | 工具栏（logo 48 + 标题 24sp + 时钟）+ 功能方块行 + 历史行 + 推荐行（`Style.rect` 0.75 海报墙） | `Screen::Home` + `features/home`（站点选择改为中心入口）；`Screen::Browse/List` 承接首页推荐流 | **已对齐**：TV 工具栏（48pt logo + 24sp 标题）替代独立 `page()` 标题；5 个功能入口改 100×100 方块（手机 3 列）；站点卡改 TV 海报卡 + 分节标题「点播源」 |
 | 2 | `VodActivity`（`activity_vod.xml`：`TypeAdapter` 横排分类 + `ViewPager` 内容；`TypeFragment/FolderFragment`） | 顶部分类标签 + 每分类一个可切换页面的海报墙 | `Screen::Browse`（分类/筛选，`features/browse`）+ `Screen::List`（`features/list`） | **已对齐视觉**：分类/筛选用 TV 4dp 标签网格；列表改 3:4 TV 海报卡（年份 + 备注角标、名称条、1.5dp 焦点描边、固定列宽左对齐）；分类与列表仍是两屏（见 §4） |
-| 3 | `VideoActivity`（`activity_video.xml`、`FlagAdapter/EpisodeAdapter/QualityAdapter/PartAdapter`） | 左上 16:9 视频预览（400×225）+ 右侧片名 24sp/备注/站点·年份·地区·类型/导演/演员 + 详情·收藏·换源动作行 + 线路/选集横向网格 | `Screen::Detail` + `features/detail` | **已对齐**：无标题骨架 `page_bare` + 信息区（标题/备注/元数据/演职员/简介）+ TV 动作胶囊（收藏）+ 线路/剧集 4dp 标签网格；封面 160×213（手机 120×160） |
-| 4 | `SearchActivity`（`activity_search.xml`：左侧 7 列软键盘 + 搜索框 + 右侧记录/热词列表） | 大字号搜索框、软键盘、搜索记录、热词 | `Screen::Search` + `features/search` | **部分对齐**：搜索框改 24pt 圆角底条 + 18sp 输入；结果改 TV 海报卡（年份/站点/备注角标）；TV 软键盘、记录与热词数据未接（见 §4） |
-| 5 | `LiveActivity`（`activity_live.xml`：播放器 + `view_control_live` + 三列叠加列表 group/channel/epg） | 视频底层 + 分组列 + 频道列（序号/台标/名称）+ 节目单列 + 直播控制条 | `Screen::Live`（`features/live`）+ `Screen::Epg`（`src/app/library.rs`）+ `Screen::Player` 直播态 | **部分对齐**：分组/直播源工具条 TV 化；频道行 56pt、48×36 台标、两位序号、节目名、焦点描边；三列叠加与直播控制条未拆（见 §4） |
+| 3 | `VideoActivity`（`activity_video.xml`、`FlagAdapter/EpisodeAdapter/QualityAdapter/PartAdapter`） | 左上 16:9 视频预览（400×225）+ 右侧片名 24sp/备注/站点·年份·地区·类型/导演/演员 + 详情·收藏·换源动作行 + 线路/选集横向网格 | `Screen::Detail` + `features/detail` | **已对齐**：无标题骨架 `page_bare` + 信息区（标题/备注/元数据/演职员/简介）+ TV 动作胶囊（收藏 + 详情/收起）+ 线路/剧集 4dp 标签网格；封面 160×213（手机 120×160） |
+| 4 | `SearchActivity`（`activity_search.xml`：左侧 7 列软键盘 + 搜索框 + 右侧记录/热词列表） | 大字号搜索框、软键盘、搜索记录、热词 | `Screen::Search` + `features/search` | **基本对齐**：宽屏左栏 24pt 搜索条 + TV 40×40 软键盘（A–Z/0–9、←/→/退格/清空/搜索、20 字符上限）；右栏或手机单栏显示结果三列角标海报卡、搜索记录（最多 9 条、去重置顶、设置持久化、点击即搜）；输入变化后旧结果不再误开，Enter 重搜；TV 热词/联想词源未接（见 §4） |
+| 5 | `LiveActivity`（`activity_live.xml`：播放器 + `view_control_live` + 三列叠加列表 group/channel/epg） | 视频底层 + 分组列 + 频道列（序号/台标/名称）+ 节目单列 + 直播控制条 | `Screen::Live`（`features/live`）+ `Screen::Epg`（`src/app/library.rs`）+ `Screen::Player` 直播态 | **基本对齐**：分组/直播源工具条 TV 化；宽屏左分组列（200pt，点击直选 `Tap::LiveGroupAt`）+ 右频道列（56pt 行、48×36 台标、两位序号、节目名、焦点描边）；手机竖屏隐藏分组列保留当前分组胶囊；EPG 列与直播控制条仍在 `Screen::Epg`/`Screen::Player`（见 §4） |
 | 6 | `CollectActivity` / `KeepActivity`（`activity_collect.xml`、`activity_keep.xml`、`adapter_collect/keep`） | 收藏/历史的海报墙或列表行，带站点/年份/进度 | `HistoryState`/`FavoritesState`（`src/app/library.rs`） | **已对齐**：历史卡显示进度备注角标，收藏按 kind 分节并显示站点角标；空态/帮助文案 TV 化 |
 | 7 | `SettingActivity` + `SettingPlayer/Danmaku/Preload/OutputActivity`（`activity_setting*.xml`、`SettingPanelViews`） | 18sp 标签 + 右侧值的设置行（`selector_item`），按播放/直播/输出/弹幕等子页拆分；工具栏图标 | `Screen::Settings` + `features/settings`（其余子页：`AudioEffect`/`VoiceSubtitle`/`Keys`/`SubtitleServices`/`TranslationServices`/`TranslationServiceEdit`/`ChatGptAccount`） | **已对齐主列表**：`setting_row` 改 TV 4dp 行（18sp 标签 + 16sp 弱化值，52pt 高）；不改 `Tap::Settings(row)` 下标的前提下插入 8 个 24sp 分节；子页沿用新原语 |
 | 8 | `PlaybackActivity` + `view_control_vod/live` + `PlaybackDialog/VideoSetting/SubtitleSetting/SpeedSetting/DanmakuSetting/...` | 视频舞台（顶部标题/时钟、底部控制面板 28dp 圆角 `shape_controller`）+ 线路/选集/倍速/字幕/弹幕/音效/跳过/解码等浮层 | `Screen::Player`（`src/app/view.rs`）+ `Picker`/`AudioEffect`/`VoiceSubtitle`/`DanmakuSearch` + `features/player` | **已对齐视觉**：舞台圆角 8；全部控制行收进 28pt 圆角 `player-control-sheet` 深色底板；按钮统一 TV 28pt 胶囊（1dp 柔描边）；字幕在舞台统一白字；保留全部既有元素键与首屏可见性 |
@@ -82,11 +82,11 @@ TV 只有深色主题；Pholix 保留深/浅两外观：深色直接用 TV 透�
 
 1. **Home 信息密度**：TV 首页还有时钟、历史横排与站点首页推荐流；Pholix 的 Home 仍承担站点选择，
    历史/推荐在独立页面。接 `history_state` 横排与首页推荐流需要 app 状态装配（非纯视觉改动）。
-2. **Search 软键盘、搜索记录、热词**：TV `activity_search.xml` 的 7 列软键盘与 `CustomSearchView`；
-   Pholix 只有系统输入框。需要 word/record 数据源与 TextEdit 键盘网格。
-3. **Live 三列叠加**：`activity_live.xml` 的 group/channel/epg 三列 + `view_control_live`；
-   Pholix 目前是单列频道页（`Screen::Epg` 另屏）。视频舞台与控制条复用 Player 的分层。
-4. **Detail 视频预览与简介展开**：TV `VideoActivity` 顶部是 16:9 预览与「详情」按钮；Pholix 只有封面与折叠简介。
+2. **Search 热词/联想词与注音键盘**：软键盘与搜索记录已落地；TV `SearchActivity` 还会从 360kan/爱奇艺 suggest
+   拉热词与联想词，并提供注音键盘切换（`KeyboardAdapter.twList`）；Pholix 暂无热词/联想词网络源与注音键位。
+3. **Live EPG 列与直播控制条**：分组列与频道列已落地；TV `activity_live.xml` 的三列中还包含
+   `epgData` 节目单列与 `view_control_live` 播放控制条，Pholix 的节目单仍在 `Screen::Epg`、控制在 `Screen::Player`。
+4. **Detail 16:9 预览**：TV `VideoActivity` 顶部是 16:9 视频预览；Pholix 详情页用 3:4 封面，简介展开已对齐。
 5. **Player 叠加式控件**：TV 控件随时间隐藏/显示在视频底部；Pholix 仍是舞台下方固定控制面板（便于键鼠/触屏）。
 6. **Setting 子页拆分与图标**：TV 将播放/弹幕/预载/输出拆成独立 Activity 并带 24dp 图标；
    Pholix 在单页分节，便于搜索与跨端，但未复刻子页图标。
@@ -102,3 +102,5 @@ TV 只有深色主题；Pholix 保留深/浅两外观：深色直接用 TV 透�
 - `bash scripts/rune-pkg.sh headless --scene home --scene home-sites --scene list --scene detail --scene search --scene live-list --scene settings --scene player --scene history --scene favorites --theme dark --size 960x600`
   （布局树 `warnings` 为空；截图产物在 `target/dev/headless/*.png`）
 - `bash scripts/rune-pkg.sh verify --bless` 重铸 `packaging/golden/home.png`，再次 `verify` 通过
+- 第三轮（搜索软键盘/记录、直播分组侧栏、详情展开）：`rune-pkg headless` 960×600 与 390×844 下
+  `search`/`live-list`/`detail` 布局 `warnings: []`；测试新增 search 8、live 11、detail 9、app 225 通过

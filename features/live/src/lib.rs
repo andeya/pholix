@@ -2,7 +2,7 @@
 
 use pholix_live::model::{Channel, Live};
 use pholix_ui::ListCursor;
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 use std::collections::BTreeSet;
 
 /// 直播状态；隐藏分组（名字带 `_密码`）与空分组不进入列表。
@@ -137,6 +137,17 @@ impl LiveState {
         }
         if !self.group_cursor.move_next() {
             self.group_cursor.select(0);
+        }
+        self.channel_cursor =
+            ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
+        self.reset_covers();
+        true
+    }
+
+    /// 分组侧栏：直接选中第 `position` 个可见分组；频道焦点回到第一个。
+    pub fn select_group(&mut self, position: usize) -> bool {
+        if !self.group_cursor.select(position) {
+            return false;
         }
         self.channel_cursor =
             ListCursor::new(self.selected_group().map_or(0, |group| group.channel.len()));
@@ -281,6 +292,7 @@ impl LiveState {
             pholix_ui::Tap::LiveGroup,
         ));
         body = body.child(bar);
+        let mut channels = col().w_full().gap(4.0);
         for (index, channel) in group.channel.iter().enumerate() {
             let number = if channel.number.is_empty() {
                 format!("{:02}", index + 1)
@@ -299,7 +311,7 @@ impl LiveState {
                 label.push_str("  ·  ");
                 label.push_str(program);
             }
-            body = body.child(pholix_ui::tap_row_with_icon(
+            channels = channels.child(pholix_ui::tap_row_with_icon(
                 &label,
                 self.covers.get(index).and_then(Option::as_ref),
                 Some(index) == self.channel_cursor.selected(),
@@ -307,6 +319,57 @@ impl LiveState {
                 theme,
                 pholix_ui::Tap::Live(index),
             ));
+        }
+        if pholix_ui::responsive::current().uses_bottom_nav() {
+            body = body.child(channels);
+        } else {
+            // TV `activity_live.xml`：左侧分组列 + 右侧频道列（正好把分组与频道分开）。
+            let mut groups = col().w(200.0).gap(4.0);
+            for (position, index) in self.groups.iter().enumerate() {
+                let Some(group) = self.live.groups.get(*index) else {
+                    continue;
+                };
+                let selected = self.group_cursor.selected() == Some(position);
+                groups = groups.child(
+                    el().key(format!("live-group-{position}"))
+                        .w_full()
+                        .h(44.0)
+                        .px(12.0)
+                        .radius(pholix_ui::tv::RADIUS_ITEM)
+                        .fill(pal.item_fill(selected))
+                        .border(
+                            pholix_ui::tv::Palette::focus_width(selected),
+                            pal.stroke_focus,
+                        )
+                        .items_center()
+                        .child(
+                            text(group.name.clone())
+                                .font(pholix_ui::tv::body_style())
+                                .color(pal.ink)
+                                .max_lines(1),
+                        )
+                        .on_press(theme.press(pholix_ui::Tap::LiveGroupAt(position))),
+                );
+            }
+            body = body.child(
+                row()
+                    .w_full()
+                    .gap(24.0)
+                    .items_start()
+                    .child(
+                        col()
+                            .w(200.0)
+                            .gap(8.0)
+                            .child(pholix_ui::section_header(
+                                "live-groups-title",
+                                pholix_ui::t!("live.groups"),
+                                None,
+                                theme,
+                            ))
+                            .child(groups),
+                    )
+                    .child(col().grow(1.0).min_w(0.0).child(channels)),
+            );
         }
         body = body.child(
             text(pholix_ui::t!("live.help"))
@@ -473,6 +536,50 @@ mod tests {
         assert!(state.move_group_forward(), "最后一组再点回到第一组");
         assert_eq!(state.group_position(), (1, 2));
         assert_eq!(state.selected_channel_name().as_deref(), Some("CCTV1"));
+    }
+
+    #[test]
+    fn selecting_a_group_from_the_sidebar_resets_the_channel() {
+        let mut state = LiveState::new(live());
+        assert!(state.move_channel(true));
+        assert!(state.select_group(1));
+        assert_eq!(state.selected_group().unwrap().name, "卫视");
+        assert_eq!(state.selected_channel_name().as_deref(), Some("湖南"));
+        assert!(!state.select_group(9), "越界分组不变");
+        assert_eq!(state.selected_group().unwrap().name, "卫视");
+    }
+
+    #[test]
+    fn sidebar_click_queues_a_group_tap() {
+        fn view(
+            state: &(LiveState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(LiveState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (LiveState::new(live()), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("live-group-1");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::LiveGroupAt(1)]);
+    }
+
+    #[test]
+    fn wide_view_shows_the_group_sidebar() {
+        let state = LiveState::new(live());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &LiveState, _cx: &mut rune::Cx<LiveState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("live-groups-title").is_some());
+        assert!(rt.find("live-group-0").is_some());
+        assert!(rt.find("live-group-1").is_some());
+        assert!(rt.find("live-group").is_some(), "保留当前分组胶囊键");
     }
 
     #[test]

@@ -468,6 +468,28 @@ live 9 / settings 47 / plugins 2 / app 224）、`bash scripts/rune-pkg.sh verify
 （`pholix_audio` 未在 wasm 目标编译）与 `src/app/cast.rs`（`pholix_dlna`/`soap_call_text`）报错，属本轮未触及的
 wasm cfg 缺口，未在本次 UI 改动中修复。
 
+## UI 视觉重做（2026-12-26，第三轮：Search / Live / Detail 交互补齐）
+
+按 `docs/ui-parity.md` §4 的剩余缺口继续对齐 TV 的交互结构：
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| Search 软键盘 | 完成 | 宽屏左栏 24pt 搜索条 + TV 40×40 软键盘（`KeyboardAdapter` 的 A–Z/0–9 共 36 字符 + 7 列网格，`CustomKeyboard` 的 ←/→/退格/清空/搜索控制行与 20 字符上限）；`TextEdit` 光标处插入/删除/移动，手机竖屏隐藏软键盘沿用系统输入 |
+| Search 搜索记录 | 完成 | 复刻 TV `RecordAdapter`：最多 9 条、去重置顶、点击记录即搜；`Settings.search_records` 落 `settings.json`，`open_search` 注入、`SearchAction::Start` 记录并保存；`SearchState.begin_search(keyword)` 同步输入框/清空旧结果，输入变化后旧结果不再被 Enter 误开（重新搜索） |
+| Search 布局 | 完成 | 宽屏左键盘/右结果两栏、手机单栏；结果改两列 TV 海报卡（年份/站点/备注角标）；headless `search` 960×600 与 390×844 布局 `warnings: []` |
+| Live 分组侧栏 | 完成 | 复刻 TV `activity_live.xml` 的 group/channel 两列：宽屏左 200pt 分组列（点击直选 `Tap::LiveGroupAt(index)`，频道焦点回第一、重排封面）、右频道列；保留顶部当前分组胶囊 `live-group`（`Tap::LiveGroup` 循环）；手机竖屏隐藏侧栏；`LiveState::select_group` |
+| Detail 简介展开 | 完成 | 复刻 TV `VideoActivity` 的「详情」动作：信息区动作行新增 `detail-plot-toggle`（详情/收起），展开显示完整简介、收起沿用 160 字折叠；`DetailState.plot_expanded`，不再改 app 状态机 |
+| 文档 | 完成 | `docs/ui-parity.md` 更新页面状态与 §4 缺口（热词/联想词与注音键盘、EPG 列、16:9 预览等）；新增第三轮验证记录 |
+| 测试 | 完成 | search 9（软键盘编辑/20 字限制、记录去重置顶、点击记录即搜、键盘与记录渲染）、live 12（侧栏选择/点击排队/Taps）、detail 9（详情展开与收起）、settings 47、ui 10、app 225 全过 |
+| 取证 | 完成 | `rune-pkg headless --scene search --scene live-list --scene detail --theme dark --size 960x600` 与 390×844 均通过，布局 `warnings: []`；截图 `target/dev/headless/{search,live-list,detail}-dark.png`、`target/dev/headless-compact/headless/*.png` |
+
+门禁：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + `search/live/detail/settings` feature + `pholix-app`，`--all-targets -D warnings`）、
+`bash scripts/arch-check.sh`（ok (31 crates)）、`cargo test`（ui 10 / search 9 / live 12 / detail 9 / settings 47 / app 225）、
+`bash scripts/rune-pkg.sh verify`（home golden 仍逐字节一致）。
+
+已知无关失败同第二轮：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
+的 wasm cfg 依赖上报错。
+
 ## 下一步计划（2026-12-25）
 
 依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。

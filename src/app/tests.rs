@@ -1882,6 +1882,49 @@ fn live_group_tap_switches_the_group() {
 }
 
 #[test]
+fn live_group_sidebar_tap_selects_the_group() {
+    let live = pholix_live::model::Live {
+        groups: vec![
+            pholix_live::model::Group {
+                name: "央视".to_owned(),
+                channel: vec![pholix_live::model::Channel {
+                    name: "CCTV1".to_owned(),
+                    ..pholix_live::model::Channel::default()
+                }],
+                ..pholix_live::model::Group::default()
+            },
+            pholix_live::model::Group {
+                name: "卫视".to_owned(),
+                channel: vec![pholix_live::model::Channel {
+                    name: "湖南".to_owned(),
+                    ..pholix_live::model::Channel::default()
+                }],
+                ..pholix_live::model::Group::default()
+            },
+        ],
+        ..pholix_live::model::Live::default()
+    };
+    let mut state = AppState {
+        screen: Screen::Live,
+        live: Some(LiveState::new(live)),
+        ..AppState::default()
+    };
+    assert!(state.apply_tap(pholix_ui::Tap::LiveGroupAt(1)));
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .and_then(LiveState::selected_channel_name)
+            .as_deref(),
+        Some("湖南")
+    );
+    assert!(
+        !state.apply_tap(pholix_ui::Tap::LiveGroupAt(9)),
+        "越界分组不改变状态"
+    );
+}
+
+#[test]
 fn settings_screen_opens_navigates_and_returns() {
     let mut state = AppState::default();
     assert!(state.open_settings());
@@ -2293,7 +2336,27 @@ fn search_runs_and_opens_the_selected_hit() {
     assert_eq!(state.screen, Screen::Search);
     assert!(state.handle_search_action(SearchAction::Start("测试".to_owned())));
     assert!(state.pending.is_some(), "搜索应在后台线程执行");
-
+    assert_eq!(
+        state
+            .settings
+            .settings()
+            .search_records
+            .first()
+            .map(String::as_str),
+        Some("测试"),
+        "搜索应记入设置里的搜索记录"
+    );
+    state.search = None;
+    assert!(state.open_search());
+    assert_eq!(
+        state
+            .search
+            .as_ref()
+            .and_then(|search| search.records().first())
+            .map(String::as_str),
+        Some("测试"),
+        "重新打开搜索页应带出搜索记录"
+    );
     assert!(state.apply_loaded(Loaded::Search(vec![catalog::SearchHit {
         site: site.clone(),
         vod: Vod {

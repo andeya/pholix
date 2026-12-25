@@ -481,6 +481,8 @@ pub enum Tap {
     Live(usize),
     /// 直播分组标题：点一次切到下一组。
     LiveGroup,
+    /// 直播分组侧栏：直接选中第几组（TV `CustomLiveListView` 的分组列）。
+    LiveGroupAt(usize),
     /// 直播源标题：点一次切到下一个配置源。
     LiveSource,
     Search(usize),

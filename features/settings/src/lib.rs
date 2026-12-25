@@ -109,6 +109,8 @@ pub struct Settings {
     pub language: String,
     /// 启动时自动检查更新（TV `Setting.getUpdate`，默认开）。
     pub update: bool,
+    /// 搜索记录（TV `Setting.getKeyword`，最多 9 条、新的在前）。
+    pub search_records: Vec<String>,
 }
 
 /// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
@@ -133,6 +135,17 @@ impl Default for TranslationServiceSetting {
 }
 
 impl Settings {
+    /// 记一条搜索记录：去重、置顶、最多 9 条（TV `RecordAdapter.checkToAdd`）。
+    pub fn record_search(&mut self, keyword: &str) {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return;
+        }
+        self.search_records.retain(|item| item != keyword);
+        self.search_records.insert(0, keyword.to_owned());
+        self.search_records.truncate(9);
+    }
+
     /// 字幕站生效的 API key/token：本地设置非空优先，否则回退配置下发的 token
     /// （TV `SubtitleServiceSetting.getEffectiveToken`）。
     #[must_use]
@@ -492,6 +505,7 @@ impl Default for Settings {
             translation_priority: Vec::new(),
             language: String::new(),
             update: true,
+            search_records: Vec::new(),
         }
     }
 }

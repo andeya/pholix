@@ -3,7 +3,7 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{El, SurfaceFit, col, el, row, text};
+use rune::{El, SurfaceFit, Tx, col, el, row, text};
 
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
@@ -14,6 +14,8 @@ pub struct DetailState {
     episode_cursor: ListCursor,
     favorite: bool,
     cover: Option<rune::Image>,
+    /// TV `VideoActivity` 的「详情」按钮：展开/收起完整简介。
+    plot_expanded: bool,
 }
 
 impl DetailState {
@@ -34,6 +36,7 @@ impl DetailState {
             episode_cursor,
             favorite: false,
             cover: None,
+            plot_expanded: false,
         }
     }
 
@@ -253,10 +256,28 @@ impl DetailState {
                 .font(pholix_ui::tv::title_style())
                 .color(pal.ink),
         );
-        // TV VideoActivity 的动作行：收藏/换源都是与选集同款的可聚焦标签。
-        info = info.child(
-            row().w_full().child(
-                el().key("detail-favorite")
+        // TV VideoActivity 的动作行：收藏/详情都是与选集同款的可聚焦标签。
+        let mut actions = row().w_full().gap(8.0).child(
+            el().key("detail-favorite")
+                .h(36.0)
+                .px(14.0)
+                .radius(pholix_ui::tv::RADIUS_SHEET)
+                .fill(pal.fill_normal)
+                .border(1.0, pal.stroke_soft)
+                .center()
+                .child(
+                    text(if self.favorite {
+                        pholix_ui::t!("detail.favorite_on")
+                    } else {
+                        pholix_ui::t!("detail.favorite_off")
+                    })
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink),
+                ),
+        );
+        if !self.vod.vod_content.trim().is_empty() {
+            actions = actions.child(
+                el().key("detail-plot-toggle")
                     .h(36.0)
                     .px(14.0)
                     .radius(pholix_ui::tv::RADIUS_SHEET)
@@ -264,36 +285,21 @@ impl DetailState {
                     .border(1.0, pal.stroke_soft)
                     .center()
                     .child(
-                        text(if self.favorite {
-                            pholix_ui::t!("detail.favorite_on")
+                        text(if self.plot_expanded {
+                            pholix_ui::t!("detail.plot_collapse")
                         } else {
-                            pholix_ui::t!("detail.favorite_off")
+                            pholix_ui::t!("detail.plot_expand")
                         })
                         .font(pholix_ui::tv::label_style())
                         .color(pal.ink),
-                    ),
-            ),
-        );
-        info = info.child(
-            row().w_full().child(
-                el().key("detail-favorite")
-                    .h(36.0)
-                    .px(14.0)
-                    .radius(pholix_ui::tv::RADIUS_SHEET)
-                    .fill(pal.fill_normal)
-                    .border(1.0, pal.stroke_soft)
-                    .center()
-                    .child(
-                        text(if self.favorite {
-                            pholix_ui::t!("detail.favorite_on")
-                        } else {
-                            pholix_ui::t!("detail.favorite_off")
-                        })
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink),
-                    ),
-            ),
-        );
+                    )
+                    .on_press(|state: &mut Self, tx: &mut Tx| {
+                        state.plot_expanded = !state.plot_expanded;
+                        tx.request_poll();
+                    }),
+            );
+        }
+        info = info.child(actions);
         if !self.vod.vod_remarks.is_empty() {
             info = info.child(
                 text(self.vod.vod_remarks.clone())
@@ -336,7 +342,15 @@ impl DetailState {
                     .color(pal.ink_muted),
             );
         }
-        let plot = collapse_plot(&self.vod.vod_content, 160);
+        let plot = if self.plot_expanded {
+            self.vod
+                .vod_content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            collapse_plot(&self.vod.vod_content, 160)
+        };
         if !plot.is_empty() {
             info = info.child(
                 text(plot)
@@ -596,6 +610,29 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("episode-1").is_some());
         assert!(rt.find("picker-help").is_some());
+    }
+
+    #[test]
+    fn plot_toggle_expands_and_collapses_the_description() {
+        let mut value = vod();
+        value.vod_content = "长简介".repeat(60);
+        let mut rt = rune::Runtime::new(
+            DetailState::new(value),
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-plot").is_some());
+        assert!(rt.find("detail-plot-toggle").is_some());
+        rt.click("detail-plot-toggle");
+        rt.frame(0.1);
+        assert!(rt.state.plot_expanded, "点击详情应展开简介");
+        rt.click("detail-plot-toggle");
+        rt.frame(0.2);
+        assert!(!rt.state.plot_expanded, "再次点击应收起简介");
     }
 
     #[test]

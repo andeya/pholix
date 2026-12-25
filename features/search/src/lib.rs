@@ -1,8 +1,18 @@
-//! `search` 页面：关键词输入与跨站结果列表；不自己发请求，只把动作交给 app。
+//! `search` 页面：关键词输入、TV 软键盘、搜索记录与跨站结果列表。
+//!
+//! 不自己发请求；搜索与打开结果通过 [`SearchAction`] 交回 app。
+//! 键盘与记录点击在页面内部直接改输入框，再排一个 `Start` 动作。
 
 use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+
+/// TV `KeyboardAdapter` 的关键词上限：20 个字符（`length() > 19` 拒绝继续输入）。
+const MAX_KEYWORD_CHARS: usize = 20;
+/// TV `RecordAdapter` 的搜索记录上限：最近 9 条，去重后置顶。
+pub const MAX_RECORDS: usize = 9;
+/// TV 软键盘字符：A–Z + 0–9（TV 默认英文键盘；注音键盘见 `KeyboardAdapter.twList`）。
+const KEYBOARD_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 /// 一条跨站搜索结果。
 #[derive(Debug, Clone)]
@@ -28,6 +38,10 @@ pub struct SearchState {
     cursor: ListCursor,
     action: Option<SearchAction>,
     loading: bool,
+    /// 当前结果对应的关键词；`None` 表示结果由外部直接塞入（测试/旧路径）。
+    searched: Option<String>,
+    /// 搜索记录（TV `Setting.getKeyword`，最多 9 条、新的在前）。
+    records: Vec<String>,
 }
 
 impl Default for SearchState {
@@ -38,6 +52,8 @@ impl Default for SearchState {
             cursor: ListCursor::new(0),
             action: None,
             loading: false,
+            searched: None,
+            records: Vec::new(),
         }
     }
 }
@@ -46,10 +62,9 @@ impl SearchState {
     /// 用上一次的关键词重新打开页面。
     #[must_use]
     pub fn with_keyword(keyword: &str) -> Self {
-        Self {
-            input: TextEdit::new(keyword),
-            ..Self::default()
-        }
+        let mut state = Self::default();
+        state.set_input(keyword);
+        state
     }
 
     #[must_use]
@@ -57,8 +72,48 @@ impl SearchState {
         self.input.text.trim()
     }
 
+    /// 灌入搜索记录（来自设置）；重复/空白记录被忽略。
+    pub fn set_records(&mut self, records: impl IntoIterator<Item = String>) {
+        self.records.clear();
+        for record in records {
+            let record = record.trim();
+            if record.is_empty() || self.records.iter().any(|item| item == record) {
+                continue;
+            }
+            self.records.push(record.to_owned());
+            if self.records.len() >= MAX_RECORDS {
+                break;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn records(&self) -> &[String] {
+        &self.records
+    }
+
+    /// 记一条搜索记录：去重、置顶、截到 9 条（TV `RecordAdapter.checkToAdd`）。
+    pub fn record(&mut self, keyword: &str) {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return;
+        }
+        self.records.retain(|item| item != keyword);
+        self.records.insert(0, keyword.to_owned());
+        self.records.truncate(MAX_RECORDS);
+    }
+
     pub fn set_loading(&mut self, loading: bool) {
         self.loading = loading;
+    }
+
+    /// 开始一次搜索：同步输入框、清空旧结果并记下本次关键词对应的结果。
+    pub fn begin_search(&mut self, keyword: &str) {
+        self.set_input(keyword);
+        self.searched = Some(keyword.to_owned());
+        self.loading = true;
+        self.hits.clear();
+        self.cursor = ListCursor::new(0);
     }
 
     /// 用新结果替换列表，光标回到第一条。
@@ -100,12 +155,22 @@ impl SearchState {
         self.action.take()
     }
 
+    /// 结果是否对应当前输入框里的关键词。
+    fn results_current(&self) -> bool {
+        !self.hits.is_empty()
+            && (self.searched.is_none() || self.searched.as_deref() == Some(self.keyword()))
+    }
+
     fn submit(&mut self) {
-        self.action = Some(if self.hits.is_empty() {
-            SearchAction::Start(self.keyword().to_owned())
-        } else {
-            SearchAction::Open(self.cursor.index())
-        });
+        if self.results_current() {
+            self.action = Some(SearchAction::Open(self.cursor.index()));
+            return;
+        }
+        let keyword = self.keyword().to_owned();
+        if keyword.is_empty() {
+            return;
+        }
+        self.action = Some(SearchAction::Start(keyword));
     }
 
     /// 点击选中；越界返回 `false`。
@@ -113,10 +178,90 @@ impl SearchState {
         self.cursor.select(index)
     }
 
-    /// 输入框与结果同页；方向键移结果，Enter 先搜索再打开选中项。
+    /// 把输入框改成 `text` 并把光标放到末尾。
+    fn set_input(&mut self, text: &str) {
+        self.input.text = text.to_owned();
+        self.input.anchor = self.input.text.len();
+        self.input.focus = self.input.text.len();
+    }
+
+    /// 点击记录/热词：填入关键词并立即发起搜索（TV `SearchActivity.onItemClick`）。
+    fn pick_word(&mut self, word: &str) {
+        let word = word.trim();
+        if word.is_empty() {
+            return;
+        }
+        self.set_input(word);
+        self.hits.clear();
+        self.cursor = ListCursor::new(0);
+        self.searched = None;
+        self.action = Some(SearchAction::Start(word.to_owned()));
+    }
+
+    /// 把光标夹到文本长度内的字符边界。
+    fn caret(&self) -> usize {
+        let mut focus = self.input.focus.min(self.input.text.len());
+        while focus > 0 && !self.input.text.is_char_boundary(focus) {
+            focus -= 1;
+        }
+        focus
+    }
+
+    /// 在光标处插入一个字符；超过 20 个字符拒绝（TV `CustomKeyboard.onTextClick`）。
+    fn type_char(&mut self, ch: char) {
+        if self.input.text.chars().count() >= MAX_KEYWORD_CHARS {
+            return;
+        }
+        let mut text = self.input.text.clone();
+        let focus = self.caret();
+        text.insert(focus, ch);
+        self.input.text = text;
+        self.input.focus = focus + ch.len_utf8();
+        self.input.anchor = self.input.focus;
+    }
+
+    /// 删除光标前一个字符（TV `CustomKeyboard.onBackspace`）。
+    fn backspace(&mut self) {
+        let focus = self.caret();
+        if focus == 0 {
+            return;
+        }
+        let previous = self.input.text[..focus]
+            .char_indices()
+            .last()
+            .map_or(0, |(index, _)| index);
+        self.input.text.replace_range(previous..focus, "");
+        self.input.focus = previous;
+        self.input.anchor = previous;
+    }
+
+    /// 光标左/右移一个字符（TV `CustomKeyboard.onMoveLeft/onMoveRight`）。
+    fn move_caret(&mut self, forward: bool) {
+        let focus = self.caret();
+        let next = if forward {
+            self.input.text[focus..]
+                .chars()
+                .next()
+                .map_or(focus, |ch| focus + ch.len_utf8())
+        } else {
+            self.input.text[..focus]
+                .char_indices()
+                .last()
+                .map_or(0, |(index, _)| index)
+        };
+        self.input.focus = next;
+        self.input.anchor = next;
+    }
+
+    fn clear_input(&mut self) {
+        self.set_input("");
+    }
+
+    /// 输入框与软键盘同页：宽屏左栏为输入 + 键盘、右栏为结果/搜索记录；手机竖屏单栏。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
+        let compact = pholix_ui::responsive::current().uses_bottom_nav();
         let field = text_input(&self.input, pholix_ui::tv::setting_style().lh(26.0))
             .key("search-input")
             .single_line()
@@ -147,26 +292,79 @@ impl SearchState {
             .fill(pal.fill_normal)
             .border(1.0, pal.stroke_soft)
             .child(field);
-        let mut rows = col().key("search").w_full().gap(8.0);
-        if self.loading {
-            rows = rows.child(
-                text(pholix_ui::t!("search.loading"))
-                    .key("search-loading")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
-            );
-        } else if self.hits.is_empty() {
-            rows = rows.child(
-                text(pholix_ui::t!("search.empty"))
-                    .key("search-empty")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
+        let results = self.results_view(theme);
+        if compact {
+            return pholix_ui::page(
+                pholix_ui::t!("search.title"),
+                theme,
+                col().w_full().gap(12.0).child(search_bar).child(results),
             );
         }
+        let left = col()
+            .w(316.0)
+            .gap(12.0)
+            .child(search_bar)
+            .child(self.keyboard_view(theme));
+        let right = col().grow(1.0).min_w(0.0).child(results);
+        pholix_ui::page(
+            pholix_ui::t!("search.title"),
+            theme,
+            row()
+                .w_full()
+                .gap(24.0)
+                .items_start()
+                .child(left)
+                .child(right),
+        )
+    }
+
+    /// 右侧内容：加载中 / 当前结果 / 搜索记录与提示。
+    fn results_view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
+        if self.loading {
+            return text(pholix_ui::t!("search.loading"))
+                .key("search-loading")
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted);
+        }
+        if self.results_current() {
+            return self.hits_view(theme);
+        }
+        // 当前关键词已经搜过一次且没有结果：显示空态。
+        let searched_current =
+            self.searched.as_deref() == Some(self.keyword()) && !self.input.text.trim().is_empty();
+        if searched_current {
+            return text(pholix_ui::t!("search.empty"))
+                .key("search-empty")
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted);
+        }
+        let mut rows = col().w_full().gap(12.0);
+        if !self.records.is_empty() {
+            rows = rows
+                .child(pholix_ui::section_header(
+                    "search-records-title",
+                    pholix_ui::t!("search.records"),
+                    None,
+                    theme,
+                ))
+                .child(self.records_view(theme));
+        }
+        rows.child(
+            text(pholix_ui::t!("search.help"))
+                .key("search-help")
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted),
+        )
+    }
+
+    fn hits_view(&self, theme: &pholix_ui::Theme) -> El {
         let mut cards = Vec::new();
         for (index, hit) in self.hits.iter().enumerate() {
             let name = if hit.vod.vod_name.is_empty() {
@@ -188,20 +386,139 @@ impl SearchState {
                 pholix_ui::Tap::Search(index),
             ));
         }
-        pholix_ui::page(
-            pholix_ui::t!("search.title"),
-            theme,
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(search_bar)
-                .child(rows)
-                .child(pholix_ui::poster_grid(
-                    cards,
-                    pholix_ui::responsive::current_columns(),
-                )),
-        )
+        // 宽屏时右栏比整页窄，固定两列避免行溢出；手机竖屏也是两列。
+        pholix_ui::poster_grid(cards, 2)
     }
+
+    fn records_view(&self, theme: &pholix_ui::Theme) -> El {
+        let mut chips = row().w_full().flex_wrap().gap(8.0).key("search-records");
+        for (index, record) in self.records.iter().enumerate() {
+            let word = record.clone();
+            chips = chips.child(
+                search_chip(record, format!("search-record-{index}"), theme).on_press(
+                    move |state: &mut Self, tx: &mut Tx| {
+                        state.pick_word(&word);
+                        tx.request_poll();
+                    },
+                ),
+            );
+        }
+        chips
+    }
+
+    /// TV 软键盘（`CustomKeyboard` + `KeyboardAdapter`）：控制行 + 7 列字符网格。
+    fn keyboard_view(&self, theme: &pholix_ui::Theme) -> El {
+        let mut controls = row().w_full().gap(6.0);
+        controls = controls
+            .child(search_key(
+                "←",
+                "search-key-left".to_owned(),
+                theme,
+                |state, tx| {
+                    state.move_caret(false);
+                    tx.request_poll();
+                },
+            ))
+            .child(search_key(
+                "→",
+                "search-key-right".to_owned(),
+                theme,
+                |state, tx| {
+                    state.move_caret(true);
+                    tx.request_poll();
+                },
+            ))
+            .child(search_key(
+                "退格",
+                "search-key-backspace".to_owned(),
+                theme,
+                |state, tx| {
+                    state.backspace();
+                    tx.request_poll();
+                },
+            ))
+            .child(search_key(
+                "清空",
+                "search-key-clear".to_owned(),
+                theme,
+                |state, tx| {
+                    state.clear_input();
+                    tx.request_poll();
+                },
+            ))
+            .child(search_key(
+                "搜索",
+                "search-key-submit".to_owned(),
+                theme,
+                |state, tx| {
+                    state.submit();
+                    tx.request_poll();
+                },
+            ));
+        let keys: Vec<El> = KEYBOARD_CHARS
+            .chars()
+            .map(|ch| {
+                search_key(
+                    &ch.to_string(),
+                    format!("search-key-{ch}"),
+                    theme,
+                    move |state, tx| {
+                        state.type_char(ch);
+                        tx.request_poll();
+                    },
+                )
+            })
+            .collect();
+        col()
+            .key("search-keyboard")
+            .w_full()
+            .gap(8.0)
+            .child(controls)
+            .child(pholix_ui::grid_of(keys, 7, 6.0))
+    }
+}
+
+/// 搜索记录标签：TV `selector_item_round` 的圆角胶囊。
+fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .h(36.0)
+        .px(14.0)
+        .radius(pholix_ui::tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .center()
+        .child(
+            text(label.to_owned())
+                .font(pholix_ui::tv::body_style())
+                .color(pal.ink)
+                .max_lines(1),
+        )
+}
+
+/// 软键盘单键：40×40，TV `shape_keyboard_normal` 的 4dp 圆角与 `black_20` 底色。
+fn search_key(
+    label: &str,
+    key: String,
+    theme: &pholix_ui::Theme,
+    action: impl Fn(&mut SearchState, &mut Tx) + 'static,
+) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .h(40.0)
+        .min_w(40.0)
+        .px(if label.chars().count() > 1 { 10.0 } else { 0.0 })
+        .radius(pholix_ui::tv::RADIUS_ITEM)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .center()
+        .child(
+            text(label.to_owned())
+                .font(pholix_ui::tv::body_style())
+                .color(pal.ink)
+                .max_lines(1),
+        )
+        .on_press(move |state: &mut SearchState, tx: &mut Tx| action(state, tx))
 }
 
 #[cfg(test)]
@@ -256,5 +573,118 @@ mod tests {
             state.selected().map(|hit| hit.vod.vod_name.as_str()),
             Some("C")
         );
+    }
+
+    #[test]
+    fn editing_after_results_searches_again() {
+        let mut state = SearchState::default();
+        state.begin_search("测试");
+        state.set_hits(vec![hit("A")]);
+        state.submit();
+        assert_eq!(state.take_action(), Some(SearchAction::Open(0)));
+        state.type_char('2');
+        state.submit();
+        assert_eq!(
+            state.take_action(),
+            Some(SearchAction::Start("测试2".to_owned()))
+        );
+    }
+
+    #[test]
+    fn keyboard_edits_at_the_caret_and_stops_at_twenty_chars() {
+        let mut state = SearchState::default();
+        for ch in ['A', 'B', 'C'] {
+            state.type_char(ch);
+        }
+        state.move_caret(false);
+        state.type_char('X');
+        assert_eq!(state.input.text, "ABXC");
+        state.backspace();
+        assert_eq!(state.input.text, "ABC");
+        let mut long = SearchState::default();
+        for _ in 0..25 {
+            long.type_char('A');
+        }
+        assert_eq!(long.input.text.chars().count(), MAX_KEYWORD_CHARS);
+        long.clear_input();
+        assert!(long.input.text.is_empty());
+    }
+
+    #[test]
+    fn records_dedup_newest_first_and_cap_at_nine() {
+        let mut state = SearchState::default();
+        for item in ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"] {
+            state.record(item);
+        }
+        assert_eq!(state.records().len(), MAX_RECORDS);
+        assert_eq!(state.records()[0], "十");
+        assert!(!state.records().iter().any(|item| item == "一"));
+        state.record("五");
+        assert_eq!(state.records()[0], "五");
+        assert_eq!(
+            state.records().iter().filter(|item| *item == "五").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn picking_a_record_searches_that_word() {
+        let mut state = SearchState::default();
+        state.set_records(["记录甲".to_owned(), "记录乙".to_owned()]);
+        state.set_hits(vec![hit("A")]);
+        state.pick_word("记录乙");
+        assert_eq!(state.keyword(), "记录乙");
+        assert!(state.hits().is_empty(), "点击记录后旧结果作废");
+        assert_eq!(
+            state.take_action(),
+            Some(SearchAction::Start("记录乙".to_owned()))
+        );
+    }
+
+    #[test]
+    fn records_are_clickable_and_render_when_idle() {
+        let mut state = SearchState::default();
+        state.set_records(["记录甲".to_owned()]);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-records-title").is_some());
+        assert!(rt.find("search-record-0").is_some());
+        rt.click("search-record-0");
+        assert_eq!(rt.state.keyword(), "记录甲");
+        assert_eq!(
+            rt.state.take_action(),
+            Some(SearchAction::Start("记录甲".to_owned()))
+        );
+    }
+
+    #[test]
+    fn wide_view_renders_keyboard_controls_and_character_keys() {
+        let state = SearchState::default();
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-input").is_some());
+        assert!(rt.find("search-keyboard").is_some());
+        for key in [
+            "search-key-A",
+            "search-key-0",
+            "search-key-backspace",
+            "search-key-submit",
+        ] {
+            assert!(rt.find(key).is_some(), "软键盘应渲染 {key}");
+        }
     }
 }
