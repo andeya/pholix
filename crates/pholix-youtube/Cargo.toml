@@ -9,9 +9,9 @@ publish = false
 workspace = true
 
 [dependencies]
+pholix-decode = { path = "../pholix-decode" }
 pholix-playback = { path = "../pholix-playback" }
 serde_json = "1"
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4"] }
 url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

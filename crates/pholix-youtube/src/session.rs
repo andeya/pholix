@@ -1,11 +1,10 @@
-//! 把 extract / transport / demux / audio 串成一次播放会话。
+//! 把 extract / transport / demux 串成一次播放会话。
 //!
 //! 会话只负责「请求一批分段 → 按 itag 拆轨 → 音频解成 PCM」；视频字节交给宿主媒体后端，
 //! 时钟同步由调用方用 `Player::presented_time()` 完成。
 
 use pholix_playback::sabr::{Itag, SabrError, SabrSession, Segment};
 
-use crate::audio::{self, DecodedAudio};
 use crate::demux;
 use crate::extract::{ClientInfo, Extraction, Format};
 use crate::transport::{Transport, TransportError};
@@ -16,7 +15,7 @@ pub struct Batch {
     /// 视频轨的 fMP4 字节（init + media 顺序拼接）。
     pub video: Vec<u8>,
     /// 音频轨解出的 PCM；没有音频轨或解码失败时为 `None`（回退平台解码）。
-    pub audio: Option<DecodedAudio>,
+    pub audio: Option<Pcm>,
 }
 
 /// 会话错误：格式选择、传输或音频解码。
@@ -117,7 +116,7 @@ impl Session {
         let audio = tracks
             .get(&self.audio.itag)
             .cloned()
-            .and_then(|bytes| audio::decode_audio(bytes).ok());
+            .and_then(|bytes| decode_audio(bytes, Some("audio/mp4")).ok());
         Ok(Batch { video, audio })
     }
 }

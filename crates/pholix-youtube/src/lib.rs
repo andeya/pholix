@@ -3,7 +3,6 @@
 //! 协议状态机与 UMP 分帧在 `pholix-playback::sabr`；这里只做网络与容器拼接，
 //! 播放器解复用、DASH 清单解析仍归宿主。
 
-pub mod audio;
 pub mod demux;
 pub mod extract;
 #[cfg(test)]

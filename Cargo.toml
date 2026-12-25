@@ -45,6 +45,9 @@ pholix-live = { path = "crates/pholix-live" }
 pholix-platform = { path = "crates/pholix-platform" }
 pholix-webview = { path = "crates/pholix-webview" }
 pholix-net = { path = "crates/pholix-net" }
+pholix-audio = { path = "crates/pholix-audio" }
+pholix-decode = { path = "crates/pholix-decode" }
+url = "2"
 pholix-playback = { path = "crates/pholix-playback" }
 pholix-spider = { path = "crates/pholix-spider" }
 pholix-store = { path = "crates/pholix-store" }
