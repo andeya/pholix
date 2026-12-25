@@ -4,4 +4,6 @@ cc_over_10=164 dup_ge_080=175 dup_ge_090=4
 #   youtube/testing 的常量块、audio/dlna 的 TransportState 串、
 #   delete_config/delete_history 的薄委托、两处跨域同名枚举串。
 #   cc_over_10 仍 164（只有跨过阈值才计入；dispatch_with 85→49 仍 >10）。
-#   Result<_, String> 46 → 30（pholix-subtitle 16 处改为 ParseError）。
+#   Result<_, String> 库内仍 46（分布：js/html 12、js/lib 8、server/spider 7、
+#   remote 7、py 5、dlna 3、net 2、playback 1…）；pholix-subtitle 已在更早一轮
+#   全部改成 ParseError，故不在本清单内。
