@@ -2,7 +2,8 @@
 
 > 架构与分层以 `docs/architecture.md` 为准；本文只登记状态与缺口。
 
-> 证据口径：TV `9dfad5808`（Bump app version to 5.9.8），Pholix `676b34b`，2026-12-25 实测。
+> 证据口径：TV `9dfad5808`（Bump app version to 5.9.8），Pholix `b1605d6`，2026-12-25 实测。
+> 架构与分层见 `docs/architecture.md`；体积/性能见 `docs/size-budget.md`。
 > 行数均为 `*.java` / `*.rs` 源文件行数，不含测试与生成物。
 
 ## 结论
@@ -28,7 +29,7 @@
 | --- | --- | --- |
 | 代码行数 | 116,526 | 82,153 |
 | 测试 | 0 | 801 个 `#[test]` |
-| 模块 | 15 个包 | 33 个 crate |
+| 模块 | 15 个包 | 22 个 crate + 9 个 feature |
 
 行数不能直接相除。Pholix 不包含三类代码，它们由 Rune 运行时替代：Android 生命周期胶水、`ui/dialog` 与 `ui/custom`（合计 14,204 行）、ExoPlayer/mpv 两套引擎内核（3,336 行）。
 
