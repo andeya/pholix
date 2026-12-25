@@ -725,17 +725,30 @@ mod tests {
         serde_json::from_slice(&response.body).unwrap()
     }
 
+    /// 轮询到指定状态。用**截止时间**而不是固定次数：整套测试并行跑时 CPU 被抢，
+    /// 固定 2 秒上限会把「慢」误判成「失败」（本测试曾因此偶发失败）。
     fn wait_state(manager: &DownloadManager, id: &str, wanted: &str) -> serde_json::Value {
-        for _ in 0..400 {
+        wait_until(manager, id, |state| state["state"] == wanted)
+            .unwrap_or_else(|| panic!("download did not reach {wanted}"))
+    }
+
+    /// 轮询到 `predicate` 成立；10 秒截止。
+    fn wait_until(
+        manager: &DownloadManager,
+        id: &str,
+        predicate: impl Fn(&serde_json::Value) -> bool,
+    ) -> Option<serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
             let response = post(manager, "/download/status", &[("id", id)]);
             assert_eq!(response.status, 200);
             let state = json(&response);
-            if state["state"] == wanted {
-                return state;
+            if predicate(&state) {
+                return Some(state);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("download did not reach {wanted}");
+        None
     }
 
     #[test]
@@ -784,7 +797,9 @@ mod tests {
         let body: Vec<u8> = (0..64 * 1024).map(|index| (index % 251) as u8).collect();
         let payload = body.clone();
         let server = TestServer::start(move |head, stream| {
-            serve(head, stream, &payload, 2048, Duration::from_millis(10));
+            // 每块 50 ms：32 块约 1.6 s，暂停/取消请求必然落在传输中途。用 10 ms 时
+            // 传输 320 ms 就结束了，并行跑满 CPU 时会先在暂停请求到达前完成，表现为偶发失败。
+            serve(head, stream, &payload, 2048, Duration::from_millis(50));
         });
         let manager = DownloadManager::new(&root);
         let url = format!("http://{}/big.bin", server.addr);
@@ -803,16 +818,14 @@ mod tests {
         );
         assert_eq!(conflict.status, 409);
 
-        let mut progressed = false;
-        for _ in 0..200 {
-            let state = json(&post(&manager, "/download/status", &[("id", &id)]));
-            if state["downloaded"].as_u64().unwrap_or(0) >= 2048 {
-                progressed = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(progressed, "download should make progress before pause");
+        assert!(
+            wait_until(&manager, &id, |state| state["downloaded"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 2048)
+            .is_some(),
+            "download should make progress before pause"
+        );
 
         let paused = post(&manager, "/download/pause", &[("id", &id)]);
         assert_eq!(paused.status, 200);
@@ -839,7 +852,7 @@ mod tests {
                 stream,
                 &cancel_payload,
                 2048,
-                Duration::from_millis(10),
+                Duration::from_millis(50),
             );
         });
         let cancel_url = format!("http://{}/cancel.bin", cancel_server.addr);
@@ -850,13 +863,14 @@ mod tests {
         );
         assert_eq!(response.status, 200);
         let cancel_id = json(&response)["id"].as_str().unwrap().to_owned();
-        for _ in 0..200 {
-            let state = json(&post(&manager, "/download/status", &[("id", &cancel_id)]));
-            if state["downloaded"].as_u64().unwrap_or(0) >= 2048 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(
+            wait_until(&manager, &cancel_id, |state| state["downloaded"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 2048)
+            .is_some(),
+            "cancel 前也要先有进展，否则这条用例证明不了「取消保留已下载部分」"
+        );
         let cancelled = post(&manager, "/download/cancel", &[("id", &cancel_id)]);
         assert_eq!(cancelled.status, 200);
         wait_state(&manager, &cancel_id, "cancelled");

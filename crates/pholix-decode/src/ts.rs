@@ -43,7 +43,7 @@ impl Demuxed {
 /// 只用来分流（TS vs 普通容器），不校验里面的表。
 #[must_use]
 pub fn looks_like_transport_stream(bytes: &[u8]) -> bool {
-    let Ok(start) = bytes.iter().position(|byte| *byte == SYNC).ok_or(()) else {
+    let Some(start) = bytes.iter().position(|byte| *byte == SYNC) else {
         return false;
     };
     let needed = start + PACKET * 2 + 1;
@@ -183,12 +183,22 @@ fn split_section(body: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 /// 去掉 PES 头，返回 ES 负载。
+///
+/// `PES_packet_length` 非 0 时以它为准：该长度覆盖头部之后的所有字节，尾部若有多余
+/// 填充（TS 剩余空间）就不该算进码流。为 0 表示不定长（音频常用），取到包尾。
 fn parse_pes(body: &[u8]) -> Option<&[u8]> {
     if body.len() < 9 || body[0] != 0 || body[1] != 0 || body[2] != 1 {
         return None;
     }
+    let declared = usize::from(u16::from_be_bytes([body[4], body[5]]));
     let header_len = usize::from(body[8]);
-    body.get(9 + header_len..)
+    let payload = body.get(9 + header_len..)?;
+    if declared == 0 {
+        return Some(payload);
+    }
+    // 声明长度包含 3 字节的 `00 00 01` 前缀、长度字段之后的全部内容。
+    let end = declared.saturating_sub(3 + header_len).min(payload.len());
+    payload.get(..end)
 }
 
 #[cfg(test)]
@@ -354,6 +364,17 @@ mod tests {
         let demuxed = demux(&bytes).unwrap();
         assert_eq!(demuxed.stream_type, 0x03);
         assert_eq!(demuxed.mime(), Some("audio/mpeg"));
+    }
+
+    #[test]
+    fn declared_pes_length_trims_trailing_stuffing() {
+        // 声明长度只覆盖 3 字节 ES 负载，包尾的多余字节不该进码流。
+        // PES_packet_length 覆盖长度字段之后的全部内容：flags(2)+header_len(1)+ES(3)=6。
+        let header: Vec<u8> = vec![0x00, 0x00, 0x01, 0xC0, 0x00, 0x06, 0x80, 0x00, 0x00];
+        let mut payload = header.to_vec();
+        payload.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xFF, 0xFF]);
+        let extracted = parse_pes(&payload).unwrap();
+        assert_eq!(extracted, &[0xAA, 0xBB, 0xCC]);
     }
 
     #[test]
