@@ -123,9 +123,28 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
   `desktop-shell`；Web 不用 `web-browser`（避免 SVG 图标与 uber-shaders）；移动端无
   `headless/devtools/cpu-boot`。
 
-实测（`bash scripts/rune-pkg.sh size`，打包产物在 `dist/`）：见 `docs/size-budget.md`。
+体积与性能的实测清单见 `docs/size-budget.md`（每次改档或改打包 flag 都要更新那张表）。
+
+
 
 ## 8. 已知缺口（唯一权威清单）
 
 全部登记在 `docs/platform-matrix.md`（平台能力）与 `docs/gaps-plan.md`（功能缺口），
 本文不复述；两者与本节的差异以它们为准并应同步更新。
+
+## 9. 调整计划（按证据排序，未完成项）
+
+度量见 `docs/quality-baseline.txt`（`bash scripts/quality.sh` 可重跑）。当前实测：
+`cc_over_10=164`、`dup_ge_080=190`、`dup_ge_090=9`（其中 3 组判定为允许的重复）、
+库内 `Result<_, String>` **46** 处、`src/app.rs` **12,271** 行。
+
+顺序原则：先钉行为（测试/golden），再切结构；每个单元一个提交、可独立回滚。
+
+| 单元 | 做什么 | 判据 |
+|---|---|---|
+| A. 应用层继续切分 | `src/app.rs` 按 concern 再抽出 `catalog.rs`（由根 `src/catalog.rs` 迁入）、`covers.rs`、`cast.rs`、`update.rs`、`remote.rs`、`danmaku.rs`；`app.rs` 目标 < 1,500 行 | app 219 项测试 + golden 逐字节不变 |
+| B. 复杂函数清零 | 剩余 CC > 10 的 164 个函数按 crate 分批：先 `pholix-server`/`pholix-js`/`pholix-remote`（交互真值），每次拆到 CC ≤ 10 并补行为测试 | `crapper` 该 crate 内 CC>10 = 0 |
+| C. 错误类型化收口 | 46 处 `Result<_, String>` 按 crate 分批：`js/html`(12) → `js/lib`(8) → `server/spider`(7) → `remote`(7) → 其余 | 每批 `clippy -D warnings` + crate 测试 |
+| D. 重复消除 | `dup_ge_090` 余下 6 组逐组抽公共函数；允许的 3 组保留并写明理由 | `dryer` ≥0.90 只剩已解释的组 |
+| E. 长片语音流式解码 | `src/speech.rs` 改为按分段喂 `Windows`（不再整段拼接），内存上界与 `MAX_SOURCE_BYTES` 解耦 | 新增流式测试（分段输入 → 与整段一致的分窗序列） |
+| F. 音频翻译 UI 接线 | 播放页「语音字幕」：自解码出声（`PcmPlayer` + 平台播放静音）、`realtime` 送流、`caption` 出轨 | 回环协议 + 真机 mac 手测 |
