@@ -615,64 +615,15 @@ fn dispatch_with(
     pairing: Option<&Pairing>,
     device: Option<&str>,
 ) -> Response {
-    if request.path == "/device" {
-        return match (request.method.as_str(), device) {
-            ("GET" | "HEAD", Some(device)) => {
-                Response::text(200, "application/json", device.to_owned())
-            }
-            ("GET" | "HEAD", None) => Response::text(404, "text/plain; charset=utf-8", "not found"),
-            _ => Response::text(405, "text/plain; charset=utf-8", "method not allowed"),
-        };
+    if let Some(response) = route_public(request, token, enabled, pairing, device) {
+        return response;
     }
-    if request.path == "/" && request.method == "GET" {
-        if let Some(pairing) = pairing {
-            if request.query.get("k").map(String::as_str) == Some(token) {
-                return page(token);
-            }
-            if pairing.touch(request).is_some() {
-                return page("");
-            }
-            return pair_page();
-        }
-        return page(&request.query.get("k").cloned().unwrap_or_default());
-    }
-    if request.path == "/pair" && request.method == "POST" {
-        let Some(pairing) = pairing else {
-            return Response::text(404, "text/plain; charset=utf-8", "not found");
-        };
-        return pair(request, pairing, enabled);
-    }
-    let merged = if request.method == "POST"
-        && matches!(
-            request.path.as_str(),
-            "/action" | "/remote" | "/remote/key" | "/remote/subtitle" | "/remote/danmaku"
-        )
-        && !request.body.is_empty()
-    {
-        let form = request.headers.get("content-type").is_some_and(|value| {
-            value
-                .to_ascii_lowercase()
-                .starts_with("application/x-www-form-urlencoded")
-        });
-        if !form {
-            return if request.path == "/action" {
-                Response::text(400, "application/json", r#"{"ok":false}"#)
-            } else {
-                remote_text(400, "Invalid form")
-            };
-        }
-        let mut merged = request.clone();
-        for (key, value) in pholix_server::parse_form(&request.body) {
-            merged.query.insert(key, value);
-        }
-        Some(merged)
-    } else {
-        None
+    let merged = match merge_form(request) {
+        Ok(merged) => merged,
+        Err(response) => return response,
     };
     let request = merged.as_ref().unwrap_or(request);
-    let authorized = request.query.get("k").map(String::as_str) == Some(token)
-        || pairing.is_some_and(|pairing| pairing.touch(request).is_some());
-    if !authorized {
+    if !authorized(request, token, pairing) {
         return Response::text(403, "text/plain; charset=utf-8", "forbidden");
     }
     if !enabled.load(Ordering::Relaxed) {
@@ -681,6 +632,93 @@ fn dispatch_with(
     if request.path == "/remote/screenshot" {
         return screenshot(request, actions, screenshot_busy);
     }
+    if request.path == "/action" {
+        return match request.method.as_str() {
+            "GET" | "POST" => action(request, commands, actions),
+            _ => not_found(),
+        };
+    }
+    match request.method.as_str() {
+        "GET" => route_get(request, commands, status),
+        "POST" => route_posts(request, commands, actions, status, keys),
+        _ => not_found(),
+    }
+}
+
+/// 无需会话授权的入口：设备信息、遥控首页与配对；都不匹配时返回 `None`。
+fn route_public(
+    request: &Request,
+    token: &str,
+    enabled: &AtomicBool,
+    pairing: Option<&Pairing>,
+    device: Option<&str>,
+) -> Option<Response> {
+    if request.path == "/device" {
+        return Some(match (request.method.as_str(), device) {
+            ("GET" | "HEAD", Some(device)) => {
+                Response::text(200, "application/json", device.to_owned())
+            }
+            ("GET" | "HEAD", None) => not_found(),
+            _ => Response::text(405, "text/plain; charset=utf-8", "method not allowed"),
+        });
+    }
+    if request.path == "/" && request.method == "GET" {
+        if let Some(pairing) = pairing {
+            if request.query.get("k").map(String::as_str) == Some(token) {
+                return Some(page(token));
+            }
+            if pairing.touch(request).is_some() {
+                return Some(page(""));
+            }
+            return Some(pair_page());
+        }
+        return Some(page(&request.query.get("k").cloned().unwrap_or_default()));
+    }
+    if request.path == "/pair" && request.method == "POST" {
+        let Some(pairing) = pairing else {
+            return Some(not_found());
+        };
+        return Some(pair(request, pairing, enabled));
+    }
+    None
+}
+
+/// 表单类请求把正文并进查询参数：只有五个遥控入口允许表单，且必须是 urlencoded。
+fn merge_form(request: &Request) -> Result<Option<Request>, Response> {
+    let takes_form = matches!(
+        request.path.as_str(),
+        "/action" | "/remote" | "/remote/key" | "/remote/subtitle" | "/remote/danmaku"
+    );
+    if request.method != "POST" || !takes_form || request.body.is_empty() {
+        return Ok(None);
+    }
+    let is_form = request.headers.get("content-type").is_some_and(|value| {
+        value
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+    });
+    if !is_form {
+        return Err(if request.path == "/action" {
+            Response::text(400, "application/json", r#"{"ok":false}"#)
+        } else {
+            remote_text(400, "Invalid form")
+        });
+    }
+    let mut merged = request.clone();
+    for (key, value) in pholix_server::parse_form(&request.body) {
+        merged.query.insert(key, value);
+    }
+    Ok(Some(merged))
+}
+
+/// 授权：`k` 查询参数等于会话 token，或配对握手仍在有效期内。
+fn authorized(request: &Request, token: &str, pairing: Option<&Pairing>) -> bool {
+    request.query.get("k").map(String::as_str) == Some(token)
+        || pairing.is_some_and(|pairing| pairing.touch(request).is_some())
+}
+
+/// 状态、封面与日志等只读路由。
+fn route_info(request: &Request, status: &Mutex<Status>) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/remote") => {
             let status = status
@@ -689,12 +727,99 @@ fn dispatch_with(
                 .unwrap_or_default();
             remote_json(200, &playback_json(&status))
         }
+        ("GET", "/remote/status") => {
+            let status = status
+                .lock()
+                .map(|status| status.clone())
+                .unwrap_or_default();
+            Response::text(200, "application/json", status_json(&status))
+        }
+        ("GET", "/media") => media_json(status),
+        ("GET", "/log/info") => {
+            let body = status.lock().map_or_else(
+                |_| r#"{"lines":[]}"#.to_owned(),
+                |status| {
+                    let lines = status
+                        .logs
+                        .iter()
+                        .map(|line| json(line))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(r#"{{"lines":[{lines}]}}"#)
+                },
+            );
+            Response::text(200, "application/json", body)
+        }
+        ("GET", "/remote/info") => {
+            let body = format!(
+                r#"{{"name":"Pholix","version":{},"device":{},"os":{},"arch":{},"buildType":{}}}"#,
+                json(env!("CARGO_PKG_VERSION")),
+                json(&format!(
+                    "{} {}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )),
+                json(std::env::consts::OS),
+                json(std::env::consts::ARCH),
+                json(if cfg!(debug_assertions) {
+                    "debug"
+                } else {
+                    "release"
+                })
+            );
+            Response::text(200, "application/json", body)
+        }
+        ("GET", "/remote/artwork") => {
+            let artwork = status
+                .lock()
+                .map(|status| status.artwork.clone())
+                .unwrap_or_default();
+            let key = request
+                .query
+                .get("key")
+                .map(String::as_str)
+                .unwrap_or_default();
+            if !is_artwork_key(key) {
+                Response::text(400, "text/plain; charset=utf-8", "invalid artwork key")
+            } else if artwork.is_empty() || key != artwork_key(&artwork) {
+                Response::text(404, "text/plain; charset=utf-8", "no artwork")
+            } else {
+                match artwork_response(&artwork) {
+                    Ok(response) => response,
+                    Err(error) => Response::text(
+                        502,
+                        "text/plain; charset=utf-8",
+                        format!("artwork failed: {error}"),
+                    ),
+                }
+            }
+        }
+        _ => not_found(),
+    }
+}
+
+/// 表单类遥控路由：遥控命令、按键按住态、字幕与弹幕开关。
+fn route_posts(
+    request: &Request,
+    commands: &Sender<Command>,
+    actions: &Sender<Action>,
+    status: &Mutex<Status>,
+    keys: &Mutex<KeyState>,
+) -> Response {
+    match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/remote") => remote_control(request, commands, status),
         ("POST", "/remote/key") => remote_key(request, commands, keys),
         ("POST", "/remote/subtitle") => {
             remote_media(request, actions, status, RemoteMedia::Subtitle)
         }
         ("POST", "/remote/danmaku") => remote_media(request, actions, status, RemoteMedia::Danmaku),
+        _ => not_found(),
+    }
+}
+
+/// 查询参数类遥控路由：码值、进度、音量、倍速、比例与轨道切换。
+fn route_params(request: &Request, commands: &Sender<Command>) -> Response {
+    match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/remote/key") => send_param(
             request,
             "code",
@@ -757,76 +882,22 @@ fn dispatch_with(
             Command::Scale,
             commands,
         ),
-        ("GET", "/remote/artwork") => {
-            let artwork = status
-                .lock()
-                .map(|status| status.artwork.clone())
-                .unwrap_or_default();
-            let key = request
-                .query
-                .get("key")
-                .map(String::as_str)
-                .unwrap_or_default();
-            if !is_artwork_key(key) {
-                Response::text(400, "text/plain; charset=utf-8", "invalid artwork key")
-            } else if artwork.is_empty() || key != artwork_key(&artwork) {
-                Response::text(404, "text/plain; charset=utf-8", "no artwork")
-            } else {
-                match artwork_response(&artwork) {
-                    Ok(response) => response,
-                    Err(error) => Response::text(
-                        502,
-                        "text/plain; charset=utf-8",
-                        format!("artwork failed: {error}"),
-                    ),
-                }
-            }
-        }
-        ("GET", "/log/info") => {
-            let body = status.lock().map_or_else(
-                |_| r#"{"lines":[]}"#.to_owned(),
-                |status| {
-                    let lines = status
-                        .logs
-                        .iter()
-                        .map(|line| json(line))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!(r#"{{"lines":[{lines}]}}"#)
-                },
-            );
-            Response::text(200, "application/json", body)
-        }
-        ("GET", "/media") => media_json(status),
-        ("GET" | "POST", "/action") => action(request, commands, actions),
-        ("GET", "/remote/info") => {
-            let body = format!(
-                r#"{{"name":"Pholix","version":{},"device":{},"os":{},"arch":{},"buildType":{}}}"#,
-                json(env!("CARGO_PKG_VERSION")),
-                json(&format!(
-                    "{} {}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                )),
-                json(std::env::consts::OS),
-                json(std::env::consts::ARCH),
-                json(if cfg!(debug_assertions) {
-                    "debug"
-                } else {
-                    "release"
-                })
-            );
-            Response::text(200, "application/json", body)
-        }
-        ("GET", "/remote/status") => {
-            let status = status
-                .lock()
-                .map(|status| status.clone())
-                .unwrap_or_default();
-            Response::text(200, "application/json", status_json(&status))
-        }
-        _ => Response::text(404, "text/plain; charset=utf-8", "not found"),
+        _ => not_found(),
     }
+}
+
+/// GET 路由族：先按只读信息类路径分派，其余交给参数类。
+fn route_get(request: &Request, commands: &Sender<Command>, status: &Mutex<Status>) -> Response {
+    match request.path.as_str() {
+        "/remote" | "/remote/status" | "/media" | "/log/info" | "/remote/info"
+        | "/remote/artwork" => route_info(request, status),
+        _ => route_params(request, commands),
+    }
+}
+
+/// 统一 404。
+fn not_found() -> Response {
+    Response::text(404, "text/plain; charset=utf-8", "not found")
 }
 
 /// TV 遥控按键松开超时；超时后按住状态自动失效。
@@ -944,35 +1015,16 @@ fn remote_control(
         .get("type")
         .map(String::as_str)
         .unwrap_or_default();
-    if !matches!(
-        kind,
-        "play" | "pause" | "stop" | "prev" | "next" | "repeat_on" | "repeat_off" | "seek" | "speed"
-    ) {
+    if !CONTROL_KINDS.contains(&kind) {
         return remote_text(400, "Invalid control");
     }
-    let position = if kind == "seek" {
-        match request
-            .query
-            .get("position")
-            .and_then(|value| value.parse::<i64>().ok())
-        {
-            Some(position) if position >= 0 => position,
-            _ => return remote_text(400, "Invalid seek position"),
-        }
-    } else {
-        0
+    let position = match control_position(request, kind) {
+        Ok(position) => position,
+        Err(response) => return response,
     };
-    let speed = if kind == "speed" {
-        match request
-            .query
-            .get("speed")
-            .and_then(|value| value.parse::<f32>().ok())
-        {
-            Some(speed) if speed.is_finite() && (0.1..=5.0).contains(&speed) => speed,
-            _ => return remote_text(400, "Invalid playback speed"),
-        }
-    } else {
-        1.0
+    let speed = match control_speed(request, kind) {
+        Ok(speed) => speed,
+        Err(response) => return response,
     };
     let media_key = request
         .query
@@ -989,6 +1041,69 @@ fn remote_control(
     if !snapshot.has_media || snapshot.media_key.is_empty() || snapshot.media_key != media_key {
         return remote_json(409, &playback_json(&snapshot));
     }
+    let command = match control_command_for(kind, position, speed, &snapshot) {
+        Ok(command) => command,
+        Err(response) => return response,
+    };
+    if snapshot.live && matches!(kind, "repeat_on" | "repeat_off") {
+        return remote_json(409, &playback_json(&snapshot));
+    }
+    if commands.send(command).is_err() {
+        return remote_text(503, "Playback unavailable");
+    }
+    remote_json(200, &playback_json(&snapshot))
+}
+
+/// `/remote` 允许的控制类型。
+const CONTROL_KINDS: [&str; 9] = [
+    "play",
+    "pause",
+    "stop",
+    "prev",
+    "next",
+    "repeat_on",
+    "repeat_off",
+    "seek",
+    "speed",
+];
+
+/// `seek` 的位置参数；其它类型恒为 0。
+fn control_position(request: &Request, kind: &str) -> Result<i64, Response> {
+    if kind != "seek" {
+        return Ok(0);
+    }
+    match request
+        .query
+        .get("position")
+        .and_then(|value| value.parse::<i64>().ok())
+    {
+        Some(position) if position >= 0 => Ok(position),
+        _ => Err(remote_text(400, "Invalid seek position")),
+    }
+}
+
+/// `speed` 的倍速参数；其它类型恒为 1.0。
+fn control_speed(request: &Request, kind: &str) -> Result<f32, Response> {
+    if kind != "speed" {
+        return Ok(1.0);
+    }
+    match request
+        .query
+        .get("speed")
+        .and_then(|value| value.parse::<f32>().ok())
+    {
+        Some(speed) if speed.is_finite() && (0.1..=5.0).contains(&speed) => Ok(speed),
+        _ => Err(remote_text(400, "Invalid playback speed")),
+    }
+}
+
+/// 把控制类型落到命令；直播时 `seek`/`speed` 一律 409。
+fn control_command_for(
+    kind: &str,
+    position: i64,
+    speed: f32,
+    snapshot: &Status,
+) -> Result<Command, Response> {
     let command = match kind {
         "play" => Command::Play,
         "pause" => Command::Pause,
@@ -999,25 +1114,19 @@ fn remote_control(
         "repeat_off" => Command::Repeat(false),
         "seek" => {
             if snapshot.live || snapshot.duration <= 0.0 {
-                return remote_json(409, &playback_json(&snapshot));
+                return Err(remote_json(409, &playback_json(snapshot)));
             }
             Command::Seek(position)
         }
         "speed" => {
             if snapshot.live {
-                return remote_json(409, &playback_json(&snapshot));
+                return Err(remote_json(409, &playback_json(snapshot)));
             }
             Command::Speed((speed * 100.0).round() as u16)
         }
-        _ => return remote_text(400, "Invalid control"),
+        _ => return Err(remote_text(400, "Invalid control")),
     };
-    if snapshot.live && matches!(kind, "repeat_on" | "repeat_off") {
-        return remote_json(409, &playback_json(&snapshot));
-    }
-    if commands.send(command).is_err() {
-        return remote_text(503, "Playback unavailable");
-    }
-    remote_json(200, &playback_json(&snapshot))
+    Ok(command)
 }
 
 /// `POST /remote/key`：TV 遥控按键（`key` + `action` + `id`）。
@@ -1373,79 +1482,109 @@ fn action(request: &Request, commands: &Sender<Command>, actions: &Sender<Action
         return sync_action(request, actions);
     }
     if job != Some("control") {
-        let action = match job {
-            Some("push") => request
-                .query
-                .get("url")
-                .map(|url| url.trim())
-                .filter(|url| playable_url(url))
-                .map(|url| Action::Push(url.to_owned())),
-            Some("search") => request
-                .query
-                .get("word")
-                .map(|word| word.trim())
-                .filter(|word| !word.is_empty() && word.chars().count() <= 100)
-                .map(|word| Action::Search(word.to_owned())),
-            Some("danmaku") => request
-                .query
-                .get("text")
-                .map(|text| text.trim())
-                .filter(|text| {
-                    !text.is_empty()
-                        && text.chars().count() <= 500
-                        && !text.chars().any(char::is_control)
-                })
-                .map(|text| Action::Danmaku(text.to_owned())),
-            Some("refresh") => refresh_action(request),
-            Some("setting") => setting_action(request),
-            Some("file") => request
-                .query
-                .get("path")
-                .map(|path| path.trim())
-                .filter(|path| {
-                    !path.is_empty()
-                        && path.chars().count() <= 4096
-                        && !path.chars().any(char::is_control)
-                })
-                .map(|path| Action::File(path.to_owned())),
-            Some("cast") => cast_action(request),
-            _ => None,
-        };
-        return match action {
-            Some(action) => match actions.send(action) {
-                Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-                Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
-            },
-            None if job.is_some_and(|job| {
-                matches!(
-                    job,
-                    "push" | "search" | "danmaku" | "refresh" | "setting" | "file" | "cast"
-                )
-            }) =>
-            {
-                Response::text(400, "application/json", r#"{"ok":false}"#)
-            }
-            None => Response::text(
-                501,
-                "application/json",
-                r#"{"ok":false,"error":"unsupported"}"#,
-            ),
-        };
+        let action = job_action(request);
+        return respond_action(actions, job, action);
     }
-    let command = match request.query.get("type").map(String::as_str) {
-        Some("play") => Command::Play,
-        Some("pause") => Command::Pause,
-        Some("stop") => Command::Stop,
-        Some("prev") => Command::Previous,
-        Some("next") => Command::Next,
-        Some("replay") => Command::Replay,
-        Some("repeat") => Command::ToggleRepeat,
-        _ => return Response::text(400, "application/json", r#"{"ok":false}"#),
-    };
-    match commands.send(command) {
-        Ok(()) => Response::text(200, "application/json", r#"{"ok":true}"#),
-        Err(_) => Response::text(503, "application/json", r#"{"ok":false}"#),
+    match control_command(request) {
+        Some(command) => match commands.send(command) {
+            Ok(()) => ok_json(),
+            Err(_) => unavailable_json(),
+        },
+        None => Response::text(400, "application/json", r#"{"ok":false}"#),
     }
+}
+
+/// `/action?do=` 的作业动作：`push`/`search`/`danmaku`/`refresh`/`setting`/`file`/`cast`。
+fn job_action(request: &Request) -> Option<Action> {
+    let job = request.query.get("do").map(String::as_str);
+    match job {
+        Some("push") => request
+            .query
+            .get("url")
+            .map(|url| url.trim())
+            .filter(|url| playable_url(url))
+            .map(|url| Action::Push(url.to_owned())),
+        Some("search") => request
+            .query
+            .get("word")
+            .map(|word| word.trim())
+            .filter(|word| !word.is_empty() && word.chars().count() <= 100)
+            .map(|word| Action::Search(word.to_owned())),
+        Some("danmaku") => request
+            .query
+            .get("text")
+            .map(|text| text.trim())
+            .filter(|text| {
+                !text.is_empty()
+                    && text.chars().count() <= 500
+                    && !text.chars().any(char::is_control)
+            })
+            .map(|text| Action::Danmaku(text.to_owned())),
+        Some("refresh") => refresh_action(request),
+        Some("setting") => setting_action(request),
+        Some("file") => request
+            .query
+            .get("path")
+            .map(|path| path.trim())
+            .filter(|path| {
+                !path.is_empty()
+                    && path.chars().count() <= 4096
+                    && !path.chars().any(char::is_control)
+            })
+            .map(|path| Action::File(path.to_owned())),
+        Some("cast") => cast_action(request),
+        _ => None,
+    }
+}
+
+/// 作业动作的响应：已投递 200，未知 job 501，已知 job 但参数不合法 400。
+fn respond_action(actions: &Sender<Action>, job: Option<&str>, action: Option<Action>) -> Response {
+    match action {
+        Some(action) => match actions.send(action) {
+            Ok(()) => ok_json(),
+            Err(_) => unavailable_json(),
+        },
+        None if job.is_some_and(is_known_job) => {
+            Response::text(400, "application/json", r#"{"ok":false}"#)
+        }
+        None => Response::text(
+            501,
+            "application/json",
+            r#"{"ok":false,"error":"unsupported"}"#,
+        ),
+    }
+}
+
+/// `/action?do=` 认得的作业名。
+fn is_known_job(job: &str) -> bool {
+    matches!(
+        job,
+        "push" | "search" | "danmaku" | "refresh" | "setting" | "file" | "cast"
+    )
+}
+
+/// `/action?do=control&type=` 的播放命令。
+fn control_command(request: &Request) -> Option<Command> {
+    match request.query.get("type").map(String::as_str) {
+        Some("play") => Some(Command::Play),
+        Some("pause") => Some(Command::Pause),
+        Some("stop") => Some(Command::Stop),
+        Some("prev") => Some(Command::Previous),
+        Some("next") => Some(Command::Next),
+        Some("replay") => Some(Command::Replay),
+        Some("repeat") => Some(Command::ToggleRepeat),
+        _ => None,
+    }
+}
+
+/// 遥控命令已投递。
+fn ok_json() -> Response {
+    Response::text(200, "application/json", r#"{"ok":true}"#)
+}
+
+/// 遥控命令投递失败（宿主通道已关闭）。
+fn unavailable_json() -> Response {
+    Response::text(503, "application/json", r#"{"ok":false}"#)
 }
 
 /// `/action?do=refresh&type=…`：`home` 的 `siteKey` 可省略；弹幕/字幕必须带非空 `path`。
