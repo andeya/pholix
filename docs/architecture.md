@@ -162,7 +162,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | 单元 | 做什么 | 判据 |
 |---|---|---|
 | ~~A. 应用层切分~~ **已完成** | `src/app.rs` 12,271 → 986 行；测试体 5,948 行移入 `app/tests.rs`；拆出 config/cast/chatgpt/covers/fonts/translation/dialog_state/state/playback/open_url/update/setup/core 等模块 | app 219 项测试全过、clippy `-D warnings` 干净 |
-| B. 复杂函数清零（**进行中，167 个**） | `pholix-js::JsEngine::build` 101 → 75（拆出 `install_crypto_and_text`、`install_bytes`）；`pholix-remote::dispatch_with` 85 → 49；其余待办。下一个杠杆：把 `build` 里 socket/下载/弹幕三组按「一个绑定一个小函数」拆开（这种拆法对 CC 的计数才真正下降） | `crapper` 该 crate 内 CC>10 = 0 |
+| B. 复杂函数清零（**进行中，173 个**） | 已清零 5 个 crate：`pholix-js`（`build` 101→≤10，`rsa_impl` 30、`fs_call` 22、`spider::run` 26 全部出榜）、`pholix-remote`（`dispatch_with` 49、`action` 31、`remote_control` 30）、`pholix-jar`（`parse_class` 38）、`pholix-subtitle::translate::retry`（34）、`pholix-server` 的 `mime_for` 28 与 `validate_call` 33。手法固定为三步：按「族」切路由/查表、把逐位校验与结果折返各成一小步、用「一个绑定/一个方法一个小函数」确保新函数本身 ≤10 | 每个 crate `quality.sh` 中该 crate 无 CC>10；剩余 173 个按 `quality.sh` 顶部排序继续，最大 `pholix_live::epg::parse` 33、`pholix_server::local`/`download`、`pholix_spider::plain::xml_result` 26 |
 | ~~C. 错误类型化收口~~ **已完成（口径校正）** | 实测 46 处 `Result<_, String>` 中只有 **3 处是 public 签名**：`DohConfig::new` 已改 `DohConfigError`；其余 2 处是 `SettingsState::{finish_test,test_result}` 的待显示文案通道（应用层展示数据，保留 `String`）。另 43 处全是私有辅助函数，其公共接缝早已用类型化错误（`JsError` / `PlatformError` / 25 个 `*Error`） | `cargo clippy -D warnings` + 各 crate 测试；`pholix-net` 34 项通过 |
 | ~~D. 重复消除~~ **已完成** | `dup_ge_090` 10 → 4：store 列清单/写语句/历史查询、cast Web 桩、EPG 抓取、字体测试夹具均已收敛；余 4 组为跨域同名匹配与薄委托，保留 | `dryer` ≥0.90 只剩已解释的组 |
 | ~~E. 长片语音流式解码~~ **已完成** | `speech_windows` 逐段解码喂同一 `Windows`，内存上界＝「初始化段＋单段」 | `hls_segments_are_streamed_one_at_a_time`（逐段请求、顺序、不预取） |
