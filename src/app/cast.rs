@@ -173,7 +173,11 @@ pub(crate) fn spawn_cast(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn spawn_cast_volume(control: String, volume: u8, wake: Option<Waker>) -> Receiver<CastMsg> {
+pub(crate) fn spawn_cast_volume(
+    control: String,
+    volume: u8,
+    wake: Option<Waker>,
+) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let status =
@@ -206,7 +210,11 @@ pub(crate) fn spawn_cast_volume(control: String, volume: u8, wake: Option<Waker>
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn spawn_cast_seek(control: String, seconds: u64, wake: Option<Waker>) -> Receiver<CastMsg> {
+pub(crate) fn spawn_cast_seek(
+    control: String,
+    seconds: u64,
+    wake: Option<Waker>,
+) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let status =
@@ -288,7 +296,11 @@ pub(crate) fn spawn_cast_stop(control: String, wake: Option<Waker>) -> Receiver<
 
 /// Web 宿主暂时没有 UDP/局域网投屏。
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_cast_volume(_control: String, _volume: u8, _wake: Option<Waker>) -> Receiver<CastMsg> {
+pub(crate) fn spawn_cast_volume(
+    _control: String,
+    _volume: u8,
+    _wake: Option<Waker>,
+) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(CastMsg::Status(
         pholix_ui::t!("cast.web_unsupported").to_owned(),
@@ -297,7 +309,11 @@ pub(crate) fn spawn_cast_volume(_control: String, _volume: u8, _wake: Option<Wak
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_cast_seek(_control: String, _seconds: u64, _wake: Option<Waker>) -> Receiver<CastMsg> {
+pub(crate) fn spawn_cast_seek(
+    _control: String,
+    _seconds: u64,
+    _wake: Option<Waker>,
+) -> Receiver<CastMsg> {
     let (tx, rx) = mpsc::channel();
     let _ = tx.send(CastMsg::Status(
         pholix_ui::t!("cast.web_unsupported").to_owned(),
@@ -583,7 +599,10 @@ pub(crate) fn read_cast_snapshot(
 
 /// 远端播放态变化时让本机跟随；本机已在此状态则不动。
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn mirror_play_state(clip: &Player, transport: pholix_dlna::renderer::TransportState) -> bool {
+pub(crate) fn mirror_play_state(
+    clip: &Player,
+    transport: pholix_dlna::renderer::TransportState,
+) -> bool {
     use pholix_dlna::renderer::TransportState;
     match transport {
         TransportState::Playing if !clip.is_playing() => {
@@ -627,4 +646,56 @@ pub(crate) fn cast_transport_command(
         TransportState::Stopped | TransportState::NoMedia => Command::Stop,
         TransportState::Paused => Command::Pause,
     }
+}
+
+pub(crate) fn soap_call(
+    client: &pholix_net::http::HttpClient,
+    control: &str,
+    action: &str,
+    body: &str,
+) -> Result<(), String> {
+    soap_call_text(client, control, pholix_dlna::AV_TRANSPORT, action, body).map(|_| ())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn soap_call_text(
+    client: &pholix_net::http::HttpClient,
+    control: &str,
+    service: &str,
+    action: &str,
+    body: &str,
+) -> Result<String, String> {
+    use pholix_net::http::Request;
+    use pholix_net::options::RequestOptions;
+
+    let mut options = RequestOptions {
+        method: "POST".to_owned(),
+        redirect: false,
+        timeout_ms: 10_000,
+        ..RequestOptions::default()
+    };
+    options.headers.insert(
+        "Content-Type".to_owned(),
+        "text/xml; charset=\"utf-8\"".to_owned(),
+    );
+    options.headers.insert(
+        "SOAPAction".to_owned(),
+        pholix_dlna::soap_action_for(service, action),
+    );
+    options.body = Some(pholix_dlna::envelope_for(service, action, body));
+    let request = Request {
+        url: control.to_owned(),
+        options,
+    };
+    let response = client
+        .execute(&request)
+        .map_err(|error| error.to_string())?;
+    let text = response.text();
+    if let Some(reason) = pholix_dlna::fault(&text) {
+        return Err(reason);
+    }
+    if !response.is_success() {
+        return Err(format!("HTTP {}", response.status));
+    }
+    Ok(text)
 }
