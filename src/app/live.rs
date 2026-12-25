@@ -471,3 +471,315 @@ impl AppState {
         true
     }
 }
+
+/// 解析成功的直播配置与默认选中源。
+pub(crate) struct LiveLoad {
+    pub(crate) config: pholix_live::config::LiveConfig,
+    pub(crate) index: usize,
+}
+
+/// 直播 depot 的第一条子配置地址；非 depot JSON 返回 `None`。
+pub(crate) fn live_depot_url(text: &str) -> Option<String> {
+    let object: serde_json::Value = serde_json::from_str(text).ok()?;
+    let urls = object.get("urls")?;
+    let depots: Vec<pholix_core::config::Depot> = serde_json::from_value(urls.clone()).ok()?;
+    depots
+        .into_iter()
+        .map(|depot| depot.url)
+        .find(|url| !url.trim().is_empty())
+}
+
+/// 读取直播配置文本：http(s) 走网络，其余当本地路径。
+pub(crate) fn read_live_text(source: &str) -> Option<String> {
+    let fetch_source = catalog::convert_url(source);
+    if fetch_source.starts_with("http://") || fetch_source.starts_with("https://") {
+        catalog::fetch_text(&fetch_source)
+    } else {
+        std::fs::read_to_string(source).ok()
+    }
+}
+
+/// 直播源文本：`api` 非空走 JS 插件 `liveContent(url)`，否则按 `live.url` 下载。
+pub(crate) fn fetch_live_source(live: &pholix_live::model::Live) -> Option<String> {
+    if !live.api.is_empty() {
+        return catalog::live_content(live)
+            .ok()
+            .filter(|text| !text.is_empty());
+    }
+    let url = catalog::convert_url(&live.url);
+    if url.starts_with("http://") || url.starts_with("https://") {
+        catalog::fetch_text_with_headers(&url, &live.headers())
+    } else {
+        None
+    }
+}
+
+/// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
+pub(crate) fn load_live(config_url: &str) -> Option<LiveLoad> {
+    let mut sources = Vec::new();
+    if let Ok(source) = std::env::var("PHOLIX_LIVE") {
+        sources.push(source);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(source) = web_query_param("live") {
+            sources.push(source);
+        }
+        if let Some(source) = web_config_url() {
+            sources.push(source);
+        }
+    }
+    if !config_url.trim().is_empty() {
+        sources.push(config_url.trim().to_owned());
+    }
+    sources.extend([
+        "live.m3u".to_owned(),
+        "live.json".to_owned(),
+        "/sdcard/Android/data/dev.pholix.app/files/live.m3u".to_owned(),
+        "/sdcard/Android/data/dev.pholix.app/files/live.json".to_owned(),
+        "/sdcard/pholix-live.m3u".to_owned(),
+        "/sdcard/pholix-live.json".to_owned(),
+        "/data/local/tmp/pholix-live.m3u".to_owned(),
+        "/data/local/tmp/pholix-live.json".to_owned(),
+    ]);
+    if let Ok(source) = std::env::var("PHOLIX_CONFIG") {
+        sources.push(source);
+    }
+    sources.extend(["config.json".to_owned()]);
+    let mut seen = std::collections::HashSet::new();
+    sources.retain(|source| seen.insert(source.clone()));
+    for source in sources {
+        let mut source = source;
+        let Some(mut text) = read_live_text(&source) else {
+            continue;
+        };
+        // TV `LiveConfig.parseDepot`：直播配置也可以是 `urls` 列表，取第一条子配置。
+        for _ in 0..3 {
+            let Some(depot) = live_depot_url(&text) else {
+                break;
+            };
+            let Some(next) = read_live_text(&depot) else {
+                break;
+            };
+            source = depot;
+            text = next;
+        }
+        let Some((mut config, index)) = live_from_text(&source, &text) else {
+            continue;
+        };
+        // 先应用直播配置级网络设置，再下载内联地址与后续 EPG/台标。
+        catalog::configure_live(&config);
+        let live = &mut config.lives[index];
+        if live.groups.is_empty()
+            && let Some(inner) = fetch_live_source(live)
+        {
+            pholix_live::parser::parse_source(live, &inner);
+        }
+        if live.epg.is_empty() {
+            // 部分直播配置只在顶层给 `epg`，选中源里没有。
+            if let Ok(object) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(epg) = object.get("epg").and_then(serde_json::Value::as_str)
+            {
+                live.epg = epg.to_owned();
+            }
+        }
+        if live.groups.is_empty() {
+            continue;
+        }
+        return Some(LiveLoad { config, index });
+    }
+    catalog::configure_live(&pholix_live::config::LiveConfig::default());
+    None
+}
+
+/// 直播配置文本：`lives` JSON 保留全部源与顶层网络字段，其余按 M3U/TXT 解析成单源。
+pub(crate) fn live_from_text(source: &str, text: &str) -> Option<(pholix_live::config::LiveConfig, usize)> {
+    if let Ok(object) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(object) = object.as_object()
+        && object.contains_key("lives")
+    {
+        let config = pholix_live::config::LiveConfig::from_object(
+            object,
+            object
+                .get("spider")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        );
+        let index = config.home.min(config.lives.len().saturating_sub(1));
+        return (!config.lives.is_empty()).then_some((config, index));
+    }
+    let mut live = pholix_live::model::Live {
+        name: source.to_owned(),
+        url: source.to_owned(),
+        ..pholix_live::model::Live::default()
+    };
+    pholix_live::parser::parse(&mut live, text);
+    Some((
+        pholix_live::config::LiveConfig {
+            lives: vec![live],
+            ..pholix_live::config::LiveConfig::default()
+        },
+        0,
+    ))
+}
+
+/// EPG 地址：`PHOLIX_EPG` 优先，其次 M3U 的 `tvg-url`；逗号分隔。
+///
+/// 直播源自带的 EPG 只取不含 `{` 且含 `xml`/`gz` 的条目（TV `Live.getEpgXml`），
+/// 模板地址留给频道级 EPG 展开。
+pub(crate) fn epg_urls(live: &pholix_live::model::Live) -> Vec<String> {
+    let env = std::env::var("PHOLIX_EPG").unwrap_or_default();
+    if env.trim().is_empty() {
+        parse_epg_urls(&live.epg, true)
+    } else {
+        parse_epg_urls(env.trim(), false)
+    }
+}
+
+pub(crate) fn parse_epg_urls(source: &str, xml_only: bool) -> Vec<String> {
+    source
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .filter(|url| {
+            !xml_only || (!url.contains('{') && (url.contains("xml") || url.contains("gz")))
+        })
+        .map(catalog::convert_url)
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .collect()
+}
+
+/// 频道级 EPG 地址：支持 `{date}` 模板（昨天/今天/明天），只保留 HTTP(S)。
+pub(crate) fn channel_epg_urls(source: &str) -> Vec<String> {
+    pholix_live::epg::expand_date_urls(source)
+        .into_iter()
+        .map(|url| catalog::convert_url(url.trim()))
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .collect()
+}
+
+/// TV `Channel.hasCatchup`：无时移配置且当前线路含 `/PLTV/` 时回退 PLTV 预设；
+/// 配置了 `regex` 时只有当前线路匹配才可用。
+pub(crate) fn live_catchup(
+    channel: &pholix_live::model::Channel,
+    live_catchup: Option<&pholix_live::model::Catchup>,
+    url: &str,
+) -> Option<pholix_live::model::Catchup> {
+    let mut catchup = pholix_live::model::Catchup::decide(
+        channel.catchup.clone().unwrap_or_default(),
+        live_catchup.cloned().unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    if catchup.is_empty() && url.contains("/PLTV/") {
+        catchup = pholix_live::model::Catchup::pltv();
+    }
+    if catchup.is_empty() {
+        return None;
+    }
+    if catchup.regex.is_empty() || catchup.matches(url) {
+        Some(catchup)
+    } else {
+        None
+    }
+}
+
+/// 下载并匹配频道级 EPG；JSON 节目单没有频道 id 时直接取唯一频道。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_channel_epg(
+    urls: Vec<String>,
+    tvg_id: String,
+    tvg_name: String,
+    name: String,
+) -> Receiver<Vec<pholix_live::epg::Program>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let offset = pholix_live::epg::local_offset_minutes();
+        let mut programs = Vec::new();
+        for url in urls {
+            if let Some(text) = catalog::fetch_text(&url)
+                && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
+            {
+                let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
+                    .or_else(|| {
+                        (channels.len() == 1
+                            && channels[0].id.is_empty()
+                            && channels[0].display_names.is_empty())
+                        .then(|| &channels[0])
+                    });
+                if let Some(channel) = matched {
+                    programs.extend(channel.programs.iter().cloned());
+                }
+            }
+        }
+        programs.sort_by_key(|program| program.start_ms);
+        let _ = tx.send(programs);
+    });
+    rx
+}
+
+/// 浏览器单线程：就地下载并解析频道级 EPG。
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn load_channel_epg(
+    urls: Vec<String>,
+    tvg_id: String,
+    tvg_name: String,
+    name: String,
+) -> Receiver<Vec<pholix_live::epg::Program>> {
+    let offset = pholix_live::epg::local_offset_minutes();
+    let mut programs = Vec::new();
+    for url in urls {
+        if let Some(text) = catalog::fetch_text(&url)
+            && let Some(channels) = pholix_live::epg::parse_auto(&text, offset)
+        {
+            let matched = pholix_live::epg::find_channel(&channels, &tvg_id, &tvg_name, &name)
+                .or_else(|| {
+                    (channels.len() == 1
+                        && channels[0].id.is_empty()
+                        && channels[0].display_names.is_empty())
+                    .then(|| &channels[0])
+                });
+            if let Some(channel) = matched {
+                programs.extend(channel.programs.iter().cloned());
+            }
+        }
+    }
+    programs.sort_by_key(|program| program.start_ms);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(programs);
+    rx
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn load_epg(urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let offset = pholix_live::epg::local_offset_minutes();
+        let mut channels = Vec::new();
+        for url in urls {
+            if let Some(xml) = catalog::fetch_text(&url)
+                && let Some(mut parsed) = pholix_live::epg::parse(&xml, offset)
+            {
+                channels.append(&mut parsed);
+            }
+        }
+        let _ = tx.send(channels);
+    });
+    rx
+}
+
+/// 浏览器单线程：就地解析后放进已完成的 channel。
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn load_epg(urls: Vec<String>) -> Receiver<Vec<pholix_live::epg::EpgChannel>> {
+    let offset = pholix_live::epg::local_offset_minutes();
+    let mut channels = Vec::new();
+    for url in urls {
+        if let Some(xml) = catalog::fetch_text(&url)
+            && let Some(mut parsed) = pholix_live::epg::parse(&xml, offset)
+        {
+            channels.append(&mut parsed);
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(channels);
+    rx
+}
