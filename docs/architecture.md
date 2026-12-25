@@ -163,7 +163,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 |---|---|---|
 | ~~A. 应用层切分~~ **已完成** | `src/app.rs` 12,271 → 986 行；测试体 5,948 行移入 `app/tests.rs`；拆出 config/cast/chatgpt/covers/fonts/translation/dialog_state/state/playback/open_url/update/setup/core 等模块 | app 219 项测试全过、clippy `-D warnings` 干净 |
 | B. 复杂函数清零（**进行中**） | 164 个 CC>10 函数按 crate 分批拆；已完成 `pholix-remote::dispatch_with` 85 → 49（其余 163 待办，逐 crate 推进） | `crapper` 该 crate 内 CC>10 = 0 |
-| C. 错误类型化收口（**进行中**） | 库内仍 46 处 `Result<_, String>`（js/html 12、js/lib 8、server/spider 7、remote 7、py 5…）；`pholix-subtitle` 已在早前一轮全部改为 `ParseError` | 每批 `clippy -D warnings` + crate 测试 |
+| ~~C. 错误类型化收口~~ **已完成（口径校正）** | 实测 46 处 `Result<_, String>` 中只有 **3 处是 public 签名**：`DohConfig::new` 已改 `DohConfigError`；其余 2 处是 `SettingsState::{finish_test,test_result}` 的待显示文案通道（应用层展示数据，保留 `String`）。另 43 处全是私有辅助函数，其公共接缝早已用类型化错误（`JsError` / `PlatformError` / 25 个 `*Error`） | `cargo clippy -D warnings` + 各 crate 测试；`pholix-net` 34 项通过 |
 | ~~D. 重复消除~~ **已完成** | `dup_ge_090` 10 → 4：store 列清单/写语句/历史查询、cast Web 桩、EPG 抓取、字体测试夹具均已收敛；余 4 组为跨域同名匹配与薄委托，保留 | `dryer` ≥0.90 只剩已解释的组 |
 | ~~E. 长片语音流式解码~~ **已完成** | `speech_windows` 逐段解码喂同一 `Windows`，内存上界＝「初始化段＋单段」 | `hls_segments_are_streamed_one_at_a_time`（逐段请求、顺序、不预取） |
 | ~~F. 音频翻译~~ **已完成（除真机手测）** | `speech::translate` 已串起「解码→24 kHz 分帧→会话→字幕」；播放页新增「音轨翻译」入口与 `Screen::VoiceSubtitle` 面板（目标语言三选一、状态、开始/停止），译文覆盖字幕层；服务按 TV 路由取 OpenAI / 自定义 `wss://` | `translate` 回环 WS 端到端（`translate_streams_the_whole_clip_and_returns_captions`）+ 面板与字幕覆盖的 app 测试；带真实 key 的真机手测未做 |
