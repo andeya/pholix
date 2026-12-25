@@ -157,36 +157,92 @@ impl<'a> Reader<'a> {
 
 fn parse_class(entry: &str, bytes: &[u8]) -> Result<ClassInfo, JarError> {
     let mut reader = Reader::new(entry, bytes);
-    if reader.u4()? != 0xCAFE_BABE {
-        return Err(JarError::Class(entry.to_owned()));
+    let header = ClassHeader::read(&mut reader, entry)?;
+    let pool = ConstantPool::read(&mut reader, entry, header.count)?;
+    let _access = reader.u2()?;
+    let this_class = reader.u2()?;
+    let super_class = reader.u2()?;
+    let name = pool.name_of(this_class, entry)?;
+    let super_name = if super_class == 0 {
+        None
+    } else {
+        Some(pool.name_of(super_class, entry)?)
+    };
+    let interface_count = reader.u2()?;
+    let mut interfaces = Vec::with_capacity(interface_count as usize);
+    for _ in 0..interface_count {
+        interfaces.push(pool.name_of(reader.u2()?, entry)?);
     }
-    let _minor = reader.u2()?;
-    let _major = reader.u2()?;
-    let count = reader.u2()? as usize;
-    let mut utf8: Vec<Option<String>> = vec![None; count];
-    let mut class_names: Vec<Option<u16>> = vec![None; count];
-    let mut index = 1_usize;
-    while index < count {
-        let tag = reader.u1()?;
+    Ok(ClassInfo {
+        name,
+        super_name,
+        interfaces,
+    })
+}
+
+/// class 文件头：魔数、版本与常量池槽数。
+struct ClassHeader {
+    count: usize,
+}
+
+impl ClassHeader {
+    fn read(reader: &mut Reader<'_>, entry: &str) -> Result<Self, JarError> {
+        if reader.u4()? != 0xCAFE_BABE {
+            return Err(JarError::Class(entry.to_owned()));
+        }
+        let _minor = reader.u2()?;
+        let _major = reader.u2()?;
+        Ok(Self {
+            count: reader.u2()? as usize,
+        })
+    }
+}
+
+/// 常量池：只保留后续要用的 Utf8 文本与 Class 名字槽。
+struct ConstantPool {
+    utf8: Vec<Option<String>>,
+    class_names: Vec<Option<u16>>,
+}
+
+impl ConstantPool {
+    fn read(reader: &mut Reader<'_>, entry: &str, count: usize) -> Result<Self, JarError> {
+        let mut pool = Self {
+            utf8: vec![None; count],
+            class_names: vec![None; count],
+        };
+        let mut index = 1_usize;
+        while index < count {
+            let tag = reader.u1()?;
+            let takes_two = pool.consume(reader, entry, tag, index)?;
+            index += if takes_two { 2 } else { 1 };
+        }
+        Ok(pool)
+    }
+
+    /// 读一个常量项；返回它是否占两个槽（`Long`/`Double`）。
+    fn consume(
+        &mut self,
+        reader: &mut Reader<'_>,
+        entry: &str,
+        tag: u8,
+        index: usize,
+    ) -> Result<bool, JarError> {
         match tag {
             1 => {
-                let len = reader.u2()? as usize;
-                let text = std::str::from_utf8(reader.take(len)?)
-                    .map_err(|_| JarError::Class(entry.to_owned()))?;
-                utf8[index] = Some(text.to_owned());
+                self.utf8[index] = Some(self.read_text(reader, entry)?);
+            }
+            7 => {
+                self.class_names[index] = Some(reader.u2()?);
             }
             3 | 4 => {
                 reader.take(4)?;
             }
-            5 | 6 => {
-                reader.take(8)?;
-                index += 1;
-            }
-            7 => {
-                class_names[index] = Some(reader.u2()?);
-            }
             8 | 16 | 19 | 20 => {
                 reader.u2()?;
+            }
+            5 | 6 => {
+                reader.take(8)?;
+                return Ok(true);
             }
             9 | 10 | 11 | 12 | 17 | 18 => {
                 reader.u2()?;
@@ -198,36 +254,28 @@ fn parse_class(entry: &str, bytes: &[u8]) -> Result<ClassInfo, JarError> {
             }
             _ => return Err(JarError::Class(entry.to_owned())),
         }
-        index += 1;
+        Ok(false)
     }
-    let name_of = |class_index: u16| -> Result<String, JarError> {
-        let name_index = class_names
+
+    fn read_text(&self, reader: &mut Reader<'_>, entry: &str) -> Result<String, JarError> {
+        let len = reader.u2()? as usize;
+        let text = std::str::from_utf8(reader.take(len)?)
+            .map_err(|_| JarError::Class(entry.to_owned()))?;
+        Ok(text.to_owned())
+    }
+
+    /// `Class` 槽 → 其名字槽 → 文本。
+    fn name_of(&self, class_index: u16, entry: &str) -> Result<String, JarError> {
+        let name_index = self
+            .class_names
             .get(class_index as usize)
             .and_then(|slot| *slot)
             .ok_or_else(|| JarError::Class(entry.to_owned()))?;
-        utf8.get(name_index as usize)
+        self.utf8
+            .get(name_index as usize)
             .and_then(|slot| slot.clone())
             .ok_or_else(|| JarError::Class(entry.to_owned()))
-    };
-    let _access = reader.u2()?;
-    let this_class = reader.u2()?;
-    let super_class = reader.u2()?;
-    let name = name_of(this_class)?;
-    let super_name = if super_class == 0 {
-        None
-    } else {
-        Some(name_of(super_class)?)
-    };
-    let interface_count = reader.u2()?;
-    let mut interfaces = Vec::with_capacity(interface_count as usize);
-    for _ in 0..interface_count {
-        interfaces.push(name_of(reader.u2()?)?);
     }
-    Ok(ClassInfo {
-        name,
-        super_name,
-        interfaces,
-    })
 }
 
 #[cfg(test)]
