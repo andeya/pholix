@@ -45,9 +45,6 @@ pholix-live = { path = "crates/pholix-live" }
 pholix-platform = { path = "crates/pholix-platform" }
 pholix-webview = { path = "crates/pholix-webview" }
 pholix-net = { path = "crates/pholix-net" }
-pholix-audio = { path = "crates/pholix-audio" }
-pholix-decode = { path = "crates/pholix-decode" }
-url = "2"
 pholix-playback = { path = "crates/pholix-playback" }
 pholix-spider = { path = "crates/pholix-spider" }
 pholix-store = { path = "crates/pholix-store" }
@@ -63,6 +60,10 @@ pholix-server = { path = "crates/pholix-server" }
 pholix-ocr = { path = "crates/pholix-ocr" }
 pholix-dlna = { path = "crates/pholix-dlna" }
 pholix-remote = { path = "crates/pholix-remote" }
+# 自解码 PCM 源与地址解析只在原生端接入（wasm 端走浏览器解码，见 docs/platform-matrix.md）。
+pholix-audio = { path = "crates/pholix-audio" }
+pholix-decode = { path = "crates/pholix-decode" }
+url = "2"
 
 # rquickjs 只发布桌面三平台的预生成绑定；Android/iOS 由 scripts/rune-pkg.sh 注入
 # LIBCLANG_PATH 与 SDK sysroot 后现场 bindgen。

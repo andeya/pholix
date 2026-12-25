@@ -52,6 +52,7 @@ mod imp {
     use std::path::Path;
     use std::sync::LazyLock;
 
+    use crate::PlatformError;
     use jni::objects::{JObject, JValue};
     use jni::sys::{JavaVM as RawJavaVM, jint};
     use jni::{JNIEnv, JavaVM};
@@ -97,7 +98,7 @@ mod imp {
     fn vm() -> Result<&'static JavaVM, BridgeError> {
         match &*VM {
             Ok(vm) => Ok(vm),
-            Err(message) => Err(BridgeError::Message(message.clone())),
+            Err(message) => Err(BridgeError::Message(message.message().to_owned())),
         }
     }
 
@@ -112,7 +113,8 @@ mod imp {
         }
         // SAFETY: 指针是 ART 传给 JNI_OnLoad 的进程级 JavaVM，进程存活期间不会失效；
         // jni::JavaVM 没有 Drop，进程内只存一份静态引用，不会去销毁它。
-        unsafe { JavaVM::from_raw(pointer.cast::<RawJavaVM>()) }.map_err(|error| error.to_string())
+        unsafe { JavaVM::from_raw(pointer.cast::<RawJavaVM>()) }
+            .map_err(|error| PlatformError::new(error.to_string()))
     }
 
     /// `ActivityThread.currentActivityThread().getApplication()`。
@@ -144,7 +146,8 @@ mod imp {
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        view_intent(&mut env, uri, mime).map_err(|error| format!("无法打开 {uri}：{error}"))
+        view_intent(&mut env, uri, mime)
+            .map_err(|error| PlatformError::new(format!("无法打开 {uri}：{error}")))
     }
 
     fn view_intent(env: &mut JNIEnv<'_>, uri: &str, mime: Option<&str>) -> Result<(), BridgeError> {
@@ -200,7 +203,8 @@ mod imp {
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        write_session(&mut env, file).map_err(|error| format!("安装失败：{error}"))
+        write_session(&mut env, file)
+            .map_err(|error| PlatformError::new(format!("安装失败：{error}")))
     }
 
     fn write_session(env: &mut JNIEnv<'_>, mut file: std::fs::File) -> Result<(), BridgeError> {

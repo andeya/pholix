@@ -192,7 +192,8 @@ impl HttpClient {
                 .send()
                 .map_err(|error| NetError::new(js_message(&error)))?,
         }
-        let status = u16::try_from(xhr.status().unwrap_or_default()).unwrap_or(0);
+        // `status()` 在两个分支都给出 u16；读失败按 0 处理（与 `is_success()` 判假一致）。
+        let status = xhr.status().unwrap_or_default();
         let url = Some(xhr.response_url())
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| request.url.clone());

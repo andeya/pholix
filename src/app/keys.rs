@@ -5,6 +5,7 @@
 use super::*;
 
 /// 方向与动作键；`None` 表示不是这类命令。
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn remote_nav_key(command: &pholix_remote::Command) -> Option<Key> {
     use pholix_remote::Command;
     Some(match command {
@@ -20,6 +21,7 @@ pub(super) fn remote_nav_key(command: &pholix_remote::Command) -> Option<Key> {
     })
 }
 /// 媒体键；`None` 表示不是这类命令。
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn remote_media_key(command: &pholix_remote::Command) -> Option<Key> {
     use pholix_remote::Command;
     Some(match command {

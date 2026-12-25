@@ -35,7 +35,9 @@ mod tap;
 mod view;
 mod web;
 
-use keys::{on_key, remote_media_key, remote_nav_key};
+use keys::on_key;
+#[cfg(not(target_arch = "wasm32"))]
+use keys::{remote_media_key, remote_nav_key};
 use poll::poll;
 use view::{danmaku_lane_plan, danmaku_target, install_url, run_install, status_page, view};
 
@@ -3254,6 +3256,7 @@ fn play_source(play: &VodResult) -> Option<String> {
 }
 
 /// DLNA 渲染器的一次只读快照。
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct CastSnapshot {
     uri: String,
     transport: pholix_dlna::renderer::TransportState,
@@ -3264,6 +3267,7 @@ pub(crate) struct CastSnapshot {
 }
 
 /// 锁住渲染器并取走一份状态；调用方随后可再锁一次回写。
+#[cfg(not(target_arch = "wasm32"))]
 fn read_cast_snapshot(
     renderer: &std::sync::Arc<std::sync::Mutex<pholix_dlna::renderer::Renderer>>,
 ) -> CastSnapshot {
@@ -3281,6 +3285,7 @@ fn read_cast_snapshot(
 }
 
 /// 远端播放态变化时让本机跟随；本机已在此状态则不动。
+#[cfg(not(target_arch = "wasm32"))]
 fn mirror_play_state(clip: &Player, transport: pholix_dlna::renderer::TransportState) -> bool {
     use pholix_dlna::renderer::TransportState;
     match transport {
@@ -3297,6 +3302,7 @@ fn mirror_play_state(clip: &Player, transport: pholix_dlna::renderer::TransportS
 }
 
 /// 本机播放态折算成要推给远端的传输状态。
+#[cfg(not(target_arch = "wasm32"))]
 fn cast_transport_state(
     clip: &Player,
     transport: pholix_dlna::renderer::TransportState,
@@ -3314,6 +3320,7 @@ fn cast_transport_state(
 }
 
 /// 状态对应的回写命令。
+#[cfg(not(target_arch = "wasm32"))]
 fn cast_transport_command(
     next: pholix_dlna::renderer::TransportState,
 ) -> pholix_dlna::renderer::Command {
@@ -3624,6 +3631,7 @@ fn run_chatgpt_sign_in(
 }
 
 /// OAuth 回调流程；任一步失败都整体回滚到原账号。
+#[cfg(not(target_arch = "wasm32"))]
 fn sign_in_flow(
     account: &pholix_subtitle::translate::chatgpt::AccountState,
     client_id: Option<&str>,
@@ -3690,6 +3698,7 @@ fn sign_in_flow(
 }
 
 /// 本机回调端口：失败时统一报「监听失败」。
+#[cfg(not(target_arch = "wasm32"))]
 fn bind_callback_listener() -> Result<(std::net::TcpListener, u16), String> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| pholix_ui::tf!("chatgpt.listen_failed", ("error", &error)))?;
@@ -3701,6 +3710,7 @@ fn bind_callback_listener() -> Result<(std::net::TcpListener, u16), String> {
 }
 
 /// 换 token 的响应必须是 2xx；否则按 OAuth 错误码还原失败原因。
+#[cfg(not(target_arch = "wasm32"))]
 fn ensure_oauth_ok(status: u16, body: &str) -> Result<(), String> {
     use pholix_subtitle::translate::chatgpt;
     if (200..300).contains(&status) {
@@ -4880,6 +4890,7 @@ impl AppState {
     }
 
     /// 远端要求刷新首页：换成目标站点并拉取首页载荷。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_home(&mut self, site_key: &str) -> bool {
         let Some(site) = self.home_site_for(site_key) else {
             return false;
@@ -4894,6 +4905,7 @@ impl AppState {
     }
 
     /// 目标站点：指定 key 优先，空 key 时按当前页取选中站点。
+    #[cfg(not(target_arch = "wasm32"))]
     fn home_site_for(&self, site_key: &str) -> Option<Site> {
         if !site_key.is_empty() {
             return self
@@ -4921,6 +4933,7 @@ impl AppState {
     }
 
     /// 重载直播配置；本来就在直播页时重新进入。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_live(&mut self) -> bool {
         let was_live = self.screen == Screen::Live;
         if !self.load_live_sources() {
@@ -4934,6 +4947,7 @@ impl AppState {
     }
 
     /// 重载详情页数据。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_detail(&mut self) -> bool {
         if self.screen != Screen::Detail {
             return false;
@@ -4951,6 +4965,7 @@ impl AppState {
     }
 
     /// 刷新当前播放：有选集就重起当前集，否则用已记录的地址。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_player(&mut self) -> bool {
         if self.screen != Screen::Player {
             return false;
@@ -4974,6 +4989,7 @@ impl AppState {
     }
 
     /// 远端指定弹幕地址：只接受插件或已支持的弹幕源。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_danmaku(&mut self, path: String) -> bool {
         if self.screen != Screen::Player {
             return false;
@@ -4990,6 +5006,7 @@ impl AppState {
     }
 
     /// 远端指定字幕地址：格式不认识就直接报错。
+    #[cfg(not(target_arch = "wasm32"))]
     fn refresh_subtitle(&mut self, path: String) -> bool {
         if self.screen != Screen::Player {
             return false;
