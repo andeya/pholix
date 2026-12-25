@@ -1915,40 +1915,47 @@ fn fs_call(root: &Path, operation: &str, request: &serde_json::Value) -> serde_j
     };
     match operation {
         "exists" => serde_json::json!({ "exists": full.exists() }),
-        "read" => match std::fs::read(&full) {
-            Ok(bytes) => serde_json::json!({ "data": BASE64.encode(bytes) }),
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
-        "list" => match std::fs::read_dir(&full) {
-            Ok(entries) => {
-                let mut names: Vec<String> = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect();
-                names.sort();
-                serde_json::json!({ "names": names })
-            }
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
-        "stat" => match std::fs::metadata(&full) {
-            Ok(meta) => serde_json::json!({
+        "read" => json_io(
+            std::fs::read(&full),
+            |bytes| serde_json::json!({ "data": BASE64.encode(bytes) }),
+        ),
+        "list" => json_io(std::fs::read_dir(&full), |entries| {
+            let mut names: Vec<String> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            serde_json::json!({ "names": names })
+        }),
+        "stat" => json_io(std::fs::metadata(&full), |meta| {
+            serde_json::json!({
                 "file": meta.is_file(),
                 "dir": meta.is_dir(),
                 "size": meta.len(),
-            }),
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
+            })
+        }),
         "write" => write_bytes(&full, request, false),
         "append" => write_bytes(&full, request, true),
-        "mkdir" => match std::fs::create_dir_all(&full) {
-            Ok(()) => serde_json::json!({ "ok": true }),
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
-        "remove" => match std::fs::remove_file(&full) {
-            Ok(()) => serde_json::json!({ "ok": true }),
-            Err(error) => serde_json::json!({ "error": error.to_string() }),
-        },
+        "mkdir" => json_io(
+            std::fs::create_dir_all(&full),
+            |()| serde_json::json!({ "ok": true }),
+        ),
+        "remove" => json_io(
+            std::fs::remove_file(&full),
+            |()| serde_json::json!({ "ok": true }),
+        ),
         _ => serde_json::json!({ "error": format!("不支持的 fs 操作：{operation}") }),
+    }
+}
+
+/// 把 `io::Result` 折成插件侧的 JSON：成功走 `ok`，失败统一 `{"error":…}`。
+fn json_io<T>(
+    result: std::io::Result<T>,
+    ok: impl FnOnce(T) -> serde_json::Value,
+) -> serde_json::Value {
+    match result {
+        Ok(value) => ok(value),
+        Err(error) => serde_json::json!({ "error": error.to_string() }),
     }
 }
 

@@ -230,28 +230,7 @@ fn run(
     jobs: Receiver<Job>,
     ready: mpsc::SyncSender<Result<CancelToken, JsError>>,
 ) {
-    let engine = match open_engine(&options).and_then(|engine| {
-        engine.set_timeout(Some(options.timeout));
-        engine.set_site_key(&options.site_key)?;
-        let loaded = load(&engine, &source, &options).and_then(|()| {
-            if let Some(extend) = &options.init
-                && engine.eval_json("typeof init")? == "\"function\""
-            {
-                engine.call_json("init", &serde_json::json!([extend]).to_string())?;
-            }
-            Ok(())
-        });
-        let timed_out = engine.timed_out();
-        engine.set_timeout(None);
-        if timed_out {
-            return Err(JsError::new(format!(
-                "JS 插件启动超时（{}s）",
-                options.timeout.as_secs()
-            )));
-        }
-        loaded?;
-        Ok(engine)
-    }) {
+    let engine = match startup(&source, &options) {
         Ok(engine) => engine,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -271,65 +250,21 @@ fn run(
                 timeout,
                 reply,
             } => {
-                if poisoned {
-                    let _ = reply.send(Err(JsError::new(
-                        "JS 插件已因超时中止，需重建实例".to_owned(),
-                    )));
-                    continue;
-                }
                 let timeout = timeout.unwrap_or(options.timeout);
-                engine.set_timeout(Some(timeout));
-                let result = engine.call_json(&name, &args);
-                let cancelled = engine.cancelled();
-                let timed_out = engine.timed_out();
-                engine.set_timeout(None);
-                let result = match (cancelled, timed_out, result) {
-                    (true, _, Err(_)) => {
-                        poisoned = true;
-                        Err(JsError::new(format!("JS 插件 {name} 已取消，需重建实例")))
-                    }
-                    (_, true, Err(_)) => {
-                        poisoned = true;
-                        Err(JsError::new(format!(
-                            "JS 插件 {} 超时（{}s）",
-                            name,
-                            timeout.as_secs()
-                        )))
-                    }
-                    (_, _, result) => result,
-                };
+                let (result, poisoned_now) = guarded(&engine, &name, &args, timeout, poisoned);
+                poisoned |= poisoned_now;
                 let _ = reply.send(result);
             }
             Job::StartDanmaku { id, sender, reply } => {
                 if poisoned {
-                    let _ = reply.send(Err(JsError::new(
-                        "JS 插件已因超时中止，需重建实例".to_owned(),
-                    )));
+                    let _ = reply.send(Err(poisoned_error()));
                     continue;
                 }
                 let token = engine.add_danmaku(sender);
-                engine.set_timeout(Some(options.timeout));
-                let result =
-                    engine.call_json("startDanmaku", &serde_json::json!([id, token]).to_string());
-                let cancelled = engine.cancelled();
-                let timed_out = engine.timed_out();
-                engine.set_timeout(None);
-                let result = match (cancelled, timed_out, result) {
-                    (true, _, Err(error)) => {
-                        poisoned = true;
-                        Err(JsError::new(format!(
-                            "JS 插件 startDanmaku 已取消：{error}"
-                        )))
-                    }
-                    (_, true, Err(error)) => {
-                        poisoned = true;
-                        Err(JsError::new(format!(
-                            "JS 插件 startDanmaku 超时（{}s）：{error}",
-                            options.timeout.as_secs()
-                        )))
-                    }
-                    (_, _, result) => result,
-                };
+                let args = serde_json::json!([id, token]).to_string();
+                let (result, poisoned_now) =
+                    guarded(&engine, "startDanmaku", &args, options.timeout, poisoned);
+                poisoned |= poisoned_now;
                 if result.is_err() {
                     engine.remove_danmaku(token);
                 }
@@ -345,6 +280,70 @@ fn run(
             }
             Job::Stop => break,
         }
+    }
+}
+
+/// 插件实例因超时/取消中止后的统一提示。
+fn poisoned_error() -> JsError {
+    JsError::new("JS 插件已因超时中止，需重建实例".to_owned())
+}
+
+/// 启动插件：建引擎 → 设站点键 → 加载 → `init`，并把启动超时与加载失败分开报告。
+fn startup(source: &str, options: &JsSpiderOptions) -> Result<JsEngine, JsError> {
+    let engine = open_engine(options)?;
+    engine.set_timeout(Some(options.timeout));
+    let loaded = engine
+        .set_site_key(&options.site_key)
+        .and_then(|()| load(&engine, source, options))
+        .and_then(|()| {
+            if let Some(extend) = &options.init
+                && engine.eval_json("typeof init")? == "\"function\""
+            {
+                engine.call_json("init", &serde_json::json!([extend]).to_string())?;
+            }
+            Ok(())
+        });
+    let timed_out = engine.timed_out();
+    engine.set_timeout(None);
+    if timed_out {
+        return Err(JsError::new(format!(
+            "JS 插件启动超时（{}s）",
+            options.timeout.as_secs()
+        )));
+    }
+    loaded?;
+    Ok(engine)
+}
+
+/// 带超时执行一次插件调用；返回结果与「本次失败是否已废掉实例」。
+fn guarded(
+    engine: &JsEngine,
+    name: &str,
+    args: &str,
+    timeout: std::time::Duration,
+    poisoned: bool,
+) -> (Result<String, JsError>, bool) {
+    if poisoned {
+        return (Err(poisoned_error()), false);
+    }
+    engine.set_timeout(Some(timeout));
+    let result = engine.call_json(name, args);
+    let cancelled = engine.cancelled();
+    let timed_out = engine.timed_out();
+    engine.set_timeout(None);
+    match (cancelled, timed_out, result) {
+        (true, _, Err(_)) => (
+            Err(JsError::new(format!("JS 插件 {name} 已取消，需重建实例"))),
+            true,
+        ),
+        (_, true, Err(_)) => (
+            Err(JsError::new(format!(
+                "JS 插件 {name} 超时（{}s）",
+                timeout.as_secs()
+            ))),
+            true,
+        ),
+        (_, _, result) => (result, false),
     }
 }
 
