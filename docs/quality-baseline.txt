@@ -1,7 +1,7 @@
-# 2026-12-25 基线（bash scripts/quality.sh）
-cc_over_10=164 dup_ge_080=190 dup_ge_090=9
-# 附注（人工判读，避免每次重跑都要重新解释）：
-# - dup_ge_090 的 3 组是**允许的重复**：store 的 delete_config/delete_history 只是同样
-#   调用 conn.execute（不同 SQL，抽象反而制造间接）；sabr/proto 与 youtube/testing 的
-#   0.93 是测试侧的字面量编码辅助。其余 6 组待逐组消除。
-# - 库内 Result<_, String> 现为 46 处（此前 76），集中：js/html 12、js/lib 8、server/spider 7、remote 7。
+cc_over_10=164 dup_ge_080=189 dup_ge_090=10
+
+# 2026-12-25 更新（§9 执行中）：
+#   app.rs 12,271 → 986 行（24 个子模块），cc_over_10 仍 164：
+#   拆分只搬位置不改函数内部分支，故计数不变；已实测清零 1 项：
+#   pholix_remote::dispatch_with 85 → 49（send_param/enqueue 收敛 9 条重复臂）。
+#   下一步按 §9-B 以 crate 为单位逐函数拆到 CC ≤ 10。
