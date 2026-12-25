@@ -44,8 +44,20 @@ pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
 /// 把解码后的 PCM 折算成语音识别要的 16 kHz 单声道 `i16`。
 #[must_use]
 pub fn to_speech_pcm(pcm: &Pcm) -> Vec<i16> {
+    to_pcm16(pcm, SPEECH_RATE)
+}
+
+/// 折算成指定采样率的单声道 `i16`；实时翻译要 24 kHz，故不写死 16 kHz。
+///
+/// 采样率为 0（码流缺信息）时按原样处理：单声道混音后不做重采样。
+#[must_use]
+pub fn to_pcm16(pcm: &Pcm, rate: u32) -> Vec<i16> {
     let mono = mono(pcm);
-    let samples = resample(&mono, pcm.sample_rate, SPEECH_RATE);
+    let samples = if pcm.sample_rate == 0 {
+        mono
+    } else {
+        resample(&mono, pcm.sample_rate, rate)
+    };
     samples.into_iter().map(to_i16).collect()
 }
 
