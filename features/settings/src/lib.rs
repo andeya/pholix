@@ -111,6 +111,10 @@ pub struct Settings {
     pub update: bool,
     /// 搜索记录（TV `Setting.getKeyword`，最多 9 条、新的在前）。
     pub search_records: Vec<String>,
+    /// 搜索热词缓存（TV `Setting.getHot`）。
+    pub hot_words: Vec<String>,
+    /// 搜索软键盘注音模式（TV `Setting.isZhuyin`）。
+    pub search_zhuyin: bool,
 }
 
 /// 单个字幕翻译服务的配置（TV `SubtitleTranslationSetting.Config` 加启用开关）。
@@ -506,6 +510,8 @@ impl Default for Settings {
             language: String::new(),
             update: true,
             search_records: Vec::new(),
+            hot_words: Vec::new(),
+            search_zhuyin: false,
         }
     }
 }

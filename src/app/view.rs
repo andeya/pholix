@@ -1052,32 +1052,16 @@ fn player_view(state: &AppState, dark: bool) -> El {
     .max(0.0);
     let pal = theme.tv();
     let picker_controls = player_picker_controls(state, &theme);
-    let stage = el()
-        .key("player-stage")
-        .w_full()
-        .h(PLAYER_STAGE_HEIGHT)
-        .radius(pholix_ui::tv::RADIUS_CARD)
-        .fill(Color::BLACK)
-        .on_drag(player_drag)
-        .child(el().key("player-video").w_full().h_full().video(clip, fit))
-        .child(
-            el().key("player-subtitle-layer")
-                .absolute(0.0, subtitle_top)
-                .w_full()
-                .center()
-                .child(
-                    text(subtitle)
-                        .key("player-subtitle")
-                        .font(subtitle_style)
-                        .color(Color::WHITE),
-                ),
-        )
-        .child(player_danmaku_layer(state, clip));
+
+    // TV `view_control_vod.xml`：主播放控制叠在画面底部，其余操作留在下方控制面板。
     let controls = row()
         .key("player-controls")
-        .flex_wrap()
+        .absolute(0.0, PLAYER_STAGE_HEIGHT - 56.0)
         .w_full()
+        .h(56.0)
+        .px(12.0)
         .gap(8.0)
+        .items_center()
         .child(pholix_ui::tap_button(
             if state.player_from_live {
                 pholix_ui::t!("player.prev_channel")
@@ -1107,7 +1091,12 @@ fn player_view(state: &AppState, dark: bool) -> El {
             "player-next".to_owned(),
             &theme,
             pholix_ui::Tap::PlayerNext,
-        ))
+        ));
+    let extra_controls = row()
+        .key("player-extra-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
         .child(pholix_ui::tap_button(
             pholix_ui::t!("player.share"),
             "player-share".to_owned(),
@@ -1126,6 +1115,57 @@ fn player_view(state: &AppState, dark: bool) -> El {
             &theme,
             pholix_ui::Tap::PlayerVoiceSubtitle,
         ));
+    let stage = el()
+        .key("player-stage")
+        .w_full()
+        .h(PLAYER_STAGE_HEIGHT)
+        .radius(pholix_ui::tv::RADIUS_CARD)
+        .fill(Color::BLACK)
+        .child(
+            el().key("player-video")
+                .w_full()
+                .h_full()
+                .on_drag(player_drag)
+                .video(clip, fit),
+        )
+        .child(
+            el().key("player-scrim")
+                .absolute(0.0, PLAYER_STAGE_HEIGHT - 118.0)
+                .w_full()
+                .h(118.0)
+                .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.82)),
+        )
+        .child(
+            el().key("player-subtitle-layer")
+                .absolute(0.0, subtitle_top)
+                .w_full()
+                .center()
+                .child(
+                    text(subtitle)
+                        .key("player-subtitle")
+                        .font(subtitle_style)
+                        .color(Color::WHITE),
+                ),
+        )
+        .child(player_danmaku_layer(state, clip))
+        .child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .px(16.0)
+                .pt(12.0)
+                .items_start()
+                .child(
+                    text(title.clone())
+                        .key("player-title")
+                        .w_full()
+                        .wrap()
+                        .font(rune::TextStyle::new(20.0, 600.0))
+                        .color(Color::WHITE),
+                ),
+        )
+        .child(controls);
+
     let mut switch_controls = row()
         .key("player-switch-controls")
         .flex_wrap()
@@ -1319,7 +1359,7 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .fill(pal.sheet)
         .border(1.0, pal.stroke_soft)
         .child(player_scrub(state, clip, &t))
-        .child(controls)
+        .child(extra_controls)
         .child(switch_controls)
         .child(subtitle_controls)
         .child(skip_controls)
@@ -1329,14 +1369,6 @@ fn player_view(state: &AppState, dark: bool) -> El {
         .gap(8.0)
         .child(stage)
         .child(sheet)
-        .child(
-            text(title)
-                .key("player-title")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::title_style())
-                .color(pal.ink),
-        )
         .child(
             text(status)
                 .key("player-status")

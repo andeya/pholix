@@ -133,6 +133,8 @@ pub(crate) enum CoverSlot {
     Live(usize),
     History(usize),
     Favorite(usize),
+    /// 首页最近观看横条；换批时旧下标结果丢弃。
+    HomeHistory(usize),
     /// 首页壁纸，不随页面切换丢弃。
     Wall,
     /// 首页配置标志，不随页面切换丢弃。

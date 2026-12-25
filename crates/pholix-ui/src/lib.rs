@@ -350,6 +350,8 @@ mod tests {
 pub enum Tap {
     Depot(usize),
     Home(usize),
+    /// 首页最近观看横条：点第几条直接续播。
+    HomeHistory(usize),
     HomeMenu(usize),
     Category(usize),
     /// 分类筛选：第几个分类、第几个取值。

@@ -328,6 +328,16 @@ pub fn format_clock(millis: i64) -> String {
     })
 }
 
+/// 本地时刻 `HH:MM:SS`（TV 首页工具栏时钟）。
+pub fn format_clock_seconds(millis: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(millis).map_or_else(String::new, |instant| {
+        instant
+            .with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string()
+    })
+}
+
 struct Pending {
     index: usize,
     start: String,

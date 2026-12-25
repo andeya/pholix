@@ -1247,6 +1247,120 @@ pub fn fetch_text_with_headers(
     .ok()
 }
 
+/// TV `SearchActivity.getHot` 的热词地址。
+#[must_use]
+pub fn hot_words_url() -> String {
+    "https://api.web.360kan.com/v1/rank?cat=1".to_owned()
+}
+
+/// 热词接口要求的 `Referer`。
+#[must_use]
+pub fn hot_words_headers() -> std::collections::BTreeMap<String, String> {
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert(
+        "Referer".to_owned(),
+        "https://www.360kan.com/rank/general".to_owned(),
+    );
+    headers
+}
+
+/// TV `SearchActivity.getSuggest` 的联想词地址（关键词按查询分量转义）。
+#[must_use]
+pub fn suggest_words_url(keyword: &str) -> String {
+    format!(
+        "https://suggest.video.iqiyi.com/?if=mobile&key={}",
+        escape_query(keyword)
+    )
+}
+
+/// 查询分量百分号转义：保留 unreserved，其余按 UTF-8 字节转 `%XX`。
+fn escape_query(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// 解析热词/联想词 JSON（TV `Word.objectFrom`）：`data[]` 或顶层数组，
+/// 元素可为字符串或带 `title`/`name`/`word` 的对象；去重并最多取 10 条。
+#[must_use]
+pub fn parse_words(text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let items = value
+        .as_array()
+        .or_else(|| value.get("data").and_then(serde_json::Value::as_array));
+    let mut words = Vec::new();
+    for item in items.into_iter().flatten() {
+        let word = match item {
+            serde_json::Value::String(word) => Some(word.as_str()),
+            serde_json::Value::Object(object) => ["title", "name", "word"]
+                .into_iter()
+                .find_map(|key| object.get(key).and_then(serde_json::Value::as_str)),
+            _ => None,
+        };
+        let Some(word) = word.map(str::trim).filter(|word| !word.is_empty()) else {
+            continue;
+        };
+        if words.iter().any(|item| item == word) {
+            continue;
+        }
+        words.push(word.to_owned());
+        if words.len() >= 10 {
+            break;
+        }
+    }
+    words
+}
+
+/// 后台拉取热词/联想词；失败回 `Err`，界面保留旧列表。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_words(
+    url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<Vec<String>, String>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-search-words".to_owned())
+        .spawn(move || {
+            let result = fetch_text_with_headers(&url, &headers)
+                .map(|text| parse_words(&text))
+                .ok_or_else(|| "search words unavailable".to_owned());
+            let _ = tx.send(result);
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+/// 浏览器单线程：就地拉取后把结果放进已完成的 channel。
+#[cfg(target_arch = "wasm32")]
+pub fn search_words(
+    url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<Vec<String>, String>>> {
+    let (tx, rx) = mpsc::channel();
+    let result = fetch_text_with_headers(&url, &headers)
+        .map(|text| parse_words(&text))
+        .ok_or_else(|| "search words unavailable".to_owned());
+    tx.send(result).ok()?;
+    if let Some(wake) = wake {
+        wake();
+    }
+    Some(rx)
+}
+
 /// 点播/直播配置里影响网络请求的字段。
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(
@@ -1990,5 +2104,31 @@ mod tests {
             404
         );
         assert!(parse_proxy("{}").is_err());
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    #[test]
+    fn parses_hot_and_suggest_word_shapes() {
+        assert_eq!(
+            parse_words(
+                r#"{"data":[{"title":"A"},{"name":"B"},{"word":"C"},"D",{"title":" A "}]}"#
+            ),
+            ["A", "B", "C", "D"]
+        );
+        assert_eq!(parse_words(r#"["x","y"]"#), ["x", "y"]);
+        assert!(parse_words("not json").is_empty());
+        assert!(parse_words(r#"{"data":[]}"#).is_empty());
+    }
+
+    #[test]
+    fn word_limit_and_query_escaping() {
+        let items: Vec<String> = (0..20).map(|index| format!(r#""w{index}""#)).collect();
+        assert_eq!(parse_words(&format!("[{}]", items.join(","))).len(), 10);
+        assert_eq!(escape_query("测试 a&b"), "%E6%B5%8B%E8%AF%95%20a%26b");
+        assert!(suggest_words_url("测试").ends_with("key=%E6%B5%8B%E8%AF%95"));
     }
 }

@@ -11,8 +11,11 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 const MAX_KEYWORD_CHARS: usize = 20;
 /// TV `RecordAdapter` 的搜索记录上限：最近 9 条，去重后置顶。
 pub const MAX_RECORDS: usize = 9;
-/// TV 软键盘字符：A–Z + 0–9（TV 默认英文键盘；注音键盘见 `KeyboardAdapter.twList`）。
+/// TV 软键盘字符：A–Z + 0–9（TV 默认英文键盘）。
 const KEYBOARD_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+/// TV 注音键盘字符：`KeyboardAdapter.twList` 的 37 个注音符号 + 0–9。
+const ZHUYIN_CHARS: &str =
+    "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ0123456789";
 
 /// 一条跨站搜索结果。
 #[derive(Debug, Clone)]
@@ -28,6 +31,8 @@ pub enum SearchAction {
     Start(String),
     /// 打开第几条结果。
     Open(usize),
+    /// 切换注音键盘并持久化（TV `KeyboardAdapter.toggle`）。
+    Zhuyin(bool),
 }
 
 /// 搜索页状态。
@@ -42,6 +47,12 @@ pub struct SearchState {
     searched: Option<String>,
     /// 搜索记录（TV `Setting.getKeyword`，最多 9 条、新的在前）。
     records: Vec<String>,
+    /// 热词（输入为空）或联想词（输入非空）。
+    words: Vec<String>,
+    /// 当前 `words` 是否为联想词（true）还是热词（false）。
+    words_suggest: bool,
+    /// 注音键盘开关（TV `Setting.isZhuyin`）。
+    zhuyin: bool,
 }
 
 impl Default for SearchState {
@@ -54,6 +65,9 @@ impl Default for SearchState {
             loading: false,
             searched: None,
             records: Vec::new(),
+            words: Vec::new(),
+            words_suggest: false,
+            zhuyin: false,
         }
     }
 }
@@ -90,6 +104,38 @@ impl SearchState {
     #[must_use]
     pub fn records(&self) -> &[String] {
         &self.records
+    }
+
+    /// 灌入热词/联想词；`suggest` 为 true 时标题显示「搜索建议」。
+    pub fn set_words(&mut self, words: Vec<String>, suggest: bool) {
+        self.words_suggest = suggest;
+        self.words = words;
+    }
+
+    #[must_use]
+    pub fn words(&self) -> &[String] {
+        &self.words
+    }
+
+    #[must_use]
+    pub fn words_suggest(&self) -> bool {
+        self.words_suggest
+    }
+
+    /// 按设置初始化注音键盘状态（不产生动作）。
+    pub fn set_zhuyin(&mut self, zhuyin: bool) {
+        self.zhuyin = zhuyin;
+    }
+
+    #[must_use]
+    pub fn zhuyin(&self) -> bool {
+        self.zhuyin
+    }
+
+    /// 切换注音键盘并把新状态交给 app 持久化。
+    fn toggle_zhuyin(&mut self) {
+        self.zhuyin = !self.zhuyin;
+        self.action = Some(SearchAction::Zhuyin(self.zhuyin));
     }
 
     /// 记一条搜索记录：去重、置顶、截到 9 条（TV `RecordAdapter.checkToAdd`）。
@@ -354,6 +400,20 @@ impl SearchState {
                 ))
                 .child(self.records_view(theme));
         }
+        if !self.words.is_empty() {
+            rows = rows
+                .child(pholix_ui::section_header(
+                    "search-words-title",
+                    if self.words_suggest {
+                        pholix_ui::t!("search.suggest")
+                    } else {
+                        pholix_ui::t!("search.hot")
+                    },
+                    None,
+                    theme,
+                ))
+                .child(self.words_view(theme));
+        }
         rows.child(
             text(pholix_ui::t!("search.help"))
                 .key("search-help")
@@ -406,9 +466,25 @@ impl SearchState {
         chips
     }
 
+    fn words_view(&self, theme: &pholix_ui::Theme) -> El {
+        let mut chips = row().w_full().flex_wrap().gap(8.0).key("search-words");
+        for (index, word) in self.words.iter().enumerate() {
+            let text = word.clone();
+            chips = chips.child(
+                search_chip(word, format!("search-word-{index}"), theme).on_press(
+                    move |state: &mut Self, tx: &mut Tx| {
+                        state.pick_word(&text);
+                        tx.request_poll();
+                    },
+                ),
+            );
+        }
+        chips
+    }
+
     /// TV 软键盘（`CustomKeyboard` + `KeyboardAdapter`）：控制行 + 7 列字符网格。
     fn keyboard_view(&self, theme: &pholix_ui::Theme) -> El {
-        let mut controls = row().w_full().gap(6.0);
+        let mut controls = row().w_full().flex_wrap().gap(6.0);
         controls = controls
             .child(search_key(
                 "←",
@@ -454,8 +530,22 @@ impl SearchState {
                     state.submit();
                     tx.request_poll();
                 },
+            ))
+            .child(search_key(
+                if self.zhuyin { "ABC" } else { "注音" },
+                "search-key-zhuyin".to_owned(),
+                theme,
+                |state, tx| {
+                    state.toggle_zhuyin();
+                    tx.request_poll();
+                },
             ));
-        let keys: Vec<El> = KEYBOARD_CHARS
+        let chars = if self.zhuyin {
+            ZHUYIN_CHARS
+        } else {
+            KEYBOARD_CHARS
+        };
+        let keys: Vec<El> = chars
             .chars()
             .map(|ch| {
                 search_key(
@@ -639,6 +729,52 @@ mod tests {
             state.take_action(),
             Some(SearchAction::Start("记录乙".to_owned()))
         );
+    }
+
+    #[test]
+    fn words_render_and_clicking_searches_the_word() {
+        let mut state = SearchState::default();
+        state.set_words(vec!["热词甲".to_owned(), "热词乙".to_owned()], false);
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-words-title").is_some());
+        assert!(rt.find("search-word-0").is_some());
+        rt.click("search-word-1");
+        assert_eq!(rt.state.keyword(), "热词乙");
+        assert_eq!(
+            rt.state.take_action(),
+            Some(SearchAction::Start("热词乙".to_owned()))
+        );
+    }
+
+    #[test]
+    fn zhuyin_toggle_switches_keyboard_layout_and_emits_an_action() {
+        let mut state = SearchState::default();
+        state.set_words(Vec::new(), true);
+        assert!(state.words_suggest());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-key-A").is_some());
+        rt.click("search-key-zhuyin");
+        assert!(rt.state.zhuyin());
+        assert_eq!(rt.state.take_action(), Some(SearchAction::Zhuyin(true)));
+        rt.frame(0.1);
+        assert!(rt.find("search-key-ㄅ").is_some());
+        assert!(rt.find("search-key-A").is_none());
     }
 
     #[test]

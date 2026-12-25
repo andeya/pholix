@@ -73,7 +73,7 @@ use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
-use pholix_feature_home::HomeState;
+use pholix_feature_home::{HistoryPreview, HomeState};
 use pholix_feature_list::ListState;
 use pholix_feature_live::{LiveState, ProgramPreview};
 use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
@@ -195,6 +195,8 @@ pub struct AppState {
     screen: Screen,
     home: HomeState,
     home_menu: Option<usize>,
+    /// 首页时钟上一次刷新的整秒；避免每帧重绘。
+    home_clock_sec: i64,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
@@ -359,6 +361,10 @@ pub struct AppState {
     history_state: Option<HistoryState>,
     favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
+    /// 搜索热词/联想词拉取线程（单通道，新查询覆盖旧结果）。
+    search_words_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    /// 当前热词/联想词请求对应的关键词；`None` 表示尚未触发。
+    search_word_query: Option<String>,
     settings: SettingsState,
     /// 设置页进入的插件管理覆盖页；有值时设置页渲染它。
     plugins: Option<PluginsState>,
@@ -466,6 +472,7 @@ impl Default for AppState {
                     ..Self::with_home(home)
                 };
                 state.remember_config(&config);
+                state.refresh_home_history();
                 state.queue_wall(&config.wallpaper);
                 state.queue_logo(&config.logo);
                 state
@@ -748,7 +755,10 @@ fn history_scale(scale: i32) -> Option<u8> {
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
-            ("home", |_s: &mut AppState| {}),
+            ("home", |s: &mut AppState| {
+                s.home.freeze_clock();
+                s.home.set_history(Vec::new());
+            }),
             // 取证：真机/模拟器上验证系统 WebView 能挂进 `NativeView` 并拦到播放地址。
             // `PHOLIX_JXS` 指向解析站（拼在 `url` 前的绝对地址），首帧再启动（本地服务已起）。
             #[cfg(any(
@@ -828,6 +838,18 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                         key: "c".to_owned(),
                         name: "示例站点丙".to_owned(),
                         ..Site::default()
+                    },
+                ]);
+                s.reset_covers();
+                s.home.freeze_clock();
+                s.home.set_history(vec![
+                    HistoryPreview {
+                        name: "示例影片一".to_owned(),
+                        remark: "00:30".to_owned(),
+                    },
+                    HistoryPreview {
+                        name: "示例影片二".to_owned(),
+                        remark: "12:05".to_owned(),
                     },
                 ]);
                 s.screen = Screen::Home;

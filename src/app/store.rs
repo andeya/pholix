@@ -300,6 +300,9 @@ impl fmt::Debug for LocalDb {
 impl LocalDb {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open() -> Self {
+        if cfg!(test) {
+            return Self(None);
+        }
         let Some(path) = history_path() else {
             return Self(None);
         };

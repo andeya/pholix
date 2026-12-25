@@ -9,6 +9,7 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_services(state, tx);
     dirty |= poll_web_page(state);
     dirty |= poll_page_actions(state);
+    dirty |= poll_search_words(state);
     dirty |= poll_cast_channels(state);
     dirty |= poll_epg_channels(state);
     dirty |= poll_covers(state);
@@ -168,6 +169,80 @@ fn poll_page_actions(state: &mut AppState) -> bool {
         .and_then(DanmakuSearchState::take_action);
     if let Some(action) = action {
         dirty |= state.handle_danmaku_search_action(action);
+    }
+    dirty
+}
+/// 搜索页热词/联想词：关键词变化时拉取；旧查询的结果到达后按当前关键词丢弃。
+fn poll_search_words(state: &mut AppState) -> bool {
+    let mut dirty = false;
+    if let Some(rx) = state.search_words_rx.take() {
+        match rx.try_recv() {
+            Ok(Ok(words)) => {
+                let query = state.search_word_query.clone().unwrap_or_default();
+                if query.is_empty() && !words.is_empty() {
+                    let mut settings = state.settings.settings();
+                    settings.hot_words = words.clone();
+                    state.settings.replace_settings(settings.clone());
+                    save_settings(settings);
+                    dirty = true;
+                }
+                if state.screen == Screen::Search {
+                    let current = state
+                        .search
+                        .as_ref()
+                        .map(|search| search.keyword().to_owned())
+                        .unwrap_or_default();
+                    if current == query
+                        && let Some(search) = state.search.as_mut()
+                    {
+                        search.set_words(words, !query.is_empty());
+                        dirty = true;
+                    }
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                state.search_words_rx = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+    if state.screen != Screen::Search {
+        return dirty;
+    }
+    let Some(search) = state.search.as_ref() else {
+        return dirty;
+    };
+    let keyword = search.keyword().to_owned();
+    if state.search_word_query.as_deref() == Some(keyword.as_str()) {
+        return dirty;
+    }
+    state.search_word_query = Some(keyword.clone());
+    let cached = state.settings.settings().hot_words;
+    if let Some(search) = state.search.as_mut() {
+        if keyword.is_empty() {
+            search.set_words(cached, false);
+        } else {
+            search.set_words(Vec::new(), true);
+        }
+    }
+    dirty = true;
+    state.search_words_rx = None;
+    let request = if keyword.is_empty() {
+        catalog::search_words(
+            catalog::hot_words_url(),
+            catalog::hot_words_headers(),
+            state.wake.0.clone(),
+        )
+    } else {
+        catalog::search_words(
+            catalog::suggest_words_url(&keyword),
+            std::collections::BTreeMap::new(),
+            state.wake.0.clone(),
+        )
+    };
+    if let Some(rx) = request {
+        state.search_words_rx = Some(rx);
     }
     dirty
 }
@@ -402,6 +477,17 @@ fn poll_page_load(state: &mut AppState) -> bool {
 /// 定时重绘：直播每 60 秒重算节目名，播放页按弹幕密度定帧率。
 fn poll_tick(state: &mut AppState, now: f64) -> bool {
     let mut dirty = false;
+    // 首页工具栏时钟：每秒刷新一次，取证场景可冻结（golden 像素确定）。
+    if state.screen == Screen::Home && !state.home.clock_frozen() {
+        let second = now_millis() / 1000;
+        if second != state.home_clock_sec {
+            state.home_clock_sec = second;
+            state
+                .home
+                .set_clock(pholix_live::epg::format_clock_seconds(second * 1000));
+            dirty = true;
+        }
+    }
     // 直播页每分钟重算“正在播”，跨零点的节目名也会更新。
     if state.screen == Screen::Live && now - state.epg_tick >= 60.0 {
         state.epg_tick = now;

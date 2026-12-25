@@ -118,6 +118,7 @@ impl AppState {
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
+            CoverSlot::HomeHistory(_) => self.screen == Screen::Home,
             CoverSlot::Wall | CoverSlot::Logo => true,
         }
     }
@@ -147,6 +148,7 @@ impl AppState {
                 .favorites_state
                 .as_mut()
                 .is_some_and(|favorites| favorites.set_cover(index, image)),
+            CoverSlot::HomeHistory(index) => self.home.set_history_cover(index, image),
             CoverSlot::Wall => {
                 self.home.set_wall(image);
                 true

@@ -510,6 +510,28 @@ wasm cfg 缺口，未在本次 UI 改动中修复。
 已知无关失败同第二轮：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
 的 wasm cfg 依赖上报错。
 
+## UI 视觉重做（2026-12-26，第五轮：Home / Search / Player 收尾）
+
+补齐 `docs/ui-parity.md` 剩余视觉项，并把有意取舍写入「剩余差异」：
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| Home 工具栏时钟 | 完成 | `HomeState.clock/set_clock/freeze_clock`；`poll_tick` 在首页每秒用 `pholix_live::epg::format_clock_seconds` 刷新（`home-clock`，24sp）；取证场景 `home`/`home-sites` 冻结为 `09:20:00` 保证 golden 像素确定 |
+| Home 最近观看 | 完成 | `HistoryPreview` + `HomeState.set_history/history/set_history_cover`；`refresh_home_history` 读取最近 8 条历史、生成进度备注并排队 `CoverSlot::HomeHistory`（可见性仅首页、换批丢弃旧任务）；首页「最近观看」横条（`home-history`、`home-history-{i}`、横向滚动 TV 海报卡）；`Tap::HomeHistory(index)` → `play_home_history` 复用 `play_history_record(record, back)`，退出播放回首页；在启动配置、`adopt_config`、返回首页（`back_page` / 播放返回）刷新；场景 `home` 清空历史、`home-sites` 注入 2 条示例 |
+| Search 热词/联想词 | 完成 | `catalog::{hot_words_url,hot_words_headers,suggest_words_url,parse_words,search_words}`（360kan 热词 + 爱奇艺 suggest；解析 `data[]` 字符串或 `title/name/word`，去重最多 10 条；查询分量百分号转义）；`SearchState::{set_words,words,words_suggest}` 与 `search.hot`/`search.suggest` 分节；`poll_search_words` 按输入变化拉取、旧结果按当前关键词丢弃、热词缓存到 `Settings.hot_words`；网络失败保留缓存/旧列表 |
+| Search 注音键盘 | 完成 | `ZHUYIN_CHARS`（TV `KeyboardAdapter.twList` 37 注音 + 0–9）；`SearchState.zhuyin/toggle_zhuyin` + `SearchAction::Zhuyin(bool)`；`Settings.search_zhuyin` 持久化，`open_search` 注入；键盘控制行「注音 / ABC」切换键 |
+| Player 叠加式控件 | 完成 | 舞台顶部叠加 20sp 白色 `player-title`；底部 56pt 渐变遮罩上叠加 `player-controls`（上一集/暂停续播/下一集），其余操作在 `player-sheet`（`player-extra-controls` 含分享/音效/音轨翻译 + 原有各行）；拖动从舞台改挂到 `player-video`，避免遮挡按钮；`player-local-subtitle` 仍在首屏（y ≈ 529 < 600），测试通过 |
+| 剩余差异定稿 | 完成 | `docs/ui-parity.md` §4 改为「剩余差异（有意取舍 / 非视觉功能）」：Home 站点入口、Setting 单页分节/无图标、Player 控件常显、TV Vector 图标资产、文件管理/DLNA/崩溃/外部分享功能页、外部热词接口降级 |
+| 测试 | 完成 | home 6（历史横条/时钟渲染/点击排队/封面槽）、search 11（热词渲染与点击、注音切换/键位）、catalog 词解析/转义 2 项、ui 10、settings 47、app 228（含首页历史读取、搜索记录/注音持久化）全过 |
+| 取证 | 完成 | headless `home`/`home-sites`/`search`/`player`/`live-list`/`detail` 960×600 与 390×844 布局 `warnings: []`；`home-sites` 截图确认时钟 + 最近观看横条；`player` 截图确认顶部标题 + 底部叠加控制 |
+
+门禁：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + `home/search/player` 改动相关 crate + `pholix-app`，`--all-targets -D warnings`）、
+`bash scripts/arch-check.sh`（ok (31 crates)）、`cargo test`（ui 10 / home 6 / search 11 / live 13 / detail 9 / settings 47 / pholix-live 29 / app 228）、
+`bash scripts/rune-pkg.sh verify --bless` 重铸 home golden 后 `verify` 通过。
+
+已知无关失败同前：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
+的 wasm cfg 依赖上报错。
+
 ## 下一步计划（2026-12-25）
 
 依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。

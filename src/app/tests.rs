@@ -2328,6 +2328,29 @@ fn parse_flag_dispatches_to_the_json_service() {
 }
 
 #[test]
+fn home_history_strip_uses_recent_records() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "a@@@100@@@0".to_owned(),
+            vod_name: Some("测试电影".to_owned()),
+            position: 30_000,
+            create_time: now_millis(),
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site("a", "甲站")]))
+    };
+    state.refresh_home_history();
+    assert_eq!(state.home.history().len(), 1);
+    assert_eq!(state.home.history()[0].name, "测试电影");
+    assert_eq!(state.home.history()[0].remark, "00:30");
+}
+
+#[test]
 fn search_runs_and_opens_the_selected_hit() {
     use pholix_core::model::Vod;
     let site = site("a", "甲站");
@@ -2346,8 +2369,11 @@ fn search_runs_and_opens_the_selected_hit() {
         Some("测试"),
         "搜索应记入设置里的搜索记录"
     );
+    assert!(state.handle_search_action(SearchAction::Zhuyin(true)));
+    assert!(state.settings.settings().search_zhuyin);
     state.search = None;
     assert!(state.open_search());
+    assert!(state.search.as_ref().is_some_and(SearchState::zhuyin));
     assert_eq!(
         state
             .search
