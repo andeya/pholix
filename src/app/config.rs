@@ -97,44 +97,75 @@ pub(crate) fn read_config_file(value: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn load_config() -> ConfigDocument {
+/// 启动加载配置，同时保留最近一次读取/解析失败的原因（供首页空态展示）。
+pub(crate) fn load_config_with_error() -> (ConfigDocument, Option<String>) {
     let prefs = load_settings();
     if !prefs.user_agent.trim().is_empty() {
         apply_user_agent(&prefs.user_agent);
     }
-    load_config_preferring(&prefs.config_url)
+    load_config_preferring_with_error(&prefs.config_url)
 }
 
 /// 按给定地址优先加载配置；`PHOLIX_CONFIG` 仍然最优先。
+#[cfg(test)]
 pub(crate) fn load_config_preferring(config_url: &str) -> ConfigDocument {
+    load_config_preferring_with_error(config_url).0
+}
+
+/// 按给定地址优先加载配置，并返回读取/解析失败原因；远程地址交给 Depot 选择页。
+pub(crate) fn load_config_preferring_with_error(
+    config_url: &str,
+) -> (ConfigDocument, Option<String>) {
     #[cfg(target_arch = "wasm32")]
     if let Some(url) = web_config_url() {
-        return fetch_config(&url).unwrap_or_else(|_| {
-            ConfigDocument::Depot(vec![Depot {
-                name: pholix_ui::t!("config.url_name").to_owned(),
-                url,
-            }])
-        });
+        return match fetch_config(&url) {
+            Ok(document) => (document, None),
+            Err(error) => (
+                ConfigDocument::Depot(vec![Depot {
+                    name: pholix_ui::t!("config.url_name").to_owned(),
+                    url,
+                }]),
+                Some(error),
+            ),
+        };
     }
     if let Ok(value) = std::env::var("PHOLIX_CONFIG")
         && let Some(depot) = remote_depot(&value)
     {
-        return ConfigDocument::Depot(vec![depot]);
+        return (ConfigDocument::Depot(vec![depot]), None);
     }
+    let mut report_error = None;
     let url = config_url.trim();
     if !url.is_empty() {
         if let Some(depot) = remote_depot(url) {
-            return ConfigDocument::Depot(vec![depot]);
+            return (ConfigDocument::Depot(vec![depot]), None);
         }
-        if let Some(text) = read_config_file(url) {
-            return parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()));
+        match read_config_file(url) {
+            Some(text) => match parse_json(&text) {
+                Ok(document) => return (document, None),
+                Err(error) => {
+                    return (ConfigDocument::Vod(Box::default()), Some(error.to_string()));
+                }
+            },
+            None => {
+                report_error = Some(pholix_ui::tf!(
+                    "config.read_failed",
+                    (
+                        "error",
+                        &pholix_ui::tf!("config.file_missing", ("url", &url))
+                    )
+                ));
+            }
         }
     }
     let Some(text) = config_candidates()
         .into_iter()
         .find_map(|path| std::fs::read_to_string(path).ok())
     else {
-        return ConfigDocument::Vod(Box::default());
+        return (ConfigDocument::Vod(Box::default()), report_error);
     };
-    parse_json(&text).unwrap_or_else(|_| ConfigDocument::Vod(Box::default()))
+    match parse_json(&text) {
+        Ok(document) => (document, None),
+        Err(error) => (ConfigDocument::Vod(Box::default()), Some(error.to_string())),
+    }
 }

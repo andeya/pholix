@@ -306,6 +306,16 @@ impl SearchState {
     /// 输入框与软键盘同页：宽屏左栏为输入 + 键盘、右栏为结果/搜索记录；手机竖屏单栏。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        self.view_in::<Self>(theme, |state| Some(state))
+    }
+
+    /// 嵌入根状态（`AppState`）时使用：输入与软键盘点击按 `access` 投影到本状态。
+    #[must_use]
+    pub fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let pal = theme.tv();
         let compact = pholix_ui::responsive::current().uses_bottom_nav();
         let field = text_input(&self.input, pholix_ui::tv::setting_style().lh(26.0))
@@ -314,9 +324,12 @@ impl SearchState {
             .grow(1.0)
             .color(pal.ink)
             .placeholder(pholix_ui::t!("search.placeholder"), pal.ink_faint)
-            .on_edit(|state: &mut Self| &mut state.input)
-            .on_input_key(
-                |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
+            .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.input))
+            .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                let Some(state) = access(root) else {
+                    return false;
+                };
+                match event.key {
                     Key::Down => state.move_down(),
                     Key::Up => state.move_up(),
                     Key::Enter => {
@@ -324,9 +337,35 @@ impl SearchState {
                         true
                     }
                     _ => false,
-                },
+                }
+            })
+            .on_submit(move |root: &mut S, _tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.submit();
+                }
+            });
+        let submit = el()
+            .key("search-submit")
+            .h(36.0)
+            .px(14.0)
+            .radius(pholix_ui::tv::RADIUS_SHEET)
+            .fill(pal.fill_focus)
+            .border(1.0, pal.stroke_soft)
+            .center()
+            .role("button")
+            .label(pholix_ui::t!("search.title"))
+            .child(
+                text(pholix_ui::t!("search.title"))
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink)
+                    .max_lines(1),
             )
-            .on_submit(|state: &mut Self, _tx: &mut Tx| state.submit());
+            .on_press(move |root: &mut S, tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.submit();
+                    tx.request_poll();
+                }
+            });
         let search_bar = row()
             .key("search-bar")
             .w_full()
@@ -337,8 +376,9 @@ impl SearchState {
             .radius(24.0)
             .fill(pal.fill_normal)
             .border(1.0, pal.stroke_soft)
-            .child(field);
-        let results = self.results_view(theme);
+            .child(field)
+            .child(submit);
+        let results = self.results_view::<S>(theme, access);
         if compact {
             return pholix_ui::page(
                 pholix_ui::t!("search.title"),
@@ -350,7 +390,7 @@ impl SearchState {
             .w(316.0)
             .gap(12.0)
             .child(search_bar)
-            .child(self.keyboard_view(theme));
+            .child(self.keyboard_view::<S>(theme, access));
         let right = col().grow(1.0).min_w(0.0).child(results);
         pholix_ui::page(
             pholix_ui::t!("search.title"),
@@ -365,7 +405,11 @@ impl SearchState {
     }
 
     /// 右侧内容：加载中 / 当前结果 / 搜索记录与提示。
-    fn results_view(&self, theme: &pholix_ui::Theme) -> El {
+    fn results_view<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let pal = theme.tv();
         if self.loading {
             return text(pholix_ui::t!("search.loading"))
@@ -382,12 +426,18 @@ impl SearchState {
         let searched_current =
             self.searched.as_deref() == Some(self.keyword()) && !self.input.text.trim().is_empty();
         if searched_current {
-            return text(pholix_ui::t!("search.empty"))
-                .key("search-empty")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted);
+            return pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "search-empty",
+                    icon: "?",
+                    title: pholix_ui::t!("search.empty_title"),
+                    description: pholix_ui::t!("search.empty_desc"),
+                    hint: pholix_ui::t!("search.empty"),
+                    danger: false,
+                },
+                Vec::new(),
+                theme,
+            );
         }
         let mut rows = col().w_full().gap(12.0);
         if !self.records.is_empty() {
@@ -398,7 +448,7 @@ impl SearchState {
                     None,
                     theme,
                 ))
-                .child(self.records_view(theme));
+                .child(self.records_view::<S>(theme, access));
         }
         if !self.words.is_empty() {
             rows = rows
@@ -412,7 +462,7 @@ impl SearchState {
                     None,
                     theme,
                 ))
-                .child(self.words_view(theme));
+                .child(self.words_view::<S>(theme, access));
         }
         rows.child(
             text(pholix_ui::t!("search.help"))
@@ -450,15 +500,21 @@ impl SearchState {
         pholix_ui::poster_grid(cards, 2)
     }
 
-    fn records_view(&self, theme: &pholix_ui::Theme) -> El {
+    fn records_view<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let mut chips = row().w_full().flex_wrap().gap(8.0).key("search-records");
         for (index, record) in self.records.iter().enumerate() {
             let word = record.clone();
             chips = chips.child(
                 search_chip(record, format!("search-record-{index}"), theme).on_press(
-                    move |state: &mut Self, tx: &mut Tx| {
-                        state.pick_word(&word);
-                        tx.request_poll();
+                    move |root: &mut S, tx: &mut Tx| {
+                        if let Some(state) = access(root) {
+                            state.pick_word(&word);
+                            tx.request_poll();
+                        }
                     },
                 ),
             );
@@ -466,15 +522,21 @@ impl SearchState {
         chips
     }
 
-    fn words_view(&self, theme: &pholix_ui::Theme) -> El {
+    fn words_view<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let mut chips = row().w_full().flex_wrap().gap(8.0).key("search-words");
         for (index, word) in self.words.iter().enumerate() {
             let text = word.clone();
             chips = chips.child(
                 search_chip(word, format!("search-word-{index}"), theme).on_press(
-                    move |state: &mut Self, tx: &mut Tx| {
-                        state.pick_word(&text);
-                        tx.request_poll();
+                    move |root: &mut S, tx: &mut Tx| {
+                        if let Some(state) = access(root) {
+                            state.pick_word(&text);
+                            tx.request_poll();
+                        }
                     },
                 ),
             );
@@ -483,13 +545,18 @@ impl SearchState {
     }
 
     /// TV 软键盘（`CustomKeyboard` + `KeyboardAdapter`）：控制行 + 7 列字符网格。
-    fn keyboard_view(&self, theme: &pholix_ui::Theme) -> El {
+    fn keyboard_view<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let mut controls = row().w_full().flex_wrap().gap(6.0);
         controls = controls
             .child(search_key(
                 "←",
                 "search-key-left".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.move_caret(false);
                     tx.request_poll();
@@ -499,6 +566,7 @@ impl SearchState {
                 "→",
                 "search-key-right".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.move_caret(true);
                     tx.request_poll();
@@ -508,6 +576,7 @@ impl SearchState {
                 "退格",
                 "search-key-backspace".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.backspace();
                     tx.request_poll();
@@ -517,6 +586,7 @@ impl SearchState {
                 "清空",
                 "search-key-clear".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.clear_input();
                     tx.request_poll();
@@ -526,6 +596,7 @@ impl SearchState {
                 "搜索",
                 "search-key-submit".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.submit();
                     tx.request_poll();
@@ -535,6 +606,7 @@ impl SearchState {
                 if self.zhuyin { "ABC" } else { "注音" },
                 "search-key-zhuyin".to_owned(),
                 theme,
+                access,
                 |state, tx| {
                     state.toggle_zhuyin();
                     tx.request_poll();
@@ -552,6 +624,7 @@ impl SearchState {
                     &ch.to_string(),
                     format!("search-key-{ch}"),
                     theme,
+                    access,
                     move |state, tx| {
                         state.type_char(ch);
                         tx.request_poll();
@@ -587,10 +660,11 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
 }
 
 /// 软键盘单键：40×40，TV `shape_keyboard_normal` 的 4dp 圆角与 `black_20` 底色。
-fn search_key(
+fn search_key<S: 'static>(
     label: &str,
     key: String,
     theme: &pholix_ui::Theme,
+    access: fn(&mut S) -> Option<&mut SearchState>,
     action: impl Fn(&mut SearchState, &mut Tx) + 'static,
 ) -> El {
     let pal = theme.tv();
@@ -608,7 +682,11 @@ fn search_key(
                 .color(pal.ink)
                 .max_lines(1),
         )
-        .on_press(move |state: &mut SearchState, tx: &mut Tx| action(state, tx))
+        .on_press(move |root: &mut S, tx: &mut Tx| {
+            if let Some(state) = access(root) {
+                action(state, tx);
+            }
+        })
 }
 
 #[cfg(test)]
@@ -728,6 +806,27 @@ mod tests {
         assert_eq!(
             state.take_action(),
             Some(SearchAction::Start("记录乙".to_owned()))
+        );
+    }
+
+    #[test]
+    fn submit_button_starts_a_search_and_is_clickable() {
+        fn view(state: &SearchState, _cx: &mut rune::Cx<SearchState>) -> El {
+            state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            SearchState::with_keyword("测试"),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-submit").is_some());
+        rt.click("search-submit");
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.take_action(),
+            Some(SearchAction::Start("测试".to_owned()))
         );
     }
 

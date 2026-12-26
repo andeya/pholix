@@ -50,6 +50,40 @@ fn session_dialog(
 }
 
 #[test]
+fn dialog_input_accepts_typing_in_app_state() {
+    let (tx, rx) = mpsc::channel();
+    let dialog = parse_dialog(
+        r#"{"title":"登录","inputs":[{"name":"user","label":"账号","value":"a"}],"buttons":[{"id":"ok","label":"确定"}]}"#,
+        tx,
+    )
+    .unwrap();
+    let state = AppState {
+        dialog: Some(dialog),
+        screen: Screen::Dialog,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("dialog-field-0");
+    rt.frame(0.1);
+    rt.key(KeyEvent {
+        key: Key::Text("b".to_owned()),
+        mods: Default::default(),
+    });
+    rt.frame(0.2);
+    rt.click("dialog-button-0");
+    rt.frame(0.3);
+    let result: serde_json::Value = serde_json::from_str(
+        &rx.recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["values"]["user"], "ab");
+}
+
+#[test]
 fn dialog_collects_field_values_into_the_button_result() {
     let (tx, rx) = mpsc::channel();
     let mut dialog = parse_dialog(
@@ -567,6 +601,152 @@ fn home_renders_sites_and_opens_browse() {
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
+}
+
+#[test]
+fn search_input_accepts_clicks_and_typing_in_app_state() {
+    let state = AppState {
+        screen: Screen::Search,
+        search: Some(SearchState::default()),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.click("search-input");
+    rt.frame(0.1);
+    rt.key(KeyEvent {
+        key: Key::Text("a".to_owned()),
+        mods: Default::default(),
+    });
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("a"),
+        "嵌套在 AppState 里的搜索输入框应能接收键盘输入"
+    );
+    rt.click("search-key-B");
+    rt.frame(0.3);
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("aB"),
+        "软键盘点击应写入同一个输入框"
+    );
+    rt.click("search-key-backspace");
+    rt.frame(0.4);
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("a")
+    );
+}
+
+#[test]
+fn text_setting_page_save_button_commits_the_edit() {
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+    state.screen = Screen::Settings;
+    state.text_edit = Some(TextSettingState::user_agent(""));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("ua-field");
+    rt.frame(0.1);
+    rt.key(KeyEvent {
+        key: Key::Text("X".to_owned()),
+        mods: Default::default(),
+    });
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.text_edit.as_ref().map(TextSettingState::value),
+        Some("X".to_owned())
+    );
+    rt.click("ua-save");
+    rt.frame(0.3);
+    assert!(rt.state.text_edit.is_none(), "保存按钮应提交并关闭编辑页");
+    assert_eq!(rt.state.settings.user_agent(), "X");
+}
+
+#[test]
+fn page_back_button_returns_to_the_previous_screen() {
+    let state = AppState {
+        screen: Screen::Browse,
+        ..AppState::with_home(HomeState::new(vec![site("a", "甲站")]))
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("back").is_some(), "非首页应提供可点击的返回按钮");
+    rt.click("back");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Home);
+}
+
+#[test]
+fn error_page_offers_clickable_back_and_settings() {
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+    state.error = Some("无法读取配置：文件不存在".to_owned());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("load-error").is_some());
+    assert!(rt.find("load-error-title").is_some());
+    assert!(rt.find("error-back").is_some());
+    assert!(rt.find("error-settings").is_some());
+    rt.click("error-settings");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert!(rt.state.error.is_none(), "点设置应清掉错误页");
+}
+
+#[test]
+fn home_empty_state_opens_the_config_url_page() {
+    let state = AppState::with_home(HomeState::new(Vec::new()));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("home-empty").is_some());
+    assert!(rt.find("home-empty-config").is_some());
+    rt.click("home-empty-config");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Settings);
+    assert_eq!(
+        rt.state.text_edit.as_ref().map(TextSettingState::kind),
+        Some(TextSettingKind::ConfigUrl)
+    );
+}
+
+#[test]
+fn detail_favorite_button_toggles_the_favorite() {
+    let state = AppState {
+        screen: Screen::Detail,
+        current_site: Some(site("a", "甲站")),
+        detail: Some(DetailState::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+            ..Vod::default()
+        })),
+        history_db: LocalDb(Some(pholix_store::Database::open_in_memory().unwrap())),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("detail-favorite");
+    rt.frame(0.1);
+    assert!(
+        rt.state
+            .detail
+            .as_ref()
+            .is_some_and(DetailState::is_favorite)
+    );
+    rt.click("detail-favorite");
+    rt.frame(0.2);
+    assert!(
+        !rt.state
+            .detail
+            .as_ref()
+            .is_some_and(DetailState::is_favorite)
+    );
 }
 
 #[test]
@@ -5955,6 +6135,149 @@ fn settle(rt: &mut Runtime<AppState>, label: &str) -> bool {
     false
 }
 
+/// 用原项目 `Demo` JS 规则驱动的本地语料配置，验证非 TV 平台的点击导航：
+/// 首页功能入口、空态返回、设置行、浏览返回、详情收藏/简介与播放器返回。
+#[test]
+fn fixture_site_ui_click_matrix() {
+    let site = fixture_site::FixtureSite::start(&fixture_assets());
+    let base = site.base_url();
+    let mut state = AppState {
+        depot: Some(DepotState::new(vec![Depot {
+            name: "语料".to_owned(),
+            url: format!("{base}/config.json"),
+        }])),
+        ..AppState::default()
+    };
+    assert!(state.open_depot());
+    for _ in 0..400 {
+        if state.poll_depot() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(state.depot.is_none());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+
+    // 空态：历史/收藏有设计态卡片与返回按钮。
+    for (menu, screen, key) in [
+        ("home-menu-1", Screen::History, "history-empty"),
+        ("home-menu-3", Screen::Favorites, "favorites-empty"),
+    ] {
+        rt.click(menu);
+        rt.frame(0.1);
+        assert_eq!(rt.state.screen, screen);
+        assert!(rt.find(key).is_some(), "{key} 空态应渲染");
+        assert!(rt.find("back").is_some(), "非首页应能点击返回");
+        rt.click("back");
+        rt.frame(0.2);
+        assert_eq!(rt.state.screen, Screen::Home);
+    }
+
+    // 设置页：行可点击进入配置地址，保存后返回设置，再返回首页。
+    rt.click("home-menu-4");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Settings);
+    // 配置地址行在首屏之外：像真实键盘/遥控器一样按 ↓ 把焦点滚进视口再点击。
+    for _ in 0..13 {
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(on_key(
+                state,
+                &KeyEvent {
+                    key: Key::Down,
+                    mods: Default::default(),
+                },
+                tx,
+            ));
+        });
+        rt.frame(0.05);
+    }
+    rt.click("setting-13");
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.text_edit.as_ref().map(TextSettingState::kind),
+        Some(TextSettingKind::ConfigUrl)
+    );
+    assert!(rt.find("config-save").is_some());
+    rt.click("back");
+    rt.frame(0.3);
+    assert_eq!(rt.state.screen, Screen::Settings);
+    rt.click("back");
+    rt.frame(0.4);
+    assert_eq!(rt.state.screen, Screen::Home);
+
+    // 直播：入口可点击，直播源或空态都能返回。
+    rt.click("home-menu-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Live);
+    assert!(
+        rt.find("live-bar").is_some() || rt.find("live-empty").is_some(),
+        "直播页应显示频道栏或空态"
+    );
+    rt.click("back");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Home);
+
+    // 站点 → 分类 → 列表 → 详情：每一层都能用「返回」按钮回退。
+    rt.click("site-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "点击站点"));
+    assert_eq!(rt.state.screen, Screen::Browse);
+    rt.click("back");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Home);
+
+    for step in ["site-0", "category-0"] {
+        rt.click(step);
+        rt.frame(0.1);
+        rt.frame(0.2);
+        if rt.state.screen == Screen::Browse {
+            assert!(settle(&mut rt, "站点分类"));
+        } else {
+            assert!(settle(&mut rt, "分类列表"));
+        }
+    }
+    assert_eq!(rt.state.screen, Screen::List);
+    rt.click("vod-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "影片详情"));
+    assert_eq!(rt.state.screen, Screen::Detail);
+
+    // 详情：收藏与简介按钮可点击，预览点击直接起播，播放页返回回详情。
+    rt.click("detail-favorite");
+    rt.frame(0.1);
+    assert!(
+        rt.state
+            .detail
+            .as_ref()
+            .is_some_and(DetailState::is_favorite)
+    );
+    rt.click("detail-plot-toggle");
+    rt.frame(0.2);
+    assert!(rt.find("detail-preview").is_some());
+    rt.click("detail-preview");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "详情预览起播"));
+    assert_eq!(rt.state.screen, Screen::Player);
+    assert!(
+        rt.find("player-controls").is_some(),
+        "screen={:?} error={:?} loading={} pending={} media={:?}",
+        rt.state.screen,
+        rt.state.error,
+        rt.find("loading").is_some(),
+        rt.state.pending.is_some(),
+        rt.state.media.as_ref().map(|clip| clip.state())
+    );
+    rt.click("back");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Detail);
+}
+
 /// P0 端到端：真实 HTTP 语料站点 → 配置 → 站点 → 分类 → 列表 → 详情 → 播放地址。
 ///
 /// 覆盖 type 0（XML）与 type 4（JSON）两条解析路径；每一步同时断言语料站点
@@ -5964,7 +6287,7 @@ fn fixture_site_end_to_end() {
     let site = fixture_site::FixtureSite::start(&fixture_assets());
     let base = site.base_url();
 
-    // 配置地址是一个远端 Depot 条目；Enter 载入后两个语料站点进入首页。
+    // 配置地址是一个远端 Depot 条目；Enter 载入后三个语料站点进入首页。
     let mut state = AppState {
         depot: Some(DepotState::new(vec![Depot {
             name: "语料".to_owned(),
@@ -5980,7 +6303,7 @@ fn fixture_site_end_to_end() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(state.depot.is_none(), "配置载入后应退出配置列表");
-    assert_eq!(state.home.sites().len(), 2, "语料配置应提供两个站点");
+    assert_eq!(state.home.sites().len(), 3, "语料配置应提供三个站点");
     assert!(site.requested("/config.json"), "配置应从语料站点下载");
 
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
@@ -6098,6 +6421,52 @@ fn fixture_site_end_to_end() {
     assert!(
         rt.state.error.is_none(),
         "JSON 站起播不应报错: {:?}",
+        rt.state.error
+    );
+
+    // --- type 3（原项目 Demo QuickJS 规则）---
+    // 从播放页沿真实返回路径回首页。
+    for _ in 0..8 {
+        if rt.state.screen == Screen::Home {
+            break;
+        }
+        rt.state.back();
+    }
+    assert_eq!(rt.state.screen, Screen::Home);
+    rt.frame(0.1);
+    rt.click("site-2");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Browse);
+    assert!(
+        settle(&mut rt, "QuickJS 站首页"),
+        "QuickJS 站首页应加载完成"
+    );
+    assert!(
+        site.requested("/demo.js"),
+        "QuickJS 插件源码应从语料站点下载"
+    );
+    rt.click("category-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::List);
+    assert!(settle(&mut rt, "QuickJS 站列表"));
+    rt.click("vod-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Detail);
+    assert!(settle(&mut rt, "QuickJS 站详情"));
+    let detail = rt.state.detail.as_ref().expect("QuickJS 站详情");
+    assert_eq!(detail.vod().vod_name, "示例项目");
+    assert_eq!(detail.vod().vod_play_from, "Demo");
+    rt.click("detail-preview");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "QuickJS 站 playerContent"));
+    assert_eq!(rt.state.screen, Screen::Player, "QuickJS 站点击预览应起播");
+    assert!(
+        rt.state.error.is_none(),
+        "QuickJS 站起播不应报错: {:?}",
         rt.state.error
     );
 }

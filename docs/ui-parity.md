@@ -93,7 +93,65 @@ UI 页面与组件对齐已收敛；以下条目是明确记录的有意差异�
 6. **Search 热词/联想词依赖外部接口**：360kan 热词与爱奇艺 suggest 失败时静默保留缓存/旧列表；
    无网络环境仅显示缓存热词与本地搜索记录。
 
-## 5. 本轮验证
+## 5. 非 TV 平台点击交互、空态/错误设计（第六轮）
+
+### 5.1 点击交互修复
+
+问题根因：Rust `feature` 视图在 `on_edit`/`on_input_key`/`on_press` 上按子状态类型注册 handler，
+嵌入 `AppState` 后 Rune 的 downcast 失败（`handler registered for a different state type than the app's`），
+导致桌面/Web/手机上的输入框、搜索软键盘、详情简介、设置保存按钮等点击/键入会 panic 或失效。
+
+修复落点：
+
+| 交互 | 修复 |
+| --- | --- |
+| 页面返回 | `pholix_ui::back_button` + `Tap::Back`；`page`/`page_bare` 标题栏统一带可点击「← 返回」，播放页与错误页同样可用；Home 的配置选择页点返回退出 depot |
+| 文本输入（Search / 文本设置 / 字幕密钥 / 翻译服务编辑 / 弹幕搜索 / 对话框） | `view_in::<S>(theme, access)` 把 `on_edit_opt`/`on_input_key`/`on_submit` 按 `access` 投影到根 `AppState` 的对应字段；feature 单测仍用 `view()`（根即自身） |
+| 状态型按钮 | 设置「保存」走 `Tap::SaveEdit`（文本设置/密钥页/翻译服务编辑页），详情简介展开走 `Tap::DetailPlotToggle`，收藏走 `Tap::DetailFavorite`；搜索提交/软键盘/记录/热词点击在 `view_in` 内通过 access 修改根状态 |
+| 详情空态/错误页 | `Tap::Back`、`Tap::OpenSettings`、`Tap::ReloadConfig`、`Tap::OpenConfigUrl` 均可点击；错误页返回先清错误回到原页面 |
+
+### 5.2 空态与错误提示
+
+- 新增 `pholix_ui::empty_state(EmptyState, actions, theme)`：60pt 图标圆、24sp 标题、16sp 说明、
+  14sp 补充提示、可点击操作按钮；深浅色取 `Palette`，错误态用 `Palette::danger`。
+- 空态统一替换：Home（无点播配置，带「填写配置地址 / 重新加载」）、Browse（无分类）、
+  List（无影片）、Detail（无线路）、Live（无直播源）、Search（无结果）、Plugins（无插件）、
+  History/Favorites（无记录）、EPG（无节目单）、Depot（配置列表为空）。
+- 错误页 `error_page`：标题「加载失败」+ 错误态卡片（操作没有完成 / 原始原因 / 排查提示 / 返回 / 设置），
+  不再只展示裸错误字符串；Home 的配置解析/读取失败原因显示为空态卡片的 `danger` 提示（`HomeState.set_config_error`）。
+- 文案补齐三语（`app.error_*`、`app.config_empty_*`、`home.empty_*`、各页面 `*.empty_title/desc`），
+  并改写 `config.download_failed/read_failed/no_parse`、`player.no_source/empty_url`、`live.load_failed`、`search.unavailable` 等提示。
+
+### 5.3 用于开发验证的测试规则（来自原项目）
+
+- 原项目 TV 仓库里可直接找到的「规则」：
+  1. 官网文档的 `Demo` 爬虫示例（`TV/website/app/spider/page.tsx`，含 Java/Python/QuickJS 三个版本）；
+  2. 布局 `tools:text` 里的默认配置地址 `https://fongmi.github.io/cat.json` / `live.json`。
+- 实测 `https://fongmi.github.io/cat.json` 与 `live.json` 已 404，官网 Demo 指向 `example.com`，不是可跑的验收规则。
+- 因此采用**原项目 Demo 的 QuickJS 规则**，只替换本地语料地址，落到 `scripts/fixture-site/demo.js`，
+  fixture 站点提供 `/demo.js` 作为 `fixture-js`（type 3）站点；`detailContent` 的 `demo://clip.mp4`
+  经 `playerContent` 映射到本地 `/media/clip.mp4`（带扩展名，便于播放器识别）。
+- fixture HTTP 服务补齐 `Range`/`HEAD`/`Accept-Ranges`/`Content-Range`（206/416），
+  修复 macOS AVFoundation 对本地 HTTP 媒体报 `no playable video track` 的验收阻塞。
+- 约定：`pholix-spider::plain::is_spider(site)`（type 3）与 type 4 一样走 `catalog::player`
+  （`needs_player_content`），在线播放、历史续播、预加载都覆盖 type 3。
+
+### 5.4 测试规则驱动的交互验证
+
+| 页面/交互 | 测试证据 |
+| --- | --- |
+| 配置 Depot → XML(type 0) → 分类 → 列表 → 详情 → 起播 | `fixture_site_end_to_end`（点击站点/分类/影片，封面请求、线路/剧集渲染） |
+| JSON(type 4) → 搜索/分区 → 详情 → `playerContent` 起播 | `fixture_site_end_to_end` |
+| 原项目 Demo JS(type 3) → 分类 → 列表 → 详情 → 预览点击起播 | `fixture_site_end_to_end` + `site.requested("/demo.js")` |
+| 首页功能入口 / 空态返回 / 设置行 / 直播页 / 站点-分类-列表-详情返回 / 收藏 / 简介 / 预览起播 / 播放器返回 | `fixture_site_ui_click_matrix` |
+| 搜索输入框点击聚焦 + 键盘输入 + 软键盘键点击/退格 | `search_input_accepts_clicks_and_typing_in_app_state` |
+| 文本设置输入 + 保存按钮提交并落盘 | `text_setting_page_save_button_commits_the_edit` |
+| 对话框输入 + 确认按钮（AppState 嵌入路径） | `dialog_input_accepts_typing_in_app_state` |
+| 保存/收藏/简介按钮排队动作 | `text_settings_and_key_pages_expose_save_buttons`、`favorite_action_is_clickable_and_emits_a_tap`、`plot_toggle_emits_a_tap_and_flips_the_state` |
+| 各页面空态/错误页渲染 | Home `empty_state_offers_clickable_config_and_reload_actions`、`error_page_offers_clickable_back_and_settings`、`home_empty_state_opens_the_config_url_page`、browse/list/live/search/plugins/detail 空态键；history/favorites/epg 由 app 测试与 headless 场景覆盖 |
+| 全页面布局（宽/窄） | headless `home`/`error`/`history`/`favorites`/`search`/`detail`/`live-list`/`settings`/`player` 960×600 与 390×844，`warnings: []` |
+
+## 6. 本轮验证
 
 - `cargo fmt --all --check`
 - `cargo clippy`（`pholix-ui`、9 个 feature crate、`pholix-app`，`--all-targets -- -D warnings`）

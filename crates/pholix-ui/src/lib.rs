@@ -96,21 +96,146 @@ pub fn page_with_background(
     wall: Option<&rune::Image>,
 ) -> El {
     let pal = theme.tv();
-    let content = content_column()
+    let header = row()
+        .key("page-title-row")
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(back_button(theme))
         .child(
             text(title.to_owned())
                 .key("page-title")
+                .grow(1.0)
+                .max_lines(1)
                 .font(tv::title_style())
                 .color(pal.ink),
-        )
-        .child(body);
+        );
+    let content = content_column().child(header).child(body);
     page_root(theme, wall, content)
+}
+
+/// 返回按钮：非 TV 平台用鼠标/触摸点返回，不依赖 Esc 或遥控器返回键。
+#[must_use]
+pub fn back_button(theme: &Theme) -> El {
+    let pal = theme.tv();
+    let label = format!("← {}", crate::t!("app.back"));
+    el().key("back")
+        .h(36.0)
+        .px(12.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .center()
+        .role("button")
+        .label(label.clone())
+        .child(
+            text(label)
+                .font(tv::label_style())
+                .color(pal.ink)
+                .max_lines(1),
+        )
+        .on_press(theme.press(Tap::Back))
+}
+
+/// 空态/错误状态卡片的文案与外观参数。
+#[derive(Debug, Clone, Copy)]
+pub struct EmptyState<'a> {
+    /// 元素键（沿用既有 `*-empty` 键，测试与布局取证靠它定位）。
+    pub key: &'a str,
+    /// 左上角符号（如 `∅`、`!`、`▶`）。
+    pub icon: &'a str,
+    /// 卡片标题。
+    pub title: &'a str,
+    /// 说明文字；空串不渲染。
+    pub description: &'a str,
+    /// 可选的补充提示；空串不渲染。
+    pub hint: &'a str,
+    /// 错误色图标与标题（常规空态为 `false`）。
+    pub danger: bool,
+}
+
+/// 居中状态卡片：图标 + 标题 + 说明 + 可选提示 + 操作按钮。
+#[must_use]
+pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El {
+    let pal = theme.tv();
+    let icon_color = if state.danger { pal.danger } else { pal.ink };
+    let title_color = if state.danger { pal.danger } else { pal.ink };
+    let mut card = col()
+        .key(state.key)
+        .w_full()
+        .max_w(520.0)
+        .items_center()
+        .gap(12.0)
+        .px(28.0)
+        .py(28.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .child(
+            el().w(60.0)
+                .h(60.0)
+                .radius(30.0)
+                .fill(pal.fill_focus)
+                .center()
+                .child(
+                    text(state.icon.to_owned())
+                        .key(format!("{}-icon", state.key))
+                        .font(rune::TextStyle::new(26.0, 700.0))
+                        .color(icon_color),
+                ),
+        )
+        .child(
+            text(state.title.to_owned())
+                .key(format!("{}-title", state.key))
+                .w_full()
+                .wrap()
+                .font(tv::section_style())
+                .color(title_color)
+                .align(Align::Center),
+        );
+    if !state.description.trim().is_empty() {
+        card = card.child(
+            text(state.description.to_owned())
+                .key(format!("{}-desc", state.key))
+                .w_full()
+                .wrap()
+                .font(tv::body_style())
+                .color(pal.ink_muted)
+                .align(Align::Center),
+        );
+    }
+    if !state.hint.trim().is_empty() {
+        card = card.child(
+            text(state.hint.to_owned())
+                .key(format!("{}-hint", state.key))
+                .w_full()
+                .wrap()
+                .font(tv::label_style())
+                .color(pal.ink_faint)
+                .align(Align::Center),
+        );
+    }
+    if !actions.is_empty() {
+        card = card.child(
+            row()
+                .key(format!("{}-actions", state.key))
+                .w_full()
+                .flex_wrap()
+                .justify_center()
+                .gap(8.0)
+                .children(actions),
+        );
+    }
+    row().w_full().justify_center().child(card)
 }
 
 /// 无标题页面骨架：详情等把标题放进信息区的页面使用；背景、滚动与限宽同 [`page`]。
 #[must_use]
 pub fn page_bare(theme: &Theme, body: El) -> El {
-    page_root(theme, None, content_column().child(body))
+    let content = content_column()
+        .child(row().w_full().child(back_button(theme)))
+        .child(body);
+    page_root(theme, None, content)
 }
 
 /// 带 TV 工具栏的页面：48pt 标志 + 24sp 标题 + 可选右侧内容，支持壁纸。
@@ -310,6 +435,51 @@ mod tests {
     }
 
     #[test]
+    fn back_button_and_empty_state_actions_queue_taps() {
+        use rune::{Env, Runtime};
+        struct Page {
+            taps: Taps,
+        }
+        let mut rt = Runtime::new(
+            Page { taps: Taps::new() },
+            |state: &Page, _cx: &mut rune::Cx<Page>| {
+                let theme = Theme::new(true, &state.taps);
+                page(
+                    "标题",
+                    &theme,
+                    empty_state(
+                        EmptyState {
+                            key: "empty-demo",
+                            icon: "i",
+                            title: "暂无内容",
+                            description: "说明",
+                            hint: "提示",
+                            danger: false,
+                        },
+                        vec![tap_button(
+                            "打开设置",
+                            "empty-settings".to_owned(),
+                            &theme,
+                            Tap::OpenSettings,
+                        )],
+                        &theme,
+                    ),
+                )
+            },
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("back").is_some());
+        assert!(rt.find("empty-demo").is_some());
+        assert!(rt.find("empty-demo-title").is_some());
+        rt.click("empty-settings");
+        assert_eq!(rt.state.taps.drain(), vec![Tap::OpenSettings]);
+        rt.click("back");
+        assert_eq!(rt.state.taps.drain(), vec![Tap::Back]);
+    }
+
+    #[test]
     fn vod_card_exposes_badges_and_keeps_the_placeholder_keyless() {
         use rune::{Env, Runtime};
         struct Card;
@@ -353,6 +523,20 @@ pub enum Tap {
     /// 首页最近观看横条：点第几条直接续播。
     HomeHistory(usize),
     HomeMenu(usize),
+    /// 返回上一页/关闭当前浮层。
+    Back,
+    /// 打开设置页。
+    OpenSettings,
+    /// 重新读取配置。
+    ReloadConfig,
+    /// 打开设置里的配置地址编辑页。
+    OpenConfigUrl,
+    /// 详情页的「收藏 / 取消收藏」。
+    DetailFavorite,
+    /// 详情页简介展开/收起。
+    DetailPlotToggle,
+    /// 当前文本编辑页/密钥页/翻译服务编辑页的「保存」。
+    SaveEdit,
     Category(usize),
     /// 分类筛选：第几个分类、第几个取值。
     Filter(usize, usize),
@@ -588,9 +772,9 @@ impl Theme {
     }
 }
 
-/// TV 按钮/胶囊：28pt 圆角、1dp 柔描边、14sp 文字（TV `shape_button_normal.xml`）。
+/// 不带点击回调的 TV 按钮外观；调用方需要直接改自身状态时用 `.on_press(..)` 补上。
 #[must_use]
-pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
+pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
     let pal = theme.tv();
     el().key(key)
         .h(36.0)
@@ -599,13 +783,20 @@ pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
         .fill(pal.fill_normal)
         .border(1.0, pal.stroke_soft)
         .center()
+        .role("button")
+        .label(label.to_owned())
         .child(
             text(label.to_owned())
                 .font(tv::label_style())
                 .color(pal.ink)
                 .max_lines(1),
         )
-        .on_press(theme.press(tap))
+}
+
+/// TV 按钮/胶囊：28pt 圆角、1dp 柔描边、14sp 文字（TV `shape_button_normal.xml`）。
+#[must_use]
+pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
+    plain_button(label, key, theme).on_press(theme.press(tap))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。

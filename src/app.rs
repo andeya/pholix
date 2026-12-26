@@ -66,7 +66,7 @@ use keys::on_key;
 #[cfg(not(target_arch = "wasm32"))]
 use keys::{remote_media_key, remote_nav_key};
 use poll::poll;
-use view::{danmaku_lane_plan, danmaku_target, install_url, run_install, status_page, view};
+use view::{danmaku_lane_plan, danmaku_target, install_url, run_install, view};
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
@@ -96,6 +96,11 @@ use crate::report;
 
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
+
+/// 需要调用站点 `playerContent` 解析播放地址：type 4 与 type 3（JS/Python 插件）。
+fn needs_player_content(site: &Site) -> bool {
+    site.kind == Some(4) || pholix_spider::plain::is_spider(site)
+}
 
 /// 播放地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。
 fn playable_media_url(url: &str) -> bool {
@@ -460,11 +465,13 @@ enum DragAxis {
 impl Default for AppState {
     /// 启动时同步读取配置；读不到就显示空态，不阻塞首帧。
     fn default() -> Self {
-        match load_config() {
+        let (document, config_error) = load_config_with_error();
+        match document {
             ConfigDocument::Vod(config) => {
                 catalog::configure(&config);
                 let mut home = HomeState::new(config.sites.clone());
                 home.set_notice(&config.notice);
+                home.set_config_error(config_error);
                 let mut state = Self {
                     parses: config.parses.clone(),
                     config_flags: config.flags.clone(),
@@ -478,8 +485,10 @@ impl Default for AppState {
                 state
             }
             ConfigDocument::Depot(entries) => {
+                let mut depot = DepotState::new(entries);
+                depot.error = config_error;
                 let mut state = Self {
-                    depot: Some(DepotState::new(entries)),
+                    depot: Some(depot),
                     ..Self::with_home(HomeState::new(Vec::new()))
                 };
                 if let Some(config) = state.cached_config() {
@@ -758,6 +767,9 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("home", |s: &mut AppState| {
                 s.home.freeze_clock();
                 s.home.set_history(Vec::new());
+            }),
+            ("error", |s: &mut AppState| {
+                s.set_error("无法读取配置：找不到本地配置文件 config.json");
             }),
             // 取证：真机/模拟器上验证系统 WebView 能挂进 `NativeView` 并拦到播放地址。
             // `PHOLIX_JXS` 指向解析站（拼在 `url` 前的绝对地址），首帧再启动（本地服务已起）。

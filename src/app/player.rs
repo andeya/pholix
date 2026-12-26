@@ -46,7 +46,7 @@ impl AppState {
             return self.start_preloaded(preloaded);
         }
         if let Some(site) = self.current_site.clone()
-            && site.kind == Some(4)
+            && needs_player_content(&site)
         {
             self.pending = catalog::player(site, flag, episode.url.clone(), None);
             if self.pending.is_some() {
@@ -284,7 +284,7 @@ impl AppState {
             self.preloader.clear();
             return;
         };
-        if site.kind == Some(4) {
+        if needs_player_content(&site) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let Some(rx) =

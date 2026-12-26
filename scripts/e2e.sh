@@ -81,12 +81,13 @@ if [[ " $TARGETS " == *" mac "* ]]; then
   log ""
   log "== mac =="
 
-  # 1) 真实点击链路：配置 → 站点 → 分类 → 列表 → 详情 → 起播（进程内语料站点）。
-  if cargo test -p pholix-app --lib fixture_site_end_to_end >"$OUT/mac-e2e.log" 2>&1; then
-    pass "mac: fixture_site_end_to_end passed"
+  # 1) 真实点击链路：配置 → 三个站点规则（XML/JSON/原项目 Demo JS）→ 每页点击与返回。
+  if cargo test -p pholix-app --lib fixture_site >"$OUT/mac-e2e.log" 2>&1; then
+    pass "mac: fixture site end-to-end and click matrix passed"
   else
-    fail "mac: fixture_site_end_to_end failed (see $OUT/mac-e2e.log)"
+    fail "mac: fixture site tests failed (see $OUT/mac-e2e.log)"
   fi
+  # 进程内语料站点的请求由测试自身断言（`site.requested("/demo.js")` 等）。
 
   # 2) headless 首屏：http 配置地址先进入「选择点播配置」页（按 Enter 才载入，
   #    headless 不能按键，所以这里断言的是选择页，而不是站点）。

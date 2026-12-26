@@ -3,7 +3,7 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_ui::ListCursor;
 use rune::tok::type_;
-use rune::{Color, El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Color, El, SurfaceFit, col, el, row, text};
 
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
@@ -48,6 +48,22 @@ impl DetailState {
     #[must_use]
     pub fn vod(&self) -> &Vod {
         &self.vod
+    }
+
+    #[must_use]
+    pub fn is_favorite(&self) -> bool {
+        self.favorite
+    }
+
+    /// 展开/收起简介；返回是否发生了变化。
+    pub fn toggle_plot(&mut self) -> bool {
+        self.plot_expanded = !self.plot_expanded;
+        true
+    }
+
+    #[must_use]
+    pub fn is_plot_expanded(&self) -> bool {
+        self.plot_expanded
     }
 
     #[must_use]
@@ -233,10 +249,18 @@ impl DetailState {
             return pholix_ui::page(
                 &title,
                 theme,
-                text(pholix_ui::t!("detail.empty"))
-                    .key("detail-empty")
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "detail-empty",
+                        icon: "▶",
+                        title: pholix_ui::t!("detail.empty_title"),
+                        description: pholix_ui::t!("detail.empty_desc"),
+                        hint: "",
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
             );
         }
         let meta = [
@@ -257,6 +281,11 @@ impl DetailState {
                 .color(pal.ink),
         );
         // TV VideoActivity 的动作行：收藏/详情都是与选集同款的可聚焦标签。
+        let favorite_label = if self.favorite {
+            pholix_ui::t!("detail.favorite_on")
+        } else {
+            pholix_ui::t!("detail.favorite_off")
+        };
         let mut actions = row().w_full().gap(8.0).child(
             el().key("detail-favorite")
                 .h(36.0)
@@ -265,15 +294,14 @@ impl DetailState {
                 .fill(pal.fill_normal)
                 .border(1.0, pal.stroke_soft)
                 .center()
+                .role("button")
+                .label(favorite_label)
                 .child(
-                    text(if self.favorite {
-                        pholix_ui::t!("detail.favorite_on")
-                    } else {
-                        pholix_ui::t!("detail.favorite_off")
-                    })
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink),
-                ),
+                    text(favorite_label)
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink),
+                )
+                .on_press(theme.press(pholix_ui::Tap::DetailFavorite)),
         );
         if !self.vod.vod_content.trim().is_empty() {
             actions = actions.child(
@@ -293,10 +321,7 @@ impl DetailState {
                         .font(pholix_ui::tv::label_style())
                         .color(pal.ink),
                     )
-                    .on_press(|state: &mut Self, tx: &mut Tx| {
-                        state.plot_expanded = !state.plot_expanded;
-                        tx.request_poll();
-                    }),
+                    .on_press(theme.press(pholix_ui::Tap::DetailPlotToggle)),
             );
         }
         info = info.child(actions);
@@ -646,26 +671,41 @@ mod tests {
     }
 
     #[test]
-    fn plot_toggle_expands_and_collapses_the_description() {
+    fn favorite_action_is_clickable_and_emits_a_tap() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (DetailState::new(vod()), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("detail-favorite");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::DetailFavorite]);
+    }
+
+    #[test]
+    fn plot_toggle_emits_a_tap_and_flips_the_state() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
         let mut value = vod();
         value.vod_content = "长简介".repeat(60);
-        let mut rt = rune::Runtime::new(
-            DetailState::new(value),
-            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
-                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
-            },
-            (960.0, 600.0),
-            rune::Env::new(true, 2.0),
-        );
+        let state = (DetailState::new(value), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("detail-plot").is_some());
         assert!(rt.find("detail-plot-toggle").is_some());
         rt.click("detail-plot-toggle");
-        rt.frame(0.1);
-        assert!(rt.state.plot_expanded, "点击详情应展开简介");
-        rt.click("detail-plot-toggle");
-        rt.frame(0.2);
-        assert!(!rt.state.plot_expanded, "再次点击应收起简介");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::DetailPlotToggle]);
+        assert!(rt.state.0.toggle_plot());
+        assert!(rt.state.0.is_plot_expanded());
+        assert!(rt.state.0.toggle_plot());
+        assert!(!rt.state.0.is_plot_expanded());
     }
 
     #[test]

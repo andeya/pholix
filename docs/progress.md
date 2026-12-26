@@ -532,6 +532,30 @@ wasm cfg 缺口，未在本次 UI 改动中修复。
 已知无关失败同前：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
 的 wasm cfg 依赖上报错。
 
+## UI 交互与测试规则（2026-12-26，第六轮：非 TV 点击交互、空态/错误设计、Demo 规则）
+
+用户反馈「非 TV 平台点击交互缺失、无规则空白页与错误文案未设计、需要原项目可用的测试规则」。
+本轮先定位并修掉 Rune 状态类型根因，再补齐空态/错误设计，最后把原项目官网 Demo 规则落成本地可跑规则并做全页点击验证。
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| 点击交互根因修复 | 完成 | feature 视图曾把 `on_edit`/`on_input_key`/`on_press` 注册为子状态类型，嵌入 `AppState` 后 Rune downcast 报 `handler registered for a different state type than the app's`。新增 `view_in::<S>(theme, access)`（Search、TextSetting、SubtitleKeys、TranslationServiceEdit、DanmakuSearch、Dialog）把输入事件投影到根状态；详情简介/收藏、设置保存改为 `Tap::DetailPlotToggle`/`DetailFavorite`/`SaveEdit`；搜索软键盘/记录/热词/提交经 access 操作根状态 |
+| 返回按钮 | 完成 | `pholix_ui::back_button` + `Tap::Back`；`page`/`page_bare` 统一提供可点击「← 返回」（播放页、错误页、Depot 选择页都可点击返回）；`back()` 先清错误、Home depot 可返回退出 |
+| 空态设计 | 完成 | 新增 `pholix_ui::empty_state`（图标圆、标题、说明、提示、操作按钮，`Palette::danger` 错误色）；Home/Browse/List/Detail/Live/Search/Plugins/History/Favorites/EPG/Depot 全部换用；Home 无配置提供「填写配置地址 / 重新加载」两个可点击动作 |
+| 错误页与文案 | 完成 | `error_page`：标题 + 红色错误卡片（操作没有完成 / 原始原因 / 排查提示 / 返回 / 设置）；`HomeState.set_config_error` 显示配置读取/解析失败原因；三语补齐 `app.error_*`、`app.config_empty_*`、`home.empty_*`、各页 `*.empty_title/desc`，并改写 `config.*`/`player.no_source`/`live.load_failed`/`search.unavailable` 等提示 |
+| 原项目测试规则 | 完成 | 原项目可找到的两类规则：TV 官网 `Demo` 爬虫示例（`TV/website/app/spider/page.tsx`）与布局 `tools:text` 默认地址 `https://fongmi.github.io/cat.json`（实测已 404）。采用官网 Demo 的 QuickJS 规则，仅替换本地地址 -> `scripts/fixture-site/demo.js`，fixture 提供 `/demo.js` 作为 `fixture-js`（type 3）；`needs_player_content` 让 type 3 与 type 4 一样走 `catalog::player` |
+| fixture 媒体服务 | 完成 | 本地 fixture 站点补齐 `Range`/`HEAD`/`Accept-Ranges`/`Content-Range`（206/416），修复 macOS AVFoundation 拉本地 HTTP 媒体报 `no playable video track`；`demo://clip.mp4` 映射 `/media/clip.mp4` |
+| 全页点击测试 | 完成 | 新增 `fixture_site_ui_click_matrix`（首页功能入口/空态返回/设置行/直播/站点-分类-列表-详情返回/收藏/简介/预览起播/播放器返回）；`search_input_accepts_clicks_and_typing_in_app_state`、`text_setting_page_save_button_commits_the_edit`、`dialog_input_accepts_typing_in_app_state`；扩展 `fixture_site_end_to_end` 覆盖 type 3 原项目 Demo 规则；各 feature 空态/按钮点击测试 |
+| 取证 | 完成 | headless `home`/`error`/`history`/`favorites`/`search`/`detail`/`live-list`/`settings`/`player` 960×600 与 390×844 布局 `warnings: []`；`error` 为新增场景，截图确认空态/错误卡片与返回按钮；golden 重铸后 `verify` 通过；`scripts/e2e.sh mac` 改为跑 `fixture_site` 两个测试 |
+
+门禁：`cargo fmt --all --check`、`cargo clippy`（`pholix-ui` + 全部 feature + `pholix-app`，`--all-targets -D warnings`）、
+`bash scripts/arch-check.sh`（ok (31 crates)）、`cargo test`（ui 11 / home 7 / browse 3 / list 5 / search 12 / detail 10 / live 13 / settings 48 / player 4 / plugins 2 / app 236）、
+`bash scripts/rune-pkg.sh headless --scene home --scene error --scene history --scene favorites --scene search --scene detail --scene live-list --scene settings --scene player --theme dark --size 960x600`
+（`warnings: []`）、`bash scripts/rune-pkg.sh verify --bless` 后 `verify` 通过。
+
+已知无关失败同前：`cargo check -p pholix-app --target wasm32-unknown-unknown` 仍在 `voice_subtitle.rs`/`cast.rs`
+的 wasm cfg 依赖上报错。
+
 ## 下一步计划（2026-12-25）
 
 依据 `docs/migration-status.md` 的对照结果排序：先验收已写的代码，再补明确缺失的功能，然后补平台能力，最后清理结构。每完成一项在本节对应行写证据。

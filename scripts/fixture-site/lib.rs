@@ -17,6 +17,7 @@ pub struct Request {
     method: String,
     path: String,
     query: Vec<(String, String)>,
+    range: Option<String>,
 }
 
 impl Request {
@@ -39,16 +40,21 @@ pub fn serve(mut stream: TcpStream, assets: &Path, port: u16, log: &RequestLog) 
     let target = parts.next().unwrap_or("/").to_owned();
 
     let mut length = 0usize;
+    let mut range = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
             break;
         }
-        if let Some(value) = line.split_once(':').map(|(_, value)| value.trim())
-            && line.to_ascii_lowercase().starts_with("content-length:")
-            && let Ok(parsed) = value.parse()
-        {
-            length = parsed;
+        let lower = line.to_ascii_lowercase();
+        if let Some(value) = line.split_once(':').map(|(_, value)| value.trim()) {
+            if lower.starts_with("content-length:") {
+                if let Ok(parsed) = value.parse() {
+                    length = parsed;
+                }
+            } else if lower.starts_with("range:") {
+                range = Some(value.to_owned());
+            }
         }
     }
     let mut body = vec![0; length];
@@ -62,11 +68,43 @@ pub fn serve(mut stream: TcpStream, assets: &Path, port: u16, log: &RequestLog) 
         method,
         path: path.to_owned(),
         query,
+        range,
     };
     log.push(&request);
 
     let (status, mime, bytes) = respond(&request, assets, port);
-    write_response(&mut stream, status, mime, &bytes)
+    write_response(
+        &mut stream,
+        &request.method,
+        status,
+        mime,
+        &bytes,
+        request.range.as_deref(),
+    )
+}
+
+/// 解析单段 `Range: bytes=start-end`；越界返回 `None`。
+fn byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header.strip_prefix("bytes=")?;
+    let (start, end) = spec.split_once('-')?;
+    if start.is_empty() {
+        let suffix: usize = end.trim().parse().ok()?;
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: usize = start.trim().parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end.trim().is_empty() {
+        total - 1
+    } else {
+        end.trim().parse::<usize>().ok()?.min(total - 1)
+    };
+    (start <= end).then_some((start, end))
 }
 
 fn decode_query(query: &str) -> Vec<(String, String)> {
@@ -101,21 +139,48 @@ fn percent_decode(value: &str) -> String {
 
 fn write_response(
     stream: &mut TcpStream,
+    method: &str,
     status: u16,
     mime: &str,
     body: &[u8],
+    range: Option<&str>,
 ) -> std::io::Result<()> {
+    let mut status = status;
+    let mut slice = body;
+    let mut content_range = None;
+    if status == 200
+        && let Some(header) = range
+    {
+        if let Some((start, end)) = byte_range(header, body.len()) {
+            status = 206;
+            slice = &body[start..=end];
+            content_range = Some(format!("bytes {start}-{end}/{}", body.len()));
+        } else {
+            status = 416;
+            slice = &[];
+            content_range = Some(format!("bytes */{}", body.len()));
+        }
+    }
     let reason = match status {
         200 => "OK",
+        206 => "Partial Content",
         404 => "Not Found",
+        416 => "Range Not Satisfiable",
         _ => "Error",
     };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
+        slice.len()
     );
+    if let Some(content_range) = content_range {
+        head.push_str(&format!("Content-Range: {content_range}\r\n"));
+    }
+    head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
-    stream.write_all(body)
+    if method.eq_ignore_ascii_case("HEAD") {
+        return Ok(());
+    }
+    stream.write_all(slice)
 }
 
 fn json(bytes: String) -> (u16, &'static str, Vec<u8>) {
@@ -126,13 +191,21 @@ fn xml(bytes: String) -> (u16, &'static str, Vec<u8>) {
     (200, "application/xml; charset=utf-8", bytes.into_bytes())
 }
 
+/// 原项目 `Demo` QuickJS 示例（仅替换本地地址）。
+const DEMO_JS: &str = include_str!("demo.js");
+
 fn respond(request: &Request, assets: &Path, port: u16) -> (u16, &'static str, Vec<u8>) {
     match request.path.as_str() {
         "/config.json" => json(config(port)),
+        "/demo.js" => (
+            200,
+            "application/javascript; charset=utf-8",
+            DEMO_JS.replace("__BASE__", &format!("http://127.0.0.1:{port}")).into_bytes(),
+        ),
         "/xml/api" => xml(xml_api(request, port)),
         "/json/api" => json(json_api(request, port)),
         "/cover.png" | "/logo.png" => file(assets.join("icon-256.png"), "image/png"),
-        "/media/clip.mp4" => file(assets.join("media/rgbw.mp4"), "video/mp4"),
+        "/media/clip.mp4" | "/media/episode/1" => file(assets.join("media/rgbw.mp4"), "video/mp4"),
         "/subtitle/en.srt" => file(assets.join("media/fixture-en.srt"), "application/x-subrip"),
         "/epg/guide.xml" => xml(epg()),
         "/live.m3u" => file(assets.join("media/fixture-live.m3u"), "audio/x-mpegurl"),
@@ -156,7 +229,8 @@ pub fn config(port: u16) -> String {
         r#"{{
   "sites": [
     {{"key":"fixture-xml","name":"语料·XML 站","type":0,"api":"http://127.0.0.1:{port}/xml/api","searchable":1,"quickSearch":1,"filterable":1}},
-    {{"key":"fixture-json","name":"语料·JSON 站","type":4,"api":"http://127.0.0.1:{port}/json/api","searchable":1,"quickSearch":1,"filterable":1}}
+    {{"key":"fixture-json","name":"语料·JSON 站","type":4,"api":"http://127.0.0.1:{port}/json/api","searchable":1,"quickSearch":1,"filterable":1}},
+    {{"key":"fixture-js","name":"语料·QuickJS 站","type":3,"api":"http://127.0.0.1:{port}/demo.js","searchable":1,"quickSearch":1}}
   ],
   "parses": [],
   "flags": ["线路A","线路B"],

@@ -25,6 +25,8 @@ pub struct HomeState {
     history_covers: Vec<Option<rune::Image>>,
     clock: Option<String>,
     clock_frozen: bool,
+    /// 最近一次配置加载失败的原因；空态页把它作为补充说明。
+    config_error: Option<String>,
 }
 
 impl HomeState {
@@ -46,6 +48,7 @@ impl HomeState {
             history_covers: Vec::new(),
             clock: None,
             clock_frozen: false,
+            config_error: None,
         }
     }
 
@@ -123,6 +126,16 @@ impl HomeState {
         self.clock_frozen
     }
 
+    /// 记录最近一次配置加载失败原因；空串清空。
+    pub fn set_config_error(&mut self, error: Option<String>) {
+        self.config_error = error.filter(|message| !message.trim().is_empty());
+    }
+
+    #[must_use]
+    pub fn config_error(&self) -> Option<&str> {
+        self.config_error.as_deref()
+    }
+
     pub fn move_down(&mut self) -> bool {
         self.cursor.move_next()
     }
@@ -177,14 +190,35 @@ impl HomeState {
             );
         }
         if self.sites.is_empty() {
-            rows = rows.child(
-                text(pholix_ui::t!("home.empty"))
-                    .key("home-empty")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
-            );
+            let hint = self
+                .config_error
+                .as_deref()
+                .unwrap_or(pholix_ui::t!("home.empty_hint"));
+            rows = rows.child(pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "home-empty",
+                    icon: "∅",
+                    title: pholix_ui::t!("home.empty_title"),
+                    description: pholix_ui::t!("home.empty"),
+                    hint,
+                    danger: self.config_error.is_some(),
+                },
+                vec![
+                    pholix_ui::tap_button(
+                        pholix_ui::t!("home.empty_action_config"),
+                        "home-empty-config".to_owned(),
+                        theme,
+                        pholix_ui::Tap::OpenConfigUrl,
+                    ),
+                    pholix_ui::tap_button(
+                        pholix_ui::t!("home.empty_action_reload"),
+                        "home-empty-reload".to_owned(),
+                        theme,
+                        pholix_ui::Tap::ReloadConfig,
+                    ),
+                ],
+                theme,
+            ));
         } else {
             rows = rows
                 .child(pholix_ui::section_header(
@@ -347,6 +381,28 @@ mod tests {
         let state = HomeState::new(Vec::new());
         assert!(state.selected().is_none());
         assert!(state.cursor().is_empty());
+    }
+
+    #[test]
+    fn empty_state_offers_clickable_config_and_reload_actions() {
+        fn view(
+            state: &(HomeState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1), None)
+        }
+        let mut home = HomeState::new(Vec::new());
+        home.set_config_error(Some("解析失败".to_owned()));
+        assert_eq!(home.config_error(), Some("解析失败"));
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-empty").is_some());
+        assert!(rt.find("home-empty-title").is_some());
+        rt.click("home-empty-config");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenConfigUrl]);
+        rt.click("home-empty-reload");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
     }
 
     #[test]

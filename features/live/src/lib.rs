@@ -271,12 +271,18 @@ impl LiveState {
             return pholix_ui::page(
                 &title,
                 theme,
-                text(pholix_ui::t!("live.empty"))
-                    .key("live-empty")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "live-empty",
+                        icon: "▷",
+                        title: pholix_ui::t!("live.empty_title"),
+                        description: pholix_ui::t!("live.empty_desc"),
+                        hint: pholix_ui::t!("live.empty_hint"),
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
             );
         };
         let (position, total) = self.group_position();

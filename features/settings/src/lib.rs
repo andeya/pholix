@@ -1767,6 +1767,11 @@ impl SubtitleKeysState {
         self.saved
     }
 
+    /// 点击「保存」按钮后提交；由宿主读取 `values` 并关闭本页。
+    pub fn mark_saved(&mut self) {
+        self.saved = true;
+    }
+
     /// 遥控端 `setting` 动作：按服务名替换密钥并立即提交保存。
     ///
     /// 支持 `subdl`、`opensubtitles`、`subsource`、`assrt`（忽略大小写）。
@@ -1804,6 +1809,16 @@ impl SubtitleKeysState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        self.view_in::<Self>(theme, |state| Some(state))
+    }
+
+    /// 嵌入根状态（`AppState`）时使用：输入事件与焦点按 `access` 投影到本状态。
+    #[must_use]
+    pub fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let t = rune::tok::theme(theme.is_dark());
         let labels = [
             "SubDL API key",
@@ -1833,8 +1848,13 @@ impl SubtitleKeysState {
                     .key(format!("keys-field-{index}"))
                     .w_full()
                     .color(t.text)
-                    .on_edit(move |state: &mut Self| &mut state.edits[index])
-                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                    .on_edit_opt(move |root: &mut S| {
+                        access(root).map(|state| &mut state.edits[index])
+                    })
+                    .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                        let Some(state) = access(root) else {
+                            return false;
+                        };
                         match event.key {
                             Key::Down => state.move_focus(1),
                             Key::Up => state.move_focus(-1),
@@ -1844,6 +1864,12 @@ impl SubtitleKeysState {
                     }),
             );
         }
+        body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
+            pholix_ui::t!("settings.save"),
+            "keys-save".to_owned(),
+            theme,
+            pholix_ui::Tap::SaveEdit,
+        )));
         body = body.child(
             text(pholix_ui::t!("settings.subtitle_keys_footer"))
                 .key("keys-footer")
@@ -2533,6 +2559,11 @@ impl TranslationServiceEditState {
         self.saved
     }
 
+    /// 点击「保存」按钮后提交；由宿主保存配置并关闭编辑页。
+    pub fn mark_saved(&mut self) {
+        self.saved = true;
+    }
+
     fn move_focus(&mut self, delta: isize) -> bool {
         if self.fields.is_empty() {
             return false;
@@ -2557,6 +2588,16 @@ impl TranslationServiceEditState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        self.view_in::<Self>(theme, |state| Some(state))
+    }
+
+    /// 嵌入根状态（`AppState`）时使用：输入事件与焦点按 `access` 投影到本状态。
+    #[must_use]
+    pub fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let help = self
@@ -2584,8 +2625,13 @@ impl TranslationServiceEditState {
                     .key(field.key)
                     .w_full()
                     .color(t.text)
-                    .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
-                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                    .on_edit_opt(move |root: &mut S| {
+                        access(root).map(|state| &mut state.fields[index].edit)
+                    })
+                    .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                        let Some(state) = access(root) else {
+                            return false;
+                        };
                         match event.key {
                             Key::Down => state.move_focus(1),
                             Key::Up => state.move_focus(-1),
@@ -2652,6 +2698,12 @@ impl TranslationServiceEditState {
                 }
             }
         }
+        body = body.child(row().w_full().gap(8.0).child(pholix_ui::tap_button(
+            pholix_ui::t!("settings.save"),
+            "translation-save".to_owned(),
+            theme,
+            pholix_ui::Tap::SaveEdit,
+        )));
         body = body.child(
             text(pholix_ui::t!("settings.translation_edit_footer"))
                 .key("translation-edit-footer")
@@ -2725,6 +2777,11 @@ impl TextSettingState {
         self.saved
     }
 
+    /// 点击「保存」按钮后提交；由宿主读取内容并关闭本页。
+    pub fn mark_saved(&mut self) {
+        self.saved = true;
+    }
+
     fn copy(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self.kind {
             TextSettingKind::ConfigUrl => (
@@ -2750,6 +2807,16 @@ impl TextSettingState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        self.view_in::<Self>(theme, |state| Some(state))
+    }
+
+    /// 嵌入根状态（`AppState`）时使用：输入事件按 `access` 投影到本状态。
+    #[must_use]
+    pub fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let t = rune::tok::theme(theme.is_dark());
         let (title, key, help, footer) = self.copy();
         let body = col()
@@ -2768,8 +2835,11 @@ impl TextSettingState {
                     .key(format!("{key}-field"))
                     .w_full()
                     .color(t.text)
-                    .on_edit(|state: &mut Self| &mut state.edit)
-                    .on_input_key(|state: &mut Self, event: &KeyEvent, _tx: &mut Tx| {
+                    .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.edit))
+                    .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                        let Some(state) = access(root) else {
+                            return false;
+                        };
                         if event.key == Key::Enter {
                             state.saved = true;
                             return true;
@@ -2777,6 +2847,12 @@ impl TextSettingState {
                         false
                     }),
             )
+            .child(pholix_ui::tap_button(
+                pholix_ui::t!("settings.save"),
+                format!("{key}-save"),
+                theme,
+                pholix_ui::Tap::SaveEdit,
+            ))
             .child(
                 text(footer)
                     .key(format!("{key}-footer"))
@@ -3463,6 +3539,53 @@ mod tests {
                 .settings()
                 .subtitle_service_ready(Service::OpenSubtitles)
         );
+    }
+
+    #[test]
+    fn text_settings_and_key_pages_expose_save_buttons() {
+        fn text_view(
+            state: &(TextSettingState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(TextSettingState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let mut rt = rune::Runtime::new(
+            (
+                TextSettingState::config_url("https://example.com/vod.json"),
+                pholix_ui::Taps::new(),
+            ),
+            text_view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("config-save").is_some());
+        rt.click("config-save");
+        assert_eq!(
+            rt.state.1.drain(),
+            vec![pholix_ui::Tap::SaveEdit],
+            "保存按钮应把 SaveEdit 交给根状态处理"
+        );
+
+        let settings = Settings {
+            subdl_key: " token ".to_owned(),
+            ..Settings::default()
+        };
+        fn keys_view(
+            state: &(SubtitleKeysState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(SubtitleKeysState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let mut rt = rune::Runtime::new(
+            (SubtitleKeysState::new(&settings), pholix_ui::Taps::new()),
+            keys_view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        rt.click("keys-save");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::SaveEdit]);
     }
 
     #[test]

@@ -43,15 +43,59 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
     pholix_ui::page(pholix_ui::t!("app.web_title"), theme, body)
 }
 pub(super) fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, key: &str) -> El {
+    let title_text = if message.trim().is_empty() {
+        pholix_ui::t!("app.empty_title")
+    } else {
+        message
+    };
     pholix_ui::page(
         title,
         theme,
-        text(message.to_owned())
-            .key(key.to_owned())
-            .w_full()
-            .wrap()
-            .font(pholix_ui::tv::body_style())
-            .color(theme.tv().ink_muted),
+        pholix_ui::empty_state(
+            pholix_ui::EmptyState {
+                key,
+                icon: "i",
+                title: title_text,
+                description: "",
+                hint: "",
+                danger: false,
+            },
+            Vec::new(),
+            theme,
+        ),
+    )
+}
+/// 全屏错误页：把原始原因与用户可执行的下一步分开显示。
+fn error_page(theme: &pholix_ui::Theme, message: &str) -> El {
+    let actions = vec![
+        pholix_ui::tap_button(
+            pholix_ui::t!("app.back"),
+            "error-back".to_owned(),
+            theme,
+            pholix_ui::Tap::Back,
+        ),
+        pholix_ui::tap_button(
+            pholix_ui::t!("settings.title"),
+            "error-settings".to_owned(),
+            theme,
+            pholix_ui::Tap::OpenSettings,
+        ),
+    ];
+    pholix_ui::page(
+        pholix_ui::t!("app.load_failed"),
+        theme,
+        pholix_ui::empty_state(
+            pholix_ui::EmptyState {
+                key: "load-error",
+                icon: "!",
+                title: pholix_ui::t!("app.error_title"),
+                description: message,
+                hint: pholix_ui::t!("app.error_hint"),
+                danger: true,
+            },
+            actions,
+            theme,
+        ),
     )
 }
 /// 主题设置：0 跟随系统、1 深色、2 浅色。
@@ -63,7 +107,16 @@ pub(super) fn theme_dark(theme: u8, system_dark: bool) -> bool {
     }
 }
 fn loading(theme: &pholix_ui::Theme, title: &str) -> El {
-    status_page(theme, title, pholix_ui::t!("app.loading"), "loading")
+    pholix_ui::page(
+        title,
+        theme,
+        text(pholix_ui::t!("app.loading"))
+            .key("loading")
+            .w_full()
+            .wrap()
+            .font(pholix_ui::tv::body_style())
+            .color(theme.tv().ink_muted),
+    )
 }
 /// 应用根：在完整画布上铺页面背景，再按宿主的安全区（刘海/状态栏/底部横条）内缩内容，
 /// 这样每个页面都不用各自处理 iOS 状态栏与 Web 端的环境变量。
@@ -87,15 +140,10 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = tok::theme(dark);
     let theme = pholix_ui::Theme::new(dark, &state.taps);
     if let Some(dialog) = &state.dialog {
-        return dialog.view(&theme);
+        return dialog.view_in(&theme, |state: &mut AppState| state.dialog.as_mut());
     }
     if let Some(error) = &state.error {
-        return status_page(
-            &theme,
-            pholix_ui::t!("app.load_failed"),
-            error,
-            "load-error",
-        );
+        return error_page(&theme, error);
     }
     let mut root = match state.screen {
         Screen::Home
@@ -183,8 +231,8 @@ fn library_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             |favorites| favorites.view(theme),
         ),
         _ => state.search.as_ref().map_or_else(
-            || SearchState::default().view(theme),
-            |search| search.view(theme),
+            || SearchState::default().view_in(theme, |state: &mut AppState| state.search.as_mut()),
+            |search| search.view_in(theme, |state: &mut AppState| state.search.as_mut()),
         ),
     }
 }
@@ -195,10 +243,10 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             if let Some(plugins) = &state.plugins {
                 plugins.view(theme)
             } else {
-                state
-                    .text_edit
-                    .as_ref()
-                    .map_or_else(|| state.settings.view(theme), |edit| edit.view(theme))
+                state.text_edit.as_ref().map_or_else(
+                    || state.settings.view(theme),
+                    |edit| edit.view_in(theme, |state: &mut AppState| state.text_edit.as_mut()),
+                )
             }
         }
         Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
@@ -212,7 +260,7 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                     "keys-empty",
                 )
             },
-            |keys| keys.view(theme),
+            |keys| keys.view_in(theme, |state: &mut AppState| state.keys.as_mut()),
         ),
         Screen::SubtitleServices => state.subtitle_services.as_ref().map_or_else(
             || {
@@ -245,7 +293,11 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                     "translation-edit-empty",
                 )
             },
-            |edit| edit.view(theme),
+            |edit| {
+                edit.view_in(theme, |state: &mut AppState| {
+                    state.translation_edit.as_mut()
+                })
+            },
         ),
         _ => state.chatgpt_page.as_ref().map_or_else(
             || {
@@ -277,7 +329,7 @@ fn modal_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                     "dialog-empty",
                 )
             },
-            |dialog| dialog.view(theme),
+            |dialog| dialog.view_in(theme, |state: &mut AppState| state.dialog.as_mut()),
         ),
     }
 }
@@ -295,7 +347,7 @@ fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme) -> El {
         },
         _ => {
             if let Some(edit) = &state.text_edit {
-                edit.view(theme)
+                edit.view_in(theme, |state: &mut AppState| state.text_edit.as_mut())
             } else {
                 state.danmaku_search_page.as_ref().map_or_else(
                     || {
@@ -306,7 +358,11 @@ fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme) -> El {
                             "danmaku-search-empty",
                         )
                     },
-                    |page| page.view(theme),
+                    |page| {
+                        page.view_in(theme, |state: &mut AppState| {
+                            state.danmaku_search_page.as_mut()
+                        })
+                    },
                 )
             }
         }
@@ -462,11 +518,39 @@ fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
         return loading(theme, pholix_ui::t!("app.config"));
     }
     if depot.entries.is_empty() {
-        return status_page(
-            theme,
+        let description = depot
+            .error
+            .as_deref()
+            .unwrap_or(pholix_ui::t!("app.config_empty_desc"));
+        let actions = vec![
+            pholix_ui::tap_button(
+                pholix_ui::t!("settings.title"),
+                "depot-settings".to_owned(),
+                theme,
+                pholix_ui::Tap::OpenSettings,
+            ),
+            pholix_ui::tap_button(
+                pholix_ui::t!("home.empty_action_reload"),
+                "depot-reload".to_owned(),
+                theme,
+                pholix_ui::Tap::ReloadConfig,
+            ),
+        ];
+        return pholix_ui::page(
             pholix_ui::t!("app.config"),
-            pholix_ui::t!("app.config_empty"),
-            "depot-empty",
+            theme,
+            pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "depot-empty",
+                    icon: "≡",
+                    title: pholix_ui::t!("app.config_empty_title"),
+                    description,
+                    hint: pholix_ui::t!("app.config_empty"),
+                    danger: depot.error.is_some(),
+                },
+                actions,
+                theme,
+            ),
         );
     }
     let mut rows = col().key("depot").w_full().gap(4.0);
@@ -491,8 +575,14 @@ fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
     let body = rows.child(
         text(message.to_owned())
             .key("depot-help")
+            .w_full()
+            .wrap()
             .font(type_::LABEL)
-            .color(t.text_secondary),
+            .color(if depot.error.is_some() {
+                theme.tv().danger
+            } else {
+                t.text_secondary
+            }),
     );
     pholix_ui::page(pholix_ui::t!("app.depot_title"), theme, body)
 }

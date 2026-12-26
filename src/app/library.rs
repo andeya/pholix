@@ -60,11 +60,21 @@ impl HistoryState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return status_page(
-                theme,
+            return pholix_ui::page(
                 pholix_ui::t!("history.title"),
-                pholix_ui::t!("history.empty"),
-                "history-empty",
+                theme,
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "history-empty",
+                        icon: "▶",
+                        title: pholix_ui::t!("history.empty_title"),
+                        description: pholix_ui::t!("history.empty_desc"),
+                        hint: pholix_ui::t!("history.empty"),
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
             );
         }
         let pal = theme.tv();
@@ -173,11 +183,21 @@ impl FavoritesState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return status_page(
-                theme,
+            return pholix_ui::page(
                 pholix_ui::t!("favorites.title"),
-                pholix_ui::t!("favorites.empty"),
-                "favorites-empty",
+                theme,
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "favorites-empty",
+                        icon: "★",
+                        title: pholix_ui::t!("favorites.empty_title"),
+                        description: pholix_ui::t!("favorites.empty_desc"),
+                        hint: pholix_ui::t!("favorites.empty"),
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
             );
         }
         let pal = theme.tv();
@@ -348,7 +368,22 @@ impl EpgState {
         let dark = theme.is_dark();
         let title = pholix_ui::tf!("epg.title", ("name", &self.channel.name));
         if self.rows.is_empty() {
-            return status_page(theme, &title, pholix_ui::t!("app.epg_empty"), "epg-empty");
+            return pholix_ui::page(
+                &title,
+                theme,
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "epg-empty",
+                        icon: "▷",
+                        title: pholix_ui::t!("epg.empty_title"),
+                        description: pholix_ui::t!("epg.empty_desc"),
+                        hint: pholix_ui::t!("app.epg_empty"),
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
+            );
         }
         let mut body = col().key("epg").gap(6.0);
         for (index, row) in self.rows.iter().enumerate() {
