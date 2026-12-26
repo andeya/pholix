@@ -634,3 +634,18 @@ P0.1 → P0.2 → P0.3，随后 P1.1 与 P1.2 并行，P2、P3 穿插进行。�
 - `pholix-audio::realtime`：OpenAI 实时翻译协议（报文编解码 + `Session`），错误码折算
   `Limit`/`Access`；回环 WS 服务端测试覆盖 `session.update`、音频 base64、delta、closed。
   只在原生端编译（wasm 下浏览器 WebSocket 适配未做，已登记）。
+
+## 2026-12-26 非 TV 交互与视觉收口
+
+- 桌面壳加入左侧导航栏（首页/直播/历史/搜索/收藏/设置），手机等窄屏保留底部导航；
+  顶栏改为固定 4 段式工具栏（48pt 标志 + 24sp 标题 + 右侧时钟），内容区滚动时保持可见。
+- 首页 hero 改为「快捷入口 + 点播源 + 最近观看」结构，切换 `pholix` 新图标（含多平台打包图标）；
+  壁纸透明度降到 0.14，浅色遮罩提高到 0.78，避免大字水印干扰阅读。
+- 播放页改为「视频舞台 + 底部控制面板」：默认只展示首屏核心控制（进度、上下集、播放暂停、
+  字幕/弹幕/画面/静音/倍速/分享/音效/音轨翻译/弹幕搜索），高级字幕、片头片尾与帧控制收进
+  「更多设置」；进度条增加可视轨道，控制文案换成单色字符，手机竖屏控制不溢出首屏。
+- 搜索右栏按桌面侧栏宽度自适应列数：960pt 一列、宽屏与手机竖屏两列，消除 `search-N` 越界。
+- 验证：`cargo fmt --all --check`、`pholix-app --lib`（236 通过）、`pholix-ui --lib`（11 通过）、
+  `pholix-feature-search --lib`（12 通过）、`cargo check` 相关 crate 0 警告；`bash scripts/rune-pkg.sh
+  verify --bless` 通过并重铸 `packaging/golden/home.png`；headless `home`/`player`/`search` 在
+  960×600 与 390×844 下 `warnings: []`；macOS `cargo run` 实机截图确认首页/设置/播放页。

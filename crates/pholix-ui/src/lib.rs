@@ -96,22 +96,24 @@ pub fn page_with_background(
     wall: Option<&rune::Image>,
 ) -> El {
     let pal = theme.tv();
-    let header = row()
-        .key("page-title-row")
-        .w_full()
-        .items_center()
-        .gap(12.0)
-        .child(back_button(theme))
-        .child(
-            text(title.to_owned())
-                .key("page-title")
-                .grow(1.0)
-                .max_lines(1)
-                .font(tv::title_style())
-                .color(pal.ink),
-        );
-    let content = content_column().child(header).child(body);
-    page_root(theme, wall, content)
+    let header = header_frame(
+        row()
+            .key("page-title-row")
+            .w_full()
+            .items_center()
+            .gap(12.0)
+            .child(back_button(theme))
+            .child(
+                text(title.to_owned())
+                    .key("page-title")
+                    .grow(1.0)
+                    .max_lines(1)
+                    .font(tv::title_style())
+                    .color(pal.ink),
+            ),
+    );
+    let content = content_column().pt(0.0).child(body);
+    page_root(theme, wall, Some(header), content)
 }
 
 /// 返回按钮：非 TV 平台用鼠标/触摸点返回，不依赖 Esc 或遥控器返回键。
@@ -232,10 +234,14 @@ pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El
 /// 无标题页面骨架：详情等把标题放进信息区的页面使用；背景、滚动与限宽同 [`page`]。
 #[must_use]
 pub fn page_bare(theme: &Theme, body: El) -> El {
-    let content = content_column()
-        .child(row().w_full().child(back_button(theme)))
-        .child(body);
-    page_root(theme, None, content)
+    let back = back_button(theme);
+    let header = header_frame(row().w_full().items_start().child(back));
+    page_root(
+        theme,
+        None,
+        Some(header),
+        content_column().pt(0.0).child(body),
+    )
 }
 
 /// 带 TV 工具栏的页面：48pt 标志 + 24sp 标题 + 可选右侧内容，支持壁纸。
@@ -249,7 +255,32 @@ pub fn page_with_toolbar(
     wall: Option<&rune::Image>,
 ) -> El {
     let toolbar = tv_toolbar(theme, logo, title, trailing);
-    page_root(theme, wall, content_column().child(toolbar).child(body))
+    let header = header_frame(row().w_full().items_center().child(toolbar));
+    page_root(
+        theme,
+        wall,
+        Some(header),
+        content_column().pt(0.0).child(body),
+    )
+}
+
+/// 固定页头容器：与内容列同宽、同边距，滚动内容时保持可见。
+fn header_frame(content: El) -> El {
+    let class = responsive::current();
+    let pad = if class.uses_bottom_nav() {
+        tv::PAGE_PAD_COMPACT
+    } else {
+        tv::PAGE_PAD
+    };
+    row()
+        .key("page-header")
+        .w_full()
+        .max_w(class.content_max_width())
+        .px(pad)
+        .pt(pad)
+        .pb(8.0)
+        .items_center()
+        .child(content)
 }
 
 /// 内容列：TV 24dp 页边距（手机 16pt），限宽居中，纵向 16pt 间距。
@@ -270,23 +301,36 @@ fn content_column() -> El {
 }
 
 /// 页面根：页面底色 + 可选壁纸 + 可滚动内容区。
-fn page_root(theme: &Theme, wall: Option<&rune::Image>, content: El) -> El {
-    let mut root = col().w_full().h_full().fill(theme.tv().screen);
+fn page_root(theme: &Theme, wall: Option<&rune::Image>, header: Option<El>, content: El) -> El {
+    let pal = theme.tv();
+    let mut root = col().w_full().h_full().fill(pal.screen);
     if let Some(wall) = wall {
-        root = root.child(
-            el().key("page-wall")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .pixels_fit(wall.pixels(), SurfaceFit::Fill)
-                .opacity(0.28),
-        );
+        root = root
+            .child(
+                el().key("page-wall")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(wall.pixels(), SurfaceFit::Fill)
+                    .opacity(0.14),
+            )
+            .child(
+                el().key("page-scrim")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(pal.screen.alpha(if theme.is_dark() { 0.48 } else { 0.78 })),
+            );
+    }
+    if let Some(header) = header {
+        root = root.child(row().w_full().justify_center().child(header));
     }
     root.child(
         col()
             .key("page-scroll")
             .w_full()
-            .h_full()
+            .grow(1.0)
+            .min_h(0.0)
             .items_center()
             .scroll(rune::ScrollSpec::default())
             .child(content),
@@ -343,6 +387,97 @@ pub fn function_tile(label: &str, selected: bool, key: String, theme: &Theme, ta
                 .color(pal.ink)
                 .align(Align::Center)
                 .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 首页功能快捷入口：横向图标 + 标签的紧凑卡片（跨平台首页操作条）。
+#[must_use]
+pub fn quick_action(
+    label: &str,
+    glyph: &str,
+    selected: bool,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let pal = theme.tv();
+    let compact = responsive::current().uses_bottom_nav();
+    let width = if compact { 104.0 } else { 128.0 };
+    el().key(key)
+        .w(width)
+        .h(64.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .radius(16.0)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(glyph.to_owned())
+                .font(rune::TextStyle::new(19.0, 600.0))
+                .color(if selected { pal.ink } else { pal.ink_muted }),
+        )
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(15.0, 600.0))
+                .color(pal.ink)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 点播源卡片：首字徽记 + 源名 + 进入箭头，避免空封面占位与标题重复。
+#[must_use]
+pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    let label = if title.trim().is_empty() {
+        "源"
+    } else {
+        title.trim()
+    };
+    let monogram = label
+        .chars()
+        .find(|ch| !ch.is_whitespace())
+        .map_or_else(|| "源".to_owned(), |ch| ch.to_string());
+    el().key(key)
+        .h(84.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .px(16.0)
+        .gap(12.0)
+        .items_center()
+        .radius(16.0)
+        .fill(pal.item_fill(selected))
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            el().w(44.0)
+                .h(44.0)
+                .radius(12.0)
+                .fill(pal.fill_focus)
+                .center()
+                .child(
+                    text(monogram)
+                        .font(rune::TextStyle::new(20.0, 700.0))
+                        .color(pal.ink),
+                ),
+        )
+        .child(
+            text(label.to_owned())
+                .grow(1.0)
+                .min_w(0.0)
+                .max_lines(1)
+                .font(rune::TextStyle::new(17.0, 600.0))
+                .color(pal.ink),
+        )
+        .child(
+            text("›".to_owned())
+                .font(rune::TextStyle::new(20.0, 600.0))
+                .color(pal.ink_muted),
         )
         .on_press(theme.press(tap))
 }
@@ -515,7 +650,203 @@ mod tests {
     }
 }
 
-/// 列表项点击产生的动作；`AppState` 在 `poll` 里统一消费。
+/// 非 TV 平台主导航目标（桌面侧栏/手机底部导航共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTarget {
+    Home,
+    Live,
+    History,
+    Search,
+    Favorites,
+    Settings,
+}
+
+/// 主导航项（供侧栏与底部导航共用）。
+const NAV_ITEMS: [NavTarget; 6] = [
+    NavTarget::Home,
+    NavTarget::Live,
+    NavTarget::History,
+    NavTarget::Search,
+    NavTarget::Favorites,
+    NavTarget::Settings,
+];
+
+fn nav_label(target: NavTarget) -> &'static str {
+    match target {
+        NavTarget::Home => crate::t!("nav.home"),
+        NavTarget::Live => crate::t!("nav.live"),
+        NavTarget::History => crate::t!("nav.history"),
+        NavTarget::Search => crate::t!("nav.search"),
+        NavTarget::Favorites => crate::t!("nav.favorites"),
+        NavTarget::Settings => crate::t!("nav.settings"),
+    }
+}
+
+fn nav_glyph(target: NavTarget) -> &'static str {
+    match target {
+        NavTarget::Home => "⌂",
+        NavTarget::Live => "▷",
+        NavTarget::History => "≡",
+        NavTarget::Search => "?",
+        NavTarget::Favorites => "★",
+        NavTarget::Settings => "⚙",
+    }
+}
+
+fn nav_key(target: NavTarget) -> &'static str {
+    match target {
+        NavTarget::Home => "nav-home",
+        NavTarget::Live => "nav-live",
+        NavTarget::History => "nav-history",
+        NavTarget::Search => "nav-search",
+        NavTarget::Favorites => "nav-favorites",
+        NavTarget::Settings => "nav-settings",
+    }
+}
+
+/// 桌面/宽屏侧栏：品牌区 + 六个主导航入口；当前页高亮。
+#[must_use]
+pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
+    let pal = theme.tv();
+    let brand = row()
+        .key("nav-brand")
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .px(6.0)
+        .py(6.0)
+        .child(
+            el().w(38.0)
+                .h(38.0)
+                .radius(12.0)
+                .fill(pal.fill_focus)
+                .center()
+                .child(
+                    text("P".to_owned())
+                        .font(rune::TextStyle::new(22.0, 800.0))
+                        .color(pal.ink),
+                ),
+        )
+        .child(
+            col()
+                .gap(1.0)
+                .child(
+                    text("Pholix".to_owned())
+                        .font(rune::TextStyle::new(18.0, 700.0))
+                        .color(pal.ink),
+                )
+                .child(
+                    text(crate::t!("nav.tagline").to_owned())
+                        .font(tv::badge_style())
+                        .color(pal.ink_faint)
+                        .max_lines(1),
+                ),
+        );
+    let mut items = col().key("nav-rail-items").w_full().gap(4.0);
+    for target in NAV_ITEMS {
+        let selected = active == Some(target);
+        items = items.child(
+            el().key(nav_key(target).to_owned())
+                .w_full()
+                .h(44.0)
+                .px(12.0)
+                .gap(10.0)
+                .items_center()
+                .radius(12.0)
+                .fill(if selected {
+                    pal.fill_focus
+                } else {
+                    pal.fill_normal
+                })
+                .border(if selected { 1.5 } else { 0.0 }, pal.stroke_focus)
+                .role("button")
+                .label(nav_label(target).to_owned())
+                .child(
+                    text(nav_glyph(target).to_owned())
+                        .font(rune::TextStyle::new(18.0, 600.0))
+                        .color(if selected { pal.ink } else { pal.ink_muted }),
+                )
+                .child(
+                    text(nav_label(target).to_owned())
+                        .font(rune::TextStyle::new(
+                            15.0,
+                            if selected { 600.0 } else { 400.0 },
+                        ))
+                        .color(if selected { pal.ink } else { pal.ink_muted })
+                        .max_lines(1),
+                )
+                .on_press(theme.press(Tap::Nav(target))),
+        );
+    }
+    col()
+        .key("nav-rail")
+        .w(220.0)
+        .h_full()
+        .shrink()
+        .fill(pal.sheet)
+        .border(1.0, pal.stroke_soft)
+        .px(12.0)
+        .py(16.0)
+        .gap(16.0)
+        .child(brand)
+        .child(items)
+}
+
+/// 手机/窄屏底部导航：六项等宽，当前页高亮。
+#[must_use]
+pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
+    let pal = theme.tv();
+    let mut items = row().key("bottom-nav-items").w_full().gap(4.0);
+    for target in NAV_ITEMS {
+        let selected = active == Some(target);
+        items = items.child(
+            col()
+                .key(nav_key(target).to_owned())
+                .grow(1.0)
+                .min_w(0.0)
+                .h(52.0)
+                .items_center()
+                .justify_center()
+                .gap(1.0)
+                .radius(14.0)
+                .fill(if selected {
+                    pal.fill_focus
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(if selected { 1.0 } else { 0.0 }, pal.stroke_soft)
+                .role("button")
+                .label(nav_label(target).to_owned())
+                .child(
+                    text(nav_glyph(target).to_owned())
+                        .font(rune::TextStyle::new(17.0, 600.0))
+                        .color(if selected { pal.ink } else { pal.ink_muted }),
+                )
+                .child(
+                    text(nav_label(target).to_owned())
+                        .font(rune::TextStyle::new(
+                            10.0,
+                            if selected { 600.0 } else { 400.0 },
+                        ))
+                        .color(if selected { pal.ink } else { pal.ink_faint })
+                        .max_lines(1),
+                )
+                .on_press(theme.press(Tap::Nav(target))),
+        );
+    }
+    col()
+        .key("bottom-nav")
+        .w_full()
+        .h(64.0)
+        .shrink()
+        .fill(pal.sheet)
+        .border(1.0, pal.stroke_soft)
+        .px(8.0)
+        .py(6.0)
+        .child(items)
+}
+
+/// 入口点击动作；`AppState` 在 `poll` 里统一消费。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tap {
     Depot(usize),
@@ -523,6 +854,8 @@ pub enum Tap {
     /// 首页最近观看横条：点第几条直接续播。
     HomeHistory(usize),
     HomeMenu(usize),
+    /// 主导航（侧栏 / 底部导航）。
+    Nav(NavTarget),
     /// 返回上一页/关闭当前浮层。
     Back,
     /// 打开设置页。
@@ -574,6 +907,8 @@ pub enum Tap {
     PlayerSubtitleTranslate,
     /// 分享当前播放地址。
     PlayerShare,
+    /// 播放页展开/收起高级设置。
+    PlayerMore,
     /// 字幕提前 0.5 秒。
     PlayerSubtitleEarlier,
     /// 字幕延后 0.5 秒。

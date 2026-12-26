@@ -24,9 +24,11 @@
     <rect width="1024" height="1024" fill="url(#shade)"/>
     <rect x="56" y="56" width="912" height="912" rx="200" fill="none"
           stroke="#ffffff" stroke-opacity=".23" stroke-width="8"/>
-    <path d="M328 736V288h216c112 0 184 64 184 160s-72 160-184 160H440l240 128"
+    <!-- Pholix 轮廓 P：保留 R 的圆角粗线条风格，把播放键嵌进字腔。 -->
+    <path d="M320 752V288H520C640 288 712 348 712 440C712 532 640 592 520 592H320"
           fill="none" stroke="#f8fafc" stroke-width="92"
           stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M468 368L606 440L468 512Z" fill="#f8fafc"/>
     <path d="M824 218l16 30 30 16-30 16-16 30-16-30-30-16 30-16z"
           fill="#a5f3fc" fill-opacity=".92"/>
   </g>

@@ -31,7 +31,7 @@ impl AppState {
             screen: Screen::Home,
             home,
             home_menu: None,
-            home_clock_sec: 0,
+            home_clock_min: 0,
             depot: None,
             parses: Vec::new(),
             web_parse: None,
@@ -69,6 +69,7 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
+            player_more: false,
             pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),

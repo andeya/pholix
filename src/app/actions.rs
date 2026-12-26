@@ -37,6 +37,23 @@ impl AppState {
         self.error = None;
         true
     }
+    /// 主导航（侧栏/底部导航）切换页面。
+    pub(crate) fn navigate_nav(&mut self, target: pholix_ui::NavTarget) -> bool {
+        self.error = None;
+        match target {
+            pholix_ui::NavTarget::Home => {
+                self.screen = Screen::Home;
+                self.home_menu = None;
+                self.refresh_home_history();
+                true
+            }
+            pholix_ui::NavTarget::Live => self.open_live(),
+            pholix_ui::NavTarget::History => self.open_history(),
+            pholix_ui::NavTarget::Search => self.open_search(),
+            pholix_ui::NavTarget::Favorites => self.open_favorites(),
+            pholix_ui::NavTarget::Settings => self.open_settings(),
+        }
+    }
     /// 首页空态/错误页的「填写配置地址」：打开设置里的配置地址输入页。
     pub(crate) fn open_config_url(&mut self) -> bool {
         let url = self.settings.settings().config_url;
