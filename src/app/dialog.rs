@@ -672,11 +672,16 @@ impl DialogState {
         serde_json::Value::Object(result).to_string()
     }
 
-    pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
+    /// 嵌入根状态（`AppState`）时使用：输入事件按 `access` 投影到本对话框。
+    pub(crate) fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let t = tok::theme(theme.is_dark());
         let mut body = self.view_header(col().key("dialog").gap(8.0), theme);
         for (index, field) in self.fields.iter().enumerate() {
-            body = self.view_field(body, index, field, theme);
+            body = self.view_field::<S>(body, index, field, theme, access);
         }
         for (index, button) in self.buttons.iter().enumerate() {
             body = body.child(dialog_button_row(self, index, button, theme));
@@ -740,12 +745,13 @@ impl DialogState {
     }
 
     /// 一个字段：多选与单选是行，其余是输入框；错误行跟随其后。
-    pub(crate) fn view_field(
+    pub(crate) fn view_field<S: 'static>(
         &self,
         mut body: El,
         index: usize,
         field: &DialogField,
         theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
         let label = dialog_field_label(field);
         if field.kind == DialogKind::MultiSelect {
@@ -794,17 +800,24 @@ impl DialogState {
             .w_full()
             .disabled(self.busy())
             .color(t.text)
-            .on_edit(move |state: &mut Self| &mut state.fields[index].edit)
-            .on_input_key(
-                |state: &mut Self, event: &KeyEvent, _tx: &mut Tx| match event.key {
+            .on_edit_opt(move |root: &mut S| {
+                access(root).map(|state| &mut state.fields[index].edit)
+            })
+            .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                let Some(state) = access(root) else {
+                    return false;
+                };
+                match event.key {
                     Key::Down => state.move_focus(1),
                     Key::Up => state.move_focus(-1),
                     Key::Enter => state.activate(),
                     _ => false,
-                },
-            )
-            .on_submit(|state: &mut Self, _tx: &mut Tx| {
-                state.activate();
+                }
+            })
+            .on_submit(move |root: &mut S, _tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.activate();
+                }
             });
         body = body.child(input);
         dialog_field_error(body, field, index, theme)

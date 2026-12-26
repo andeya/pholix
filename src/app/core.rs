@@ -995,12 +995,16 @@ impl AppState {
         self.depot = None;
         self.text_edit = None;
         let config_url = self.settings.settings().config_url;
-        match load_config_preferring(&config_url) {
+        let (document, config_error) = load_config_preferring_with_error(&config_url);
+        match document {
             ConfigDocument::Vod(config) => {
                 self.adopt_config(*config);
+                self.home.set_config_error(config_error);
             }
             ConfigDocument::Depot(entries) => {
-                self.depot = Some(DepotState::new(entries));
+                let mut depot = DepotState::new(entries);
+                depot.error = config_error;
+                self.depot = Some(depot);
                 self.home = HomeState::new(Vec::new());
                 self.screen = Screen::Home;
                 self.error = None;

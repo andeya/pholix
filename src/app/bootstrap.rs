@@ -269,6 +269,7 @@ impl AppState {
         self.config_danmaku = config.danmaku;
         self.home = HomeState::new(config.sites);
         self.home.set_notice(&config.notice);
+        self.home.set_config_error(None);
         self.refresh_home_history();
         self.home_menu = None;
         self.queue_wall(&config.wallpaper);
@@ -466,6 +467,9 @@ impl AppState {
         true
     }
     pub(crate) fn back(&mut self) -> bool {
+        if self.error.take().is_some() {
+            return true;
+        }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
             return true;
         }
@@ -474,7 +478,9 @@ impl AppState {
         {
             return true;
         }
-        self.error = None;
+        if self.screen == Screen::Home && self.depot.take().is_some() {
+            return true;
+        }
         if self.screen == Screen::Home && self.home_menu.take().is_some() {
             return true;
         }

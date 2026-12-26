@@ -178,6 +178,16 @@ impl DanmakuSearchState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        self.view_in::<Self>(theme, |state| Some(state))
+    }
+
+    /// 嵌入根状态（`AppState`）时使用：输入事件按 `access` 投影到本状态。
+    #[must_use]
+    pub fn view_in<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        access: fn(&mut S) -> Option<&mut Self>,
+    ) -> El {
         let dark = theme.is_dark();
         let t = rune::tok::theme(dark);
         let keyword = text_input(&self.keyword, type_::BODY.lh(24.0))
@@ -189,10 +199,14 @@ impl DanmakuSearchState {
                 pholix_ui::t!("danmaku_search.keyword_placeholder"),
                 t.text_secondary,
             )
-            .on_edit(|state: &mut Self| &mut state.keyword)
-            .on_input_key(Self::input_key)
-            .on_submit(|state: &mut Self, _tx: &mut Tx| {
-                state.submit();
+            .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.keyword))
+            .on_input_key(move |root: &mut S, event: &KeyEvent, tx: &mut Tx| {
+                access(root).is_some_and(|state| Self::input_key(state, event, tx))
+            })
+            .on_submit(move |root: &mut S, _tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.submit();
+                }
             });
         let episode = text_input(&self.episode, type_::BODY.lh(24.0))
             .key("danmaku-episode")
@@ -203,10 +217,14 @@ impl DanmakuSearchState {
                 pholix_ui::t!("danmaku_search.episode_placeholder"),
                 t.text_secondary,
             )
-            .on_edit(|state: &mut Self| &mut state.episode)
-            .on_input_key(Self::input_key)
-            .on_submit(|state: &mut Self, _tx: &mut Tx| {
-                state.submit();
+            .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.episode))
+            .on_input_key(move |root: &mut S, event: &KeyEvent, tx: &mut Tx| {
+                access(root).is_some_and(|state| Self::input_key(state, event, tx))
+            })
+            .on_submit(move |root: &mut S, _tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.submit();
+                }
             });
         let mut body = col()
             .key("danmaku-search")

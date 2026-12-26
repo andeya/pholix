@@ -34,7 +34,38 @@ impl AppState {
     pub(crate) fn open_settings(&mut self) -> bool {
         self.screen = Screen::Settings;
         self.text_edit = None;
+        self.error = None;
         true
+    }
+    /// 首页空态/错误页的「填写配置地址」：打开设置里的配置地址输入页。
+    pub(crate) fn open_config_url(&mut self) -> bool {
+        let url = self.settings.settings().config_url;
+        self.text_edit = Some(TextSettingState::config_url(&url));
+        self.screen = Screen::Settings;
+        self.error = None;
+        true
+    }
+    /// 当前页面的「保存」按钮：提交文本设置/密钥页/翻译服务编辑页。
+    pub(crate) fn save_active_edit(&mut self) -> bool {
+        if let Some(edit) = self.text_edit.as_mut() {
+            edit.mark_saved();
+            return true;
+        }
+        if self.screen == Screen::Keys {
+            if let Some(keys) = self.keys.as_mut() {
+                keys.mark_saved();
+                return true;
+            }
+            return false;
+        }
+        if self.screen == Screen::TranslationServiceEdit {
+            if let Some(edit) = self.translation_edit.as_mut() {
+                edit.mark_saved();
+                return true;
+            }
+            return false;
+        }
+        false
     }
     /// 配置地址页按 Enter 保存：写偏好并立即重载配置。
     /// 汇总 type 3 站点与磁盘缓存，打开插件管理页。
@@ -883,7 +914,7 @@ impl AppState {
         self.error = None;
         self.screen = Screen::Player;
         if let Some(site) = site
-            && site.kind == Some(4)
+            && needs_player_content(&site)
         {
             let flag = record.vod_flag.unwrap_or_default();
             self.pending = catalog::player(site, flag, url, None);

@@ -97,6 +97,14 @@ impl AppState {
     }
     /// 消费一次点击：按屏幕族分派，落到具体行。
     pub(crate) fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
+        match tap {
+            pholix_ui::Tap::Back => return self.back(),
+            pholix_ui::Tap::OpenSettings => return self.open_settings(),
+            pholix_ui::Tap::ReloadConfig => return self.reload_config(),
+            pholix_ui::Tap::OpenConfigUrl => return self.open_config_url(),
+            pholix_ui::Tap::SaveEdit => return self.save_active_edit(),
+            _ => {}
+        }
         if self.screen == Screen::Settings && self.plugins.is_some() {
             match tap {
                 pholix_ui::Tap::Plugin(index) => {
@@ -168,6 +176,10 @@ impl AppState {
     }
     pub(crate) fn tap_detail(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::DetailFavorite => self.toggle_favorite(),
+            pholix_ui::Tap::DetailPlotToggle => {
+                self.detail.as_mut().is_some_and(DetailState::toggle_plot)
+            }
             pholix_ui::Tap::Flag(index) => self
                 .detail
                 .as_mut()

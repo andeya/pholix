@@ -66,6 +66,8 @@ pub struct Palette {
     pub screen: Color,
     /// 覆盖在封面/画面上的文字颜色（角标始终白字）。
     pub on_badge: Color,
+    /// 错误/危险提示色（深色柔和红，浅色深红；仅用于错误状态，不参与常规页面）。
+    pub danger: Color,
 }
 
 impl Palette {
@@ -92,6 +94,7 @@ impl Palette {
                 scrim_top: black.alpha(0.90),
                 screen: Color::srgb_u8(0x14, 0x12, 0x18),
                 on_badge: white,
+                danger: Color::srgb_u8(0xff, 0x8a, 0x80),
             }
         } else {
             let ink = Color::srgb_u8(0x18, 0x16, 0x1c);
@@ -113,6 +116,7 @@ impl Palette {
                 scrim_top: black.alpha(0.60),
                 screen: Color::srgb_u8(0xf6, 0xf5, 0xf8),
                 on_badge: Color::WHITE,
+                danger: Color::srgb_u8(0xb3, 0x26, 0x1e),
             }
         }
     }

@@ -2,7 +2,7 @@
 
 use pholix_core::model::Vod;
 use pholix_ui::ListCursor;
-use rune::{El, col, row, text};
+use rune::{El, col, row};
 
 /// 列表状态；`title` 用于从分类返回时保持上下文。
 #[derive(Debug, Default)]
@@ -91,7 +91,6 @@ impl ListState {
     }
 
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let pal = theme.tv();
         let mut title = if self.title.is_empty() {
             pholix_ui::t!("list.title").to_owned()
         } else {
@@ -104,12 +103,18 @@ impl ListState {
             return pholix_ui::page(
                 &title,
                 theme,
-                text(pholix_ui::t!("list.empty"))
-                    .key("list-empty")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
+                pholix_ui::empty_state(
+                    pholix_ui::EmptyState {
+                        key: "list-empty",
+                        icon: "▤",
+                        title: pholix_ui::t!("list.empty_title"),
+                        description: pholix_ui::t!("list.empty_desc"),
+                        hint: pholix_ui::t!("list.empty"),
+                        danger: false,
+                    },
+                    Vec::new(),
+                    theme,
+                ),
             );
         }
         let columns = pholix_ui::responsive::current_columns();

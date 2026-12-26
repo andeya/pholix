@@ -115,14 +115,18 @@ impl PluginsState {
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0);
         if self.entries.is_empty() {
-            body = body.child(
-                text(pholix_ui::t!("plugins.empty"))
-                    .key("plugins-empty")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
-            );
+            body = body.child(pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "plugins-empty",
+                    icon: "◇",
+                    title: pholix_ui::t!("plugins.empty_title"),
+                    description: pholix_ui::t!("plugins.empty_desc"),
+                    hint: pholix_ui::t!("plugins.empty"),
+                    danger: false,
+                },
+                Vec::new(),
+                theme,
+            ));
         }
         for (row, entry) in self.entries.iter().enumerate() {
             body = body.child(pholix_ui::setting_row(
