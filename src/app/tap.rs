@@ -98,6 +98,7 @@ impl AppState {
     /// 消费一次点击：按屏幕族分派，落到具体行。
     pub(crate) fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::Nav(target) => return self.navigate_nav(target),
             pholix_ui::Tap::Back => return self.back(),
             pholix_ui::Tap::OpenSettings => return self.open_settings(),
             pholix_ui::Tap::ReloadConfig => return self.reload_config(),
@@ -295,6 +296,10 @@ impl AppState {
             pholix_ui::Tap::PlayerLines => self.open_picker(PickerKind::Flag),
             pholix_ui::Tap::PlayerRevSort => self.toggle_rev_sort(),
             pholix_ui::Tap::PlayerRevPlay => self.toggle_rev_play(),
+            pholix_ui::Tap::PlayerMore => {
+                self.player_more = !self.player_more;
+                true
+            }
             _ => false,
         }
     }

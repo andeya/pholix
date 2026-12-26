@@ -3053,6 +3053,7 @@ fn player_controls_sit_inside_the_first_viewport() {
     };
     state.ensure_media();
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
     rt.frame(0.0);
     for key in [
         "player-stage",
@@ -3066,6 +3067,25 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-switch-controls",
         "player-subtitle-toggle",
         "player-subtitle-track",
+        "player-audio-effect",
+        "player-voice-subtitle",
+        "player-danmaku-toggle",
+        "player-scale-toggle",
+        "player-slower",
+        "player-faster",
+        "player-mute",
+        "player-more",
+    ] {
+        assert!(rt.find(key).is_some(), "{key} 必须可定位");
+    }
+    for key in ["player-prev", "player-toggle", "player-next", "player-more"] {
+        let (_, y) = rt.find(key).unwrap();
+        assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
+    }
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(rt.state.player_more, "点击「更多设置」应展开高级控制");
+    for key in [
         "player-subtitle-controls",
         "player-local-subtitle",
         "player-subtitle-export",
@@ -3077,23 +3097,8 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-opening-reset",
         "player-ending",
         "player-ending-reset",
-        "player-danmaku-toggle",
-        "player-danmaku-search",
-        "player-scale-toggle",
-        "player-slower",
-        "player-faster",
-        "player-mute",
     ] {
-        assert!(rt.find(key).is_some(), "{key} 必须可定位");
-    }
-    for key in [
-        "player-prev",
-        "player-toggle",
-        "player-next",
-        "player-local-subtitle",
-    ] {
-        let (_, y) = rt.find(key).unwrap();
-        assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
+        assert!(rt.find(key).is_some(), "展开后 {key} 必须可定位");
     }
     let (_, stage) = rt.find("player-stage").unwrap();
     let (_, subtitle) = rt.find("player-subtitle-layer").unwrap();

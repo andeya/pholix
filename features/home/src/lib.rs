@@ -117,7 +117,7 @@ impl HomeState {
     pub fn freeze_clock(&mut self) {
         self.clock_frozen = true;
         if self.clock.is_none() {
-            self.clock = Some("09:20:00".to_owned());
+            self.clock = Some("09:20".to_owned());
         }
     }
 
@@ -232,7 +232,7 @@ impl HomeState {
         let clock = self.clock.as_ref().map(|clock| {
             text(clock.clone())
                 .key("home-clock")
-                .font(pholix_ui::tv::title_style())
+                .font(rune::TextStyle::new(20.0, 600.0))
                 .color(pal.ink)
         });
         pholix_ui::page_with_toolbar(
@@ -269,7 +269,8 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
 
 /// 站点卡网格：首页把配置里的站点排成 TV 海报墙。
 fn site_grid(state: &HomeState, theme: &pholix_ui::Theme) -> El {
-    let columns = pholix_ui::responsive::current_columns();
+    let compact = pholix_ui::responsive::current().uses_bottom_nav();
+    let columns = if compact { 1 } else { 3 };
     let cards = state
         .sites
         .iter()
@@ -281,14 +282,8 @@ fn site_grid(state: &HomeState, theme: &pholix_ui::Theme) -> El {
                 site.name.clone()
             };
             let key = format!("site-{index}");
-            pholix_ui::vod_card(
-                pholix_ui::PosterCard {
-                    title: &label,
-                    remark: None,
-                    year: None,
-                    site: None,
-                    cover: None,
-                },
+            pholix_ui::source_card(
+                &label,
                 Some(index) == state.cursor.selected(),
                 key,
                 theme,
@@ -296,24 +291,25 @@ fn site_grid(state: &HomeState, theme: &pholix_ui::Theme) -> El {
             )
         })
         .collect();
-    pholix_ui::poster_grid(cards, columns)
+    pholix_ui::grid_of(cards, columns, 12.0)
 }
 
-/// TV 首页功能入口：100×100 方块，宽屏一行五个，手机竖屏三列。
+/// 首页功能快捷入口：图标 + 标签的紧凑卡片，宽屏一行五个，手机竖屏三列。
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     let compact = pholix_ui::responsive::current().uses_bottom_nav();
-    let tiles = [
-        pholix_ui::t!("home.menu_live"),
-        pholix_ui::t!("home.menu_history"),
-        pholix_ui::t!("home.menu_search"),
-        pholix_ui::t!("home.menu_favorites"),
-        pholix_ui::t!("home.menu_settings"),
+    let items: Vec<El> = [
+        (pholix_ui::t!("home.menu_live"), "▷"),
+        (pholix_ui::t!("home.menu_history"), "≡"),
+        (pholix_ui::t!("home.menu_search"), "?"),
+        (pholix_ui::t!("home.menu_favorites"), "★"),
+        (pholix_ui::t!("home.menu_settings"), "⚙"),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, label)| {
-        pholix_ui::function_tile(
+    .map(|(index, (label, glyph))| {
+        pholix_ui::quick_action(
             label,
+            glyph,
             menu == Some(index),
             format!("home-menu-{index}"),
             theme,
@@ -322,7 +318,7 @@ fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     })
     .collect();
     col().key("home-menu").w_full().child(pholix_ui::grid_of(
-        tiles,
+        items,
         if compact { 3 } else { 5 },
         8.0,
     ))
@@ -419,7 +415,7 @@ mod tests {
             name: "示例影片".to_owned(),
             remark: "00:30".to_owned(),
         }]);
-        assert_eq!(home.clock(), Some("09:20:00"));
+        assert_eq!(home.clock(), Some("09:20"));
         assert!(home.clock_frozen());
         let state = (home, pholix_ui::Taps::new());
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));

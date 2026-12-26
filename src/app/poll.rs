@@ -477,14 +477,14 @@ fn poll_page_load(state: &mut AppState) -> bool {
 /// 定时重绘：直播每 60 秒重算节目名，播放页按弹幕密度定帧率。
 fn poll_tick(state: &mut AppState, now: f64) -> bool {
     let mut dirty = false;
-    // 首页工具栏时钟：每秒刷新一次，取证场景可冻结（golden 像素确定）。
+    // 首页工具栏时钟：按分钟显示并只在分钟变化时刷新，避免每秒重绘整棵视图树。
     if state.screen == Screen::Home && !state.home.clock_frozen() {
-        let second = now_millis() / 1000;
-        if second != state.home_clock_sec {
-            state.home_clock_sec = second;
+        let minute = now_millis() / 60_000;
+        if minute != state.home_clock_min {
+            state.home_clock_min = minute;
             state
                 .home
-                .set_clock(pholix_live::epg::format_clock_seconds(second * 1000));
+                .set_clock(pholix_live::epg::format_clock(minute * 60_000));
             dirty = true;
         }
     }

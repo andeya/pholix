@@ -200,8 +200,8 @@ pub struct AppState {
     screen: Screen,
     home: HomeState,
     home_menu: Option<usize>,
-    /// 首页时钟上一次刷新的整秒；避免每帧重绘。
-    home_clock_sec: i64,
+    /// 首页时钟上一次刷新的整分钟；分钟级刷新避免每秒重绘整棵视图树。
+    home_clock_min: i64,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
@@ -254,6 +254,8 @@ pub struct AppState {
     /// Current poster for the web remote; empty when unknown.
     player_artwork: String,
     player_from_live: bool,
+    /// 播放页高级设置面板是否展开；默认只显示常用控制，避免首屏控件堆叠。
+    player_more: bool,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
     pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
@@ -690,6 +692,7 @@ const LOG_CAPACITY: usize = 200;
 const DANMAKU_TRAVEL: f32 = 1200.0;
 
 /// 播放舞台高度；弹幕层与视频共用这个高度。
+#[cfg(test)]
 const PLAYER_STAGE_HEIGHT: f32 = 300.0;
 
 /// 滚动弹幕的横坐标；`age` 为已出现的秒数。

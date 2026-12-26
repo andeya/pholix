@@ -496,8 +496,14 @@ impl SearchState {
                 pholix_ui::Tap::Search(index),
             ));
         }
-        // 宽屏时右栏比整页窄，固定两列避免行溢出；手机竖屏也是两列。
-        pholix_ui::poster_grid(cards, 2)
+        // 桌面侧栏会压缩右栏宽度：960pt 一列，宽屏与手机竖屏两列。
+        let window_w = rune::memo::window_size().map_or(960.0, |(w, _)| w);
+        let columns = if pholix_ui::responsive::current().uses_bottom_nav() || window_w >= 1120.0 {
+            2
+        } else {
+            1
+        };
+        pholix_ui::poster_grid(cards, columns)
     }
 
     fn records_view<S: 'static>(
