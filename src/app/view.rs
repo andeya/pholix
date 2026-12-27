@@ -658,12 +658,44 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     body = body.child(state.browse.body(theme));
     pholix_ui::page(&title, theme, body)
 }
+/// 首页：推荐货架与分类标签融合；选中分类标签时内容区换成该分类的海报网格。
+fn home_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let category = (state.home.active_tab() > 0).then(|| {
+        if state.pending.is_some() {
+            return home_category_loading(theme);
+        }
+        state
+            .list
+            .as_ref()
+            .map_or_else(|| home_category_loading(theme), |list| list.body(theme))
+    });
+    state.home.view(theme, state.home_menu, category)
+}
+/// 分类标签的加载占位：spinner + 一句可读状态。
+fn home_category_loading(theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    col()
+        .key("home-category-loading")
+        .w_full()
+        .items_center()
+        .gap(14.0)
+        .pt(28.0)
+        .child(pholix_ui::loading_indicator(theme))
+        .child(
+            text(pholix_ui::t!("browse.loading"))
+                .key("home-category-loading-text")
+                .w_full()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
+                .align(Align::Center),
+        )
+}
 /// 目录浏览链：首页、分类、列表、详情、直播、节目单。
 fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     match state.screen {
         Screen::Home => match &state.depot {
             Some(depot) => depot_view(depot, theme),
-            None => state.home.view(theme, state.home_menu),
+            None => home_view(state, theme),
         },
         Screen::Sources => sources_view(state, theme),
         Screen::Browse => browse_view(state, theme),

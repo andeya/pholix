@@ -355,6 +355,8 @@ pub struct AppState {
     default_source_base: Option<String>,
     /// 首页货架（站点 + 影片）；与 `home` 的纯视图数据一一对应。
     home_shelves: Vec<catalog::FeedShelf>,
+    /// 首页分类标签对应的站点与分类定义；下标 = `home.active_tab() - 1`。
+    home_categories: Vec<catalog::FeedCategory>,
     /// 首页货架流：任一站点到达即刷新。
     home_feed: Option<Receiver<catalog::FeedEvent>>,
     /// 从首页海报进入详情时，返回回到首页；从列表进入则回到列表。
@@ -1105,6 +1107,13 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                         ],
                     },
                 ]);
+                s.home.set_categories(vec![
+                    "电影".to_owned(),
+                    "剧集".to_owned(),
+                    "综艺".to_owned(),
+                    "动漫".to_owned(),
+                    "纪录片".to_owned(),
+                ]);
                 let cache = rune::ImageCache::new(Arc::new(|| {}));
                 let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
                 assert!(s.home.set_shelf_cover(0, 0, cache.load(bytes)));
@@ -1114,6 +1123,82 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.depot = None;
                 // 电视首屏焦点在顶部入口条；桌面/手机在货架。
                 s.home_menu = pholix_ui::responsive::uses_leanback_nav().then_some(0);
+                s.screen = Screen::Home;
+            }),
+            // 首页分类标签选中态：推荐货架让位给分类海报网格。
+            ("home-category", |s: &mut AppState| {
+                use pholix_core::model::Vod;
+                let site = Site {
+                    key: "a".to_owned(),
+                    name: "示例站点甲".to_owned(),
+                    kind: Some(3),
+                    ..Site::default()
+                };
+                s.home = HomeState::new(vec![site]);
+                s.home.freeze_clock();
+                s.home.set_categories(vec![
+                    "电影".to_owned(),
+                    "剧集".to_owned(),
+                    "综艺".to_owned(),
+                    "动漫".to_owned(),
+                    "纪录片".to_owned(),
+                ]);
+                assert!(s.home.set_active_tab(1));
+                let mut list = ListState::new(
+                    "电影",
+                    vec![
+                        Vod {
+                            vod_id: "1".to_owned(),
+                            vod_name: "示例电影一".to_owned(),
+                            vod_remarks: "HD".to_owned(),
+                            vod_year: "2026".to_owned(),
+                            ..Vod::default()
+                        },
+                        Vod {
+                            vod_id: "2".to_owned(),
+                            vod_name: "示例电影二".to_owned(),
+                            vod_remarks: "HD".to_owned(),
+                            vod_year: "2025".to_owned(),
+                            ..Vod::default()
+                        },
+                        Vod {
+                            vod_id: "3".to_owned(),
+                            vod_name: "示例电影三".to_owned(),
+                            vod_remarks: "蓝光".to_owned(),
+                            vod_year: "2025".to_owned(),
+                            ..Vod::default()
+                        },
+                        Vod {
+                            vod_id: "4".to_owned(),
+                            vod_name: "示例电影四".to_owned(),
+                            vod_remarks: "HD".to_owned(),
+                            vod_year: "2024".to_owned(),
+                            ..Vod::default()
+                        },
+                        Vod {
+                            vod_id: "5".to_owned(),
+                            vod_name: "示例电影五".to_owned(),
+                            vod_remarks: "HD".to_owned(),
+                            vod_year: "2024".to_owned(),
+                            ..Vod::default()
+                        },
+                        Vod {
+                            vod_id: "6".to_owned(),
+                            vod_name: "示例电影六".to_owned(),
+                            vod_remarks: "HD".to_owned(),
+                            vod_year: "2024".to_owned(),
+                            ..Vod::default()
+                        },
+                    ],
+                );
+                list.set_pages(1, 3);
+                let cache = rune::ImageCache::new(Arc::new(|| {}));
+                let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
+                for index in 0..6 {
+                    assert!(list.set_cover(index, cache.load(bytes)));
+                }
+                s.list = Some(list);
+                s.depot = None;
                 s.screen = Screen::Home;
             }),
             // 零配置空态与内置源加载态：取证/回归用。

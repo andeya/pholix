@@ -38,6 +38,7 @@ impl AppState {
             default_source: None,
             default_source_base: None,
             home_shelves: Vec::new(),
+            home_categories: Vec::new(),
             home_feed: None,
             detail_back: Screen::List,
             depot: None,
@@ -302,8 +303,11 @@ impl AppState {
                 page,
                 append,
             } => {
+                let on_home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
                 self.current_site = Some(site.clone());
-                self.screen = Screen::List;
+                if !on_home_tab {
+                    self.screen = Screen::List;
+                }
                 if append {
                     if let Ok(number) = page.parse::<u32>() {
                         self.list_page = number;
@@ -496,11 +500,19 @@ impl AppState {
             }
         }
     }
-    /// 重拉首页推荐货架：清掉旧货架与封面，后台按站点流式刷新。
+    /// 重拉首页推荐货架与分类标签：清掉旧货架、旧标签与封面，后台按站点流式刷新。
     pub(crate) fn start_home_feed(&mut self) -> bool {
         self.home_feed = None;
         self.home_shelves.clear();
+        self.home_categories.clear();
         self.home.set_shelves(Vec::new());
+        self.home.set_categories(Vec::new());
+        self.home.set_tab_focus(false);
+        if self.screen == Screen::Home {
+            self.cancel_request();
+            self.list = None;
+            self.reset_covers();
+        }
         self.home.set_feed_loading(false);
         let sites = self.home.sites().to_vec();
         let Some(rx) = catalog::home_feed(sites, self.wake.0.clone()) else {
@@ -510,7 +522,7 @@ impl AppState {
         self.home.set_feed_loading(true);
         true
     }
-    /// 首页推荐货架的结果回流：每次站点到达即刷新货架与海报封面。
+    /// 首页推荐货架与分类标签的结果回流：每次站点到达即刷新货架、标签与海报封面。
     pub(crate) fn poll_home_feed(&mut self) -> bool {
         let Some(rx) = self.home_feed.take() else {
             return false;
@@ -518,6 +530,13 @@ impl AppState {
         match rx.try_recv() {
             Ok(event) => {
                 self.home_shelves = event.shelves;
+                self.home_categories = event.categories;
+                self.home.set_categories(
+                    self.home_categories
+                        .iter()
+                        .map(|category| category.name.clone())
+                        .collect(),
+                );
                 let previews: Vec<ShelfPreview> = self
                     .home_shelves
                     .iter()
@@ -535,6 +554,16 @@ impl AppState {
                     .collect();
                 self.home.set_shelves(previews);
                 self.queue_home_shelf_covers();
+                // 当前选中的分类在新一批标签里不存在了：回到推荐并丢弃在途的分类请求。
+                if self.screen == Screen::Home && self.home.active_tab() == 0 {
+                    if matches!(self.retry_action, Some(RetryAction::Category { .. })) {
+                        self.cancel_request();
+                    }
+                    if self.list.is_some() {
+                        self.list = None;
+                        self.reset_covers();
+                    }
+                }
                 self.home_feed = Some(rx);
                 true
             }
@@ -548,7 +577,7 @@ impl AppState {
             }
         }
     }
-    /// 首页货架海报封面入队；先丢弃旧的货架封面任务与在途结果。
+    /// 首页货架海报封面入队；先丢弃旧的货架封面任务与在途结果，已加载的槽位不重复下载。
     pub(crate) fn queue_home_shelf_covers(&mut self) {
         self.cover_queue
             .retain(|job| !matches!(job.slot, CoverSlot::HomeShelf(_)));
@@ -556,9 +585,11 @@ impl AppState {
             .retain(|(_, slot, _)| !matches!(slot, CoverSlot::HomeShelf(_)));
         let mut flat = 0;
         let mut jobs: Vec<(usize, String, std::collections::BTreeMap<String, String>)> = Vec::new();
-        for shelf in &self.home_shelves {
-            for item in &shelf.items {
-                jobs.push((flat, item.vod.vod_pic.clone(), item.site.header.clone()));
+        for (shelf_index, shelf) in self.home_shelves.iter().enumerate() {
+            for (item_index, item) in shelf.items.iter().enumerate() {
+                if !self.home.shelf_cover_loaded(shelf_index, item_index) {
+                    jobs.push((flat, item.vod.vod_pic.clone(), item.site.header.clone()));
+                }
                 flat += 1;
             }
         }
@@ -567,6 +598,130 @@ impl AppState {
                 self.enqueue_cover(CoverSlot::HomeShelf(flat), &pic, &headers);
             }
         }
+    }
+    /// 点击首页分类标签：0 回推荐，其余切到对应分类并请求第一页。
+    pub(crate) fn home_select_tab(&mut self, index: usize) -> bool {
+        if index > self.home.categories().len() {
+            return false;
+        }
+        if index == self.home.active_tab() {
+            return self.home.set_tab_focus(false);
+        }
+        if !self.home.set_active_tab(index) {
+            return false;
+        }
+        self.home.set_tab_focus(false);
+        self.reload_home_tab()
+    }
+    /// 按当前标签重置内容区：推荐回到货架并补封面，分类请求第一页。
+    fn reload_home_tab(&mut self) -> bool {
+        self.cancel_request();
+        self.error = None;
+        self.list = None;
+        self.list_page = 1;
+        self.list_pages = 0;
+        self.list_append = false;
+        self.reset_covers();
+        if self.home.active_tab() == 0 {
+            self.queue_home_shelf_covers();
+            return true;
+        }
+        self.load_home_category()
+    }
+    /// 按当前分类标签请求第一页；标签为推荐或没有对应分类时返回 `false`。
+    pub(crate) fn load_home_category(&mut self) -> bool {
+        let Some(entry) = self
+            .home
+            .active_tab()
+            .checked_sub(1)
+            .and_then(|index| self.home_categories.get(index))
+            .cloned()
+        else {
+            return false;
+        };
+        let extend = catalog::category_extend(&entry.category);
+        let retry = RetryAction::Category {
+            site: entry.site.clone(),
+            type_id: entry.category.type_id.clone(),
+            extend: extend.clone(),
+            page: "1".to_owned(),
+            append: false,
+        };
+        self.current_site = Some(entry.site.clone());
+        self.current_category = Some(entry.category.clone());
+        self.set_request(
+            catalog::category(
+                entry.site,
+                entry.category.type_id,
+                extend,
+                "1".to_owned(),
+                self.wake.0.clone(),
+            ),
+            retry,
+        )
+    }
+    /// 标签条聚焦时左右移动并即时加载；焦点不在标签条返回 `false`。
+    pub(crate) fn home_tab_move(&mut self, forward: bool) -> bool {
+        if !self.home.move_tab(forward) {
+            return false;
+        }
+        self.reload_home_tab()
+    }
+    /// 标签条上按 Enter：收起标签焦点；分类标签还没有内容时补一次请求。
+    pub(crate) fn home_tab_activate(&mut self) -> bool {
+        self.home.set_tab_focus(false);
+        if self.home.active_tab() > 0 && self.list.is_none() && self.pending.is_none() {
+            let _ = self.load_home_category();
+        }
+        true
+    }
+    /// 向上进入分类标签条；没有分类标签时返回 `false`。
+    pub(crate) fn enter_home_tabs(&mut self) -> bool {
+        self.home.set_tab_focus(true)
+    }
+    /// 首页分类标签内容为空时补拉一次（离开再回来、返回首页时用）。
+    pub(crate) fn resume_home_tab(&mut self) {
+        if self.home.active_tab() > 0 && self.list.is_none() && self.pending.is_none() {
+            self.list_page = 1;
+            self.list_pages = 0;
+            self.list_append = false;
+            let _ = self.load_home_category();
+        }
+    }
+    /// 分类网格内的方向键移动：左右在同一行，上下隔一行（列数取当前断点）。
+    fn home_category_move(&mut self, dx: isize, dy: isize) -> bool {
+        let Some(list) = self.list.as_ref() else {
+            return false;
+        };
+        let len = list.items().len() as isize;
+        if len == 0 {
+            return false;
+        }
+        let current = list.selected_index().unwrap_or(0) as isize;
+        let columns = isize::try_from(pholix_ui::responsive::current_columns())
+            .unwrap_or(1)
+            .max(1);
+        let target = if dx != 0 {
+            let target = current + dx;
+            if target < 0 || target >= len || target / columns != current / columns {
+                return false;
+            }
+            target
+        } else {
+            let row = current / columns;
+            let column = current % columns;
+            let target = (row + dy) * columns + column;
+            if target < 0 || target >= len {
+                return false;
+            }
+            target
+        };
+        if target == current {
+            return false;
+        }
+        self.list
+            .as_mut()
+            .is_some_and(|list| list.select(target as usize))
     }
     /// 打开首页第 `index` 张海报（扁平下标）：按片名直达详情，返回回到首页。
     pub(crate) fn open_home_poster(&mut self, index: usize) -> bool {
@@ -669,16 +824,29 @@ impl AppState {
         }
     }
     pub(crate) fn home_down(&mut self) -> bool {
-        match self.home_menu {
-            Some(index) if index + 1 < pholix_feature_home::HOME_MENU_ITEMS => {
+        if let Some(index) = self.home_menu {
+            if index + 1 < pholix_feature_home::HOME_MENU_ITEMS {
                 self.home_menu = Some(index + 1);
-                true
+                return true;
             }
-            Some(_) => {
-                self.home_menu = None;
-                true
+            self.home_menu = None;
+            if self.home.tab_focus() {
+                self.home.set_tab_focus(false);
+                return true;
             }
-            None => self.home.move_down(),
+            if self.enter_home_tabs() {
+                return true;
+            }
+            return self.home.move_down();
+        }
+        if self.home.tab_focus() {
+            self.home.set_tab_focus(false);
+            return true;
+        }
+        if self.home.active_tab() == 0 {
+            self.home.move_down()
+        } else {
+            self.home_category_move(0, 1)
         }
     }
     pub(crate) fn home_up(&mut self) -> bool {
@@ -688,44 +856,76 @@ impl AppState {
                 self.home_menu = Some(index - 1);
                 true
             }
-            None if self.home.move_up() => true,
-            None if pholix_ui::responsive::uses_leanback_nav() => {
-                self.home_menu = Some(pholix_feature_home::HOME_MENU_ITEMS - 1);
-                true
+            None => {
+                if self.home.tab_focus() {
+                    if pholix_ui::responsive::uses_leanback_nav() {
+                        self.home_menu = Some(pholix_feature_home::HOME_MENU_ITEMS - 1);
+                        return true;
+                    }
+                    return false;
+                }
+                let moved = if self.home.active_tab() == 0 {
+                    self.home.move_up()
+                } else {
+                    self.home_category_move(0, -1)
+                };
+                if moved {
+                    return true;
+                }
+                if self.enter_home_tabs() {
+                    return true;
+                }
+                if pholix_ui::responsive::uses_leanback_nav() {
+                    self.home_menu = Some(pholix_feature_home::HOME_MENU_ITEMS - 1);
+                    return true;
+                }
+                false
             }
-            None => false,
         }
     }
-    /// 首页向左：菜单内左移，货架内上一张；已在最左返回 `false`。
+    /// 首页向左：菜单内左移，标签条内切标签，内容区上一张；已在最左返回 `false`。
     pub(crate) fn home_left(&mut self) -> bool {
-        match self.home_menu {
-            Some(index) if index > 0 => {
+        if let Some(index) = self.home_menu {
+            if index > 0 {
                 self.home_menu = Some(index - 1);
-                true
+                return true;
             }
-            Some(_) => false,
-            None => self.home.move_left(),
+            return false;
+        }
+        if self.home.tab_focus() {
+            return self.home_tab_move(false);
+        }
+        if self.home.active_tab() == 0 {
+            self.home.move_left()
+        } else {
+            self.home_category_move(-1, 0)
         }
     }
-    /// 首页向右：菜单内右移，货架内下一张；已在最右返回 `false`。
+    /// 首页向右：菜单内右移，标签条内切标签，内容区下一张；已在最右返回 `false`。
     pub(crate) fn home_right(&mut self) -> bool {
-        match self.home_menu {
-            Some(index) if index + 1 < pholix_feature_home::HOME_MENU_ITEMS => {
+        if let Some(index) = self.home_menu {
+            if index + 1 < pholix_feature_home::HOME_MENU_ITEMS {
                 self.home_menu = Some(index + 1);
-                true
+                return true;
             }
-            Some(_) => false,
-            None => self.home.move_right(),
+            return false;
+        }
+        if self.home.tab_focus() {
+            return self.home_tab_move(true);
+        }
+        if self.home.active_tab() == 0 {
+            self.home.move_right()
+        } else {
+            self.home_category_move(1, 0)
         }
     }
-    /// 首页快捷导航：`0` 搜索、`1` 分类、`2` 直播、`3` 我的。
+    /// 首页快捷导航：`0` 搜索、`1` 直播、`2` 我的。
     pub(crate) fn open_home_menu(&mut self, index: usize) -> bool {
         self.home_menu = None;
         match index {
             0 => self.open_search(),
-            1 => self.open_browse(),
-            2 => self.open_live(),
-            3 => self.open_me(),
+            1 => self.open_live(),
+            2 => self.open_me(),
             _ => false,
         }
     }
@@ -766,7 +966,8 @@ impl AppState {
     }
     /// 列表页下一页；无更多、请求在途或不在列表页时返回 `false`。
     pub(crate) fn load_more(&mut self) -> bool {
-        if self.screen != Screen::List
+        let home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
+        if !(self.screen == Screen::List || home_tab)
             || self.list_append
             || self.pending.is_some()
             || !self.list.as_ref().is_some_and(ListState::has_more)
@@ -780,7 +981,11 @@ impl AppState {
         };
         let page = self.list_page + 1;
         let page_text = page.to_string();
-        let extend = self.browse.extend();
+        let extend = if home_tab {
+            catalog::category_extend(&category)
+        } else {
+            self.browse.extend()
+        };
         let retry = RetryAction::Category {
             site: site.clone(),
             type_id: category.type_id.clone(),
@@ -817,7 +1022,11 @@ impl AppState {
             return false;
         };
         self.detail = None;
-        self.detail_back = Screen::List;
+        self.detail_back = if self.screen == Screen::Home {
+            Screen::Home
+        } else {
+            Screen::List
+        };
         self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;
@@ -844,6 +1053,11 @@ impl AppState {
                 self.screen = Screen::Home;
                 self.home_menu = None;
                 self.refresh_home_history();
+                self.resume_home_tab();
+            } else if self.home.active_tab() > 0 {
+                // 首页分类请求失败后返回：回到推荐，不在错误标签上停留。
+                self.home.set_active_tab(0);
+                self.reload_home_tab();
             }
             return true;
         }
@@ -868,6 +1082,19 @@ impl AppState {
         }
         if self.screen == Screen::Home && self.home_menu.take().is_some() {
             return true;
+        }
+        // 首页分类标签是推荐页内的一层：返回先退出标签条，再回到推荐。
+        if self.screen == Screen::Home
+            && self.depot.is_none()
+            && self.home_menu.is_none()
+            && (self.home.tab_focus() || self.home.active_tab() > 0)
+        {
+            if self.home.tab_focus() {
+                self.home.set_tab_focus(false);
+                return true;
+            }
+            self.home.set_active_tab(0);
+            return self.reload_home_tab();
         }
         match self.screen {
             Screen::Home
@@ -904,6 +1131,7 @@ impl AppState {
                 self.home_menu = Some(0);
             }
             self.refresh_home_history();
+            self.resume_home_tab();
         }
         true
     }
@@ -980,6 +1208,7 @@ impl AppState {
                         self.home_menu = Some(0);
                     }
                     self.refresh_home_history();
+                    self.resume_home_tab();
                 }
                 true
             }
@@ -994,7 +1223,7 @@ impl AppState {
         }
         if matches!(
             self.screen,
-            Screen::Browse | Screen::List | Screen::Detail | Screen::Player
+            Screen::Home | Screen::Browse | Screen::List | Screen::Detail | Screen::Player
         ) {
             self.mark_site_health(!failed);
         }
@@ -1044,6 +1273,15 @@ impl AppState {
                 true
             }
             Screen::List => {
+                self.list_pages = page.pagecount.unwrap_or(0);
+                if self.list_append {
+                    self.append_list_page(page);
+                } else {
+                    self.open_list_page(page);
+                }
+                true
+            }
+            Screen::Home if self.home.active_tab() > 0 => {
                 self.list_pages = page.pagecount.unwrap_or(0);
                 if self.list_append {
                     self.append_list_page(page);

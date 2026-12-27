@@ -57,13 +57,21 @@ impl AppState {
     }
     pub(crate) fn activate_browse(&mut self) -> bool {
         match self.screen {
-            Screen::Home => match self.home_menu {
-                Some(index) => self.open_home_menu(index),
-                None => match self.home.selected_poster() {
+            Screen::Home => {
+                if let Some(index) = self.home_menu {
+                    return self.open_home_menu(index);
+                }
+                if self.home.tab_focus() {
+                    return self.home_tab_activate();
+                }
+                if self.home.active_tab() > 0 {
+                    return self.open_selected_vod();
+                }
+                match self.home.selected_poster() {
                     Some(index) => self.home.select(index) && self.open_home_poster(index),
                     None => false,
-                },
-            },
+                }
+            }
             Screen::Browse => {
                 if self.browse_site_cursor.is_some() {
                     return self.activate_browse_site();
@@ -145,7 +153,6 @@ impl AppState {
             pholix_ui::Tap::ReloadConfig => return self.reload_config(),
             pholix_ui::Tap::OpenConfigUrl => return self.open_config_url(),
             pholix_ui::Tap::OpenSearch => return self.open_search(),
-            pholix_ui::Tap::OpenBrowse => return self.open_browse(),
             pholix_ui::Tap::BrowseSite(index) => return self.browse_site(index),
             pholix_ui::Tap::LiveRetry => {
                 self.live_error = None;
@@ -204,6 +211,12 @@ impl AppState {
             }
             pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
+            pholix_ui::Tap::HomeTab(index) => self.home_select_tab(index),
+            pholix_ui::Tap::ListMore => self.load_more(),
+            pholix_ui::Tap::List(index) => {
+                self.list.as_mut().is_some_and(|list| list.select(index))
+                    && self.open_selected_vod()
+            }
             _ => false,
         }
     }

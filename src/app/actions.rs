@@ -99,20 +99,6 @@ impl AppState {
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
-    /// 首页/电视入口条「分类」：默认打开第一个启用片源，取它的分类目录。
-    pub(crate) fn open_browse(&mut self) -> bool {
-        self.cancel_request();
-        self.error = None;
-        self.home_menu = None;
-        self.browse = BrowseState::default();
-        self.browse_site_cursor = None;
-        self.screen = Screen::Browse;
-        let Some(site) = self.home.sites().first().cloned() else {
-            self.current_site = None;
-            return true;
-        };
-        self.open_browse_site(site)
-    }
     /// 请求某个片源的分类页；在途期间由分类页显示加载态。
     fn open_browse_site(&mut self, site: Site) -> bool {
         self.cancel_request();
@@ -226,6 +212,7 @@ impl AppState {
                 self.screen = Screen::Home;
                 self.home_menu = None;
                 self.refresh_home_history();
+                self.resume_home_tab();
                 true
             }
             pholix_ui::NavTarget::Live => self.open_live(),

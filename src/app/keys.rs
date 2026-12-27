@@ -66,6 +66,9 @@ fn selection_key_pages(state: &AppState) -> Option<String> {
     match state.screen {
         Screen::Home => match state.home_menu {
             Some(index) => Some(format!("home-menu-{index}")),
+            None if state.home.active_tab() > 0 && !state.home.tab_focus() => {
+                state.list.as_ref().and_then(ListState::selection_key)
+            }
             None => state.home.selection_key(),
         },
         Screen::Me => state.me.selection_key(),

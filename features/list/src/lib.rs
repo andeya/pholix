@@ -90,31 +90,27 @@ impl ListState {
         self.cursor.select(index)
     }
 
-    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let mut title = if self.title.is_empty() {
-            pholix_ui::t!("list.title").to_owned()
-        } else {
-            self.title.clone()
-        };
-        if self.pages > 0 {
-            title = format!("{title} · {}/{}", self.page, self.pages);
-        }
+    /// 当前选中项下标。
+    #[must_use]
+    pub fn selected_index(&self) -> Option<usize> {
+        self.cursor.selected()
+    }
+
+    /// 列表内容区（海报网格 + 加载更多 / 空态），不含页头；首页分类标签直接内嵌它。
+    #[must_use]
+    pub fn body(&self, theme: &pholix_ui::Theme) -> El {
         if self.items.is_empty() {
-            return pholix_ui::page(
-                &title,
+            return pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "list-empty",
+                    icon: "▤",
+                    title: pholix_ui::t!("list.empty_title"),
+                    description: pholix_ui::t!("list.empty_desc"),
+                    hint: pholix_ui::t!("list.empty"),
+                    danger: false,
+                },
+                Vec::new(),
                 theme,
-                pholix_ui::empty_state(
-                    pholix_ui::EmptyState {
-                        key: "list-empty",
-                        icon: "▤",
-                        title: pholix_ui::t!("list.empty_title"),
-                        description: pholix_ui::t!("list.empty_desc"),
-                        hint: pholix_ui::t!("list.empty"),
-                        danger: false,
-                    },
-                    Vec::new(),
-                    theme,
-                ),
             );
         }
         let columns = pholix_ui::responsive::current_columns();
@@ -156,7 +152,19 @@ impl ListState {
                 pholix_ui::Tap::ListMore,
             )));
         }
-        pholix_ui::page(&title, theme, body)
+        body
+    }
+
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let mut title = if self.title.is_empty() {
+            pholix_ui::t!("list.title").to_owned()
+        } else {
+            self.title.clone()
+        };
+        if self.pages > 0 {
+            title = format!("{title} · {}/{}", self.page, self.pages);
+        }
+        pholix_ui::page(&title, theme, self.body(theme))
     }
 }
 

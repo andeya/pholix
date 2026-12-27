@@ -975,6 +975,8 @@ pub enum Tap {
     HomeHistory(usize),
     /// 首页快捷导航（电视/大屏方向键条目）：搜索/直播/我的。
     HomeMenu(usize),
+    /// 首页分类标签：0 推荐，其后依次是分类标签。
+    HomeTab(usize),
     /// 主导航（侧栏 / 底部导航）。
     Nav(NavTarget),
     /// 返回上一页/关闭当前浮层。
@@ -995,8 +997,6 @@ pub enum Tap {
     OpenConfigUrl,
     /// 首页搜索入口：跳到搜索页。
     OpenSearch,
-    /// 首页/电视入口条「分类」：进入按内容源分类浏览的页面。
-    OpenBrowse,
     /// 分类页顶部的片源切换：第几个启用中的片源。
     BrowseSite(usize),
     /// 「我的」页的入口行：历史/收藏/内容源/设置。

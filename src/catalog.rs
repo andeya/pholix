@@ -177,10 +177,19 @@ pub struct FeedShelf {
     pub items: Vec<FeedItem>,
 }
 
-/// 首页内容流事件：每次站点返回都发一份合并后的全量货架快照。
+/// 首页分类标签：来源站点 + 该站点的分类定义。
+#[derive(Debug, Clone)]
+pub struct FeedCategory {
+    pub name: String,
+    pub site: Site,
+    pub category: pholix_core::model::Category,
+}
+
+/// 首页内容流事件：每次站点返回都发一份合并后的全量货架与分类标签快照。
 #[derive(Debug)]
 pub struct FeedEvent {
     pub shelves: Vec<FeedShelf>,
+    pub categories: Vec<FeedCategory>,
 }
 
 /// 首页内容流：并发取每个站点的首页与首分类，到达即合并上屏，总等待有上限。
@@ -203,33 +212,37 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
         std::thread::Builder::new()
             .name("pholix-feed".to_owned())
             .spawn(move || {
-                let (site_tx, site_rx) = mpsc::channel::<Vec<FeedShelf>>();
+                let (site_tx, site_rx) = mpsc::channel::<(Vec<FeedShelf>, Vec<FeedCategory>)>();
                 for site in targets {
                     let site_tx = site_tx.clone();
                     let _ = std::thread::Builder::new()
                         .name("pholix-feed-site".to_owned())
                         .spawn(move || {
-                            let shelves = feed_shelves_for_site(&site);
-                            if !shelves.is_empty() {
-                                let _ = site_tx.send(shelves);
+                            let (shelves, categories) = feed_shelves_for_site(&site);
+                            if !shelves.is_empty() || !categories.is_empty() {
+                                let _ = site_tx.send((shelves, categories));
                             }
                         });
                 }
                 drop(site_tx);
                 let mut shelves: Vec<FeedShelf> = Vec::new();
+                let mut categories: Vec<FeedCategory> = Vec::new();
                 let deadline = std::time::Instant::now() + FEED_DEADLINE;
                 loop {
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     if remaining.is_zero() {
                         break;
                     }
-                    let Ok(incoming) = site_rx.recv_timeout(remaining) else {
+                    let Ok((incoming, incoming_categories)) = site_rx.recv_timeout(remaining)
+                    else {
                         break;
                     };
                     merge_feed_shelves(&mut shelves, incoming);
+                    merge_feed_categories(&mut categories, incoming_categories);
                     if tx
                         .send(FeedEvent {
                             shelves: shelves.clone(),
+                            categories: categories.clone(),
                         })
                         .is_err()
                     {
@@ -250,13 +263,14 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
     }
 }
 
-/// 单站点可提供的货架：首页自带列表进「推荐」，再按常见分类取第一页。
+/// 单站点可提供的货架与分类标签：首页自带列表进「推荐」，再按常见分类取第一页。
 #[cfg(not(target_arch = "wasm32"))]
-fn feed_shelves_for_site(site: &Site) -> Vec<FeedShelf> {
+fn feed_shelves_for_site(site: &Site) -> (Vec<FeedShelf>, Vec<FeedCategory>) {
     let mut shelves = Vec::new();
     let Ok(home) = fetch_home_page(site) else {
-        return shelves;
+        return (shelves, Vec::new());
     };
+    let categories = site_feed_categories(site, &home.categories);
     if !home.list.is_empty() {
         shelves.push(FeedShelf {
             title: pholix_ui::t!("home.shelf_recommend").to_owned(),
@@ -276,11 +290,83 @@ fn feed_shelves_for_site(site: &Site) -> Vec<FeedShelf> {
             });
         }
     }
-    shelves
+    (shelves, categories)
+}
+
+/// 首页分类标签总数上限。
+pub const FEED_CATEGORY_TAB_LIMIT: usize = 12;
+
+/// 单站点进入首页分类标签的分类：可用且不重名，最多 [`FEED_CATEGORY_TAB_LIMIT`] 个。
+#[cfg(not(target_arch = "wasm32"))]
+fn site_feed_categories(
+    site: &Site,
+    categories: &[pholix_core::model::Category],
+) -> Vec<FeedCategory> {
+    let mut tabs: Vec<FeedCategory> = Vec::new();
+    for category in categories {
+        if tabs.len() >= FEED_CATEGORY_TAB_LIMIT {
+            break;
+        }
+        let name = category.type_name.trim();
+        if category.type_id.trim().is_empty()
+            || name.is_empty()
+            || tabs.iter().any(|tab| tab.name.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        tabs.push(FeedCategory {
+            name: name.to_owned(),
+            site: site.clone(),
+            category: category.clone(),
+        });
+    }
+    tabs
+}
+
+/// 合并各站点的分类标签：同名去重（先到先得），按常见分类顺序稳定排序，总量封顶。
+fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedCategory>) {
+    for mut category in incoming {
+        let name = category.name.trim().to_owned();
+        if name.is_empty()
+            || categories
+                .iter()
+                .any(|existing| existing.name.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        category.name = name;
+        categories.push(category);
+    }
+    categories.sort_by(|a, b| {
+        category_rank(&a.name)
+            .cmp(&category_rank(&b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    categories.truncate(FEED_CATEGORY_TAB_LIMIT);
+}
+
+/// 分类标签排序：常见视频分类排前面，其余按名称稳定排列。
+fn category_rank(name: &str) -> usize {
+    const ORDER: [&str; 10] = [
+        "电影",
+        "剧集",
+        "电视剧",
+        "连续剧",
+        "综艺",
+        "动漫",
+        "动画",
+        "纪录片",
+        "短剧",
+        "体育",
+    ];
+    ORDER
+        .iter()
+        .position(|keyword| name.contains(keyword))
+        .unwrap_or(ORDER.len())
 }
 
 /// 分类默认筛选：与分类页初始选中一致，每个筛选取第一个可用值。
-fn category_extend(
+pub(crate) fn category_extend(
     category: &pholix_core::model::Category,
 ) -> std::collections::BTreeMap<String, String> {
     category
@@ -3051,6 +3137,51 @@ mod feed_tests {
         let picked = pick_feed_categories(&plain);
         assert_eq!(picked.len(), 1);
         assert_eq!(picked[0].type_name, "随便");
+    }
+
+    #[test]
+    fn merge_categories_dedupes_orders_by_common_names_and_caps() {
+        let category = |name: &str| FeedCategory {
+            name: name.to_owned(),
+            site: Site {
+                key: "a".to_owned(),
+                ..Site::default()
+            },
+            category: pholix_core::model::Category {
+                type_id: name.to_owned(),
+                type_name: name.to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+        };
+        let mut tabs = Vec::new();
+        merge_feed_categories(
+            &mut tabs,
+            vec![
+                category("纪录"),
+                category("电影"),
+                category("电影"),
+                category("短剧"),
+            ],
+        );
+        merge_feed_categories(
+            &mut tabs,
+            vec![
+                category("电影"),
+                category("剧集"),
+                category("动漫"),
+                category("综艺"),
+            ],
+        );
+        let names: Vec<&str> = tabs.iter().map(|tab| tab.name.as_str()).collect();
+        assert_eq!(&names[..4], ["电影", "剧集", "综艺", "动漫"]);
+        assert!(names.contains(&"短剧"));
+        assert_eq!(names.len(), 6, "同名分类只保留一个");
+        let mut many = Vec::new();
+        let incoming: Vec<FeedCategory> = (0..30)
+            .map(|index| category(&format!("分类{index:02}")))
+            .collect();
+        merge_feed_categories(&mut many, incoming);
+        assert_eq!(many.len(), FEED_CATEGORY_TAB_LIMIT);
     }
 
     #[test]

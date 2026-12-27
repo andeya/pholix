@@ -1,13 +1,14 @@
-//! `home` 页面：搜索、继续观看与推荐货架；只依赖 `pholix-ui`、`pholix-core`。
+//! `home` 页面：搜索、分类标签、继续观看与推荐货架；只依赖 `pholix-ui`、`pholix-core`。
 //!
 //! 首页不再呈现站点/配置：站点只是后台供给，界面单位是片子。
+//! 推荐与分类融合在同一页：标签条切到某个分类时，内容区换成该分类的海报网格。
 
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
 use rune::{El, col, el, row, text};
 
-/// 电视顶部菜单项数：搜索 / 分类 / 直播 / 我的。
-pub const HOME_MENU_ITEMS: usize = 4;
+/// 电视顶部菜单项数：搜索 / 直播 / 我的。
+pub const HOME_MENU_ITEMS: usize = 3;
 
 /// 首页最近观看条目的显示数据；记录读取由宿主完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,12 @@ pub struct HomeState {
     skipped_node: usize,
     /// 配置里可用站点的总数（含被用户停用的项）。
     total_sites: usize,
+    /// 分类标签名（不含「推荐」）；聚合首页时按来源站点收集。
+    categories: Vec<String>,
+    /// 当前标签：0 为推荐，`1..=categories.len()` 依次对应分类标签。
+    active_tab: usize,
+    /// 键盘/遥控焦点是否停在分类标签条上。
+    tab_focus: bool,
 }
 
 impl HomeState {
@@ -91,6 +98,9 @@ impl HomeState {
             skipped_java: 0,
             skipped_node: 0,
             total_sites: sites_count,
+            categories: Vec::new(),
+            active_tab: 0,
+            tab_focus: false,
         }
     }
 
@@ -255,6 +265,97 @@ impl HomeState {
         self.skipped_sites
     }
 
+    /// 替换分类标签；当前标签越界时回到「推荐」。
+    pub fn set_categories(&mut self, categories: Vec<String>) {
+        let mut cleaned: Vec<String> = Vec::new();
+        for category in categories {
+            let name = category.trim().to_owned();
+            if name.is_empty() || cleaned.iter().any(|existing| existing == &name) {
+                continue;
+            }
+            cleaned.push(name);
+        }
+        self.categories = cleaned;
+        if self.active_tab > self.categories.len() {
+            self.active_tab = 0;
+        }
+        if self.categories.is_empty() {
+            self.tab_focus = false;
+        }
+    }
+
+    /// 分类标签名（不含「推荐」）。
+    #[must_use]
+    pub fn categories(&self) -> &[String] {
+        &self.categories
+    }
+
+    /// 当前标签：0 为推荐，其余对应 `categories()` 的下标加一。
+    #[must_use]
+    pub fn active_tab(&self) -> usize {
+        self.active_tab
+    }
+
+    /// 切换当前标签；越界或未变化返回 `false`。
+    pub fn set_active_tab(&mut self, index: usize) -> bool {
+        if index > self.categories.len() || index == self.active_tab {
+            return false;
+        }
+        self.active_tab = index;
+        true
+    }
+
+    /// 焦点是否在分类标签条上。
+    #[must_use]
+    pub fn tab_focus(&self) -> bool {
+        self.tab_focus
+    }
+
+    /// 进入/离开分类标签条；没有分类标签时不能进入。
+    pub fn set_tab_focus(&mut self, focus: bool) -> bool {
+        if focus && self.categories.is_empty() {
+            return false;
+        }
+        if self.tab_focus == focus {
+            return false;
+        }
+        self.tab_focus = focus;
+        true
+    }
+
+    /// 标签条内左右移动（不循环）；返回是否切换了标签。
+    pub fn move_tab(&mut self, forward: bool) -> bool {
+        if !self.tab_focus {
+            return false;
+        }
+        let next = if forward {
+            self.active_tab + 1
+        } else if self.active_tab > 0 {
+            self.active_tab - 1
+        } else {
+            return false;
+        };
+        self.set_active_tab(next)
+    }
+
+    /// 当前分类标签（`active_tab > 0`）对应的分类名。
+    #[must_use]
+    pub fn active_category(&self) -> Option<&str> {
+        self.active_tab
+            .checked_sub(1)
+            .and_then(|index| self.categories.get(index))
+            .map(String::as_str)
+    }
+
+    /// 第 `shelf` 个货架第 `index` 张海报封面是否已加载。
+    #[must_use]
+    pub fn shelf_cover_loaded(&self, shelf: usize, index: usize) -> bool {
+        self.shelf_covers
+            .get(shelf)
+            .and_then(|covers| covers.get(index))
+            .is_some_and(Option::is_some)
+    }
+
     /// 全部货架的扁平条目数。
     #[must_use]
     pub fn poster_count(&self) -> usize {
@@ -344,9 +445,12 @@ impl HomeState {
         self.cursor.selected()
     }
 
-    /// 当前选中海报的滚动锚点键。
+    /// 当前选中项的滚动锚点键：标签条聚焦时是当前标签，否则是当前货架海报。
     #[must_use]
     pub fn selection_key(&self) -> Option<String> {
+        if self.tab_focus {
+            return Some(format!("home-tab-{}", self.active_tab));
+        }
         self.cursor
             .selected()
             .map(|index| format!("home-poster-{index}"))
@@ -373,12 +477,12 @@ impl HomeState {
             .sum()
     }
 
-    /// 首页内容顺序：搜索 → 继续观看 → 推荐货架。
+    /// 首页内容顺序：搜索 → 分类标签 → 继续观看 → 推荐货架；切到分类标签时，内容区换成分类网格。
     ///
     /// 桌面/手机由侧栏或底部导航承载直播/我的，首页只呈现内容；
     /// 电视等无实体键盘的大屏没有可点的侧栏，顶部保留一排方向键可达的入口。
     #[must_use]
-    pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
+    pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>, category: Option<El>) -> El {
         let pal = theme.tv();
         let leanback = pholix_ui::responsive::uses_leanback_nav();
         let mut rows = col().w_full().gap(16.0);
@@ -389,44 +493,57 @@ impl HomeState {
         if !leanback && !self.source_loading && (has_content || !self.sites.is_empty()) {
             rows = rows.child(search_entry(theme));
         }
-        if !self.history.is_empty() {
-            rows = rows
-                .child(pholix_ui::section_header(
-                    "home-history-title",
-                    pholix_ui::t!("home.section_history"),
-                    None,
-                    theme,
-                ))
-                .child(history_strip(self, theme));
+        if !self.source_loading && !self.categories.is_empty() {
+            rows = rows.child(self.tab_strip(theme));
         }
-        // 电视顶部入口条聚焦时，货架里的海报不再同时描焦点框，避免一屏两个焦点。
-        let show_poster_selection = menu.is_none();
-        for (index, shelf) in self.shelves.iter().enumerate() {
-            rows = rows
-                .child(pholix_ui::section_header(
-                    &format!("home-shelf-title-{index}"),
-                    &shelf.title,
-                    None,
+        if self.active_tab > 0 {
+            rows = rows.child(category.unwrap_or_else(|| {
+                loading_block(
                     theme,
-                ))
-                .child(shelf_row(self, theme, index, show_poster_selection));
-        }
-        if self.source_loading {
-            rows = rows.child(loading_block(
-                theme,
-                "home-source-loading",
-                pholix_ui::t!("home.source_loading"),
-            ));
-        } else if self.feed_loading && self.shelves.is_empty() {
-            rows = rows.child(loading_block(
-                theme,
-                "home-feed-loading",
-                pholix_ui::t!("home.feed_loading"),
-            ));
-        } else if self.sites.is_empty() {
-            rows = rows.child(self.empty_view(theme, "home-empty", false));
-        } else if self.shelves.is_empty() && self.history.is_empty() {
-            rows = rows.child(self.empty_view(theme, "home-empty-feed", true));
+                    "home-category-loading",
+                    pholix_ui::t!("browse.loading"),
+                )
+            }));
+        } else {
+            if !self.history.is_empty() {
+                rows = rows
+                    .child(pholix_ui::section_header(
+                        "home-history-title",
+                        pholix_ui::t!("home.section_history"),
+                        None,
+                        theme,
+                    ))
+                    .child(history_strip(self, theme));
+            }
+            // 电视顶部入口条或分类标签条聚焦时，货架里的海报不再同时描焦点框，避免一屏两个焦点。
+            let show_poster_selection = menu.is_none() && !self.tab_focus;
+            for (index, shelf) in self.shelves.iter().enumerate() {
+                rows = rows
+                    .child(pholix_ui::section_header(
+                        &format!("home-shelf-title-{index}"),
+                        &shelf.title,
+                        None,
+                        theme,
+                    ))
+                    .child(shelf_row(self, theme, index, show_poster_selection));
+            }
+            if self.source_loading {
+                rows = rows.child(loading_block(
+                    theme,
+                    "home-source-loading",
+                    pholix_ui::t!("home.source_loading"),
+                ));
+            } else if self.feed_loading && self.shelves.is_empty() {
+                rows = rows.child(loading_block(
+                    theme,
+                    "home-feed-loading",
+                    pholix_ui::t!("home.feed_loading"),
+                ));
+            } else if self.sites.is_empty() {
+                rows = rows.child(self.empty_view(theme, "home-empty", false));
+            } else if self.shelves.is_empty() && self.history.is_empty() {
+                rows = rows.child(self.empty_view(theme, "home-empty-feed", true));
+            }
         }
         // 电视没有系统状态栏，页头补一个时钟；桌面/手机的系统已经显示时间，不重复。
         let clock = if leanback {
@@ -450,6 +567,32 @@ impl HomeState {
             rows,
             self.wall.as_ref(),
         )
+    }
+
+    /// 分类标签条：「推荐」+ 聚合自各片源的分类；当前标签用主色胶囊高亮，键盘聚焦时外圈描边。
+    fn tab_strip(&self, theme: &pholix_ui::Theme) -> El {
+        let mut strip = row().key("home-tabs").w_full().gap(4.0).scroll_x();
+        let recommend = pholix_ui::t!("home.tab_recommend");
+        strip = strip.child(home_tab(
+            recommend,
+            self.active_tab == 0,
+            self.tab_focus && self.active_tab == 0,
+            "home-tab-0".to_owned(),
+            theme,
+            pholix_ui::Tap::HomeTab(0),
+        ));
+        for (index, category) in self.categories.iter().enumerate() {
+            let tab = index + 1;
+            strip = strip.child(home_tab(
+                category,
+                self.active_tab == tab,
+                self.tab_focus && self.active_tab == tab,
+                format!("home-tab-{tab}"),
+                theme,
+                pholix_ui::Tap::HomeTab(tab),
+            ));
+        }
+        strip
     }
 
     /// 内容空态：一个主操作（重试），次要入口（导入配置）。
@@ -505,63 +648,90 @@ fn flat_len(shelves: &[ShelfPreview]) -> usize {
     shelves.iter().map(|shelf| shelf.items.len()).sum()
 }
 
-/// 首页第一动作行：搜索（找片名）+ 分类（按目录逛）。
-///
-/// 搜索是宽入口，分类是紧挨着的独立按钮：两条找片路径都在首屏，不用把分类藏进设置。
+/// 首页第一动作行：整行搜索入口（找片名）。
 fn search_entry(theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
-    let categories = pholix_ui::t!("home.categories");
-    row()
-        .key("home-search-row")
+    el().key("home-search")
         .w_full()
+        .h(48.0)
+        .px(16.0)
         .gap(10.0)
         .items_center()
+        .radius(24.0)
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
+        .border(1.0, pal.stroke_soft)
+        .role("button")
+        .label(pholix_ui::t!("home.search_placeholder"))
         .child(
-            el().key("home-search")
-                .grow(1.0)
-                .min_w(0.0)
-                .h(48.0)
-                .px(16.0)
-                .gap(10.0)
-                .items_center()
-                .radius(24.0)
-                .fill(pal.fill_normal)
-                .hover(pal.fill_hover)
-                .border(1.0, pal.stroke_soft)
-                .role("button")
-                .label(pholix_ui::t!("home.search_placeholder"))
-                .child(
-                    text("⌕")
-                        .font(rune::TextStyle::new(20.0, 500.0))
-                        .color(pal.ink_muted),
-                )
-                .child(
-                    text(pholix_ui::t!("home.search_placeholder"))
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink_muted)
-                        .max_lines(1),
-                )
-                .on_press(theme.press(pholix_ui::Tap::OpenSearch)),
+            text("⌕")
+                .font(rune::TextStyle::new(20.0, 500.0))
+                .color(pal.ink_muted),
         )
         .child(
-            el().key("home-categories")
-                .h(48.0)
-                .px(20.0)
-                .radius(24.0)
-                .fill(pal.fill_normal)
+            text(pholix_ui::t!("home.search_placeholder"))
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
+                .max_lines(1),
+        )
+        .on_press(theme.press(pholix_ui::Tap::OpenSearch))
+}
+
+/// 分类标签：选中为主色胶囊；键盘/遥控聚焦时外圈描边，避免白底上焦点不可见。
+fn home_tab(
+    label: &str,
+    selected: bool,
+    focused: bool,
+    key: String,
+    theme: &pholix_ui::Theme,
+    tap: pholix_ui::Tap,
+) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .px(2.0)
+        .py(2.0)
+        .radius(21.0)
+        .border(
+            2.0,
+            if focused {
+                pal.stroke_focus
+            } else {
+                rune::Color::TRANSPARENT
+            },
+        )
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            el().h(34.0)
+                .px(14.0)
+                .radius(17.0)
+                .fill(if selected {
+                    pal.primary
+                } else {
+                    pal.fill_normal
+                })
                 .hover(pal.fill_hover)
-                .border(1.0, pal.stroke_soft)
+                .border(
+                    1.0,
+                    if selected {
+                        pal.primary
+                    } else {
+                        pal.stroke_soft
+                    },
+                )
                 .center()
-                .role("button")
-                .label(categories.to_owned())
                 .child(
-                    text(categories.to_owned())
-                        .font(rune::TextStyle::new(15.0, 600.0))
-                        .color(pal.ink)
+                    text(label.to_owned())
+                        .font(rune::TextStyle::new(14.0, 600.0))
+                        .color(if selected {
+                            pal.on_primary
+                        } else {
+                            pal.ink_muted
+                        })
                         .max_lines(1),
-                )
-                .on_press(theme.press(pholix_ui::Tap::OpenBrowse)),
+                ),
         )
+        .on_press(theme.press(tap))
 }
 
 /// 最近观看横条（TV 首页 ``）：横向滚动，点击直接续播。
@@ -653,7 +823,6 @@ fn loading_block(theme: &pholix_ui::Theme, key: &str, message: &str) -> El {
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     let labels = [
         pholix_ui::t!("home.menu_search"),
-        pholix_ui::t!("home.categories"),
         pholix_ui::t!("home.menu_live"),
         pholix_ui::t!("home.menu_me"),
     ];
@@ -706,7 +875,14 @@ mod tests {
         state: &(HomeState, pholix_ui::Taps),
         _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>,
     ) -> El {
-        state.0.view(&pholix_ui::Theme::new(true, &state.1), None)
+        let category = (state.0.active_tab() > 0).then(|| {
+            el().key("home-category-body")
+                .w_full()
+                .child(text("分类内容"))
+        });
+        state
+            .0
+            .view(&pholix_ui::Theme::new(true, &state.1), None, category)
     }
 
     #[test]
@@ -848,9 +1024,60 @@ mod tests {
         assert!(rt.find("home-search").is_some());
         rt.click("home-search");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenSearch]);
-        assert!(rt.find("home-categories").is_some(), "搜索旁边应有分类入口");
-        rt.click("home-categories");
-        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenBrowse]);
+        assert!(
+            rt.find("home-categories").is_none(),
+            "分类不再占独立按钮，而是标签条"
+        );
+        assert!(
+            rt.find("home-tabs").is_none(),
+            "没有分类数据时不渲染空标签条"
+        );
+    }
+
+    #[test]
+    fn category_tabs_switch_and_render_the_category_body() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_shelves(shelves());
+        home.set_categories(vec!["电影".to_owned(), "剧集".to_owned()]);
+        assert_eq!(home.categories(), ["电影", "剧集"]);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-tabs").is_some());
+        assert!(rt.find("home-tab-0").is_some());
+        assert!(rt.find("home-tab-2").is_some());
+        assert!(rt.find("home-poster-0").is_some(), "默认停在推荐");
+        rt.click("home-tab-1");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::HomeTab(1)]);
+        assert!(rt.state.0.set_active_tab(1));
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(
+            rt.find("home-category-body").is_some(),
+            "分类标签显示分类内容"
+        );
+        assert!(rt.find("home-poster-0").is_none(), "推荐货架让位给分类网格");
+        assert_eq!(rt.state.0.active_category(), Some("电影"));
+    }
+
+    #[test]
+    fn tab_focus_moves_within_bounds_and_clamps_when_categories_shrink() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_categories(vec!["电影".to_owned(), "剧集".to_owned()]);
+        assert!(!home.tab_focus());
+        assert!(home.set_tab_focus(true));
+        assert!(!home.move_tab(false), "已在首个标签不再左移");
+        assert!(home.move_tab(true));
+        assert_eq!(home.active_tab(), 1);
+        assert_eq!(home.selection_key().as_deref(), Some("home-tab-1"));
+        assert!(home.move_tab(true));
+        assert_eq!(home.active_tab(), 2);
+        assert!(!home.move_tab(true), "已在末个标签不再右移");
+        home.set_categories(vec!["电影".to_owned()]);
+        assert_eq!(home.active_tab(), 0, "分类减少后回到推荐");
+        home.set_categories(Vec::new());
+        assert!(!home.tab_focus(), "没有分类时退出标签条");
+        assert!(!home.set_tab_focus(true));
     }
 
     #[test]

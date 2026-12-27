@@ -2195,14 +2195,14 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     // 桌面（实体键盘）首行向上不进入快捷导航；入口只在电视/大屏出现。
     assert!(!state.home_up(), "桌面首行向上不移动");
     assert_eq!(state.home_menu, None);
-    // 大屏方向键进入的快捷导航：四项（搜索 / 分类 / 直播 / 我的）。
+    // 大屏方向键进入的快捷导航：三项（搜索 / 直播 / 我的）；分类已融进首页标签条。
     state.home_menu = Some(0);
     assert!(state.home_down());
     assert_eq!(state.home_menu, Some(1));
     assert!(state.home_up());
     assert_eq!(state.home_menu, Some(0));
     assert!(!state.home_up(), "菜单首项向上不移动");
-    state.home_menu = Some(3);
+    state.home_menu = Some(2);
     assert!(state.home_down(), "最后一项向下回到海报");
     assert_eq!(state.home_menu, None);
     state.home_menu = Some(0);
@@ -2210,14 +2210,111 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     assert_eq!(state.screen, Screen::Search);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
-    state.home_menu = Some(3);
-    assert!(state.open_home_menu(3));
+    state.home_menu = Some(2);
+    assert!(state.open_home_menu(2));
     assert_eq!(state.screen, Screen::Me);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
     state.home_menu = Some(0);
     assert!(state.back(), "Esc 先退出快捷导航再离开首页");
     assert_eq!(state.home_menu, None);
+}
+
+#[test]
+fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
+    use pholix_core::model::{Category, Vod};
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+    state
+        .home
+        .set_shelves(vec![pholix_feature_home::ShelfPreview {
+            title: "推荐".to_owned(),
+            items: vec![pholix_feature_home::PosterPreview {
+                name: "甲".to_owned(),
+                remark: String::new(),
+            }],
+        }]);
+    state
+        .home
+        .set_categories(vec!["电影".to_owned(), "剧集".to_owned()]);
+    state.home_categories = vec![
+        catalog::FeedCategory {
+            name: "电影".to_owned(),
+            site: site.clone(),
+            category: Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            },
+        },
+        catalog::FeedCategory {
+            name: "剧集".to_owned(),
+            site: site.clone(),
+            category: Category {
+                type_id: "2".to_owned(),
+                type_name: "剧集".to_owned(),
+                ..Category::default()
+            },
+        },
+    ];
+    // 点击分类标签：立即请求该分类第一页，推荐货架让位。
+    assert!(state.home_select_tab(1));
+    assert_eq!(state.home.active_tab(), 1);
+    assert!(state.pending.is_some(), "切到分类标签立即请求第一页");
+    assert_eq!(
+        state
+            .current_category
+            .as_ref()
+            .map(|category| category.type_id.as_str()),
+        Some("1")
+    );
+    state.pending = None;
+    assert!(state.apply_loaded_page(VodResult {
+        list: vec![Vod {
+            vod_id: "1".to_owned(),
+            vod_name: "电影甲".to_owned(),
+            ..Vod::default()
+        }],
+        pagecount: Some(1),
+        ..VodResult::default()
+    }));
+    let list = state.list.as_ref().expect("分类载荷落到列表");
+    assert_eq!(list.items().len(), 1);
+    // 网格里按 Enter 进详情，返回回到首页分类标签。
+    assert!(state.activate());
+    assert_eq!(state.screen, Screen::Detail);
+    assert_eq!(state.detail_back, Screen::Home);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+    assert_eq!(state.home.active_tab(), 1, "从详情返回仍停在原分类标签");
+    // 返回键先回推荐。
+    assert!(state.back());
+    assert_eq!(state.home.active_tab(), 0);
+    assert!(state.list.is_none());
+    // 键盘：首行向上进入标签条，左右切标签并即时加载。
+    assert!(state.home_up());
+    assert!(state.home.tab_focus(), "向上进入分类标签条");
+    assert!(state.home_right());
+    assert_eq!(state.home.active_tab(), 1);
+    assert!(
+        state.home.tab_focus(),
+        "左右切标签时焦点留在标签条，方便继续切换"
+    );
+    assert!(state.pending.is_some());
+    state.pending = None;
+    assert!(state.home_down());
+    assert!(!state.home.tab_focus(), "向下离开标签条回到内容区");
+    assert_eq!(state.home.active_tab(), 1);
+    // 推荐标签不需要请求，切回去直接恢复货架。
+    assert!(state.home_select_tab(0));
+    assert_eq!(state.home.active_tab(), 0);
+    assert!(state.pending.is_none());
+    // 失败后返回：回到推荐并丢弃在途请求。
+    assert!(state.home_select_tab(1));
+    state.set_error("网络连接失败");
+    assert!(state.back());
+    assert_eq!(state.home.active_tab(), 0);
+    assert!(state.error.is_none());
 }
 
 #[test]

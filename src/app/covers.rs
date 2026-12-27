@@ -146,7 +146,10 @@ impl AppState {
     pub(crate) fn cover_visible(&self, slot: &CoverSlot) -> bool {
         match slot {
             CoverSlot::Detail => self.screen == Screen::Detail,
-            CoverSlot::List(_) => self.screen == Screen::List,
+            CoverSlot::List(_) => {
+                self.screen == Screen::List
+                    || (self.screen == Screen::Home && self.home.active_tab() > 0)
+            }
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
