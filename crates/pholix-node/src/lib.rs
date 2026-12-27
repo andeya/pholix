@@ -1,8 +1,10 @@
 //! Node 内置模块子集（`node:` 协议），以纯 JS 实现在 QuickJS 里运行。
 //!
-//! `pholix-js` 的模块解析器把 `node:path` 之类的请求转给 [`module`]，得到 `export` 包装后的源码。
-//! 需要宿主能力的 `fs` 与 `zlib` 由 `pholix-js` 的原生函数支撑；`stream`/`child_process`
-//! 明确不提供（安全与体积代价大于收益）。
+//! `pholix-js` 的模块解析器把 `node:path` 之类的请求转给 [`module`]，得到 `export` 包装后的源码；
+//! `node:` 站点 bundle（CommonJS）先求值 [`runtime`] 再通过 `require` 取模块。
+//! 需要宿主能力的 `fs` 与 `zlib` 由 `pholix-js` 的原生函数支撑；`http.createServer`
+//! 是内存内服务端（不监听端口），请求由宿主直接分派给已注册的 handler；
+//! `stream`/`child_process` 明确不提供（安全与体积代价大于收益）。
 
 /// 共享运行时（`Buffer`、长度编码表等）；每个 `node:` 模块源码都内联它，靠全局标记只求值一次。
 const CORE: &str = include_str!("../assets/node.js");
@@ -78,8 +80,25 @@ const BUILTINS: &[(&str, &[&str])] = &[
         ],
     ),
     ("crypto", &["createHash", "randomBytes"]),
-    ("http", &["request", "get", "Agent", "STATUS_CODES"]),
-    ("https", &["request", "get", "Agent", "STATUS_CODES"]),
+    (
+        "http",
+        &["request", "get", "createServer", "Agent", "STATUS_CODES"],
+    ),
+    (
+        "https",
+        &["request", "get", "createServer", "Agent", "STATUS_CODES"],
+    ),
+    (
+        "timers",
+        &[
+            "setTimeout",
+            "clearTimeout",
+            "setInterval",
+            "clearInterval",
+            "setImmediate",
+            "clearImmediate",
+        ],
+    ),
     (
         "url",
         &["parse", "format", "resolve", "URL", "URLSearchParams"],
@@ -97,6 +116,12 @@ const BUILTINS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
+
+/// 共享运行时源码（经典脚本，挂载 `globalThis.__pholix_node`）；`node:` 站点 bundle 先求值它。
+#[must_use]
+pub fn runtime() -> &'static str {
+    CORE
+}
 
 /// `node:` 模块源码；未知模块返回 `None`（解析器据此报错）。
 #[must_use]
@@ -133,6 +158,11 @@ mod tests {
         let https = module("https").unwrap();
         assert!(https.contains("globalThis.__pholix_node.https"));
         assert!(https.contains("export const request = __pholix_module.request;"));
+        assert!(https.contains("export const createServer = __pholix_module.createServer;"));
+        assert!(runtime().contains("__pholix_http_dispatch"));
+        assert!(runtime().contains("createServer"));
+        let timers = module("node:timers").unwrap();
+        assert!(timers.contains("export const setTimeout = __pholix_module.setTimeout;"));
     }
 
     #[test]

@@ -125,7 +125,7 @@
   "chatgpt.test_skip": "测试环境跳过登录",
   "catalog.invalid_plugin_url": "插件地址无效：{{api}}",
   "catalog.java_unsupported": "该点播源缺少 JAR 地址，无法运行 Java 插件",
-  "catalog.node_unsupported": "该点播源需要 Node 插件，当前版本暂不支持",
+  "catalog.node_unsupported": "该点播源缺少 Node 插件地址，无法运行 Node 插件",
   "chatgpt.timeout": "登录超时，请重试",
   "config.current": "当前配置",
   "config.download_failed": "无法下载配置，请检查网络或地址：{{url}}",

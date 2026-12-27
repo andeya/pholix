@@ -125,7 +125,7 @@
   "chatgpt.test_skip": "測試環境跳過登入",
   "catalog.invalid_plugin_url": "外掛網址無效：{{api}}",
   "catalog.java_unsupported": "此點播源缺少 JAR 位址，無法執行 Java 外掛",
-  "catalog.node_unsupported": "此點播源需要 Node 外掛，目前版本暫不支援",
+  "catalog.node_unsupported": "此點播源缺少 Node 外掛位址，無法執行 Node 外掛",
   "chatgpt.timeout": "登入逾時，請重試",
   "config.current": "目前設定",
   "config.download_failed": "無法下載設定，請檢查網路或網址：{{url}}",

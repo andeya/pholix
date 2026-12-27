@@ -113,13 +113,17 @@ impl JsSpider {
     /// # Errors
     /// 源码语法/运行错误、`init` 抛错或线程创建失败。
     pub fn spawn(source: &str, options: JsSpiderOptions) -> Result<Self, JsError> {
+        Self::spawn_mode(source, options, false)
+    }
+
+    fn spawn_mode(source: &str, options: JsSpiderOptions, node: bool) -> Result<Self, JsError> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (sender, jobs) = mpsc::channel::<Job>();
         let site_key = options.site_key.clone();
         let source = source.to_owned();
         let worker = std::thread::Builder::new()
             .name("pholix-js-spider".to_owned())
-            .spawn(move || run(source, options, jobs, ready_tx))
+            .spawn(move || run(source, options, node, jobs, ready_tx))
             .map_err(|error| JsError::new(format!("启动 JS 工作线程失败：{error}")))?;
         match ready_rx.recv() {
             Ok(Ok(cancel)) => Ok(Self {
@@ -227,10 +231,11 @@ impl Drop for JsSpider {
 fn run(
     source: String,
     options: JsSpiderOptions,
+    node: bool,
     jobs: Receiver<Job>,
     ready: mpsc::SyncSender<Result<CancelToken, JsError>>,
 ) {
-    let engine = match startup(&source, &options) {
+    let engine = match startup(&source, &options, node) {
         Ok(engine) => engine,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -289,13 +294,16 @@ fn poisoned_error() -> JsError {
 }
 
 /// 启动插件：建引擎 → 设站点键 → 加载 → `init`，并把启动超时与加载失败分开报告。
-fn startup(source: &str, options: &JsSpiderOptions) -> Result<JsEngine, JsError> {
+fn startup(source: &str, options: &JsSpiderOptions, node: bool) -> Result<JsEngine, JsError> {
     let engine = open_engine(options)?;
     engine.set_timeout(Some(options.timeout));
     let loaded = engine
         .set_site_key(&options.site_key)
-        .and_then(|()| load(&engine, source, options))
+        .and_then(|()| load(&engine, source, options, node))
         .and_then(|()| {
+            if node {
+                return Ok(());
+            }
             if let Some(extend) = &options.init
                 && engine.eval_json("typeof init")? == "\"function\""
             {
@@ -348,7 +356,15 @@ fn guarded(
 }
 
 /// 加载插件：模块语法走 ES 模块 + `spider.js` 包装，否则按经典脚本求值。
-fn load(engine: &JsEngine, source: &str, options: &JsSpiderOptions) -> Result<(), JsError> {
+fn load(
+    engine: &JsEngine,
+    source: &str,
+    options: &JsSpiderOptions,
+    node: bool,
+) -> Result<(), JsError> {
+    if node {
+        return load_node(engine, source);
+    }
     if !is_module(source) {
         engine.eval_json(source)?;
         return Ok(());
@@ -373,6 +389,157 @@ fn is_module(source: &str) -> bool {
         let line = line.trim_start();
         line.starts_with("import ") || line.starts_with("export ")
     })
+}
+
+/// Node bundle 的 CommonJS 全局环境：`require`、`module`/`exports`、`process`、`Buffer` 与 `fetch`。
+const NODE_PRELUDE: &str = r#"
+(() => {
+  const node = globalThis.__pholix_node;
+  globalThis.process = node.process;
+  globalThis.Buffer = node.Buffer;
+  globalThis.global = globalThis;
+  globalThis.module = { exports: {} };
+  globalThis.exports = globalThis.module.exports;
+  globalThis.require = (name) => {
+    const key = String(name).replace(/^node:/, "");
+    if (key.startsWith(".") || key.startsWith("/")) {
+      throw new Error("node bundle 不支持相对 require：" + key);
+    }
+    if (Object.prototype.hasOwnProperty.call(node, key)) return node[key];
+    throw new Error("不支持的 Node 内置模块：" + key);
+  };
+  globalThis.fetch = async (url, options) => {
+    const value = options || {};
+    const result = globalThis.__pholix_host.req(String(url), {
+      headers: value.headers || {},
+      method: value.method || "GET",
+      body: value.body == null ? "" : String(value.body),
+    });
+    const text = typeof result.content === "string" ? result.content : node.utf8String(result.content);
+    const headers = result.headers || {};
+    return {
+      ok: result.code >= 200 && result.code < 300,
+      status: result.code,
+      text: async () => text,
+      json: async () => JSON.parse(text),
+      headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
+    };
+  };
+})();
+"#;
+
+/// 加载 `node:` 站点 bundle：先装运行时垫片，再按 CommonJS 脚本求值。
+fn load_node(engine: &JsEngine, source: &str) -> Result<(), JsError> {
+    engine.eval_script(pholix_node::runtime())?;
+    engine.eval_script(NODE_PRELUDE)?;
+    engine.eval_script(source)
+}
+
+/// `node:` 站点：进程内执行 CommonJS bundle，`node:http` 的 `createServer` 不监听端口，
+/// 宿主把 `/home`、`/category`、`/search`、`/detail`、`/play` 直接分派给已注册的 handler。
+pub struct NodeSpider {
+    inner: JsSpider,
+}
+
+impl NodeSpider {
+    /// 求值 bundle 并等待其中的 HTTP handler 就绪。
+    ///
+    /// # Errors
+    /// 脚本语法/运行错误或线程创建失败。
+    pub fn spawn(source: &str, options: JsSpiderOptions) -> Result<Self, JsError> {
+        JsSpider::spawn_mode(source, options, true).map(|inner| Self { inner })
+    }
+
+    fn route(&self, method: &str, path: &str, body: &str) -> Result<String, SpiderError> {
+        let args = serde_json::json!([method, path, "{}", body]).to_string();
+        let raw = self.inner.invoke("__pholix_http_dispatch", &args, None)?;
+        let response: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|error| SpiderError::new(format!("Node 插件响应解析失败：{error}")))?;
+        let status = response
+            .get("status")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let text = response
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if !(200..300).contains(&status) {
+            let excerpt: String = text.chars().take(200).collect();
+            return Err(SpiderError::new(format!(
+                "Node 插件返回 HTTP {status}：{excerpt}"
+            )));
+        }
+        Ok(text)
+    }
+}
+
+impl std::fmt::Debug for NodeSpider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeSpider")
+            .field("site_key", &self.inner.site_key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Spider for NodeSpider {
+    fn home_content(&mut self, filter: bool) -> Result<String, SpiderError> {
+        self.route("GET", &format!("/home?filter={filter}"), "")
+    }
+
+    fn category_content(
+        &mut self,
+        tid: &str,
+        page: &str,
+        filter: bool,
+        extend: &BTreeMap<String, String>,
+    ) -> Result<String, SpiderError> {
+        let extend = serde_json::to_string(extend).unwrap_or_else(|_| "{}".to_owned());
+        let query = format!(
+            "tid={}&pg={}&filter={filter}&extend={}",
+            encode_query(tid),
+            encode_query(page),
+            encode_query(&extend),
+        );
+        self.route("GET", &format!("/category?{query}"), "")
+    }
+
+    fn detail_content(&mut self, ids: &[String]) -> Result<String, SpiderError> {
+        let joined = ids.join(",");
+        self.route("GET", &format!("/detail?id={}", encode_query(&joined)), "")
+    }
+
+    fn search_content(
+        &mut self,
+        key: &str,
+        quick: bool,
+        page: &str,
+    ) -> Result<String, SpiderError> {
+        let query = format!(
+            "wd={}&quick={quick}&pg={}",
+            encode_query(key),
+            encode_query(page)
+        );
+        self.route("GET", &format!("/search?{query}"), "")
+    }
+
+    fn player_content(
+        &mut self,
+        flag: &str,
+        id: &str,
+        _vip_flags: &[String],
+    ) -> Result<String, SpiderError> {
+        let query = format!("flag={}&id={}", encode_query(flag), encode_query(id));
+        self.route("GET", &format!("/play?{query}"), "")
+    }
+
+    fn live_content(&mut self, url: &str) -> Result<String, SpiderError> {
+        self.route("GET", &format!("/live?url={}", encode_query(url)), "")
+    }
+}
+
+fn encode_query(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 const METHOD_WRAPPERS: &str = r#"
@@ -668,6 +835,58 @@ mod timeout_tests {
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5), "{error}");
         assert!(error.to_string().contains("超时"), "{error}");
+    }
+
+    const NODE_BUNDLE: &str = r#"
+        const http = require("node:http");
+        const server = http.createServer((req, res) => {
+            res.setHeader("content-type", "application/json");
+            if (req.url.startsWith("/home")) {
+                res.end(JSON.stringify({ class: [{ type_id: "1", type_name: "电影" }] }));
+            } else if (req.url.startsWith("/category")) {
+                res.end(JSON.stringify({ list: [{ vod_id: "c", vod_name: req.url }] }));
+            } else if (req.url.startsWith("/search")) {
+                res.end(JSON.stringify({ list: [{ vod_name: "s" }] }));
+            } else if (req.url.startsWith("/detail")) {
+                res.end(JSON.stringify({ list: [{ vod_id: "d" }] }));
+            } else if (req.url.startsWith("/play")) {
+                res.end(JSON.stringify({ url: "https://media.example/a.m3u8" }));
+            } else {
+                res.statusCode = 404;
+                res.end("missing");
+            }
+        });
+        server.listen(8080);
+    "#;
+
+    #[test]
+    fn node_bundle_serves_spider_routes_in_process() {
+        let mut spider = NodeSpider::spawn(NODE_BUNDLE, JsSpiderOptions::default()).unwrap();
+        let home = spider.home_content(true).unwrap();
+        assert!(home.contains("\"type_name\":\"电影\""), "{home}");
+        let category = spider
+            .category_content("1", "2", true, &BTreeMap::new())
+            .unwrap();
+        assert!(category.contains("/category?tid=1&pg=2"), "{category}");
+        assert_eq!(
+            spider.search_content("kw", false, "1").unwrap(),
+            r#"{"list":[{"vod_name":"s"}]}"#
+        );
+        assert_eq!(
+            spider.detail_content(&["abc".to_owned()]).unwrap(),
+            r#"{"list":[{"vod_id":"d"}]}"#
+        );
+        assert_eq!(
+            spider.player_content("f", "i", &[]).unwrap(),
+            r#"{"url":"https://media.example/a.m3u8"}"#
+        );
+    }
+
+    #[test]
+    fn node_bundle_without_server_reports_dispatch_failure() {
+        let mut spider = NodeSpider::spawn("const x = 1;", JsSpiderOptions::default()).unwrap();
+        let error = spider.home_content(true).unwrap_err();
+        assert!(error.to_string().contains("not listening"), "{error}");
     }
 
     #[test]

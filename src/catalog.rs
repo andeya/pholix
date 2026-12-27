@@ -640,8 +640,29 @@ pub fn site_supported(site: &Site) -> bool {
         Some(pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python) => true,
         // Jar 插件需要 `site.jar`；未加密的 DEX 由 `pholix-jar` 的进程内 dexvm 运行。
         Some(pholix_spider::SpiderKind::Java) => !site.jar.trim().is_empty(),
+        // Node 站点在进程内跑 bundle：`node:<url>`，或 `ext` 本身是 bundle 地址。
+        Some(pholix_spider::SpiderKind::Node) => node_bundle_url(site).is_ok(),
         _ => false,
     }
+}
+
+/// `node:` 站点 bundle 地址：优先取 `api` 去掉 `node:` 前缀后的 http(s) 地址，其次 `ext`。
+pub fn node_bundle_url(site: &Site) -> Result<String, pholix_spider::SpiderError> {
+    let api = site
+        .api
+        .strip_prefix("node:")
+        .map(str::trim)
+        .unwrap_or_default();
+    if api.starts_with("http://") || api.starts_with("https://") {
+        return Ok(api.to_owned());
+    }
+    let ext = site.ext.trim();
+    if ext.starts_with("http://") || ext.starts_with("https://") {
+        return Ok(ext.to_owned());
+    }
+    Err(pholix_spider::SpiderError::new(pholix_ui::t!(
+        "catalog.node_unsupported"
+    )))
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
@@ -1203,6 +1224,7 @@ mod js_spider {
         Js(JsSpider),
         Py(pholix_py::PySpider),
         Jar(pholix_jar::JarSpider),
+        Node(pholix_js::spider::NodeSpider),
     }
 
     impl SharedSpider {
@@ -1211,6 +1233,7 @@ mod js_spider {
                 Self::Js(spider) => spider,
                 Self::Py(spider) => spider,
                 Self::Jar(spider) => spider,
+                Self::Node(spider) => spider,
             }
         }
     }
@@ -1528,7 +1551,32 @@ mod js_spider {
                 return Ok(shared);
             }
             pholix_spider::SpiderKind::Node => {
-                return Err(SpiderError::new(pholix_ui::t!("catalog.node_unsupported")));
+                let url = super::node_bundle_url(site)?;
+                let mut bundle_site = site.clone();
+                bundle_site.api.clone_from(&url);
+                let source = source_text(&bundle_site, &key)?;
+                let spider = pholix_js::spider::NodeSpider::spawn(
+                    &source,
+                    JsSpiderOptions {
+                        site_key: key.clone(),
+                        local_dir: super::data_dir(),
+                        init: None,
+                        url,
+                        timeout: pholix_js::spider::DEFAULT_TIMEOUT,
+                    },
+                )
+                .map_err(|error| {
+                    if let Some(root) = plugin_root() {
+                        append_crash_log(&root, &site.api, &error.to_string());
+                    }
+                    SpiderError::new(format!("Node 插件加载失败：{error}"))
+                })?;
+                let shared = Arc::new(Mutex::new(SharedSpider::Node(spider)));
+                instances()
+                    .lock()
+                    .map_err(|_| SpiderError::new("插件实例表已损坏"))?
+                    .insert(key, Arc::clone(&shared));
+                return Ok(shared);
             }
             pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python => {}
         }
@@ -1673,6 +1721,7 @@ mod js_spider {
             SharedSpider::Js(spider) => spider.danmaku(id),
             SharedSpider::Py(_) => Err(SpiderError::new("Python 插件不支持 spider:// 弹幕源")),
             SharedSpider::Jar(_) => Err(SpiderError::new("Java 插件不支持 spider:// 弹幕源")),
+            SharedSpider::Node(_) => Err(SpiderError::new("Node 插件不支持 spider:// 弹幕源")),
         }
     }
 }

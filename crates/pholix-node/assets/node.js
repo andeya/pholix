@@ -1,8 +1,9 @@
 // Node 内置模块的纯 JS 实现（`node:` 协议）。
 //
-// 只覆盖的 Node 插件实际用到的子集，并且刻意保持同步/简单：
-// `path`、`querystring`、`events`、`buffer`、`crypto`、`http`、`https`、`url`、`os`、`process`。
-// `fs`/`zlib`/`stream`/`child_process` 需要宿主能力，解析时直接报错而不是伪造。
+// 覆盖的 Node 插件与 `node:` 站点 bundle 用到的子集，并且刻意保持同步/简单：
+// `path`、`querystring`、`events`、`buffer`、`crypto`、`http`、`https`、`url`、`os`、`process`、
+// `fs`、`zlib`、`timers`。`http.createServer` 不监听端口，请求由宿主直接分派到已注册的
+// handler（`__pholix_http_dispatch`）；`stream`/`child_process` 仍不提供。
 (() => {
   if (globalThis.__pholix_node) return;
 
@@ -429,6 +430,121 @@
     return emitter;
   };
 
+  // `node:http` 服务端：内存内注册 handler，不打开任何端口；宿主通过
+  // `__pholix_http_dispatch` 把 `/home` 等请求直接交给 handler 并等 `res.end`。
+  const createServer = (listener) => {
+    const emitter = new EventEmitter();
+    return {
+      listening: false,
+      handler: typeof listener === "function" ? listener : null,
+      on(event, callback) {
+        if (event === "request" && typeof callback === "function") this.handler = callback;
+        else emitter.on(event, callback);
+        return this;
+      },
+      once(event, callback) {
+        if (event === "request" && typeof callback === "function") this.handler = callback;
+        else emitter.once(event, callback);
+        return this;
+      },
+      listen(...args) {
+        const callback = args.find((arg) => typeof arg === "function");
+        this.listening = true;
+        globalThis.__pholix_http_server = this;
+        if (callback) Promise.resolve().then(() => callback());
+        emitter.emit("listening");
+        return this;
+      },
+      close(callback) {
+        this.listening = false;
+        if (globalThis.__pholix_http_server === this) globalThis.__pholix_http_server = null;
+        emitter.emit("close");
+        if (callback) Promise.resolve().then(() => callback());
+        return this;
+      },
+      address() {
+        return { address: "127.0.0.1", family: "IPv4", port: 0 };
+      },
+    };
+  };
+
+  globalThis.__pholix_http_dispatch = (method, url, headersJson, body) =>
+    new Promise((resolve, reject) => {
+      const server = globalThis.__pholix_http_server;
+      if (!server || typeof server.handler !== "function") {
+        reject(new Error("node:http server is not listening"));
+        return;
+      }
+      const headers = JSON.parse(headersJson || "{}");
+      const req = Object.assign(new EventEmitter(), {
+        method: String(method || "GET"),
+        url: String(url || "/"),
+        headers,
+        httpVersion: "1.1",
+        socket: { remoteAddress: "127.0.0.1" },
+      });
+      const chunks = [];
+      let ended = false;
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        statusMessage: "OK",
+        headersSent: false,
+        __headers: {},
+        setHeader(name, value) {
+          this.__headers[String(name).toLowerCase()] = value;
+          return this;
+        },
+        getHeader(name) {
+          return this.__headers[String(name).toLowerCase()];
+        },
+        removeHeader(name) {
+          delete this.__headers[String(name).toLowerCase()];
+        },
+        writeHead(status, reason, extra) {
+          this.statusCode = Number(status) || 200;
+          const values = typeof reason === "object" && reason !== null ? reason : extra;
+          if (values) for (const [key, value] of Object.entries(values)) this.setHeader(key, value);
+          return this;
+        },
+        write(chunk) {
+          if (chunk !== undefined && chunk !== null) chunks.push(Buffer.from(chunk));
+          return true;
+        },
+        end(chunk, encoding, callback) {
+          if (typeof chunk === "function") { callback = chunk; chunk = undefined; }
+          if (typeof encoding === "function") { callback = encoding; encoding = undefined; }
+          if (chunk !== undefined && chunk !== null)
+            chunks.push(Buffer.from(chunk, typeof encoding === "string" ? encoding : undefined));
+          if (!ended) {
+            ended = true;
+            this.headersSent = true;
+            resolve({ status: this.statusCode, headers: this.__headers, body: utf8String(Buffer.concat(chunks)) });
+          }
+          if (typeof callback === "function") callback();
+          return this;
+        },
+        json(value) {
+          this.setHeader("content-type", "application/json; charset=utf-8");
+          return this.end(JSON.stringify(value));
+        },
+        send(value) {
+          return this.end(typeof value === "string" ? value : JSON.stringify(value));
+        },
+        status(code) {
+          this.statusCode = Number(code) || 200;
+          return this;
+        },
+      });
+      const bodyBytes = Buffer.from(String(body ?? ""), "utf8");
+      try {
+        server.handler(req, res);
+        req.emit("data", bodyBytes);
+        req.emit("end");
+      } catch (error) {
+        reject(error);
+      }
+    });
+
   const http = {
     request,
     get(options, callback) {
@@ -436,6 +552,7 @@
       emitter.end();
       return emitter;
     },
+    createServer,
     Agent: class Agent {
       constructor(options) {
         this.options = options ?? {};
@@ -655,6 +772,25 @@
     };
   }
 
+  // 定时器：同步运行时里回调走微任务（`Promise`），`setInterval` 只触发一次以免卡死事件循环。
+  const timerState = { next: 0, cancelled: new Set() };
+  const scheduleTimer = (callback, args) => {
+    const id = ++timerState.next;
+    Promise.resolve().then(() => {
+      if (timerState.cancelled.delete(id)) return;
+      if (typeof callback === "function") callback(...args);
+    });
+    return id;
+  };
+  const timers = {
+    setTimeout: (callback, _delay, ...args) => scheduleTimer(callback, args),
+    setInterval: (callback, _delay, ...args) => scheduleTimer(callback, args),
+    setImmediate: (callback, ...args) => scheduleTimer(callback, args),
+    clearTimeout: (id) => timerState.cancelled.add(id),
+    clearInterval: (id) => timerState.cancelled.add(id),
+    clearImmediate: (id) => timerState.cancelled.add(id),
+  };
+
   globalThis.__pholix_node = {
     buffer: { Buffer, base64Decode, base64Encode, hexDecode, hexEncode },
     Buffer,
@@ -671,6 +807,7 @@
     path,
     process,
     querystring,
+    timers,
     url,
     utf8Bytes,
     utf8String,

@@ -1112,6 +1112,29 @@ impl JsEngine {
             .map_err(|error| JsError::new(format!("{error:?}")))
     }
 
+    /// 以经典脚本求值（不当作 ES 模块）；Node bundle 与运行时垫片用。
+    ///
+    /// # Errors
+    /// 语法错误或运行时异常。
+    pub fn eval_script(&self, source: &str) -> Result<(), JsError> {
+        self.context.with(|ctx| {
+            let result = ctx
+                .eval::<Value, _>(source)
+                .and_then(|value| settle(&ctx, value));
+            match result {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    let caught = ctx.catch();
+                    let detail = caught
+                        .as_exception()
+                        .and_then(rquickjs::Exception::message)
+                        .unwrap_or_else(|| format!("{error:?}"));
+                    Err(JsError::new(detail))
+                }
+            }
+        })
+    }
+
     /// 调用全局函数并返回结果的 JSON 文本；`args_json` 必须是 JSON 数组（逐个展开为参数）。
     ///
     /// # Errors

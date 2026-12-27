@@ -1433,6 +1433,44 @@ fn remote_config_keeps_java_sites_that_point_at_a_jar() {
 }
 
 #[test]
+fn remote_config_keeps_node_sites_that_name_a_bundle() {
+    let mut state = AppState {
+        settings: SettingsState::new(Settings {
+            config_url: "https://raw.example/qist/0821.json".to_owned(),
+            ..Settings::default()
+        }),
+        ..AppState::default()
+    };
+    state.adopt_config(VodConfig {
+        sites: vec![
+            Site {
+                key: "node".to_owned(),
+                name: "node".to_owned(),
+                kind: Some(3),
+                api: "node:https://cdn.example/node/index.js".to_owned(),
+                ..Site::default()
+            },
+            Site {
+                key: "node-no-url".to_owned(),
+                name: "node-no-url".to_owned(),
+                kind: Some(3),
+                api: "node:local-key".to_owned(),
+                ..Site::default()
+            },
+        ],
+        ..VodConfig::default()
+    });
+    let keys: Vec<&str> = state
+        .home
+        .sites()
+        .iter()
+        .map(|site| site.key.as_str())
+        .collect();
+    assert_eq!(keys, ["node"]);
+    assert_eq!(state.home.skipped_sites(), 1);
+}
+
+#[test]
 fn live_async_loading_shows_placeholder_and_applies_channels() {
     use pholix_live::config::LiveConfig;
     use pholix_live::model::{Channel, Group, Live};
