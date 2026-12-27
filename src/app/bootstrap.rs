@@ -423,6 +423,10 @@ impl AppState {
             )));
         }
         self.home = home;
+        // 配置重载会换掉 HomeState；页头品牌图标要跟着补回，不能被新对象清掉。
+        if let Some(brand) = self.brand_icon.clone() {
+            self.home.set_logo(brand);
+        }
         self.live_sources.clear();
         self.live = None;
         self.live_source = 0;

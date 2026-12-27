@@ -652,6 +652,38 @@ fn search_input_accepts_clicks_and_typing_in_app_state() {
 }
 
 #[test]
+fn settings_group_opens_with_the_enter_key() {
+    let state = AppState {
+        screen: Screen::Settings,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        let handled = on_key(
+            state,
+            &KeyEvent {
+                key: Key::Enter,
+                mods: Default::default(),
+            },
+            tx,
+        );
+        assert!(handled, "Enter 在设置一级页应被处理");
+        assert_eq!(
+            state.settings.page(),
+            pholix_feature_settings::SettingsPage::Playback
+        );
+    });
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.settings.page(),
+        pholix_feature_settings::SettingsPage::Playback,
+        "Enter 打开当前聚焦的一级分组"
+    );
+    assert_eq!(rt.state.screen, Screen::Settings);
+}
+
+#[test]
 fn text_setting_page_save_button_commits_the_edit() {
     let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
     state.screen = Screen::Settings;

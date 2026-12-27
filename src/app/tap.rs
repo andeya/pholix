@@ -96,7 +96,14 @@ impl AppState {
     }
     pub(crate) fn activate_services(&mut self) -> bool {
         match self.screen {
-            Screen::Settings => self.settings.activate() && self.handle_settings_action(),
+            // 进分组/改开关不一定产生 action；只要设置页消费了这次 Enter 就算已处理。
+            Screen::Settings => {
+                if !self.settings.activate() {
+                    return false;
+                }
+                self.handle_settings_action();
+                true
+            }
             Screen::Keys => false,
             Screen::SubtitleServices => self.toggle_subtitle_service(),
             Screen::TranslationServices => self.activate_translation_service(),
@@ -513,7 +520,11 @@ impl AppState {
         match tap {
             pholix_ui::Tap::Settings(index) => self.settings.select(index) && self.activate(),
             pholix_ui::Tap::SettingsGroup(index) => {
-                self.settings.open_group(index) && self.handle_settings_action()
+                if !self.settings.open_group(index) {
+                    return false;
+                }
+                self.handle_settings_action();
+                true
             }
             _ => false,
         }
