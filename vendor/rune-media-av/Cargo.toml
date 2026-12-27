@@ -1,0 +1,51 @@
+[package]
+name = "rune-media-av"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Video and audio playback for Rune (vendored patch: treat HLS streams as unknown-track media instead of failing on AVFoundation's empty synchronous track list)."
+
+[features]
+default = ["ios-media", "macos-media", "metal-backend", "metal-wgsl-compiler", "web-video", "wgsl-compiler", "windows-media", "rune-media-surface/default"]
+audio-decode = ["dep:rune-audio"]
+ios-media = ["rune-objc/av-foundation", "rune-objc/core-media"]
+macos-media = ["rune-objc/av-foundation", "rune-objc/core-media"]
+metal-backend = ["rune-media-surface/metal-backend", "rune-gpu/metal-backend"]
+ogg-audio = ["ios-media", "macos-media", "dep:rune-audio"]
+web-audio = ["dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+web-video = ["web-audio", "rune-media-surface/web-video", "web-sys?/HtmlVideoElement"]
+wgsl-compiler = ["rune-media-surface/wgsl-compiler", "rune-gpu/wgsl-compiler"]
+metal-wgsl-compiler = ["wgsl-compiler", "rune-media-surface/metal-wgsl-compiler", "rune-gpu/metal-wgsl-compiler"]
+wgpu-metal-fallback = []
+windows-media = []
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
+rune-audio = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", optional = true }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false }
+rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false }
+rune-staging = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6" }
+
+[dev-dependencies]
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false, features = ["test-shader-archives"] }
+rune-media-surface = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", default-features = false, features = ["test-hooks"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Blob", "BlobPropertyBag", "Document", "Element", "Event", "EventTarget", "HtmlElement", "HtmlMediaElement", "MediaError", "Url", "Window"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6", features = ["core-graphics", "core-video", "foundation", "io-surface", "metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6" }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "7e9ef86fe9e5f1cef7d15586f9e705926727d1e6" }

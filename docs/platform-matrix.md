@@ -3,7 +3,7 @@
 > 架构与分层以 `docs/architecture.md` 为准；本文只登记状态与缺口。
 
 > 用途：把"没有实现"变成可检查的承诺。每格写清 **现状 / 原因 / 降级 / 依赖**。
-> 依据：Rune pin `12d3a1cf` 源码实测 + `AGENTS.md` §1（禁止自写平台语言胶水）。
+> 依据：Rune pin `7e9ef86` 源码实测 + `AGENTS.md` §1（禁止自写平台语言胶水）。
 > 更新时机：任何一格状态变化时同步本表。
 
 ## 系统级能力
@@ -34,7 +34,7 @@
 |---|---|---|
 | Android | 模拟器实跑通过（SwiftShader Vulkan）；2026-12-27 真实 HLS 起播 `first_play_ms=12265` 并连续出帧 | 软件渲染很慢；需 `RUNE_GPU_BACKEND`/模拟器 GPU 模式为 swiftshader |
 | iOS | **模拟器不可用**：macOS 12.6 上的 iOS 16.2 模拟器启动即崩（`MTLSimSharedEvent` 无 `waitUntilSignaledValue:`，栈顶 `rune_gpu::metal::submit::pace::device::Shared`）；真机待验 | `rune::ios::view_app` 是 CAMetalLayer 宿主，`CpuFirst::Only` / `RUNE_CPU_FIRST=only` 不生效（上游限制）；多音轨/DRM 受上表限制 |
-| macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。2026-12-27 在 macOS 13.7.8 / Intel Iris Plus 真机启动通过：零配置拉取内置源、首页与封面正常显示（`docs/evidence/product-mac13-home-2026-12-27.png`）；13+ 非 Intel（或 `RUNE_CPU_FIRST=gpu`）走原生 Metal，视频正常；13+ Intel 在 Rune 自动模式下留在 CpuPainter：`video_picture_available()` 判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常。**HLS（.m3u8）在 macOS 上播不了**：Rune 起播前用同步 `AVURLAsset.tracksWithMediaType:` 校验轨道，macOS 13 对 HLS 返回 0 条（AVPlayer 本身可播，实测 readyToPlay），报 `no playable audio/video track`；远程 MP4 与本地文件正常。社区站剧集地址常是 `/share/<id>` HTML 分享页，`catalog::sniff_media` 先嗅探出真实媒体地址（见 progress 第十三轮） | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13；HLS 需修上游 `rune-media-av` macOS `meta()`（vendor 补丁，独立 PR） |
+| macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。2026-12-27 在 macOS 13.7.8 / Intel Iris Plus 真机启动通过：零配置拉取内置源、首页与封面正常显示（`docs/evidence/product-mac13-home-2026-12-27.png`）；13+ 非 Intel（或 `RUNE_CPU_FIRST=gpu`）走原生 Metal，视频正常；13+ Intel 在 Rune 自动模式下留在 CpuPainter：`video_picture_available()` 判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常。**HLS（.m3u8）可播**（`vendor/rune-media-av` 补丁）：上游 pin 7e9ef86 起播前用同步 `AVURLAsset.tracksWithMediaType:` 校验轨道，macOS 13 对 HLS 返回 0 条（AVPlayer 本身可播，实测 readyToPlay），报 `no playable audio/video track`；补丁在 `asset.rs::open` 对 `.m3u8` 放行（轨道信息未知交给 AVPlayer）、`posters.rs` 海报帧失败不拖垮 clip。2026-12-27 真机实跑（macOS 13.7.8 / Intel）：首页点《武神主宰》→ 分享页嗅探 → m3u8 音频起播 `first_play_ms=1828/2624/3218`，进度 00:06/07:40 走字，`metrics.jsonl` 落盘。远程 MP4 与本地文件正常。社区站剧集地址常是 `/share/<id>` HTML 分享页，`catalog::sniff_media` 先嗅探出真实媒体地址（见 progress 第十三轮） | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13；HLS 走 `vendor/rune-media-av` 补丁（上游 7e9ef86 未修，修好后删补丁）；GPU 视频路径（非 Intel）的 HLS 海报/轨道判定待 Apple Silicon 真机复核；Intel 仍无画面（Rune 自动 CPU 路径），只有声音与控制 |
 | Web | 构建通过，首屏在 Chrome 验证；`cargo check`/`clippy --target wasm32-unknown-unknown` 全绿 | — |
 | Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `scripts/rune-pkg.sh` |
 

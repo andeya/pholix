@@ -1,6 +1,6 @@
 # rune-staging（vendored 补丁）
 
-上游 `rune-staging`（Rune workspace，pin `12d3a1cf84400808fc11e4a1e84951d82df16f8c`）在
+上游 `rune-staging`（Rune workspace，pin `7e9ef86fe9e5f1cef7d15586f9e705926727d1e6`）在
 `src/owned.rs` 有一条编译期断言：`Option<rune_gpu::Buffer>` 必须与 `rune_gpu::Buffer` 同宽。
 
 - Metal 后端（macOS/iOS）的 `Buffer` 里有 `Arc` 字段提供 niche，断言成立；

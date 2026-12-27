@@ -33,6 +33,7 @@ impl AppState {
             started_at: std::time::Instant::now(),
             play_started_at: None,
             first_play_ms: None,
+            playback_clock: 0.0,
             default_source: None,
             default_source_base: None,
             home_shelves: Vec::new(),

@@ -22,10 +22,10 @@ pub struct OwnedTexture(Option<rune_gpu::Texture>);
 #[derive(Debug)]
 pub struct OwnedBuffer(Option<rune_gpu::Buffer>);
 
-// 上游在这里断言两个包装是零开销（`Option<Handle>` 与 `Handle` 同宽）。Vulkan/Noop 后端的
-// `Buffer` 是带判别式的 enum，`Option` 比本体多一个字节，`aarch64-linux-android` 上恒失败；
-// 包装本身是 newtype，多一个字节不影响正确性，故去掉该编译期断言。
 const _: () = {
+    // 上游在这里断言两个包装是零开销（`Option<Handle>` 与 `Handle` 同宽）。Vulkan/Noop 后端的
+    // `Buffer` 是带判别式的 enum，`Option` 比本体多一个字节，`aarch64-linux-android` 上恒失败；
+    // 包装本身是 newtype，多一个字节不影响正确性，故放宽该编译期断言。
     assert!(std::mem::size_of::<OwnedTexture>() >= std::mem::size_of::<rune_gpu::Texture>());
     assert!(std::mem::size_of::<OwnedBuffer>() >= std::mem::size_of::<rune_gpu::Buffer>());
 };
@@ -230,7 +230,10 @@ impl<R> DeferRegistry<R> {
             Some(resource)
         } else {
             let waiting_on = self.active_encoders.iter().map(|e| e.key).collect();
-            self.parked.push(ParkedResource { resource, waiting_on });
+            self.parked.push(ParkedResource {
+                resource,
+                waiting_on,
+            });
             None
         }
     }
@@ -242,7 +245,10 @@ impl<R> DeferRegistry<R> {
         if self.active_encoders.iter().any(|e| e.key == key) {
             return false;
         }
-        self.active_encoders.push(ActiveEncoder { key, callback: EncoderCallback::Guarded });
+        self.active_encoders.push(ActiveEncoder {
+            key,
+            callback: EncoderCallback::Guarded,
+        });
         true
     }
 
@@ -255,8 +261,10 @@ impl<R> DeferRegistry<R> {
             return None;
         }
         let token = Arc::new(AtomicBool::new(false));
-        self.active_encoders
-            .push(ActiveEncoder { key, callback: EncoderCallback::External(Arc::clone(&token)) });
+        self.active_encoders.push(ActiveEncoder {
+            key,
+            callback: EncoderCallback::External(Arc::clone(&token)),
+        });
         Some(token)
     }
 
@@ -393,8 +401,7 @@ mod wasm_defer {
 
     pub(super) fn track_encoder(encoder: &mut rune_gpu::CommandEncoder) {
         let key = encoder_key(encoder);
-        let Ok(Some(token)) =
-            DEFER.try_with(|cell| cell.borrow_mut().begin_external_encoder(key))
+        let Ok(Some(token)) = DEFER.try_with(|cell| cell.borrow_mut().begin_external_encoder(key))
         else {
             return;
         };
@@ -430,17 +437,25 @@ impl OwnedEncoder {
         let key = encoder_key(&encoder);
         #[cfg(target_arch = "wasm32")]
         wasm_defer::begin_guarded_encoder(key);
-        Self { key, encoder: Some(encoder) }
+        Self {
+            key,
+            encoder: Some(encoder),
+        }
     }
 
     #[inline]
     pub(crate) fn encoder_mut(&mut self) -> &mut rune_gpu::CommandEncoder {
-        self.encoder.as_mut().expect("OwnedEncoder inner encoder already taken")
+        self.encoder
+            .as_mut()
+            .expect("OwnedEncoder inner encoder already taken")
     }
 
     #[inline]
     pub(crate) fn submit(mut self, queue: &rune_gpu::Queue) -> rune_gpu::SubmissionIndex {
-        let encoder = self.encoder.take().expect("OwnedEncoder inner encoder already taken");
+        let encoder = self
+            .encoder
+            .take()
+            .expect("OwnedEncoder inner encoder already taken");
         let index = queue.submit([encoder.finish()]);
         drop(self);
         index

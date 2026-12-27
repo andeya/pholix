@@ -345,6 +345,8 @@ pub struct AppState {
     play_started_at: Option<std::time::Instant>,
     /// 第一次进入播放（媒体 Playing）距起播请求的毫秒数；只记一次。
     first_play_ms: Option<u128>,
+    /// 上一次渲染时的播放位置（秒）：音频无视频表面重绘信号，位置变化要靠这里触发重绘。
+    playback_clock: f64,
     /// 首次启动且没有用户配置时的内置推荐源；后台拉取结果。
     default_source: Option<Receiver<Result<DefaultSource, String>>>,
     /// 内置源成功载入后记住来源地址：相对插件路径按它补全。

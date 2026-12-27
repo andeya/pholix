@@ -21,7 +21,7 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_sniff(state);
     dirty |= state.refresh_player_controls(now);
     dirty |= poll_tick(state, now);
-    dirty |= poll_playback(state, now);
+    dirty |= poll_playback(state, now, tx);
     dirty |= poll_live_wait(state);
     dirty
 }
@@ -631,11 +631,22 @@ pub(crate) fn append_play_metric(
 }
 
 /// 播放页每帧：跳过片头片尾、预加载、历史落盘、播毕续播、失败回退。
-fn poll_playback(state: &mut AppState, now: f64) -> bool {
+fn poll_playback(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = state.note_first_play();
     let Some(snapshot) = playback_snapshot(state) else {
         return dirty;
     };
+    // 音频播放没有视频表面的逐帧唤醒：控制条可见且正在播放时每 250ms 让窗口 poll 一次，
+    // 位置变化再报告一次脏，进度与控制才会走字（控制条隐藏时画面无变化，不唤醒不重绘）。
+    if snapshot.playing && !snapshot.ended && state.player_controls_visible {
+        tx.wake_after(std::time::Duration::from_millis(250));
+    }
+    // 画面里会变的是整秒时钟（进度条 250ms 走不到一个像素）：整秒变化才重绘。
+    let second = snapshot.time.floor();
+    if state.player_controls_visible && second.is_finite() && second != state.playback_clock {
+        state.playback_clock = second;
+        dirty = true;
+    }
     let time = match skip_target(state, &snapshot) {
         Some(target) => {
             if let Some(clip) = state.media.as_ref() {
