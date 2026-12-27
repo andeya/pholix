@@ -821,7 +821,7 @@ impl DialogState {
                     state.activate();
                 }
             });
-        body = body.child(input);
+        body = body.child(pholix_ui::field_box(input, theme));
         dialog_field_error(body, field, index, theme)
     }
 }

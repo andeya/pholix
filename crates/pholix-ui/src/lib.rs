@@ -1274,6 +1274,23 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
         )
 }
 
+/// 表单输入框外壳：给原生 `text_input` 一个可见的描边与 44pt 高度，让「这里可以输入」一眼可见。
+/// 输入元素本身保留自己的 key、占位符与回调。
+#[must_use]
+pub fn field_box(input: El, theme: &Theme) -> El {
+    let pal = theme.tv();
+    row()
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .items_center()
+        .child(input.w_full())
+}
+
 /// 按钮/胶囊：28pt 圆角、1dp 柔描边、14sp 文字。
 #[must_use]
 pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
@@ -1597,14 +1614,6 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                             .h(2.0)
                             .radius(1.0)
                             .fill(Color::WHITE.alpha(0.35)),
-                    )
-                    .child(
-                        text(card.title.to_owned())
-                            .w_full()
-                            .font(tv::body_style())
-                            .color(Color::WHITE.alpha(0.92))
-                            .align(Align::Center)
-                            .max_lines(3),
                     ),
             ),
     };

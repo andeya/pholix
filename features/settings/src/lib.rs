@@ -2194,7 +2194,7 @@ impl SubtitleKeysState {
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
-            body = body.child(
+            body = body.child(pholix_ui::field_box(
                 text_input(&self.edits[index], type_::BODY.lh(24.0))
                     .key(format!("keys-field-{index}"))
                     .w_full()
@@ -2213,7 +2213,8 @@ impl SubtitleKeysState {
                             _ => false,
                         }
                     }),
-            );
+                theme,
+            ));
         }
         body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
             pholix_ui::t!("settings.save"),
@@ -2977,7 +2978,7 @@ impl TranslationServiceEditState {
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
-            body = body.child(
+            body = body.child(pholix_ui::field_box(
                 text_input(&field.edit, type_::BODY.lh(24.0))
                     .key(field.key)
                     .w_full()
@@ -2996,7 +2997,8 @@ impl TranslationServiceEditState {
                             _ => false,
                         }
                     }),
-            );
+                theme,
+            ));
         }
         if !self.fields.is_empty() {
             body = body.child(pholix_ui::tap_button(
@@ -3189,7 +3191,7 @@ impl TextSettingState {
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
-            .child(
+            .child(pholix_ui::field_box(
                 text_input(&self.edit, type_::BODY.lh(24.0))
                     .key(format!("{key}-field"))
                     .w_full()
@@ -3205,7 +3207,8 @@ impl TextSettingState {
                         }
                         false
                     }),
-            )
+                theme,
+            ))
             .child(pholix_ui::tap_button(
                 pholix_ui::t!("settings.save"),
                 format!("{key}-save"),

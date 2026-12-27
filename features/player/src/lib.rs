@@ -244,14 +244,14 @@ impl DanmakuSearchState {
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
-            .child(keyword)
+            .child(pholix_ui::field_box(keyword, theme))
             .child(
                 text(pholix_ui::t!("danmaku_search.episode"))
                     .key("danmaku-episode-label")
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             )
-            .child(episode)
+            .child(pholix_ui::field_box(episode, theme))
             .child(
                 row()
                     .key("danmaku-search-actions")

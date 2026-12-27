@@ -234,14 +234,12 @@ impl FavoritesState {
                 .vod_name
                 .as_deref()
                 .unwrap_or(pholix_ui::t!("history.unknown"));
-            let site = record.site_name.as_deref().unwrap_or("");
-            let site = (record.kind != 1 && !site.is_empty()).then_some(site);
             section_cards.push(pholix_ui::vod_card(
                 pholix_ui::PosterCard {
                     title: name,
                     remark: None,
                     year: None,
-                    site,
+                    site: None,
                     cover: self.covers.get(index).and_then(Option::as_ref),
                 },
                 self.cursor.selected() == Some(index),

@@ -530,6 +530,8 @@ pub struct AppState {
     tick: f64,
     wake: Wake,
     media: Option<Player>,
+    /// 仅 `--scene media` 取证打开：在页面根部挂视频表面与媒体状态，平时不进入真实界面。
+    media_probe: bool,
     /// 累计播放 15 秒后预取下一集。
     preloader: pholix_playback::preload::Preloader,
     preload_epoch: u64,
@@ -1119,7 +1121,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.open_me();
             }),
             ("error", |s: &mut AppState| {
-                s.set_error("无法读取配置：找不到本地配置文件 config.json");
+                s.set_error("网络连接失败，无法加载内容".to_owned());
             }),
             // 取证：真机/模拟器上验证系统 WebView 能挂进 `NativeView` 并拦到播放地址。
             // `PHOLIX_JXS` 指向解析站（拼在 `url` 前的绝对地址），首帧再启动（本地服务已起）。
@@ -1274,6 +1276,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("media", |s: &mut AppState| {
                 s.ensure_media();
+                s.media_probe = true;
             }),
             ("player", |s: &mut AppState| {
                 s.ensure_media();

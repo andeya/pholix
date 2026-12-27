@@ -49,6 +49,25 @@ pub struct PluginsState {
     note: String,
 }
 
+/// 插件崩溃日志里的 URL/堆栈没有空格；每 16 个非空白字符插入零宽断行点，避免撑破面板。
+fn soft_wrap(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + line.len() / 12);
+    let mut run = 0usize;
+    for ch in line.chars() {
+        out.push(ch);
+        if ch.is_whitespace() {
+            run = 0;
+            continue;
+        }
+        run += 1;
+        if run >= 16 {
+            out.push('\u{200B}');
+            run = 0;
+        }
+    }
+    out
+}
+
 impl PluginsState {
     #[must_use]
     pub fn new(entries: Vec<PluginEntry>, crashes: Vec<String>) -> Self {
@@ -165,7 +184,7 @@ impl PluginsState {
             );
             for (row, line) in self.crashes.iter().enumerate() {
                 body = body.child(
-                    text(line.clone())
+                    text(soft_wrap(line))
                         .key(format!("plugin-crash-{row}"))
                         .w_full()
                         .wrap()

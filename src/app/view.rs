@@ -408,7 +408,9 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
         _ => return special_view(state, dark, &theme),
     };
-    if let Some(clip) = &state.media {
+    if state.media_probe
+        && let Some(clip) = &state.media
+    {
         if video_picture_available() {
             root = root.child(
                 el().key("media-video")

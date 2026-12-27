@@ -4014,6 +4014,7 @@ fn video_surface_needs_native_metal_unless_headless() {
 fn media_scene_mounts_the_video_surface() {
     let mut state = AppState::default();
     state.ensure_media();
+    state.media_probe = true;
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
     assert!(rt.find("media-video").is_some(), "视频表面必须可定位");

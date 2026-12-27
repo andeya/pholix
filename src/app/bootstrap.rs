@@ -150,6 +150,7 @@ impl AppState {
             tick: 0.0,
             wake: Wake::default(),
             media: None,
+            media_probe: false,
             preloader: pholix_playback::preload::Preloader::new(),
             preload_epoch: 0,
             preload_target: None,
