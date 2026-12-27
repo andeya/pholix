@@ -1213,18 +1213,31 @@ fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
     let progress = duration
         .filter(|duration| *duration > 0.0)
         .map_or(0.0, |duration| (position / duration).clamp(0.0, 1.0)) as f32;
-    let track = el()
+    // 圆形滑块放在进度末端；最小宽度保证 0% 时也能看到一个可拖的圆点。
+    let track = row()
         .key("player-scrub-track")
         .w_full()
         .h(6.0)
         .radius(3.0)
         .fill(t.control_track)
+        .items_center()
         .child(
-            el().key("player-scrub-fill")
+            row()
+                .key("player-scrub-fill")
                 .h_full()
                 .w_frac(progress)
+                .min_w(12.0)
                 .radius(3.0)
-                .fill(t.indicator),
+                .fill(t.indicator)
+                .justify_end()
+                .items_center()
+                .child(
+                    el().key("player-scrub-knob")
+                        .w(12.0)
+                        .h(12.0)
+                        .radius(6.0)
+                        .fill(Color::WHITE),
+                ),
         );
     col()
         .key("player-scrub")
@@ -1238,7 +1251,14 @@ fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
         .on_step(player_scrub_step)
         .on_set_value(player_scrub_set)
         .on_drag(player_scrub_drag)
-        .child(track)
+        // 视觉轨道仍是 6pt，但整条可拖热区放大到 44pt 触摸最小高度的一半以上。
+        .child(
+            el().key("player-scrub-hit")
+                .w_full()
+                .h(24.0)
+                .center_y()
+                .child(track),
+        )
         .child(
             text(scrub_line(position, duration, state.player_from_live))
                 .key("player-scrub-text")
@@ -1329,6 +1349,27 @@ enum StageTone {
     Primary,
 }
 
+/// 播放页「更多设置」里的胶囊按钮：保持 44pt 触摸最小高度。
+fn player_chip(label: &str, key: &str, theme: &pholix_ui::Theme, tap: pholix_ui::Tap) -> El {
+    pholix_ui::tap_button(label, key.to_owned(), theme, tap).h(44.0)
+}
+
+/// 「更多设置」的分组：一行小标题 + 若干控制行。
+fn more_group(key: &str, title: &str, rows: Vec<El>, t: &tok::Theme) -> El {
+    let mut group = col().key(key).w_full().gap(8.0);
+    group = group.child(
+        text(title)
+            .key(format!("{key}-title"))
+            .w_full()
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    for row in rows {
+        group = group.child(row);
+    }
+    group
+}
+
 /// 播放页内的按钮：玻璃态（返回/上下集）或主操作实心态（播放/暂停）。
 fn stage_button(
     label: &str,
@@ -1343,8 +1384,8 @@ fn stage_button(
             Color::BLACK.alpha(0.58),
             Color::WHITE.alpha(0.36),
             Color::WHITE,
-            40.0,
-            20.0,
+            44.0,
+            22.0,
             rune::TextStyle::new(14.0, 600.0),
         ),
         StageTone::Primary => (
@@ -1598,11 +1639,17 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     } else {
         surface.child(player_no_picture_notice(buffering, &theme))
     };
+    // 展开「更多设置」时降低舞台下限，把高度让给控制坞。
+    let stage_min_h = if state.player_more && !state.player_from_live {
+        120.0
+    } else {
+        220.0
+    };
     let mut stage = el()
         .key("player-stage")
         .w_full()
         .grow(1.0)
-        .min_h(220.0)
+        .min_h(stage_min_h)
         .fill(Color::BLACK)
         .child(surface)
         .child(
@@ -1697,146 +1744,158 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         .items_center()
         .justify_center()
         .gap(8.0);
-    switch_controls = switch_controls.child(pholix_ui::tap_button(
-        if state.media.as_ref().is_some_and(rune::Player::muted) {
-            pholix_ui::t!("player.unmute")
-        } else {
-            pholix_ui::t!("player.mute")
-        },
-        "player-mute".to_owned(),
-        &theme,
-        pholix_ui::Tap::PlayerMute,
-    ));
-    if !state.player_from_live {
-        switch_controls = switch_controls.child(pholix_ui::tap_button(
-            if state.player_more {
-                pholix_ui::t!("player.less")
+    switch_controls = switch_controls.child(
+        pholix_ui::tap_button(
+            if state.media.as_ref().is_some_and(rune::Player::muted) {
+                pholix_ui::t!("player.unmute")
             } else {
-                pholix_ui::t!("player.more")
+                pholix_ui::t!("player.mute")
             },
-            "player-more".to_owned(),
+            "player-mute".to_owned(),
             &theme,
-            pholix_ui::Tap::PlayerMore,
-        ));
+            pholix_ui::Tap::PlayerMute,
+        )
+        .h(44.0),
+    );
+    if !state.player_from_live {
+        switch_controls = switch_controls.child(
+            pholix_ui::tap_button(
+                if state.player_more {
+                    pholix_ui::t!("player.less")
+                } else {
+                    pholix_ui::t!("player.more")
+                },
+                "player-more".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerMore,
+            )
+            .h(44.0),
+        );
     }
     let mut advanced_controls = row()
         .key("player-advanced-controls")
         .flex_wrap()
         .w_full()
         .gap(8.0);
+    let mut picture_controls = row()
+        .key("player-picture-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0);
     if !state.player_from_live {
         advanced_controls = advanced_controls
-            .child(pholix_ui::tap_button(
+            .child(player_chip(
                 if state.subtitle_on {
                     pholix_ui::t!("player.subtitle_on")
                 } else {
                     pholix_ui::t!("player.subtitle_off")
                 },
-                "player-subtitle-toggle".to_owned(),
+                "player-subtitle-toggle",
                 &theme,
                 pholix_ui::Tap::PlayerSubtitle,
             ))
-            .child(pholix_ui::tap_button(
+            .child(player_chip(
+                &state
+                    .subtitle_track_label()
+                    .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
+                "player-subtitle-track",
+                &theme,
+                pholix_ui::Tap::PlayerSubtitleTrack,
+            ))
+            .child(player_chip(
                 if state.danmaku_on {
                     pholix_ui::t!("player.danmaku_on")
                 } else {
                     pholix_ui::t!("player.danmaku_off")
                 },
-                "player-danmaku-toggle".to_owned(),
+                "player-danmaku-toggle",
                 &theme,
                 pholix_ui::Tap::PlayerDanmaku,
-            ))
-            .child(pholix_ui::tap_button(
-                &state
-                    .subtitle_track_label()
-                    .unwrap_or_else(|| pholix_ui::t!("player.subtitle_tracks").to_owned()),
-                "player-subtitle-track".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerSubtitleTrack,
-            ))
-            .child(pholix_ui::tap_button(
-                scale_label(state.scale_mode()),
-                "player-scale-toggle".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerScale,
-            ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("player.slower"),
-                "player-slower".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerSlower,
-            ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("player.faster"),
-                "player-faster".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerFaster,
-            ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("player.share"),
-                "player-share".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerShare,
-            ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("player.audio_effect"),
-                "player-audio-effect".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerAudioEffect,
-            ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("player.voice_subtitle"),
-                "player-voice-subtitle".to_owned(),
-                &theme,
-                pholix_ui::Tap::PlayerVoiceSubtitle,
             ));
         if let Some(label) = state.danmaku_track_label() {
-            advanced_controls = advanced_controls.child(pholix_ui::tap_button(
+            advanced_controls = advanced_controls.child(player_chip(
                 &label,
-                "player-danmaku-track".to_owned(),
+                "player-danmaku-track",
                 &theme,
                 pholix_ui::Tap::PlayerDanmakuTrack,
             ));
         }
-        advanced_controls = advanced_controls.child(pholix_ui::tap_button(
+        advanced_controls = advanced_controls.child(player_chip(
             pholix_ui::t!("danmaku_search.title"),
-            "player-danmaku-search".to_owned(),
+            "player-danmaku-search",
             &theme,
             pholix_ui::Tap::PlayerDanmakuSearch,
         ));
+        picture_controls = picture_controls
+            .child(player_chip(
+                scale_label(state.scale_mode()),
+                "player-scale-toggle",
+                &theme,
+                pholix_ui::Tap::PlayerScale,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.slower"),
+                "player-slower",
+                &theme,
+                pholix_ui::Tap::PlayerSlower,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.faster"),
+                "player-faster",
+                &theme,
+                pholix_ui::Tap::PlayerFaster,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.audio_effect"),
+                "player-audio-effect",
+                &theme,
+                pholix_ui::Tap::PlayerAudioEffect,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.voice_subtitle"),
+                "player-voice-subtitle",
+                &theme,
+                pholix_ui::Tap::PlayerVoiceSubtitle,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.share"),
+                "player-share",
+                &theme,
+                pholix_ui::Tap::PlayerShare,
+            ));
     }
     let subtitle_controls = row()
         .key("player-subtitle-controls")
         .flex_wrap()
         .w_full()
         .gap(8.0)
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.local_subtitle"),
-            "player-local-subtitle".to_owned(),
+            "player-local-subtitle",
             &theme,
             pholix_ui::Tap::PlayerLocalSubtitle,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.export_subtitle"),
-            "player-subtitle-export".to_owned(),
+            "player-subtitle-export",
             &theme,
             pholix_ui::Tap::PlayerSubtitleExport,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.translate_subtitle"),
-            "player-subtitle-translate".to_owned(),
+            "player-subtitle-translate",
             &theme,
             pholix_ui::Tap::PlayerSubtitleTranslate,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.subtitle_earlier"),
-            "player-subtitle-earlier".to_owned(),
+            "player-subtitle-earlier",
             &theme,
             pholix_ui::Tap::PlayerSubtitleEarlier,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.subtitle_later"),
-            "player-subtitle-later".to_owned(),
+            "player-subtitle-later",
             &theme,
             pholix_ui::Tap::PlayerSubtitleLater,
         ));
@@ -1845,35 +1904,35 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         .flex_wrap()
         .w_full()
         .gap(8.0)
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             &skip_label(
                 pholix_ui::t!("player.opening"),
                 pholix_ui::t!("player.opening_auto"),
                 state.skip_opening,
             ),
-            "player-opening".to_owned(),
+            "player-opening",
             &theme,
             pholix_ui::Tap::PlayerOpening,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.opening_reset"),
-            "player-opening-reset".to_owned(),
+            "player-opening-reset",
             &theme,
             pholix_ui::Tap::PlayerOpeningReset,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             &skip_label(
                 pholix_ui::t!("player.ending"),
                 pholix_ui::t!("player.ending_auto"),
                 state.skip_ending,
             ),
-            "player-ending".to_owned(),
+            "player-ending",
             &theme,
             pholix_ui::Tap::PlayerEnding,
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.ending_reset"),
-            "player-ending-reset".to_owned(),
+            "player-ending-reset",
             &theme,
             pholix_ui::Tap::PlayerEndingReset,
         ));
@@ -1882,27 +1941,27 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         .flex_wrap()
         .w_full()
         .gap(8.0)
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.prev_frame"),
-            "player-step-back".to_owned(),
+            "player-step-back",
             &theme,
             pholix_ui::Tap::PlayerStep(-1),
         ))
-        .child(pholix_ui::tap_button(
+        .child(player_chip(
             pholix_ui::t!("player.next_frame"),
-            "player-step-forward".to_owned(),
+            "player-step-forward",
             &theme,
             pholix_ui::Tap::PlayerStep(1),
         ))
         .child(
             if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
-                pholix_ui::tap_button(
+                player_chip(
                     if clip.is_picture_in_picture() {
                         pholix_ui::t!("player.exit_pip")
                     } else {
                         pholix_ui::t!("player.pip")
                     },
-                    "player-pip".to_owned(),
+                    "player-pip",
                     &theme,
                     pholix_ui::Tap::PlayerPip,
                 )
@@ -1932,11 +1991,34 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         if let Some(picker_controls) = player_picker_controls(state, &theme) {
             dock = dock.child(picker_controls);
         }
-        dock = dock
-            .child(advanced_controls)
-            .child(subtitle_controls)
-            .child(skip_controls)
-            .child(frame_controls);
+        // 高级项按组放进可滚动面板：内容多时在面板内滚动，不溢出视口。
+        let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
+        dock = dock.child(
+            col()
+                .key("player-more-panel")
+                .w_full()
+                .gap(10.0)
+                .max_h(more_max_h)
+                .scroll(rune::ScrollSpec::default())
+                .child(more_group(
+                    "player-group-subtitle",
+                    pholix_ui::t!("player.group_subtitle"),
+                    vec![advanced_controls, subtitle_controls],
+                    &t,
+                ))
+                .child(more_group(
+                    "player-group-picture",
+                    pholix_ui::t!("player.group_picture"),
+                    vec![picture_controls],
+                    &t,
+                ))
+                .child(more_group(
+                    "player-group-playback",
+                    pholix_ui::t!("player.group_playback"),
+                    vec![skip_controls, frame_controls],
+                    &t,
+                )),
+        );
         if pholix_ui::responsive::show_shortcuts() {
             dock = dock.child(
                 text(pholix_ui::t!("player.help"))

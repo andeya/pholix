@@ -1279,6 +1279,14 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.ensure_media();
                 s.screen = Screen::Player;
             }),
+            // 播放页「更多设置」展开态：验收高级控制按钮的换行与高度。
+            ("player-more", |s: &mut AppState| {
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_more = true;
+            }),
             // 播放页内错误层：全部线路与换源都失败时的重试/换源/返回。
             ("player-error", |s: &mut AppState| {
                 s.detail = Some(DetailState::new(pholix_core::model::Vod {

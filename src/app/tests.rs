@@ -3921,6 +3921,22 @@ fn exhausted_fallback_hides_switch_and_player_dock() {
 }
 
 #[test]
+fn player_back_closes_the_more_panel_before_leaving() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_back: Screen::Detail,
+        player_more: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.back(), "第一次返回只收起更多设置");
+    assert!(!state.player_more);
+    assert_eq!(state.screen, Screen::Player);
+    assert!(state.back(), "再按一次返回才离开播放页");
+    assert_eq!(state.screen, Screen::Detail);
+}
+
+#[test]
 fn player_error_back_returns_to_the_previous_screen() {
     let mut state = AppState {
         screen: Screen::Player,

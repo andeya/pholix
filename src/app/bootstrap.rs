@@ -829,6 +829,11 @@ impl AppState {
             }
             return true;
         }
+        // 展开的「更多设置」是播放页内的一层：返回先收起它，再退出播放。
+        if self.screen == Screen::Player && self.player_more {
+            self.player_more = false;
+            return true;
+        }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
             return true;
         }
