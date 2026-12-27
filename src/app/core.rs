@@ -109,9 +109,12 @@ impl AppState {
                         .search
                         .as_ref()
                         .is_some_and(|search| search.is_query(&keyword))
-                        && let Some(search) = self.search.as_mut()
                     {
-                        search.append_hits(feature_search_hits(hits));
+                        let hits = feature_search_hits(hits);
+                        self.queue_search_covers(&hits);
+                        if let Some(search) = self.search.as_mut() {
+                            search.append_hits(hits);
+                        }
                         dirty = true;
                     }
                 }

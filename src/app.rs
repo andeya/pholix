@@ -1212,6 +1212,16 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     demo_search_hit("站点乙", "示例影片一", "", ""),
                     demo_search_hit("站点乙", "示例影片二", "更新至 12 集", "2025"),
                 ]);
+                let cache = rune::ImageCache::new(Arc::new(|| {}));
+                let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
+                search.set_cover(
+                    &pholix_feature_search::title_key("示例影片一"),
+                    cache.load(bytes),
+                );
+                search.set_cover(
+                    &pholix_feature_search::title_key("示例影片二"),
+                    cache.load(bytes),
+                );
                 s.search = Some(search);
                 s.screen = Screen::Search;
             }),

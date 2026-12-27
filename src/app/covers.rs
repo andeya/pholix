@@ -90,9 +90,37 @@ impl AppState {
             );
         }
     }
+    /// 搜索结果封面入队：按片名去重（已有封面或在途的不再排）。
+    pub(crate) fn queue_search_covers(&mut self, hits: &[SearchHit]) {
+        for hit in hits {
+            let pic = hit.vod.vod_pic.clone();
+            if pic.trim().is_empty() {
+                continue;
+            }
+            let key = pholix_feature_search::title_key(&hit.vod.vod_name);
+            if key.is_empty() {
+                continue;
+            }
+            if self
+                .search
+                .as_ref()
+                .is_some_and(|search| search.has_cover(&key))
+            {
+                continue;
+            }
+            if self
+                .cover_queue
+                .iter()
+                .any(|job| job.slot == CoverSlot::Search(key.clone()))
+            {
+                continue;
+            }
+            self.enqueue_cover(CoverSlot::Search(key), &pic, &hit.site.header);
+        }
+    }
     /// 把字节解码成 Rune 图像并放进对应页面；目标页已离开时丢弃。
     pub(crate) fn set_cover(&mut self, slot: CoverSlot, bytes: Vec<u8>) -> bool {
-        if !self.cover_visible(slot) {
+        if !self.cover_visible(&slot) {
             return false;
         }
         let waker: Waker = self
@@ -101,7 +129,7 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| Arc::new(|| {}) as Waker);
         let image = rune::ImageCache::new(waker).load(bytes);
-        self.store_cover(slot, image)
+        self.store_cover(&slot, image)
     }
     /// 把解码好的海报写进扁平下标对应的（货架，列）；换批后下标对不上则丢弃。
     pub(crate) fn store_home_shelf_cover(&mut self, flat: usize, image: rune::Image) -> bool {
@@ -115,19 +143,20 @@ impl AppState {
         false
     }
     /// 只有当前页面的槽位才值得解码封面。
-    pub(crate) fn cover_visible(&self, slot: CoverSlot) -> bool {
+    pub(crate) fn cover_visible(&self, slot: &CoverSlot) -> bool {
         match slot {
             CoverSlot::Detail => self.screen == Screen::Detail,
             CoverSlot::List(_) => self.screen == Screen::List,
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
+            CoverSlot::Search(_) => self.screen == Screen::Search,
             CoverSlot::HomeHistory(_) | CoverSlot::HomeShelf(_) => self.screen == Screen::Home,
             CoverSlot::Wall => true,
         }
     }
     /// 解码好的封面写进对应槽位。
-    pub(crate) fn store_cover(&mut self, slot: CoverSlot, image: rune::Image) -> bool {
+    pub(crate) fn store_cover(&mut self, slot: &CoverSlot, image: rune::Image) -> bool {
         match slot {
             CoverSlot::Detail => {
                 let Some(detail) = self.detail.as_mut() else {
@@ -139,21 +168,28 @@ impl AppState {
             CoverSlot::List(index) => self
                 .list
                 .as_mut()
-                .is_some_and(|list| list.set_cover(index, image)),
+                .is_some_and(|list| list.set_cover(*index, image)),
             CoverSlot::Live(index) => self
                 .live
                 .as_mut()
-                .is_some_and(|live| live.set_cover(index, image)),
+                .is_some_and(|live| live.set_cover(*index, image)),
             CoverSlot::History(index) => self
                 .history_state
                 .as_mut()
-                .is_some_and(|history| history.set_cover(index, image)),
+                .is_some_and(|history| history.set_cover(*index, image)),
             CoverSlot::Favorite(index) => self
                 .favorites_state
                 .as_mut()
-                .is_some_and(|favorites| favorites.set_cover(index, image)),
-            CoverSlot::HomeHistory(index) => self.home.set_history_cover(index, image),
-            CoverSlot::HomeShelf(flat) => self.store_home_shelf_cover(flat, image),
+                .is_some_and(|favorites| favorites.set_cover(*index, image)),
+            CoverSlot::Search(key) => {
+                let Some(search) = self.search.as_mut() else {
+                    return false;
+                };
+                search.set_cover(key, image);
+                true
+            }
+            CoverSlot::HomeHistory(index) => self.home.set_history_cover(*index, image),
+            CoverSlot::HomeShelf(flat) => self.store_home_shelf_cover(*flat, image),
             CoverSlot::Wall => {
                 self.home.set_wall(image);
                 true

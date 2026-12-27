@@ -129,14 +129,16 @@ impl DepotState {
     }
 }
 
-/// 封面目标：详情页与三种列表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 封面目标：详情页、列表与搜索结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverSlot {
     Detail,
     List(usize),
     Live(usize),
     History(usize),
     Favorite(usize),
+    /// 搜索结果封面：键为片名归一化（[`pholix_feature_search::title_key`]）。
+    Search(String),
     /// 首页最近观看横条；换批时旧下标结果丢弃。
     HomeHistory(usize),
     /// 首页推荐货架海报：扁平下标与 [`pholix_feature_home::HomeState`] 的货架顺序一致。

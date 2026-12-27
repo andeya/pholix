@@ -43,6 +43,8 @@ pub enum SearchAction {
 pub struct SearchState {
     input: TextEdit,
     hits: Vec<SearchHit>,
+    /// 结果封面：按 [`title_key`] 索引，跨站合并与排序后仍对得上。
+    covers: std::collections::HashMap<String, rune::Image>,
     cursor: ListCursor,
     action: Option<SearchAction>,
     loading: bool,
@@ -63,6 +65,7 @@ impl Default for SearchState {
         Self {
             input: TextEdit::new(""),
             hits: Vec::new(),
+            covers: std::collections::HashMap::new(),
             cursor: ListCursor::new(0),
             action: None,
             loading: false,
@@ -162,6 +165,7 @@ impl SearchState {
         self.searched = Some(keyword.to_owned());
         self.loading = true;
         self.hits.clear();
+        self.covers.clear();
         self.cursor = ListCursor::new(0);
     }
 
@@ -169,6 +173,7 @@ impl SearchState {
     /// 精确匹配关键词的片名排在前面；光标回到第一条。
     pub fn set_hits(&mut self, hits: Vec<SearchHit>) {
         self.hits.clear();
+        self.covers.clear();
         self.merge_hits(hits);
         self.sort_hits();
         self.cursor = ListCursor::new(self.hits.len());
@@ -252,6 +257,23 @@ impl SearchState {
         &self.hits
     }
 
+    /// 写入一条结果的封面（键为 [`title_key`]）；合并/排序不改变命中键。
+    pub fn set_cover(&mut self, key: &str, cover: rune::Image) {
+        self.covers.insert(key.to_owned(), cover);
+    }
+
+    /// 该键是否已有封面（入队去重，避免重复下载）。
+    #[must_use]
+    pub fn has_cover(&self, key: &str) -> bool {
+        self.covers.contains_key(key)
+    }
+
+    /// 一条结果的封面；没有时为 `None`（卡片显示占位）。
+    #[must_use]
+    pub fn cover_for(&self, name: &str) -> Option<&rune::Image> {
+        self.covers.get(&title_key(name))
+    }
+
     /// 当前选中结果行的元素键。
     #[must_use]
     pub fn selection_key(&self) -> Option<String> {
@@ -320,6 +342,7 @@ impl SearchState {
         }
         self.set_input(word);
         self.hits.clear();
+        self.covers.clear();
         self.cursor = ListCursor::new(0);
         self.searched = None;
         self.action = Some(SearchAction::Start(word.to_owned()));
@@ -604,7 +627,7 @@ impl SearchState {
                     remark: Some(&hit.vod.vod_remarks),
                     year: Some(&hit.vod.vod_year),
                     site: source_label.as_deref(),
-                    cover: None,
+                    cover: self.cover_for(name),
                 },
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),
@@ -818,8 +841,9 @@ fn search_key<S: 'static>(
         })
 }
 
-/// 片名归一化：去空白、忽略大小写，用于跨站合并同名结果。
-fn title_key(name: &str) -> String {
+/// 跨站合并键：去空白并小写（片名大小写/空格差异视为同一部）。
+/// app 的搜索封面也用它做槽位键，保证合并与排序后仍对得上。
+pub fn title_key(name: &str) -> String {
     name.chars()
         .filter(|ch| !ch.is_whitespace())
         .flat_map(char::to_lowercase)

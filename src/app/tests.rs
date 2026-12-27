@@ -652,6 +652,36 @@ fn search_input_accepts_clicks_and_typing_in_app_state() {
 }
 
 #[test]
+fn search_results_render_covers_once_loaded() {
+    let icon = rune::ImageCache::new(Arc::new(|| {}) as Waker)
+        .load(&include_bytes!("../../assets/icon-256.png")[..]);
+    let mut search = SearchState::default();
+    search.set_hits(feature_search_hits(vec![catalog::SearchHit {
+        site: site("a", "甲站"),
+        vod: Vod {
+            vod_name: "空枪".to_owned(),
+            vod_remarks: "HD国语".to_owned(),
+            vod_year: "2026".to_owned(),
+            ..Vod::default()
+        },
+    }]));
+    let key = pholix_feature_search::title_key("空枪");
+    search.set_cover(&key, icon);
+    let state = AppState {
+        screen: Screen::Search,
+        search: Some(search),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("search-0").is_some(), "搜索结果卡片应渲染");
+    assert!(
+        rt.find("search-0-cover").is_some(),
+        "搜索结果的封面加载后应显示，而不是只剩占位"
+    );
+}
+
+#[test]
 fn share_page_urls_are_not_media_urls() {
     assert!(looks_like_media_url(
         "https://cdn.example/20261227/index.m3u8?sign=abc"

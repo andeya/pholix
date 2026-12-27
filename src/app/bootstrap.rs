@@ -999,10 +999,14 @@ impl AppState {
                 true
             }
             Loaded::Search(hits) => {
-                let Some(search) = self.search.as_mut() else {
+                if self.search.is_none() {
                     return false;
-                };
-                search.set_hits(feature_search_hits(hits));
+                }
+                let hits = feature_search_hits(hits);
+                self.queue_search_covers(&hits);
+                if let Some(search) = self.search.as_mut() {
+                    search.set_hits(hits);
+                }
                 self.screen == Screen::Search
             }
             Loaded::Failed(message) => {
