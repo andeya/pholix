@@ -357,6 +357,8 @@
   "log.remote_subtitle_failed": "遙控：讀取字幕失敗 {{error}}",
   "log.remote_subtitle_loaded": "遙控：載入字幕 {{name}}",
   "log.share": "分享：開啟 {{url}}",
+  "log.sniff_fail": "頁面嗅探失敗：{{message}}",
+  "log.sniff_hit": "頁面嗅探：播放 {{url}}",
   "log.sync_receive_history": "同步：接收歷史 {{count}} 筆{{suffix}}",
   "log.sync_receive_keep": "同步：接收收藏 {{count}} 筆{{suffix}}",
   "log.sync_send": "同步：向 {{device}} 傳送{{label}} {{count}} 筆{{suffix}}",

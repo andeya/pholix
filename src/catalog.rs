@@ -705,6 +705,186 @@ pub fn parse_json(
     })
 }
 
+/// 分享页/播放页的嗅探上限：只读前 256 KiB 的 HTML，够拿到页面里的媒体地址。
+const SNIFF_BODY_LIMIT: usize = 256 * 1024;
+
+/// 抓取疑似播放页/分享页的地址，从 HTML 源码里找出真正的媒体地址。
+///
+/// 社区采集站的剧集地址常常是 `/share/<id>` 这样的播放页（`<script>` 里藏
+/// `const url = "/xxx/index.m3u8?sign=…"`），直接交给播放器只会报「没有音轨」。
+/// 这里先抓一层页面：HTML 里找到 `.m3u8/.mp4/...` 就换成该地址；返回的不是 HTML
+/// （直接就是媒体流）则原样交给播放器。
+pub fn sniff_media(
+    page_url: String,
+    headers: std::collections::BTreeMap<String, String>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        let mut options = pholix_net::options::RequestOptions::default();
+        for (name, value) in &headers {
+            options.headers.insert(name.clone(), value.clone());
+        }
+        let mut request = pholix_net::http::Request::new(page_url.clone());
+        request.options = options;
+        let content_type;
+        let body;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut stream = with_client(|client| {
+                client
+                    .open_stream(&request)
+                    .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+            })?;
+            if !(200..300).contains(&stream.status) {
+                return Err(pholix_spider::SpiderError::new(format!(
+                    "HTTP {}",
+                    stream.status
+                )));
+            }
+            content_type = stream
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                .and_then(|(_, values)| values.first())
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_default();
+            // 声明不是文本页面的响应（视频流、二进制）不必读正文：原样交给播放器。
+            if !content_type.is_empty()
+                && !content_type.contains("html")
+                && !content_type.contains("text/plain")
+                && !content_type.contains("json")
+            {
+                return Ok(Loaded::Parsed {
+                    url: page_url,
+                    header: headers,
+                });
+            }
+            let mut bytes = Vec::new();
+            let mut buffer = [0u8; 8192];
+            while bytes.len() < SNIFF_BODY_LIMIT {
+                let read = stream
+                    .read(&mut buffer)
+                    .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))?;
+                if read == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            body = String::from_utf8_lossy(&bytes).into_owned();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let response = with_client(|client| {
+                client
+                    .execute(&request)
+                    .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+            })?;
+            content_type = response
+                .header("content-type")
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            body = response.text();
+        }
+        let _ = &content_type;
+        if let Some(media) = extract_media_url(&page_url, &body) {
+            return Ok(Loaded::Parsed {
+                url: media,
+                header: headers,
+            });
+        }
+        if body.trim_start().starts_with('<') {
+            return Err(pholix_spider::SpiderError::new(
+                "页面里没有找到可播放的视频地址",
+            ));
+        }
+        Ok(Loaded::Parsed {
+            url: page_url,
+            header: headers,
+        })
+    })
+}
+
+/// 分享页里常见的媒体扩展名，按优先级依次找。
+const MEDIA_SUFFIXES: [&str; 4] = [".m3u8", ".mp4", ".flv", ".mkv"];
+
+/// 从 HTML 源码里找第一个可播放的媒体地址；相对路径按页面地址补全。
+fn extract_media_url(base: &str, html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    for suffix in MEDIA_SUFFIXES {
+        let mut from = 0;
+        while let Some(offset) = html.get(from..).and_then(|rest| rest.find(suffix)) {
+            let start = from + offset;
+            let end = start + suffix.len();
+            let right = end
+                + bytes[end..]
+                    .iter()
+                    .take_while(|b| {
+                        !matches!(
+                            b,
+                            b'"' | b'\''
+                                | b' '
+                                | b'<'
+                                | b'>'
+                                | b')'
+                                | b'\\'
+                                | b'\n'
+                                | b'\r'
+                                | b'}'
+                                | b']'
+                                | b','
+                        )
+                    })
+                    .count();
+            let left = bytes[..start]
+                .iter()
+                .rev()
+                .take_while(|b| {
+                    !matches!(
+                        b,
+                        b'"' | b'\''
+                            | b' '
+                            | b'<'
+                            | b'>'
+                            | b'('
+                            | b'{'
+                            | b'['
+                            | b','
+                            | b'='
+                            | b'\\'
+                            | b'\n'
+                            | b'\r'
+                    )
+                })
+                .count();
+            let raw = &html[start - left..right];
+            if let Some(url) = resolve_media_url(base, raw) {
+                return Some(url);
+            }
+            from = end;
+        }
+    }
+    None
+}
+
+/// 候选地址补全：绝对地址原样，协议相对补 https，其它按页面地址拼接。
+fn resolve_media_url(base: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return Some(raw.to_owned());
+    }
+    if let Some(rest) = raw.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    url::Url::parse(base)
+        .ok()?
+        .join(raw)
+        .ok()
+        .map(|url| url.to_string())
+}
+
 /// 直播源 JS 插件：在 `live.api` 非空时调用 `spider.liveContent(live.url)`。
 ///
 /// # Errors
@@ -2691,5 +2871,69 @@ mod feed_tests {
     #[test]
     fn home_feed_with_no_sites_returns_none() {
         assert!(home_feed(Vec::new(), None).is_none());
+    }
+}
+
+/// 分享页嗅探的纯解析部分：给定页面 HTML，找出真实媒体地址。
+#[cfg(test)]
+mod sniff_tests {
+    use super::*;
+
+    #[test]
+    fn share_page_script_url_is_resolved_against_the_page_host() {
+        let html = r#"<!DOCTYPE html><html><head><script>
+        const vid = "bbc38e106af6bea9681ffb3609c50cbd";
+        const url = "/20261227/49472_bbc38e10/index.m3u8?sign=f763481859881b04ad8086521b74fde2";
+        </script></head></html>"#;
+        let found = extract_media_url("https://setup.ffzy-ting.com/share/bbc38e10", html);
+        assert_eq!(
+            found.as_deref(),
+            Some(
+                "https://setup.ffzy-ting.com/20261227/49472_bbc38e10/index.m3u8?sign=f763481859881b04ad8086521b74fde2"
+            )
+        );
+    }
+
+    #[test]
+    fn absolute_and_protocol_relative_media_urls_are_kept() {
+        let absolute = r#"<video src="https://cdn.example.com/a/b.mp4?token=1"></video>"#;
+        assert_eq!(
+            extract_media_url("https://site.example/play", absolute).as_deref(),
+            Some("https://cdn.example.com/a/b.mp4?token=1")
+        );
+        let relative_scheme = r#"<source src="//cdn.example.com/list.m3u8">"#;
+        assert_eq!(
+            extract_media_url("http://site.example/share/1", relative_scheme).as_deref(),
+            Some("https://cdn.example.com/list.m3u8")
+        );
+    }
+
+    #[test]
+    fn a_page_without_media_yields_none() {
+        let html = "<html><body>404 找不到页面</body></html>";
+        assert!(extract_media_url("https://site.example/share/x", html).is_none());
+    }
+
+    /// 联网：非凡采集分享页 → 真实 m3u8（社区默认源的典型形态）。
+    /// `cargo test -p pholix-app --lib real_share_page_sniff -- --ignored --nocapture`
+    #[test]
+    #[ignore = "联网：非凡采集分享页嗅探"]
+    fn real_share_page_sniff() {
+        let rx = sniff_media(
+            "https://setup.ffzy-ting.com/share/bbc38e106af6bea9681ffb3609c50cbd".to_owned(),
+            std::collections::BTreeMap::new(),
+            None,
+        )
+        .expect("spawn sniff");
+        let loaded = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("sniff result");
+        match loaded {
+            Loaded::Parsed { url, .. } => {
+                assert!(url.contains(".m3u8"), "应嗅探到 m3u8，实际 {url}");
+                eprintln!("sniffed: {url}");
+            }
+            other => panic!("sniff failed: {other:?}"),
+        }
     }
 }

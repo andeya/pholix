@@ -189,9 +189,41 @@ impl AppState {
             return;
         };
         let source = source.as_str();
+        // 分享页/播放页（非媒体扩展名）：先嗅探页面里的真实媒体地址，再起播。
+        if !self.player_from_live
+            && !looks_like_media_url(source)
+            && self.start_sniff_play(source, header, preloadable)
+        {
+            return;
+        }
+        self.start_player_media(source, header, preloadable);
+    }
+    /// 已完成嗅探/解析的媒体地址直接建播放器。
+    pub(crate) fn start_player_media(
+        &mut self,
+        source: &str,
+        header: &std::collections::BTreeMap<String, String>,
+        preloadable: bool,
+    ) {
         let clip = new_clip(source, header);
         self.start_player_clip(source, clip, header);
         self.begin_preload_watch(preloadable);
+    }
+    /// 发起页面嗅探；后台结果由 `poll_sniff` 收回。返回是否已挂上等待。
+    pub(crate) fn start_sniff_play(
+        &mut self,
+        source: &str,
+        header: &std::collections::BTreeMap<String, String>,
+        preloadable: bool,
+    ) -> bool {
+        let Some(rx) = catalog::sniff_media(source.to_owned(), header.clone(), self.wake.0.clone())
+        else {
+            return false;
+        };
+        self.sniff_pending = Some(rx);
+        self.sniff_resume = Some((source.to_owned(), header.clone(), preloadable));
+        self.preloader.clear();
+        true
     }
     /// 接管已有播放器（预取命中或新建）；起播位置与偏好在这里统一应用。
     pub(crate) fn start_player_clip(
@@ -353,6 +385,11 @@ impl AppState {
             }
             return;
         }
+        // 分享页没法直接预取（要先嗅探出真实地址），等真正起播再预取下一集。
+        if !looks_like_media_url(&episode_url) {
+            self.preloader.clear();
+            return;
+        }
         let clip = new_clip(&episode_url, &site.header);
         clip.preload();
         self.preload_target = Some(PreloadedVod {
@@ -429,7 +466,7 @@ impl AppState {
             .or_else(|| url.values.first())
             .map(|value| value.v.clone())
             .unwrap_or_default();
-        if source.is_empty() {
+        if source.is_empty() || !looks_like_media_url(&source) {
             self.clear_preload();
             return;
         }

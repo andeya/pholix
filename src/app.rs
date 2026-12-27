@@ -426,6 +426,10 @@ pub struct AppState {
     player_more: bool,
     /// 电视遥控菜单的光标；`None` 表示菜单收起。
     player_remote_menu: Option<usize>,
+    /// 分享页/播放页嗅探的在途请求（HTML → 真实媒体地址）。
+    sniff_pending: Option<Receiver<Loaded>>,
+    /// 嗅探成功后继续起播所需的上下文：源地址、请求头、是否可预取。
+    sniff_resume: Option<(String, std::collections::BTreeMap<String, String>, bool)>,
     /// 播放页控件是否可见：播放中 3 秒无操作后隐藏，任意按键/点击/暂停时恢复。
     player_controls_visible: bool,
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。

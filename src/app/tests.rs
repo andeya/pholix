@@ -652,6 +652,73 @@ fn search_input_accepts_clicks_and_typing_in_app_state() {
 }
 
 #[test]
+fn share_page_urls_are_not_media_urls() {
+    assert!(looks_like_media_url(
+        "https://cdn.example/20261227/index.m3u8?sign=abc"
+    ));
+    assert!(looks_like_media_url("https://cdn.example/a/b.mp4"));
+    assert!(!looks_like_media_url(
+        "https://setup.ffzy-ting.com/share/bbc38e106af6bea9681ffb3609c50cbd"
+    ));
+    assert!(!looks_like_media_url("https://site.example/play.php?url=x"));
+}
+
+#[test]
+fn sniffed_media_url_replaces_the_share_page_when_playing() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_back: Screen::Detail,
+        ..AppState::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    tx.send(Loaded::Parsed {
+        url: "https://setup.ffzy-ting.com/20261227/49472/index.m3u8?sign=x".to_owned(),
+        header: std::collections::BTreeMap::new(),
+    })
+    .unwrap();
+    state.sniff_pending = Some(rx);
+    state.sniff_resume = Some((
+        "https://setup.ffzy-ting.com/share/bbc38e10".to_owned(),
+        std::collections::BTreeMap::new(),
+        true,
+    ));
+    assert!(poll::poll_sniff(&mut state), "嗅探结果到达应刷新状态");
+    assert!(state.sniff_pending.is_none(), "结果消费后清空等待槽");
+    assert!(state.media.is_some(), "嗅探出媒体地址后应立即建播放器");
+    assert!(
+        state
+            .logs
+            .iter()
+            .any(|line| line.contains("49472/index.m3u8")),
+        "日志记录嗅探到的真实地址"
+    );
+}
+
+#[test]
+fn sniff_failure_falls_back_to_the_original_source() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_back: Screen::Detail,
+        ..AppState::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    tx.send(Loaded::Failed("页面里没有找到可播放的视频地址".to_owned()))
+        .unwrap();
+    state.sniff_pending = Some(rx);
+    state.sniff_resume = Some((
+        "https://setup.ffzy-ting.com/share/bbc38e10".to_owned(),
+        std::collections::BTreeMap::new(),
+        false,
+    ));
+    assert!(poll::poll_sniff(&mut state));
+    assert!(
+        state.media.is_some(),
+        "嗅探失败仍退回原地址起播（由播放器报错）"
+    );
+    assert!(state.sniff_resume.is_none());
+}
+
+#[test]
 fn settings_group_opens_with_the_enter_key() {
     let state = AppState {
         screen: Screen::Settings,

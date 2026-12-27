@@ -18,6 +18,7 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_danmaku(state);
     dirty |= poll_voice_subtitle(state);
     dirty |= poll_page_load(state);
+    dirty |= poll_sniff(state);
     dirty |= state.refresh_player_controls(now);
     dirty |= poll_tick(state, now);
     dirty |= poll_playback(state, now);
@@ -481,6 +482,51 @@ fn poll_page_load(state: &mut AppState) -> bool {
         dirty = true;
     }
     dirty
+}
+/// 分享页嗅探结果：拿到真实媒体地址就起播；失败退回原地址，交给播放器给用户一句错误。
+pub(super) fn poll_sniff(state: &mut AppState) -> bool {
+    if state.screen != Screen::Player {
+        state.sniff_pending = None;
+        state.sniff_resume = None;
+        return false;
+    }
+    let Some(rx) = state.sniff_pending.take() else {
+        return false;
+    };
+    match rx.try_recv() {
+        Ok(Loaded::Parsed { url, header }) => {
+            state.push_log(pholix_ui::tf!("log.sniff_hit", ("url", &url)));
+            let preloadable = state
+                .sniff_resume
+                .take()
+                .is_none_or(|(_, _, preloadable)| preloadable);
+            state.start_player_media(&url, &header, preloadable);
+            true
+        }
+        Ok(Loaded::Failed(message)) => {
+            state.push_log(pholix_ui::tf!("log.sniff_fail", ("message", &message)));
+            if let Some((source, header, preloadable)) = state.sniff_resume.take() {
+                state.start_player_media(&source, &header, preloadable);
+            }
+            true
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            if let Some((source, header, preloadable)) = state.sniff_resume.take() {
+                state.start_player_media(&source, &header, preloadable);
+            }
+            true
+        }
+        Ok(_) => {
+            if let Some((source, header, preloadable)) = state.sniff_resume.take() {
+                state.start_player_media(&source, &header, preloadable);
+            }
+            true
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => {
+            state.sniff_pending = Some(rx);
+            false
+        }
+    }
 }
 /// 定时重绘：直播每 60 秒重算节目名，播放页按弹幕密度定帧率。
 fn poll_tick(state: &mut AppState, now: f64) -> bool {

@@ -357,6 +357,8 @@
   "log.remote_subtitle_failed": "遥控：读取字幕失败 {{error}}",
   "log.remote_subtitle_loaded": "遥控：载入字幕 {{name}}",
   "log.share": "分享：打开 {{url}}",
+  "log.sniff_fail": "页面嗅探失败：{{message}}",
+  "log.sniff_hit": "页面嗅探：播放 {{url}}",
   "log.sync_receive_history": "同步：接收历史 {{count}} 条{{suffix}}",
   "log.sync_receive_keep": "同步：接收收藏 {{count}} 条{{suffix}}",
   "log.sync_send": "同步：向 {{device}} 发送{{label}} {{count}} 条{{suffix}}",

@@ -84,6 +84,8 @@ impl AppState {
             live_wait_started: 0,
             player_more: false,
             player_remote_menu: None,
+            sniff_pending: None,
+            sniff_resume: None,
             player_controls_visible: true,
             player_controls_at: -1.0,
             pending_external_play: None,
@@ -958,6 +960,8 @@ impl AppState {
             }
             _ => {
                 self.clear_preload();
+                self.sniff_pending = None;
+                self.sniff_resume = None;
                 self.cancel_translation_task();
                 if let Some(clip) = self.media.take() {
                     clip.pause();

@@ -357,6 +357,8 @@
   "log.remote_subtitle_failed": "Remote: failed to read subtitle {{error}}",
   "log.remote_subtitle_loaded": "Remote: loaded subtitle {{name}}",
   "log.share": "Share: open {{url}}",
+  "log.sniff_fail": "Page sniff failed: {{message}}",
+  "log.sniff_hit": "Page sniff: playing {{url}}",
   "log.sync_receive_history": "Sync: received {{count}} history item(s){{suffix}}",
   "log.sync_receive_keep": "Sync: received {{count}} favorite(s){{suffix}}",
   "log.sync_send": "Sync: sending {{label}} {{count}} item(s) to {{device}}{{suffix}}",

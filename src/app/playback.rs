@@ -187,6 +187,21 @@ pub(crate) fn toggle_playback(state: &AppState) {
     }
 }
 
+/// 地址本身是不是媒体流（按路径扩展名粗判）。不是的（`/share/<id>` 之类播放页）
+/// 先做一次页面嗅探，找出 HTML 里真正的媒体地址。
+pub(crate) fn looks_like_media_url(url: &str) -> bool {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    const EXTENSIONS: [&str; 12] = [
+        ".m3u8", ".mp4", ".flv", ".mkv", ".ts", ".mov", ".webm", ".avi", ".mp3", ".m4a", ".aac",
+        ".ogg",
+    ];
+    EXTENSIONS.iter().any(|extension| path.ends_with(extension))
+}
+
 /// 配置 `flags` 命中的线路即使返回了地址也交给解析服务。
 pub(crate) fn needs_parse(play: &VodResult, flags: &[String]) -> bool {
     play.parse == Some(1)
