@@ -4460,7 +4460,7 @@ fn scrub_line_marks_position_and_clocks_time() {
     assert_eq!(view::scrub_line(3725.0, None, true), "LIVE  1:02:05");
     assert_eq!(
         view::scrub_line(0.0, Some(0.0), false),
-        "00:00 / --:--",
+        "00:00",
         "点播时长未知时不冒充直播"
     );
     assert_eq!(view::scrub_line(30.0, Some(120.0), true), "LIVE  00:30");

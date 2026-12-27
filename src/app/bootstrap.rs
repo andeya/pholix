@@ -28,7 +28,8 @@ impl AppState {
             screen: Screen::Home,
             home,
             me: MeState::default(),
-            home_menu: None,
+            // 电视首屏把焦点放在顶部入口条（搜索/直播/我的），避免选中的海报落在首屏折线以下。
+            home_menu: pholix_ui::responsive::uses_leanback_nav().then_some(0),
             home_clock_min: 0,
             started_at: std::time::Instant::now(),
             play_started_at: None,
@@ -897,6 +898,9 @@ impl AppState {
         };
         self.screen = next;
         if self.screen == Screen::Home {
+            if pholix_ui::responsive::uses_leanback_nav() {
+                self.home_menu = Some(0);
+            }
             self.refresh_home_history();
         }
         true
@@ -970,6 +974,9 @@ impl AppState {
                 }
                 self.screen = self.player_back;
                 if self.screen == Screen::Home {
+                    if pholix_ui::responsive::uses_leanback_nav() {
+                        self.home_menu = Some(0);
+                    }
                     self.refresh_home_history();
                 }
                 true

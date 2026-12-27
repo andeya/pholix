@@ -1110,7 +1110,8 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 assert!(s.home.set_history_cover(0, cache.load(bytes)));
                 s.reset_covers();
                 s.depot = None;
-                s.home_menu = None;
+                // 电视首屏焦点在顶部入口条；桌面/手机在货架。
+                s.home_menu = pholix_ui::responsive::uses_leanback_nav().then_some(0);
                 s.screen = Screen::Home;
             }),
             // 零配置空态与内置源加载态：取证/回归用。
@@ -1157,8 +1158,8 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     vod_name: "示例影片".to_owned(),
                     vod_year: "2026".to_owned(),
                     vod_area: "中国".to_owned(),
-                    vod_director: "导演".to_owned(),
-                    vod_actor: "主演甲 / 主演乙".to_owned(),
+                    vod_director: "林川".to_owned(),
+                    vod_actor: "周野 / 苏晚".to_owned(),
                     vod_content: "详情页示例简介，用于检查封面、线路与剧集的布局。".to_owned(),
                     vod_play_from: "线路A$$$线路B".to_owned(),
                     vod_play_url:
@@ -1304,6 +1305,8 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("player", |s: &mut AppState| {
                 s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
                 s.screen = Screen::Player;
             }),
             // 播放页「更多设置」展开态：验收高级控制按钮的换行与高度。

@@ -2161,10 +2161,10 @@ impl SubtitleKeysState {
     ) -> El {
         let t = rune::tok::theme(theme.is_dark());
         let labels = [
-            "SubDL API key",
-            "OpenSubtitles API key",
-            "SubSource API key",
-            "ASSRT API token",
+            pholix_ui::t!("settings.subtitle_key_subdl"),
+            pholix_ui::t!("settings.subtitle_key_opensubtitles"),
+            pholix_ui::t!("settings.subtitle_key_subsource"),
+            pholix_ui::t!("settings.subtitle_key_assrt"),
         ];
         let mut body = col().w_full().gap(8.0);
         body = body.child(
@@ -2205,7 +2205,7 @@ impl SubtitleKeysState {
                 index == self.focus,
             ));
         }
-        body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
+        body = body.child(row().w_full().gap(8.0).child(pholix_ui::tap_button(
             pholix_ui::t!("settings.save"),
             "keys-save".to_owned(),
             theme,

@@ -399,6 +399,8 @@ impl HomeState {
                 ))
                 .child(history_strip(self, theme));
         }
+        // 电视顶部入口条聚焦时，货架里的海报不再同时描焦点框，避免一屏两个焦点。
+        let show_poster_selection = menu.is_none();
         for (index, shelf) in self.shelves.iter().enumerate() {
             rows = rows
                 .child(pholix_ui::section_header(
@@ -407,7 +409,7 @@ impl HomeState {
                     None,
                     theme,
                 ))
-                .child(shelf_row(self, theme, index));
+                .child(shelf_row(self, theme, index, show_poster_selection));
         }
         if self.source_loading {
             rows = rows.child(loading_block(
@@ -437,9 +439,12 @@ impl HomeState {
         } else {
             None
         };
+        // 桌面侧栏已经展示品牌标志与名称；页头只在没有侧栏的手机与电视保留标志，避免同一屏出现两次品牌。
+        let rail = !leanback && !pholix_ui::responsive::current().uses_bottom_nav();
+        let logo = if rail { None } else { self.logo.as_ref() };
         pholix_ui::page_with_toolbar(
             theme,
-            self.logo.as_ref(),
+            logo,
             pholix_ui::t!("home.title"),
             clock,
             rows,
@@ -551,7 +556,12 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
 }
 
 /// 推荐货架：横向滚动的海报行，室内焦点由扁平海报下标决定。
-fn shelf_row(state: &HomeState, theme: &pholix_ui::Theme, shelf_index: usize) -> El {
+fn shelf_row(
+    state: &HomeState,
+    theme: &pholix_ui::Theme,
+    shelf_index: usize,
+    show_selection: bool,
+) -> El {
     let mut strip = row()
         .key(format!("home-shelf-{shelf_index}"))
         .w_full()
@@ -580,7 +590,7 @@ fn shelf_row(state: &HomeState, theme: &pholix_ui::Theme, shelf_index: usize) ->
                     .and_then(|covers| covers.get(item_index))
                     .and_then(Option::as_ref),
             },
-            Some(flat) == state.cursor.selected(),
+            show_selection && Some(flat) == state.cursor.selected(),
             format!("home-poster-{flat}"),
             theme,
             pholix_ui::Tap::HomePoster(flat),

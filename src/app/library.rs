@@ -244,14 +244,13 @@ impl FavoritesState {
             if section != Some(record.kind) {
                 body = flush(&mut section_cards, body, columns);
                 section = Some(record.kind);
-                body = body.child(pholix_ui::section_header(
-                    &format!("favorites-section-{}", record.kind),
+                body = body.child(favorites_section_label(
+                    format!("favorites-section-{}", record.kind),
                     if record.kind == 1 {
                         pholix_ui::t!("live.title")
                     } else {
                         pholix_ui::t!("favorites.section_vod")
                     },
-                    None,
                     theme,
                 ));
             }
@@ -286,6 +285,15 @@ impl FavoritesState {
         }
         pholix_ui::tab_page(pholix_ui::t!("favorites.title"), theme, body)
     }
+}
+/// 收藏页的分组小标题：比页标题低一级，只做分类提示，不与「收藏」争层级。
+fn favorites_section_label(key: String, title: &str, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    row().key(key).w_full().pt(4.0).child(
+        text(title.to_owned())
+            .font(rune::TextStyle::new(16.0, 600.0))
+            .color(pal.ink_muted),
+    )
 }
 impl EpgState {
     pub(crate) fn selection_key(&self) -> Option<String> {

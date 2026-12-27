@@ -117,12 +117,6 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
                     "web-external".to_owned(),
                     theme,
                     pholix_ui::Tap::WebExternal,
-                ))
-                .child(pholix_ui::tap_button(
-                    pholix_ui::t!("app.back"),
-                    "web-close".to_owned(),
-                    theme,
-                    pholix_ui::Tap::WebClose,
                 )),
         );
     pholix_ui::page(pholix_ui::t!("app.web_title"), theme, body)
@@ -982,14 +976,14 @@ fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
     pholix_ui::page(pholix_ui::t!("app.depot_title"), theme, body)
 }
 /// 播放进度文本：`00:12 ━━━●──── 10:00`；直播只显示 `LIVE`。
-/// 点播时长未知（还在加载/解析）时显示 `00:00 / --:--`，不冒充直播。
+/// 点播时长未知（还在加载/解析）时只显示已播时间，不摆占位符也不冒充直播。
 pub(super) fn scrub_line(time: f64, duration: Option<f64>, live: bool) -> String {
     const WIDTH: usize = 20;
     if live {
         return format!("LIVE  {}", clock(time));
     }
     let Some(duration) = duration.filter(|duration| *duration > 0.0) else {
-        return format!("{} / --:--", clock(time));
+        return clock(time);
     };
     let ratio = (time / duration).clamp(0.0, 1.0);
     let index = ((ratio * (WIDTH - 1) as f64).round() as usize).min(WIDTH - 1);
@@ -1428,6 +1422,7 @@ fn player_scrub_set(state: &mut AppState, value: f64, _: &mut Tx) {
 /// 播放页「音轨翻译」面板：状态、目标语言、开始/停止。
 fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let k = theme.kit();
+    let pal = theme.tv();
     let running = matches!(state.voice.status(), VoiceStatus::Running);
     let action = if running {
         pholix_ui::t!("voice.action_stop")
@@ -1444,32 +1439,41 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         "voice.target_language",
         ("language", &state.voice.language_label())
     );
-    let mut body = col().key("voice-body").gap(8.0).w_full().max_w(520.0);
-    for (row, label, key) in [
-        (VOICE_ACTION_ROW, action.to_owned(), "voice-action"),
-        (VOICE_LANGUAGE_ROW, language, "voice-language"),
-    ] {
-        let tap = if row == VOICE_LANGUAGE_ROW {
-            pholix_ui::Tap::VoiceLanguage
-        } else {
-            pholix_ui::Tap::VoiceToggle
-        };
-        body = body.child(pholix_ui::tap_row(
-            &label,
-            row == state.voice.cursor(),
-            key.to_owned(),
+    // 主操作是「开始/停止翻译」，单独一枚实心按钮；目标语言才是可左右切换的设置行。
+    let body = col()
+        .key("voice-body")
+        .gap(12.0)
+        .w_full()
+        .max_w(520.0)
+        .child(row().w_full().child(pholix_ui::tap_button_primary(
+            action,
+            "voice-action".to_owned(),
             theme,
-            tap,
+            pholix_ui::Tap::VoiceToggle,
+        )))
+        .child(pholix_ui::tap_row(
+            &language,
+            state.voice.cursor() == VOICE_LANGUAGE_ROW,
+            "voice-language".to_owned(),
+            theme,
+            pholix_ui::Tap::VoiceLanguage,
         ));
-    }
-    let mut layout = col().key("voice-layout").gap(10.0).child(body).child(
-        text(status)
-            .key("voice-status")
+    let mut layout = col().key("voice-layout").gap(12.0).child(body).child(
+        el().key("voice-status-box")
             .w_full()
             .max_w(520.0)
-            .wrap()
-            .font(type_::LABEL)
-            .color(k.c.text_muted),
+            .px(14.0)
+            .py(10.0)
+            .radius(12.0)
+            .fill(pal.fill_normal)
+            .child(
+                text(status)
+                    .key("voice-status")
+                    .w_full()
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(k.c.text_muted),
+            ),
     );
     if pholix_ui::responsive::show_shortcuts() {
         layout = layout.child(
