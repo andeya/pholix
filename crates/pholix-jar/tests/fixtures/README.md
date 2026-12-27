@@ -28,8 +28,11 @@ cp out/classes.dex catvod-demo.dex
 `catvod-hostapi.dex` 只含 `com.github.catvod.spider.HostApiDemo`（源码 `hostapi-demo.java.txt`），
 验证 `GsonBuilder` 链式配置、`Gson.toJsonTree`、普通对象字段反射序列化（含 boolean 字段与
 `@SerializedName`）、`Gson.fromJson(json, Bean.class)` 反射反序列化、`android.net.Uri`（解析/编解码/Builder）
-与 `android.os.Handler`/`Looper`（`post` 同步执行 Runnable）。`@SerializedName` 注解类只作编译桩放进 `--lib`。
-`com.google.gson.*`、`android.net.Uri`、`android.os.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
+与 `android.os.Handler`/`Looper`（`post` 同步执行 Runnable）；并覆盖 Java 8 常用 API 垫片：
+`String.replaceAll`/`replaceFirst`、`Comparator.comparing(...).reversed()` + `List.sort`、
+`Stream.filter/map/anyMatch` + `Collectors.joining(",")`、`Collections.EMPTY_LIST.size()`，以及
+`com.github.catvod.utils.Json` 的 `link`/`safeString`/`isObj`/`isEmpty`。`@SerializedName` 注解类只作编译桩放进 `--lib`。
+`com.google.gson.*`、`android.net.Uri`、`android.os.*`、`com.github.catvod.utils.Json` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
 
 `real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：
 `PHOLIX_TEST_JAR=<jar 路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。
