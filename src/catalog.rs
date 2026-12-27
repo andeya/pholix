@@ -655,7 +655,7 @@ fn node_api(site: &Site) -> &str {
 }
 
 /// 去掉 URL 路径末端的 `.md5`，保留查询串与片段。
-fn strip_md5_suffix(url: &str) -> String {
+pub(crate) fn strip_md5_suffix(url: &str) -> String {
     let split = url.find(['?', '#']).unwrap_or(url.len());
     let (path, rest) = url.split_at(split);
     match path.strip_suffix(".md5") {
@@ -664,9 +664,14 @@ fn strip_md5_suffix(url: &str) -> String {
     }
 }
 
-/// `node:` 站点 bundle 地址：优先取 `api` 去掉 `node:` 前缀后的 http(s) 地址，其次 `ext`；
-/// node 配置地址以 `index.js.md5` 结尾，这里去掉 `.md5` 指向实际 bundle。
+/// `node:` 站点 bundle 地址：优先取 node 多站点配置展开时记下的 `bundle`，其次 `api` 去掉
+/// `node:` 前缀后的 http(s) 地址，再次 `ext`；node 配置地址以 `index.js.md5` 结尾，
+/// 这里去掉 `.md5` 指向实际 bundle。
 pub fn node_bundle_url(site: &Site) -> Result<String, pholix_spider::SpiderError> {
+    let bundle = site.bundle.trim();
+    if bundle.starts_with("http://") || bundle.starts_with("https://") {
+        return Ok(strip_md5_suffix(bundle));
+    }
     let api = node_api(site);
     let url = if api.starts_with("http://") || api.starts_with("https://") {
         api.to_owned()
@@ -1897,7 +1902,7 @@ fn parse_live_source(url: &str) -> Option<(String, String)> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

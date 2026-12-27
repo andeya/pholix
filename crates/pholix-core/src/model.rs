@@ -111,6 +111,10 @@ pub struct Site {
     pub ext: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jar: String,
+    /// node 多站点配置展开出的站点共享的 bundle 地址（`index.js`，不含 `.md5`）。
+    /// 普通配置不填；`catalog::node_bundle_url` 优先使用它。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bundle: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub click: String,
     #[serde(rename = "playUrl", skip_serializing_if = "String::is_empty")]

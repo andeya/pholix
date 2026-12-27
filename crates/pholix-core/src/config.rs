@@ -637,6 +637,93 @@ fn dedup_by<T>(items: &mut Vec<T>, key: impl Fn(&T) -> &str) {
     items.retain(|item| seen.insert(key(item).to_owned()));
 }
 
+/// ``：把 node 运行时 `GET /config` 返回的
+/// `{video: {sites: [...]}}`（或包在 `data` 里）映射成普通点播配置。
+///
+/// 规则与一致：跳过 `enable` 为 `false`/`0`/`"false"`/`"0"` 的站点；站点的路由取
+/// `api` 去掉 scheme/host 后的路径（没有 `api` 时用 `key` 去掉 `nodejs_` 前缀拼成
+/// `/spider/<key>/<type>`）；映射后的站点一律 `type = 3`、`api = "node:<route>"`，其余字段原样保留。
+///
+/// # Errors
+/// `/config` 不是 JSON、缺少 `video` 对象，或映射后的 `video` 不能反序列化为 [`VodConfig`]。
+pub fn transform_node_config(json: &str) -> Result<VodConfig, String> {
+    let mut root: Value =
+        serde_json::from_str(json).map_err(|error| format!("Node /config 解析失败：{error}"))?;
+    if let Some(data) = root.get("data").filter(|value| value.is_object()) {
+        root = data.clone();
+    }
+    let Some(video) = root.get_mut("video").and_then(Value::as_object_mut) else {
+        return Err("Node /config 缺少 video 对象".to_owned());
+    };
+    let sites = video
+        .get("sites")
+        .and_then(Value::as_array)
+        .map(|sites| sites.iter().filter_map(map_node_site).collect::<Vec<_>>())
+        .unwrap_or_default();
+    video.insert("sites".to_owned(), Value::Array(sites));
+    let video = Value::Object(video.clone());
+    serde_json::from_value(video).map_err(|error| format!("Node /config 站点解析失败：{error}"))
+}
+
+fn map_node_site(element: &Value) -> Option<Value> {
+    let site = element.as_object()?;
+    if !node_site_enabled(site.get("enable")) {
+        return None;
+    }
+    let route = node_site_route(site)?;
+    let mut mapped = site.clone();
+    mapped.insert("type".to_owned(), Value::from(3));
+    mapped.insert("api".to_owned(), Value::from(format!("node:{route}")));
+    Some(Value::Object(mapped))
+}
+
+fn node_site_enabled(enabled: Option<&Value>) -> bool {
+    match enabled {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(1) != 0,
+        Some(Value::String(text)) => !text.eq_ignore_ascii_case("false") && text != "0",
+        _ => true,
+    }
+}
+
+fn node_site_route(site: &serde_json::Map<String, Value>) -> Option<String> {
+    let api = node_safe_string(site.get("api"));
+    if !api.is_empty() {
+        let route = match api.find("://") {
+            Some(scheme) => {
+                let rest = &api[scheme + 3..];
+                match rest.find('/') {
+                    Some(slash) => rest[slash..].to_owned(),
+                    None => "/".to_owned(),
+                }
+            }
+            None => api,
+        };
+        return Some(if route.starts_with('/') {
+            route
+        } else {
+            format!("/{route}")
+        });
+    }
+    let key = node_safe_string(site.get("key"));
+    let key = key.strip_prefix("nodejs_").unwrap_or(&key);
+    if key.is_empty() {
+        return None;
+    }
+    let kind = site.get("type").and_then(Value::as_i64).unwrap_or(3);
+    Some(format!("/spider/{key}/{kind}"))
+}
+
+/// `Json.safeString`：标量转字符串并去空白，非标量返回空串。
+fn node_safe_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().to_owned(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
@@ -949,5 +1036,50 @@ mod tests {
         assert_eq!(config.sites[0].searchable, Some(1));
         assert_eq!(config.sites[1].searchable, Some(1));
         assert_eq!(config.sites[1].changeable, Some(0));
+    }
+
+    #[test]
+    fn () {
+        let config = transform_node_config(
+            &json!({
+                "data": {
+                    "video": {
+                        "sites": [
+                            {"key": "nodejs_demo", "name": "演示", "type": 3, "ext": "e"},
+                            {"key": "x", "name": "关闭", "enable": false},
+                            {"key": "y", "name": "关闭2", "enable": 0},
+                            {"key": "z", "name": "关闭3", "enable": "false"},
+                            {"key": "w", "name": "关闭4", "enable": "0"},
+                            {"key": "custom", "name": "自带路由", "api": "https://host.example/spider/abc/3", "type": 1},
+                            {"key": "plain", "name": "无 scheme", "api": "/spider/plain/3"},
+                            {"key": "root", "name": "仅 host", "api": "https://host.example"},
+                            {"key": "", "name": "无路由"}
+                        ],
+                        "parses": [{"name": "解析", "type": 1, "url": "https://p.example"}]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let routes: Vec<(&str, Option<i32>)> = config
+            .sites
+            .iter()
+            .map(|site| (site.api.as_str(), site.kind))
+            .collect();
+        assert_eq!(
+            routes,
+            vec![
+                ("node:/spider/demo/3", Some(3)),
+                ("node:/spider/abc/3", Some(3)),
+                ("node:/spider/plain/3", Some(3)),
+                ("node:/", Some(3)),
+            ]
+        );
+        assert_eq!(config.sites[0].name, "演示");
+        assert_eq!(config.sites[0].ext, "e");
+        assert_eq!(config.parses.len(), 1);
+        assert!(transform_node_config(r#"{"video":[]}"#).is_err());
+        assert!(transform_node_config("not json").is_err());
     }
 }

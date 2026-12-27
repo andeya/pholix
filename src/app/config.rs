@@ -33,9 +33,48 @@ pub(crate) fn config_candidates() -> Vec<std::path::PathBuf> {
     paths
 }
 
+/// node 配置地址：路径（忽略查询串/片段，先做 URL 解码）以 `/index.js.md5`
+/// 或 `index.js.md5` 结尾。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_node_config_url(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let decoded = catalog::percent_decode(path).to_ascii_lowercase();
+    decoded.ends_with("/index.js.md5") || decoded == "index.js.md5"
+}
+
+/// 按 node 配置契约加载：下载 `index.js`（配置地址去掉 `.md5`）与同目录 `index.config.js`，
+/// 启动 bundle 后 `GET /config`，再按 `NodeConfigMapper` 规则映射为普通站点列表；映射出的站点
+/// 都记下同一个 bundle 地址（`Site.bundle`），供 `catalog::node_bundle_url` 复用。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_node_config(url: &str) -> Result<ConfigDocument, String> {
+    let bundle = catalog::strip_md5_suffix(url);
+    let source = catalog::fetch_text(&bundle)
+        .ok_or_else(|| pholix_ui::tf!("config.download_failed", ("url", &bundle)))?;
+    let options = pholix_js::spider::JsSpiderOptions {
+        url: bundle.clone(),
+        local_dir: catalog::data_dir(),
+        timeout: pholix_js::spider::DEFAULT_TIMEOUT,
+        ..pholix_js::spider::JsSpiderOptions::default()
+    };
+    let spider = pholix_js::spider::NodeSpider::spawn(&source, options)
+        .map_err(|error| format!("Node 配置启动失败：{error}"))?;
+    let raw = spider.config().map_err(|error| error.to_string())?;
+    let mut config = pholix_core::config::transform_node_config(&raw)?;
+    for site in &mut config.sites {
+        if site.bundle.is_empty() {
+            site.bundle.clone_from(&bundle);
+        }
+    }
+    Ok(ConfigDocument::Vod(Box::new(config)))
+}
+
 /// 下载/读取子配置并解析；支持 http(s) 与本地路径。
 pub(crate) fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
     let text = if url.starts_with("http://") || url.starts_with("https://") {
+        #[cfg(not(target_arch = "wasm32"))]
+        if is_node_config_url(url) {
+            return fetch_node_config(url);
+        }
         catalog::fetch_text(url)
             .ok_or_else(|| pholix_ui::tf!("config.download_failed", ("url", &url)))?
     } else {

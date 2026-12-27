@@ -586,7 +586,10 @@ impl NodeSpider {
     }
 
     fn route(&self, method: &str, path: &str, body: &str) -> Result<String, SpiderError> {
-        let full = format!("{}{}", self.route, path);
+        self.dispatch(method, &format!("{}{}", self.route, path), body)
+    }
+
+    fn dispatch(&self, method: &str, full: &str, body: &str) -> Result<String, SpiderError> {
         let args = serde_json::json!([method, full, "{}", body]).to_string();
         let raw = self.inner.invoke("__pholix_http_dispatch", &args, None)?;
         let response: serde_json::Value = serde_json::from_str(&raw)
@@ -615,6 +618,14 @@ impl NodeSpider {
             "/detail",
             &serde_json::json!({ "id": id }).to_string(),
         )
+    }
+
+    /// `GET /config`：node 多站点配置展开入口（ `` 的 `/config`）。
+    ///
+    /// # Errors
+    /// 运行时错误或 `/config` 返回非 2xx。
+    pub fn config(&self) -> Result<String, SpiderError> {
+        self.dispatch("GET", "/config", "")
     }
 }
 
@@ -1053,6 +1064,8 @@ mod timeout_tests {
                         readBody(req, (body) => res.end(JSON.stringify({ list: [{ vod_id: body.id }] })));
                     } else if (req.url.startsWith("/play")) {
                         readBody(req, (body) => res.end(JSON.stringify({ url: "https://media.example/" + body.id, flag: body.flag })));
+                    } else if (req.url === "/config") {
+                        res.end(JSON.stringify({ video: { sites: [{ key: "demo", name: "演示" }] } }));
                     } else {
                         res.statusCode = 404;
                         res.end("missing");
@@ -1095,6 +1108,10 @@ mod timeout_tests {
                 .player_content("f", "i", &["vip".to_owned()])
                 .unwrap(),
             r#"{"url":"https://media.example/i","flag":"f"}"#
+        );
+        assert_eq!(
+            spider.config().unwrap(),
+            r#"{"video":{"sites":[{"key":"demo","name":"演示"}]}}"#
         );
     }
 
@@ -1466,6 +1483,23 @@ mod timeout_tests {
         let home = spider.home_content(true).expect("派发 /home 失败");
         server.join().unwrap();
         assert!(home.contains("class"), "{home}");
+        match spider.config() {
+            Ok(config) => {
+                println!("config => {}", config.chars().take(300).collect::<String>());
+                let mapped = pholix_core::config::transform_node_config(&config)
+                    .expect("/config 应能映射为点播配置");
+                println!(
+                    "config sites => {}",
+                    mapped
+                        .sites
+                        .iter()
+                        .map(|site| site.api.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            Err(error) => println!("config !! {error}"),
+        }
     }
 
     #[test]

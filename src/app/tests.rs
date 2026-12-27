@@ -8117,3 +8117,100 @@ fn license_page_is_reachable_from_settings_and_shows_gpl_notice() {
     assert!(rt.state.back());
     assert_eq!(rt.state.screen, Screen::Settings);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn node_config_urls_are_detected_and_expanded_through_the_bundle() {
+    use std::io::{Read as _, Write as _};
+
+    assert!(is_node_config_url("https://a.example/node/index.js.md5"));
+    assert!(is_node_config_url("https://a.example/index.js.md5?v=1"));
+    assert!(is_node_config_url(
+        "https://a.example/node%2Findex.js.md5#x"
+    ));
+    assert!(is_node_config_url("index.js.md5"));
+    assert!(!is_node_config_url("https://a.example/index.js"));
+    assert!(!is_node_config_url("https://a.example/index.js.md5.txt"));
+    assert!(!is_node_config_url("https://a.example/config.json"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let bundle = r#"
+        const http = require("node:http");
+        let config = {};
+        module.exports = {
+            start(value) {
+                config = value;
+                http.createServer((req, res) => {
+                    res.setHeader("content-type", "application/json");
+                    if (req.method === "GET" && req.url === "/config") {
+                        res.end(JSON.stringify({
+                            data: {
+                                video: {
+                                    sites: [
+                                        { key: "nodejs_demo", name: config.title, type: 3, ext: "e" },
+                                        { key: "off", name: "关闭", enable: false }
+                                    ]
+                                }
+                            }
+                        }));
+                    } else {
+                        res.statusCode = 404;
+                        res.end("missing");
+                    }
+                }).listen(0);
+            }
+        };
+    "#;
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut served = 0;
+        while served < 2 && std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    let _ = socket.set_nonblocking(false);
+                    let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buffer = [0_u8; 2048];
+                    let read = socket.read(&mut buffer).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let body = if request.contains("/index.config.js") {
+                        r#"module.exports = { title: "配置站点" };"#
+                    } else if request.contains("/index.js") {
+                        bundle
+                    } else {
+                        ""
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes());
+                    let _ = socket.flush();
+                    served += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let url = format!("http://{address}/index.js.md5");
+    let document = fetch_node_config(&url).expect("node 配置展开失败");
+    server.join().unwrap();
+    let ConfigDocument::Vod(config) = document else {
+        panic!("node 配置应展开为普通点播配置");
+    };
+    assert_eq!(config.sites.len(), 1);
+    assert_eq!(config.sites[0].api, "node:/spider/demo/3");
+    assert_eq!(config.sites[0].name, "配置站点");
+    assert_eq!(config.sites[0].ext, "e");
+    assert_eq!(config.sites[0].kind, Some(3));
+    assert_eq!(config.sites[0].bundle, format!("http://{address}/index.js"));
+    assert!(catalog::node_bundle_url(&config.sites[0]).is_ok());
+    assert_eq!(
+        catalog::node_route_prefix(&config.sites[0]),
+        "/spider/demo/3"
+    );
+}
