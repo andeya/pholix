@@ -1,0 +1,43 @@
+package com.github.catvod.spider;
+
+import com.github.catvod.crawler.Spider;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+public class OkHttpDemo extends Spider {
+    private String base = "";
+
+    @Override
+    public void init(String extend) {
+        this.base = extend;
+    }
+
+    @Override
+    public String homeContent(boolean filter) {
+        OkHttpClient client = new OkHttpClient();
+        Request request = new Request.Builder().url(base).get().header("X-Test", "ok").build();
+        try {
+            Response response = client.newCall(request).execute();
+            return "{\"code\":" + response.code() + ",\"ok\":" + response.isSuccessful()
+                + ",\"body\":\"" + response.body().string() + "\"}";
+        } catch (Exception error) {
+            return "{\"error\":\"" + error.getMessage() + "\"}";
+        }
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        OkHttpClient client = new OkHttpClient();
+        RequestBody body = RequestBody.create(MediaType.parse("application/json"), "{\"key\":\"" + key + "\"}");
+        Request request = new Request.Builder().url(base).post(body).build();
+        try {
+            Response response = client.newCall(request).execute();
+            return response.body().string();
+        } catch (Exception error) {
+            return "{\"error\":\"" + error.getMessage() + "\"}";
+        }
+    }
+}

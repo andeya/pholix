@@ -13,3 +13,8 @@ javac -source 8 -target 8 -d classes Spider.java OkHttp.java Base64.java Demo.ja
 d8 --lib spider-stub.jar --output out classes/com/github/catvod/spider/Demo.class
 cp out/classes.dex catvod-demo.dex
 ```
+
+`catvod-okhttp.dex` 只含 `com.github.catvod.spider.OkHttpDemo`（源码 `okhttp-demo.java.txt`），
+验证宿主提供的 `okhttp3.*` 最小同步客户端（`OkHttpClient`/`Request$Builder`/`RequestBody`/
+`MediaType`/`Call`/`Response`/`ResponseBody`）经 `pholix-net` 发出真实 HTTP 请求。
+`okhttp3/*` 与 `Spider` 同样只作编译桩放进 `--lib`，不进 DEX。

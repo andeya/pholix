@@ -273,6 +273,249 @@ pub static HOST_NATIVES: &[NativeEntry] = &[
         true,
         package_name,
     ),
+    // okhttp3.*：最小同步客户端（OkHttpClient/Request/Call/Response），网络走 pholix-net。
+    entry("Lokhttp3/OkHttpClient;", "<init>", "()V", true, map_init),
+    entry(
+        "Lokhttp3/OkHttpClient;",
+        "newCall",
+        "(Lokhttp3/Request;)Lokhttp3/Call;",
+        true,
+        okhttp_new_call,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient;",
+        "newBuilder",
+        "()Lokhttp3/OkHttpClient$Builder;",
+        true,
+        okhttp_new_builder,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "<init>",
+        "()V",
+        true,
+        map_init,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "build",
+        "()Lokhttp3/OkHttpClient;",
+        true,
+        okhttp_build_client,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "connectTimeout",
+        "(JLjava/util/concurrent/TimeUnit;)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "readTimeout",
+        "(JLjava/util/concurrent/TimeUnit;)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "writeTimeout",
+        "(JLjava/util/concurrent/TimeUnit;)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "callTimeout",
+        "(JLjava/util/concurrent/TimeUnit;)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "followRedirects",
+        "(Z)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "retryOnConnectionFailure",
+        "(Z)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/OkHttpClient$Builder;",
+        "addInterceptor",
+        "(Lokhttp3/Interceptor;)Lokhttp3/OkHttpClient$Builder;",
+        true,
+        return_self,
+    ),
+    entry("Lokhttp3/Request$Builder;", "<init>", "()V", true, map_init),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "url",
+        "(Ljava/lang/String;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_url,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "url",
+        "(Lokhttp3/HttpUrl;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_url,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "get",
+        "()Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_get,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "post",
+        "(Lokhttp3/RequestBody;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_post,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "method",
+        "(Ljava/lang/String;Lokhttp3/RequestBody;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_method,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "header",
+        "(Ljava/lang/String;Ljava/lang/String;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_header,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "addHeader",
+        "(Ljava/lang/String;Ljava/lang/String;)Lokhttp3/Request$Builder;",
+        true,
+        okhttp_request_header,
+    ),
+    entry(
+        "Lokhttp3/Request$Builder;",
+        "build",
+        "()Lokhttp3/Request;",
+        true,
+        okhttp_request_build,
+    ),
+    entry(
+        "Lokhttp3/Request;",
+        "method",
+        "()Ljava/lang/String;",
+        true,
+        okhttp_request_method_get,
+    ),
+    entry(
+        "Lokhttp3/Request;",
+        "header",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        okhttp_request_header_get,
+    ),
+    entry(
+        "Lokhttp3/RequestBody;",
+        "create",
+        "(Lokhttp3/MediaType;Ljava/lang/String;)Lokhttp3/RequestBody;",
+        false,
+        okhttp_body_create_text,
+    ),
+    entry(
+        "Lokhttp3/RequestBody;",
+        "create",
+        "(Lokhttp3/MediaType;[B)Lokhttp3/RequestBody;",
+        false,
+        okhttp_body_create_bytes,
+    ),
+    entry(
+        "Lokhttp3/MediaType;",
+        "parse",
+        "(Ljava/lang/String;)Lokhttp3/MediaType;",
+        false,
+        okhttp_media_type_parse,
+    ),
+    entry(
+        "Lokhttp3/MediaType;",
+        "toString",
+        "()Ljava/lang/String;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lokhttp3/Call;",
+        "execute",
+        "()Lokhttp3/Response;",
+        true,
+        okhttp_call_execute,
+    ),
+    entry("Lokhttp3/Call;", "cancel", "()V", true, null),
+    entry(
+        "Lokhttp3/Response;",
+        "code",
+        "()I",
+        true,
+        okhttp_response_code,
+    ),
+    entry(
+        "Lokhttp3/Response;",
+        "isSuccessful",
+        "()Z",
+        true,
+        okhttp_response_successful,
+    ),
+    entry(
+        "Lokhttp3/Response;",
+        "body",
+        "()Lokhttp3/ResponseBody;",
+        true,
+        okhttp_response_body,
+    ),
+    entry(
+        "Lokhttp3/Response;",
+        "header",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        okhttp_headers_get,
+    ),
+    entry(
+        "Lokhttp3/Response;",
+        "headers",
+        "()Lokhttp3/Headers;",
+        true,
+        okhttp_headers_get_all,
+    ),
+    entry(
+        "Lokhttp3/Headers;",
+        "get",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        okhttp_headers_get,
+    ),
+    entry(
+        "Lokhttp3/ResponseBody;",
+        "string",
+        "()Ljava/lang/String;",
+        true,
+        okhttp_body_string,
+    ),
+    entry(
+        "Lokhttp3/ResponseBody;",
+        "bytes",
+        "()[B",
+        true,
+        okhttp_body_bytes,
+    ),
+    entry("Lokhttp3/ResponseBody;", "close", "()V", true, null),
 ];
 
 const fn entry(
@@ -457,12 +700,12 @@ fn http_client() -> Result<&'static HttpClient, String> {
         .map_err(Clone::clone)
 }
 
-fn send_text(
+fn send_response(
     method: &str,
     url: &str,
     headers: BTreeMap<String, String>,
     body: Option<String>,
-) -> Result<String, String> {
+) -> Result<pholix_net::http::HttpResponse, String> {
     let client = http_client()?;
     let options = RequestOptions {
         method: method.to_owned(),
@@ -476,8 +719,16 @@ fn send_text(
             url: url.to_owned(),
             options,
         })
-        .map(|response| response.text())
         .map_err(|error| error.to_string())
+}
+
+fn send_text(
+    method: &str,
+    url: &str,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+) -> Result<String, String> {
+    send_response(method, url, headers, body).map(|response| response.text())
 }
 
 fn okhttp_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
@@ -502,6 +753,341 @@ fn okhttp_post(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
         Ok(text) => Ok(vm.alloc_string(&text)),
         Err(message) => Err(NatErr::Throw(vm.throwable_of(IO_EXCEPTION, message))),
     }
+}
+
+// ---- okhttp3 最小宿主 shim ----
+//
+// dexvm 自带的 okhttp 特性需要同时启用 `tachiyomi`（其执行入口依赖 keiyoushi 模块），
+// 这里用 `Native::Map` 作为对象状态自己实现最小同步链：Request$Builder → Request →
+// OkHttpClient.newCall → Call.execute → Response/ResponseBody，网络走 pholix-net。
+
+fn set_payload(vm: &mut Vm, value: JValue, native: Native) {
+    if let JValue::Obj(id) = value
+        && let Some(object) = vm.arena.objects.get_mut(id as usize)
+    {
+        object.native = Some(native);
+    }
+}
+
+fn payload_entries(vm: &Vm, value: JValue) -> Vec<(JValue, JValue)> {
+    match vm.payload_of(value) {
+        Some(Native::Map(entries)) => entries,
+        _ => Vec::new(),
+    }
+}
+
+fn map_get(vm: &Vm, value: JValue, key: &str) -> Option<JValue> {
+    payload_entries(vm, value)
+        .into_iter()
+        .find(|(name, _)| vm.str_of_jvalue(*name).as_deref() == Some(key))
+        .map(|(_, item)| item)
+}
+
+fn map_put(vm: &mut Vm, value: JValue, key: &str, item: JValue) {
+    let mut entries = payload_entries(vm, value);
+    if let Some(slot) = entries
+        .iter_mut()
+        .find(|(name, _)| vm.str_of_jvalue(*name).as_deref() == Some(key))
+    {
+        slot.1 = item;
+    } else {
+        let name = vm.alloc_string(key);
+        entries.push((name, item));
+    }
+    set_payload(vm, value, Native::Map(entries));
+}
+
+fn map_object(vm: &mut Vm, class: &str, entries: Vec<(JValue, JValue)>) -> Result<JValue, NatErr> {
+    vm.alloc_native(class, Native::Map(entries))
+        .map_err(NatErr::Fatal)
+}
+
+fn map_init(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        set_payload(vm, receiver, Native::Map(Vec::new()));
+    }
+    Ok(JValue::Null)
+}
+
+fn okhttp_request_url(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Request.Builder 缺少接收者"),
+        ));
+    };
+    let text = args
+        .get(1)
+        .and_then(|value| {
+            vm.str_of_jvalue(*value)
+                .or_else(|| map_get(vm, *value, "url").and_then(|url| vm.str_of_jvalue(url)))
+        })
+        .unwrap_or_default();
+    let value = vm.alloc_string(&text);
+    map_put(vm, receiver, "url", value);
+    Ok(receiver)
+}
+
+fn request_body_text(vm: &Vm, body: JValue) -> Option<String> {
+    map_get(vm, body, "body").and_then(|value| vm.str_of_jvalue(value))
+}
+
+fn okhttp_request_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let value = vm.alloc_string("GET");
+    map_put(vm, receiver, "method", value);
+    Ok(receiver)
+}
+
+fn okhttp_request_post(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let value = vm.alloc_string("POST");
+    map_put(vm, receiver, "method", value);
+    let text = args
+        .get(1)
+        .and_then(|body| request_body_text(vm, *body))
+        .unwrap_or_default();
+    let value = vm.alloc_string(&text);
+    map_put(vm, receiver, "body", value);
+    Ok(receiver)
+}
+
+fn okhttp_request_method(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let method = args
+        .get(1)
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .unwrap_or_else(|| "GET".to_owned());
+    let value = vm.alloc_string(&method);
+    map_put(vm, receiver, "method", value);
+    let body = args.get(2).copied().unwrap_or(JValue::Null);
+    match request_body_text(vm, body) {
+        Some(text) => {
+            let value = vm.alloc_string(&text);
+            map_put(vm, receiver, "body", value);
+        }
+        None => map_put(vm, receiver, "body", JValue::Null),
+    }
+    Ok(receiver)
+}
+
+fn okhttp_request_header(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let name = text_arg(vm, args, 1).to_ascii_lowercase();
+    let value = text_arg(vm, args, 2);
+    let key = format!("header:{name}");
+    let value = vm.alloc_string(&value);
+    map_put(vm, receiver, &key, value);
+    Ok(receiver)
+}
+
+fn okhttp_request_build(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Request.Builder 缺少接收者"),
+        ));
+    };
+    let entries = payload_entries(vm, receiver);
+    map_object(vm, "Lokhttp3/Request;", entries)
+}
+
+fn okhttp_request_method_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(vm.alloc_string(""));
+    };
+    let method = map_get(vm, receiver, "method").and_then(|value| vm.str_of_jvalue(value));
+    Ok(vm.alloc_string(method.as_deref().unwrap_or("GET")))
+}
+
+fn okhttp_request_header_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = format!("header:{}", text_arg(vm, args, 1).to_ascii_lowercase());
+    match map_get(vm, receiver, &key).and_then(|value| vm.str_of_jvalue(value)) {
+        Some(text) => Ok(vm.alloc_string(&text)),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn okhttp_body_create_text(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 1);
+    let key = vm.alloc_string("body");
+    let value = vm.alloc_string(&text);
+    map_object(vm, "Lokhttp3/RequestBody;", vec![(key, value)])
+}
+
+fn okhttp_body_create_bytes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let bytes = args
+        .get(1)
+        .and_then(|value| vm.object_bytes(*value))
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let key = vm.alloc_string("body");
+    let value = vm.alloc_string(&text);
+    map_object(vm, "Lokhttp3/RequestBody;", vec![(key, value)])
+}
+
+fn okhttp_media_type_parse(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    vm.alloc_native("Lokhttp3/MediaType;", Native::Str(text))
+        .map_err(NatErr::Fatal)
+}
+
+fn okhttp_new_call(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let request = args.get(1).copied().unwrap_or(JValue::Null);
+    let key = vm.alloc_string("request");
+    map_object(vm, "Lokhttp3/Call;", vec![(key, request)])
+}
+
+fn okhttp_new_builder(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let _ = receiver;
+    map_object(vm, "Lokhttp3/OkHttpClient$Builder;", Vec::new())
+}
+
+fn okhttp_build_client(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    map_object(vm, "Lokhttp3/OkHttpClient;", Vec::new())
+}
+
+fn okhttp_call_execute(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&call) = args.first() else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Call 缺少接收者"),
+        ));
+    };
+    let request = map_get(vm, call, "request").unwrap_or(JValue::Null);
+    let url = map_get(vm, request, "url")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_default();
+    if url.is_empty() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "okhttp3 请求缺少 url"),
+        ));
+    }
+    let method = map_get(vm, request, "method")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_else(|| "GET".to_owned());
+    let body = map_get(vm, request, "body").and_then(|value| vm.str_of_jvalue(value));
+    let mut headers = BTreeMap::new();
+    for (name, value) in payload_entries(vm, request) {
+        if let Some(key) = vm.str_of_jvalue(name)
+            && let Some(header) = key.strip_prefix("header:")
+            && let Some(text) = vm.str_of_jvalue(value)
+        {
+            headers.insert(header.to_owned(), text);
+        }
+    }
+    let response = match send_response(&method, &url, headers, body) {
+        Ok(response) => response,
+        Err(message) => {
+            return Err(NatErr::Throw(vm.throwable_of(IO_EXCEPTION, message)));
+        }
+    };
+    let mut header_entries = Vec::new();
+    for (name, values) in &response.headers {
+        for value in values {
+            let key = vm.alloc_string(&name.to_ascii_lowercase());
+            let text = vm.alloc_string(value);
+            header_entries.push((key, text));
+        }
+    }
+    let headers_object = map_object(vm, "Lokhttp3/Headers;", header_entries)?;
+    let code_key = vm.alloc_string("code");
+    let body_key = vm.alloc_string("body");
+    let headers_key = vm.alloc_string("headers");
+    let body_value = vm.alloc_string(&response.text());
+    map_object(
+        vm,
+        "Lokhttp3/Response;",
+        vec![
+            (code_key, JValue::Int(i32::from(response.status))),
+            (body_key, body_value),
+            (headers_key, headers_object),
+        ],
+    )
+}
+
+fn okhttp_response_code(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let code = args
+        .first()
+        .and_then(|response| map_get(vm, *response, "code"))
+        .map_or(0, |value| match value {
+            JValue::Int(code) => code,
+            _ => 0,
+        });
+    Ok(JValue::Int(code))
+}
+
+fn okhttp_response_successful(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let code = args
+        .first()
+        .and_then(|response| map_get(vm, *response, "code"))
+        .map_or(0, |value| match value {
+            JValue::Int(code) => code,
+            _ => 0,
+        });
+    Ok(JValue::Int(i32::from((200..300).contains(&code))))
+}
+
+fn okhttp_response_body(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&response) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let body = match map_get(vm, response, "body") {
+        Some(value) => value,
+        None => vm.alloc_string(""),
+    };
+    let key = vm.alloc_string("body");
+    map_object(vm, "Lokhttp3/ResponseBody;", vec![(key, body)])
+}
+
+fn okhttp_headers_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&owner) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let headers = map_get(vm, owner, "headers").unwrap_or(owner);
+    let key = text_arg(vm, args, 1).to_ascii_lowercase();
+    match map_get(vm, headers, &key).and_then(|value| vm.str_of_jvalue(value)) {
+        Some(text) => Ok(vm.alloc_string(&text)),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn okhttp_headers_get_all(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&owner) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    Ok(map_get(vm, owner, "headers").unwrap_or(JValue::Null))
+}
+
+fn okhttp_body_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&body) = args.first() else {
+        return Ok(vm.alloc_string(""));
+    };
+    let text = map_get(vm, body, "body")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_default();
+    Ok(vm.alloc_string(&text))
+}
+
+fn okhttp_body_bytes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&body) = args.first() else {
+        return byte_array(vm, &[]);
+    };
+    let text = map_get(vm, body, "body")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_default();
+    byte_array(vm, text.as_bytes())
 }
 
 #[cfg(test)]

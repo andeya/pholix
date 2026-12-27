@@ -17,6 +17,7 @@ use pholix_jar::{JarSpider, JarSpiderOptions};
 use pholix_spider::Spider;
 
 const DEMO_DEX: &[u8] = include_bytes!("fixtures/catvod-demo.dex");
+const OKHTTP_DEX: &[u8] = include_bytes!("fixtures/catvod-okhttp.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -46,6 +47,78 @@ fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
         }
     });
     (format!("http://{address}/home"), handle)
+}
+
+/// 回显本地 HTTP 服务：响应 `方法|X-Test 头|正文`，处理 `count` 个请求后退出。
+fn serve_echo(count: usize) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut handled = 0;
+        while handled < count && Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut raw = Vec::new();
+                    let mut buffer = [0_u8; 1024];
+                    loop {
+                        let read = stream.read(&mut buffer).unwrap_or(0);
+                        if read == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buffer[..read]);
+                        if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                    let mut lines = head.split("\r\n");
+                    let method = lines
+                        .next()
+                        .and_then(|line| line.split(' ').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let mut header = String::new();
+                    let mut length = 0_usize;
+                    for line in lines {
+                        if let Some((name, value)) = line.split_once(':') {
+                            if name.eq_ignore_ascii_case("x-test") {
+                                header = value.trim().to_owned();
+                            }
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    let mut body = rest.to_owned();
+                    while body.len() < length {
+                        let read = stream.read(&mut buffer).unwrap_or(0);
+                        if read == 0 {
+                            break;
+                        }
+                        body.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    }
+                    let payload = format!("{method}|{header}|{body}");
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                    handled += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return,
+            }
+        }
+    });
+    (format!("http://{address}/echo"), handle)
 }
 
 fn demo(init: String) -> JarSpider {
@@ -84,6 +157,25 @@ fn category_search_and_player_receive_typed_arguments() {
     assert_eq!(player, r#"{"flag":"flag","id":"id"}"#);
     // 未覆盖的方法走 trait 默认值，而不是去调宿主基类的空实现。
     assert_eq!(spider.live_content("x").unwrap(), "");
+}
+
+#[test]
+fn okhttp3_requests_go_through_pholix_net() {
+    let (url, server) = serve_echo(2);
+    let mut spider = JarSpider::spawn(
+        OKHTTP_DEX,
+        JarSpiderOptions {
+            api: "csp_OkHttpDemo".to_owned(),
+            class: None,
+            init: Some(url),
+        },
+    )
+    .unwrap();
+    let home = spider.home_content(true).unwrap();
+    assert_eq!(home, r#"{"code":200,"ok":true,"body":"GET|ok|"}"#);
+    let search = spider.search_content("kw", false, "1").unwrap();
+    assert_eq!(search, r#"POST||{"key":"kw"}"#);
+    server.join().unwrap();
 }
 
 #[test]
