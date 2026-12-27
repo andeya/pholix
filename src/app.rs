@@ -1190,7 +1190,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("home-empty-state", |s: &mut AppState| {
                 s.home = HomeState::new(Vec::new());
                 s.home
-                    .set_config_error(Some("内置片源暂时没有可用站点。".to_owned()));
+                    .set_config_error(Some(pholix_ui::t!("home.default_source_empty").to_owned()));
                 s.home.freeze_clock();
                 s.depot = None;
                 s.screen = Screen::Home;
