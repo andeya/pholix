@@ -28,6 +28,8 @@ pub struct JsSpiderOptions {
     pub init: Option<String>,
     /// 插件源码的模块名（通常是站点 `api` URL）；ES 模块的相对导入以它为基准。
     pub url: String,
+    /// Node 站点的路由前缀（如 `/spider/ffm3u8/3`）；仅 `NodeSpider` 使用，空串表示根路由。
+    pub node_route: String,
     /// 单次调用/启动的上限；超时由 quickjs 中断处理器中止。
     pub timeout: Duration,
 }
@@ -39,6 +41,7 @@ impl Default for JsSpiderOptions {
             local_dir: None,
             init: None,
             url: String::new(),
+            node_route: String::new(),
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -412,6 +415,49 @@ const NODE_PRELUDE: &str = r#"
   globalThis.queueMicrotask = (callback) => Promise.resolve().then(callback);
   globalThis.module = { exports: {} };
   globalThis.exports = globalThis.module.exports;
+  // Node 运行时的宿主契约：`catServerFactory` 创建内存 http 服务，`catDartServerPort` 返回桥接端口。
+  globalThis.catDartServerPort = () => 0;
+  globalThis.catServerFactory = (handler) => node.http.createServer(handler);
+  node.process.env.HOST = "127.0.0.1";
+  node.process.env.PORT = "0";
+  node.process.env.CATVOD_DISABLE_AUTOSTART = "1";
+  node.process.env.HOME = "/";
+  node.process.argv = ["node", "index.js"];
+  globalThis.__pholix_node_config = "{}";
+  globalThis.__pholix_load_config = (source) => {
+    const previousModule = globalThis.module;
+    const previousExports = globalThis.exports;
+    const configModule = { exports: {} };
+    globalThis.module = configModule;
+    globalThis.exports = configModule.exports;
+    try {
+      const load = new Function("exports", "require", "module", "__filename", "__dirname", source);
+      load(configModule.exports, globalThis.require, configModule, globalThis.__pholix_bundle_url, "");
+    } finally {
+      globalThis.module = previousModule;
+      globalThis.exports = previousExports;
+    }
+    const exported = configModule.exports;
+    const value = exported && exported.default !== undefined ? exported.default : exported;
+    globalThis.__pholix_node_config = JSON.stringify(value === undefined ? {} : value);
+  };
+  globalThis.__pholix_start_node = async () => {
+    const exported = globalThis.module && globalThis.module.exports;
+    const runtime = exported && exported.default !== undefined ? exported.default : exported;
+    if (!runtime || typeof runtime.start !== "function") return false;
+    try {
+      await runtime.start(JSON.parse(globalThis.__pholix_node_config || "{}"));
+    } catch (error) {
+      const detail = error && error.message ? error.message : String(error);
+      const stack = error && error.stack ? "\n" + error.stack : "";
+      throw new Error(detail + stack);
+    }
+    // fastify 等框架的 `listen()` 是异步的：等内存服务注册完成再返回。
+    for (let turn = 0; turn < 500 && !globalThis.__pholix_http_server; turn += 1) {
+      await new Promise((resolve) => node.timers.setImmediate(resolve));
+    }
+    return true;
+  };
   const cache = Object.create(null);
   const load = (key, factory) => {
     if (cache[key]) return cache[key].exports;
@@ -466,32 +512,69 @@ const NODE_PRELUDE: &str = r#"
 })();
 "#;
 
-/// 加载 `node:` 站点 bundle：先装运行时垫片，再按 CommonJS 脚本求值。
+/// 取 bundle 同目录的 `index.config.js`（ Node 运行时契约）；缺失或失败返回 `None`。
+fn node_config_source(bundle_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(bundle_url).ok()?;
+    let config_url = parsed.join("index.config.js").ok()?;
+    let client =
+        pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default()).ok()?;
+    let response = client
+        .execute(&pholix_net::http::Request::new(config_url.as_str()))
+        .ok()?;
+    if !(200..300).contains(&response.status) {
+        return None;
+    }
+    Some(response.text())
+}
+
+/// 加载 `node:` 站点 bundle：先装运行时垫片，再按 CommonJS 脚本求值；
+/// bundle 导出 `start(config)` 时读取同目录 `index.config.js` 作为 config 并启动服务。
 fn load_node(engine: &JsEngine, source: &str, bundle_url: &str) -> Result<(), JsError> {
     engine.eval_script(pholix_node::runtime())?;
     let quoted = serde_json::to_string(bundle_url).unwrap_or_else(|_| "\"\"".to_owned());
     engine.eval_script(&format!("globalThis.__pholix_bundle_url = {quoted};"))?;
     engine.eval_script(NODE_PRELUDE)?;
-    engine.eval_script(source)
+    engine.eval_script(source)?;
+    if let Some(config) = node_config_source(bundle_url) {
+        let quoted = serde_json::to_string(&config).unwrap_or_else(|_| "\"\"".to_owned());
+        engine.eval_script(&format!("__pholix_load_config({quoted});"))?;
+    }
+    engine.call_json("__pholix_start_node", "[]")?;
+    Ok(())
 }
 
-/// `node:` 站点：进程内执行 CommonJS bundle，`node:http` 的 `createServer` 不监听端口，
-/// 宿主把 `/home`、`/category`、`/search`、`/detail`、`/play` 直接分派给已注册的 handler。
+/// `node:` 站点：进程内执行 Node 运行时契约的 bundle（`module.exports.start(config)` +
+/// `catServerFactory`/`node:http` 内存服务端），宿主把 `/<route>/home`、`/category` 等路由
+/// 按 POST JSON 直接分派给已注册的 handler。
 pub struct NodeSpider {
     inner: JsSpider,
+    route: String,
 }
 
 impl NodeSpider {
-    /// 求值 bundle 并等待其中的 HTTP handler 就绪。
+    /// 求值 bundle、调用导出的 `start(config)` 并等待 HTTP handler 就绪。
     ///
     /// # Errors
-    /// 脚本语法/运行错误或线程创建失败。
+    /// 脚本语法/运行错误、`start` 抛错或线程创建失败。
     pub fn spawn(source: &str, options: JsSpiderOptions) -> Result<Self, JsError> {
-        JsSpider::spawn_mode(source, options, true).map(|inner| Self { inner })
+        let mut route = options.node_route.trim().trim_end_matches('/').to_owned();
+        if !route.is_empty() && !route.starts_with('/') {
+            route.insert(0, '/');
+        }
+        let init = options.init.clone();
+        let spider =
+            JsSpider::spawn_mode(source, options, true).map(|inner| Self { inner, route })?;
+        if let Some(ext) = init {
+            let body = serde_json::json!({ "ext": ext, "extend": ext }).to_string();
+            // 未实现 `/init` 的轻量 bundle 容忍 404。
+            let _ = spider.route("POST", "/init", &body);
+        }
+        Ok(spider)
     }
 
     fn route(&self, method: &str, path: &str, body: &str) -> Result<String, SpiderError> {
-        let args = serde_json::json!([method, path, "{}", body]).to_string();
+        let full = format!("{}{}", self.route, path);
+        let args = serde_json::json!([method, full, "{}", body]).to_string();
         let raw = self.inner.invoke("__pholix_http_dispatch", &args, None)?;
         let response: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|error| SpiderError::new(format!("Node 插件响应解析失败：{error}")))?;
@@ -512,19 +595,37 @@ impl NodeSpider {
         }
         Ok(text)
     }
+
+    fn detail(&self, id: &str) -> Result<String, SpiderError> {
+        self.route(
+            "POST",
+            "/detail",
+            &serde_json::json!({ "id": id }).to_string(),
+        )
+    }
 }
 
 impl std::fmt::Debug for NodeSpider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeSpider")
             .field("site_key", &self.inner.site_key)
+            .field("route", &self.route)
             .finish_non_exhaustive()
     }
 }
 
 impl Spider for NodeSpider {
     fn home_content(&mut self, filter: bool) -> Result<String, SpiderError> {
-        self.route("GET", &format!("/home?filter={filter}"), "")
+        let body = serde_json::json!({ "filter": filter }).to_string();
+        self.route("POST", "/home", &body)
+    }
+
+    fn home_video_content(&mut self) -> Result<String, SpiderError> {
+        let first = self.route("POST", "/homeVod", "{}");
+        match first {
+            Ok(text) if !text.is_empty() => Ok(text),
+            _ => self.route("POST", "/homeVideo", "{}"),
+        }
     }
 
     fn category_content(
@@ -534,19 +635,40 @@ impl Spider for NodeSpider {
         filter: bool,
         extend: &BTreeMap<String, String>,
     ) -> Result<String, SpiderError> {
-        let extend = serde_json::to_string(extend).unwrap_or_else(|_| "{}".to_owned());
-        let query = format!(
-            "tid={}&pg={}&filter={filter}&extend={}",
-            encode_query(tid),
-            encode_query(page),
-            encode_query(&extend),
-        );
-        self.route("GET", &format!("/category?{query}"), "")
+        let body = serde_json::json!({
+            "id": tid,
+            "page": page,
+            "filter": filter,
+            "filters": extend,
+        })
+        .to_string();
+        self.route("POST", "/category", &body)
     }
 
     fn detail_content(&mut self, ids: &[String]) -> Result<String, SpiderError> {
-        let joined = ids.join(",");
-        self.route("GET", &format!("/detail?id={}", encode_query(&joined)), "")
+        let Some((first, rest)) = ids.split_first() else {
+            return Ok("{}".to_owned());
+        };
+        let text = self.detail(first)?;
+        if rest.is_empty() {
+            return Ok(text);
+        }
+        let mut merged: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| SpiderError::new(format!("Node 插件响应解析失败：{error}")))?;
+        for id in rest {
+            let next = self.detail(id)?;
+            let next: serde_json::Value = serde_json::from_str(&next)
+                .map_err(|error| SpiderError::new(format!("Node 插件响应解析失败：{error}")))?;
+            if let (Some(list), Some(items)) = (
+                merged
+                    .get_mut("list")
+                    .and_then(serde_json::Value::as_array_mut),
+                next.get("list").and_then(serde_json::Value::as_array),
+            ) {
+                list.extend(items.iter().cloned());
+            }
+        }
+        Ok(merged.to_string())
     }
 
     fn search_content(
@@ -555,31 +677,24 @@ impl Spider for NodeSpider {
         quick: bool,
         page: &str,
     ) -> Result<String, SpiderError> {
-        let query = format!(
-            "wd={}&quick={quick}&pg={}",
-            encode_query(key),
-            encode_query(page)
-        );
-        self.route("GET", &format!("/search?{query}"), "")
+        let body = serde_json::json!({ "wd": key, "quick": quick, "page": page }).to_string();
+        self.route("POST", "/search", &body)
     }
 
     fn player_content(
         &mut self,
         flag: &str,
         id: &str,
-        _vip_flags: &[String],
+        vip_flags: &[String],
     ) -> Result<String, SpiderError> {
-        let query = format!("flag={}&id={}", encode_query(flag), encode_query(id));
-        self.route("GET", &format!("/play?{query}"), "")
+        let body = serde_json::json!({ "flag": flag, "id": id, "flags": vip_flags }).to_string();
+        self.route("POST", "/play", &body)
     }
 
     fn live_content(&mut self, url: &str) -> Result<String, SpiderError> {
-        self.route("GET", &format!("/live?url={}", encode_query(url)), "")
+        let body = serde_json::json!({ "url": url }).to_string();
+        self.route("POST", "/live", &body)
     }
-}
-
-fn encode_query(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 const METHOD_WRAPPERS: &str = r#"
@@ -879,18 +994,29 @@ mod timeout_tests {
 
     const NODE_BUNDLE: &str = r#"
         const http = require("node:http");
+        const readBody = (req, callback) => {
+            let text = "";
+            req.on("data", (chunk) => { text += chunk.toString(); });
+            req.on("end", () => callback(JSON.parse(text || "{}")));
+        };
         const server = http.createServer((req, res) => {
             res.setHeader("content-type", "application/json");
             if (req.url.startsWith("/home")) {
-                res.end(JSON.stringify({ class: [{ type_id: "1", type_name: "电影" }] }));
+                readBody(req, (body) => res.end(JSON.stringify({
+                    class: [{ type_id: "1", type_name: body.filter ? "电影" : "全部" }],
+                })));
             } else if (req.url.startsWith("/category")) {
-                res.end(JSON.stringify({ list: [{ vod_id: "c", vod_name: req.url }] }));
+                readBody(req, (body) => res.end(JSON.stringify({
+                    list: [{ vod_id: body.id, vod_name: body.page + ":" + body.filter + ":" + Object.keys(body.filters).join(",") }],
+                })));
             } else if (req.url.startsWith("/search")) {
-                res.end(JSON.stringify({ list: [{ vod_name: "s" }] }));
+                readBody(req, (body) => res.end(JSON.stringify({
+                    list: [{ vod_name: body.wd + ":" + body.quick + ":" + body.page }],
+                })));
             } else if (req.url.startsWith("/detail")) {
-                res.end(JSON.stringify({ list: [{ vod_id: "d" }] }));
+                readBody(req, (body) => res.end(JSON.stringify({ list: [{ vod_id: body.id }] })));
             } else if (req.url.startsWith("/play")) {
-                res.end(JSON.stringify({ url: "https://media.example/a.m3u8" }));
+                readBody(req, (body) => res.end(JSON.stringify({ url: "https://media.example/" + body.id, flag: body.flag })));
             } else {
                 res.statusCode = 404;
                 res.end("missing");
@@ -905,20 +1031,116 @@ mod timeout_tests {
         let home = spider.home_content(true).unwrap();
         assert!(home.contains("\"type_name\":\"电影\""), "{home}");
         let category = spider
-            .category_content("1", "2", true, &BTreeMap::new())
+            .category_content(
+                "1",
+                "2",
+                true,
+                &BTreeMap::from([("token".to_owned(), "abc".to_owned())]),
+            )
             .unwrap();
-        assert!(category.contains("/category?tid=1&pg=2"), "{category}");
+        assert_eq!(
+            category,
+            r#"{"list":[{"vod_id":"1","vod_name":"2:true:token"}]}"#
+        );
         assert_eq!(
             spider.search_content("kw", false, "1").unwrap(),
-            r#"{"list":[{"vod_name":"s"}]}"#
+            r#"{"list":[{"vod_name":"kw:false:1"}]}"#
         );
         assert_eq!(
-            spider.detail_content(&["abc".to_owned()]).unwrap(),
-            r#"{"list":[{"vod_id":"d"}]}"#
+            spider
+                .detail_content(&["abc".to_owned(), "def".to_owned()])
+                .unwrap(),
+            r#"{"list":[{"vod_id":"abc"},{"vod_id":"def"}]}"#
         );
         assert_eq!(
-            spider.player_content("f", "i", &[]).unwrap(),
-            r#"{"url":"https://media.example/a.m3u8"}"#
+            spider
+                .player_content("f", "i", &["vip".to_owned()])
+                .unwrap(),
+            r#"{"url":"https://media.example/i","flag":"f"}"#
+        );
+    }
+
+    #[test]
+    fn () {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_nonblocking(false);
+                        let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buffer = [0_u8; 2048];
+                        let read = socket.read(&mut buffer).unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buffer[..read]);
+                        if request.contains("/index.config.js") {
+                            let body = r#"module.exports = { demo: { title: "配置站点" } };"#;
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = socket.write_all(response.as_bytes());
+                            return;
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        let bundle = r#"
+            const http = require("node:http");
+            const readBody = (req, callback) => {
+                let text = "";
+                req.on("data", (chunk) => { text += chunk.toString(); });
+                req.on("end", () => callback(JSON.parse(text || "{}")));
+            };
+            let config = {};
+            let ext = "";
+            module.exports = {
+                async start(value) {
+                    config = value;
+                    http.createServer((req, res) => {
+                        res.setHeader("content-type", "application/json");
+                        if (req.url === "/spider/demo/3/init") {
+                            readBody(req, (body) => { ext = body.extend; res.end("{}"); });
+                        } else if (req.url === "/spider/demo/3/home") {
+                            res.end(JSON.stringify({ class: [{ type_id: "1", type_name: config.demo.title + ":" + ext }] }));
+                        } else if (req.url === "/spider/demo/3/homeVod") {
+                            res.end(JSON.stringify({ list: [{ vod_id: "v" }] }));
+                        } else {
+                            res.statusCode = 404;
+                            res.end("missing");
+                        }
+                    }).listen(0);
+                },
+            };
+        "#;
+        let mut spider = NodeSpider::spawn(
+            bundle,
+            JsSpiderOptions {
+                init: Some("ext-1".to_owned()),
+                url: format!("http://{address}/node/index.js"),
+                node_route: "/spider/demo/3".to_owned(),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        server.join().unwrap();
+        let home = spider.home_content(true).unwrap();
+        assert_eq!(
+            home,
+            r#"{"class":[{"type_id":"1","type_name":"配置站点:ext-1"}]}"#
+        );
+        assert_eq!(
+            spider.home_video_content().unwrap(),
+            r#"{"list":[{"vod_id":"v"}]}"#
         );
     }
 
@@ -1122,6 +1344,60 @@ mod timeout_tests {
         assert_eq!(parsed["failure"]["code"], "ERR_BAD_REQUEST");
         assert_eq!(parsed["text"], "string");
         assert_eq!(parsed["same"], true);
+    }
+
+    /// 真实社区 `node:` bundle 冒烟测试：第三方 bundle 不入库，用 `PHOLIX_TEST_NODE_BUNDLE`
+    /// （及可选 `PHOLIX_TEST_NODE_CONFIG`、`PHOLIX_TEST_NODE_ROUTE`）指向本地文件后手动运行，
+    /// 验证能求值、`start(config)`、注册 `node:http` handler 并派发 `/home`。
+    #[test]
+    #[ignore = "需要 PHOLIX_TEST_NODE_BUNDLE 指向真实社区 node bundle"]
+    fn real_community_node_bundle_loads_and_serves_home() {
+        use std::io::{Read as _, Write as _};
+
+        let path = std::env::var("PHOLIX_TEST_NODE_BUNDLE")
+            .expect("设置 PHOLIX_TEST_NODE_BUNDLE 为本地 bundle 路径");
+        let source = std::fs::read_to_string(&path).expect("读取 bundle");
+        let route = std::env::var("PHOLIX_TEST_NODE_ROUTE").unwrap_or_default();
+        let config_path = std::env::var("PHOLIX_TEST_NODE_CONFIG").ok();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let config = config_path
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .unwrap_or_else(|| "module.exports = {};".to_owned());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut buffer = [0_u8; 2048];
+                        let read = socket.read(&mut buffer).unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buffer[..read]);
+                        if request.contains("/index.config.js") {
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{config}",
+                                config.len()
+                            );
+                            let _ = socket.write_all(response.as_bytes());
+                            return;
+                        }
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        });
+        let mut spider = NodeSpider::spawn(
+            &source,
+            JsSpiderOptions {
+                url: format!("http://{address}/node/index.js"),
+                node_route: route,
+                ..JsSpiderOptions::default()
+            },
+        )
+        .expect("bundle 求值失败");
+        let home = spider.home_content(true).expect("派发 /home 失败");
+        server.join().unwrap();
+        assert!(home.contains("class"), "{home}");
     }
 
     #[test]

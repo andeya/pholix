@@ -646,23 +646,53 @@ pub fn site_supported(site: &Site) -> bool {
     }
 }
 
-/// `node:` 站点 bundle 地址：优先取 `api` 去掉 `node:` 前缀后的 http(s) 地址，其次 `ext`。
+/// `node:` 站点 bundle 地址：优先取 `api` 去掉 `node:` 前缀后的 http(s) 地址，其次 `ext`；
+/// node 配置地址以 `index.js.md5` 结尾，这里去掉 `.md5` 指向实际 bundle。
 pub fn node_bundle_url(site: &Site) -> Result<String, pholix_spider::SpiderError> {
     let api = site
         .api
         .strip_prefix("node:")
         .map(str::trim)
         .unwrap_or_default();
+    let url = if api.starts_with("http://") || api.starts_with("https://") {
+        api.to_owned()
+    } else {
+        let ext = site.ext.trim();
+        if ext.starts_with("http://") || ext.starts_with("https://") {
+            ext.to_owned()
+        } else {
+            return Err(pholix_spider::SpiderError::new(pholix_ui::t!(
+                "catalog.node_unsupported"
+            )));
+        }
+    };
+    Ok(url.strip_suffix(".md5").unwrap_or(&url).to_owned())
+}
+
+/// `node:` 站点的 HTTP 路由前缀：`api = node:/spider/ffm3u8/3` → `/spider/ffm3u8/3`；
+/// `api` 本身是 bundle URL 时为空串（根路由）。
+#[must_use]
+pub fn node_route_prefix(site: &Site) -> String {
+    let api = site
+        .api
+        .strip_prefix("node:")
+        .map(str::trim)
+        .unwrap_or_default();
     if api.starts_with("http://") || api.starts_with("https://") {
-        return Ok(api.to_owned());
+        return String::new();
     }
-    let ext = site.ext.trim();
-    if ext.starts_with("http://") || ext.starts_with("https://") {
-        return Ok(ext.to_owned());
+    let path = api
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    if path.is_empty() {
+        String::new()
+    } else if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
     }
-    Err(pholix_spider::SpiderError::new(pholix_ui::t!(
-        "catalog.node_unsupported"
-    )))
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
@@ -1560,8 +1590,9 @@ mod js_spider {
                     JsSpiderOptions {
                         site_key: key.clone(),
                         local_dir: super::data_dir(),
-                        init: None,
+                        init: Some(site.ext.clone()),
                         url,
+                        node_route: super::node_route_prefix(site),
                         timeout: pholix_js::spider::DEFAULT_TIMEOUT,
                     },
                 )
@@ -1605,6 +1636,7 @@ mod js_spider {
                         local_dir: super::data_dir(),
                         init: Some(super::convert_url(&site.ext)),
                         url: super::convert_url(&site.api),
+                        node_route: String::new(),
                         timeout: pholix_js::spider::DEFAULT_TIMEOUT,
                     },
                 )

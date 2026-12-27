@@ -202,6 +202,7 @@ impl pholix_server::spider::SpiderHost for SpiderDebugHost {
                 local_dir: catalog::data_dir(),
                 init: Some(catalog::convert_url(ext)),
                 url,
+                node_route: String::new(),
                 timeout,
             },
         )
