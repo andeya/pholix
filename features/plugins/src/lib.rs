@@ -258,7 +258,7 @@ impl PluginsState {
             );
         }
         if !self.entries.is_empty() {
-            body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
+            body = body.child(row().w_full().child(pholix_ui::tap_button(
                 pholix_ui::t!("plugins.clear"),
                 "plugin-clear".to_owned(),
                 theme,
@@ -272,15 +272,32 @@ impl PluginsState {
                     .font(pholix_ui::tv::label_style())
                     .color(pal.ink_muted),
             );
-            for (row, crash) in self.crashes.iter().enumerate() {
+            // 同一站点同一原因反复失败（例如整晚离线）只保留最新一条并标次数，避免刷屏。
+            let mut index = 0;
+            while index < self.crashes.len() {
+                let crash = &self.crashes[index];
+                let mut count = 1_usize;
+                while self
+                    .crashes
+                    .get(index + count)
+                    .is_some_and(|next| next.site == crash.site && next.reason == crash.reason)
+                {
+                    count += 1;
+                }
+                let line = if count > 1 {
+                    format!("{} ×{count}", crash.line())
+                } else {
+                    crash.line()
+                };
                 body = body.child(
-                    text(soft_wrap(&crash.line()))
-                        .key(format!("plugin-crash-{row}"))
+                    text(soft_wrap(&line))
+                        .key(format!("plugin-crash-{index}"))
                         .w_full()
                         .wrap()
                         .font(pholix_ui::tv::label_style())
                         .color(pal.ink_muted),
                 );
+                index += count;
             }
         }
         if pholix_ui::responsive::show_shortcuts() {
@@ -390,6 +407,33 @@ mod tests {
         let raw = crash_row("not-a-timestamp", &entries);
         assert_eq!(raw.time, "未知时间");
         assert_eq!(raw.site, "未知站点");
+    }
+
+    #[test]
+    fn repeated_crashes_collapse_into_one_row() {
+        let state = PluginsState::new(
+            vec![entry(true, true, 10)],
+            vec![
+                "1798298736 https://a.test/x.js timeout".to_owned(),
+                "1798298740 https://a.test/x.js timeout".to_owned(),
+                "1798298741 https://b.test/y.js timeout".to_owned(),
+            ],
+        );
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &PluginsState, _cx: &mut rune::Cx<PluginsState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("plugin-crash-0").is_some());
+        assert!(
+            rt.find("plugin-crash-1").is_none(),
+            "连续相同的崩溃合并为一行并标次数"
+        );
+        assert!(rt.find("plugin-crash-2").is_some());
     }
 
     #[test]

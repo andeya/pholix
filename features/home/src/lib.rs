@@ -449,15 +449,23 @@ impl HomeState {
 
     /// 内容空态：一个主操作（重试），次要入口（导入配置）。
     fn empty_view(&self, theme: &pholix_ui::Theme, key: &str, feed_empty: bool) -> El {
-        let (title, description) = if feed_empty {
+        // 具体原因（内置源为空/连不上）直接当说明，避免「检查网络」+「内置源没有内容」两层重复。
+        let reason = self
+            .config_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty());
+        let (title, description): (&str, String) = if feed_empty {
             (
                 pholix_ui::t!("home.empty_feed_title"),
-                pholix_ui::t!("home.empty_feed"),
+                pholix_ui::t!("home.empty_feed").to_owned(),
             )
+        } else if let Some(reason) = reason {
+            (pholix_ui::t!("home.empty_title"), reason.to_owned())
         } else {
             (
                 pholix_ui::t!("home.empty_title"),
-                pholix_ui::t!("home.empty"),
+                pholix_ui::t!("home.empty").to_owned(),
             )
         };
         let mut actions = vec![pholix_ui::tap_button_primary(
@@ -477,9 +485,9 @@ impl HomeState {
                 key,
                 icon: if feed_empty { "▤" } else { "∅" },
                 title,
-                description,
-                hint: self.config_error.as_deref().unwrap_or(""),
-                danger: self.config_error.is_some(),
+                description: &description,
+                hint: "",
+                danger: reason.is_some(),
             },
             actions,
             theme,

@@ -2176,14 +2176,13 @@ impl SubtitleKeysState {
                 .color(t.text_secondary),
         );
         for (index, label) in labels.into_iter().enumerate() {
-            let marker = if index == self.focus { "▶ " } else { "  " };
             body = body.child(
-                text(format!("{marker}{label}"))
+                text(label)
                     .key(format!("keys-label-{index}"))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
-            body = body.child(pholix_ui::field_box(
+            body = body.child(pholix_ui::field_box_state(
                 text_input(&self.edits[index], type_::BODY.lh(24.0))
                     .key(format!("keys-field-{index}"))
                     .w_full()
@@ -2203,6 +2202,7 @@ impl SubtitleKeysState {
                         }
                     }),
                 theme,
+                index == self.focus,
             ));
         }
         body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(

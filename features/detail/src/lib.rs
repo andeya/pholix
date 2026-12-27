@@ -383,27 +383,6 @@ impl DetailState {
                 )
                 .on_press(theme.press(pholix_ui::Tap::DetailFavorite)),
         );
-        if !self.vod.vod_content.trim().is_empty() {
-            actions = actions.child(
-                el().key("detail-plot-toggle")
-                    .h(36.0)
-                    .px(14.0)
-                    .radius(pholix_ui::tv::RADIUS_SHEET)
-                    .fill(pal.fill_normal)
-                    .border(1.0, pal.stroke_soft)
-                    .center()
-                    .child(
-                        text(if self.plot_expanded {
-                            pholix_ui::t!("detail.plot_collapse")
-                        } else {
-                            pholix_ui::t!("detail.plot_expand")
-                        })
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink),
-                    )
-                    .on_press(theme.press(pholix_ui::Tap::DetailPlotToggle)),
-            );
-        }
         info = info.child(actions);
         if let Some(resume) = &self.resume {
             let time = format_clock(resume.position_ms);
@@ -480,6 +459,24 @@ impl DetailState {
                     .wrap()
                     .font(pholix_ui::tv::label_style())
                     .color(pal.ink_muted),
+            );
+            // 简介开关是次级文字操作，跟在简介下方；不与「播放/收藏」挤在同一排主操作里。
+            info = info.child(
+                el().key("detail-plot-toggle")
+                    .h(28.0)
+                    .px(4.0)
+                    .radius(8.0)
+                    .role("button")
+                    .child(
+                        text(if self.plot_expanded {
+                            pholix_ui::t!("detail.plot_collapse")
+                        } else {
+                            pholix_ui::t!("detail.plot_expand")
+                        })
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
+                    )
+                    .on_press(theme.press(pholix_ui::Tap::DetailPlotToggle)),
             );
         }
         // 左上 16:9 预览（点击播放当前选中剧集）。
@@ -584,6 +581,12 @@ impl DetailState {
                     )
                 })
                 .collect();
+            body = body.child(
+                text(pholix_ui::t!("detail.lines"))
+                    .key("flag-title")
+                    .font(pholix_ui::tv::section_style())
+                    .color(pal.ink),
+            );
             body = body.child(
                 row()
                     .key("detail-flags")
@@ -958,6 +961,7 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("flag-0").is_some());
+        assert!(rt.find("flag-title").is_some(), "多线路时线路组有标题");
         assert!(rt.find("episode-1").is_some());
         let (_, episode_y) = rt.find("episode-1").unwrap();
         let (_, flag_y) = rt.find("flag-0").unwrap();
@@ -988,6 +992,7 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("episode-0").is_some());
         assert!(rt.find("flag-0").is_none(), "只有一条线路时不出现线路行");
+        assert!(rt.find("flag-title").is_none());
         assert!(rt.find("detail-flags").is_none());
     }
 }

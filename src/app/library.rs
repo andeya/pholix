@@ -82,7 +82,7 @@ impl HistoryState {
         // 删除按钮放在海报墙上方：海报墙一长，底部按钮就滚出首屏、找不到。
         let delete = row()
             .w_full()
-            .justify_center()
+            .justify_end()
             .child(pholix_ui::tap_button_danger(
                 if self.delete_pending.as_deref()
                     == self.selected().map(|record| record.key.as_str())
@@ -216,7 +216,7 @@ impl FavoritesState {
         // 删除按钮放在海报墙上方：收藏一多，底部按钮就滚出首屏、找不到。
         let delete = row()
             .w_full()
-            .justify_center()
+            .justify_end()
             .child(pholix_ui::tap_button_danger(
                 if self.delete_pending.as_deref()
                     == self.selected().map(|record| record.key.as_str())
@@ -408,10 +408,10 @@ impl EpgState {
             );
         }
         let mut body = col().key("epg").gap(6.0);
-        for (index, row) in self.rows.iter().enumerate() {
-            let status = if self.now_ms < row.start_ms {
+        for (index, program) in self.rows.iter().enumerate() {
+            let status = if self.now_ms < program.start_ms {
                 pholix_ui::t!("epg.not_started")
-            } else if self.now_ms >= row.end_ms {
+            } else if self.now_ms >= program.end_ms {
                 if self.catchup.is_some() {
                     pholix_ui::t!("epg.catchup")
                 } else {
@@ -420,19 +420,56 @@ impl EpgState {
             } else {
                 pholix_ui::t!("epg.live")
             };
-            let label = format!(
-                "{}–{}  {}  {status}",
-                pholix_live::epg::format_clock(row.start_ms),
-                pholix_live::epg::format_clock(row.end_ms),
-                row.title
+            let time = format!(
+                "{}–{}",
+                pholix_live::epg::format_clock(program.start_ms),
+                pholix_live::epg::format_clock(program.end_ms)
             );
-            body = body.child(pholix_ui::tap_row(
-                &label,
-                self.cursor.selected() == Some(index),
-                format!("epg-{index}"),
-                theme,
-                pholix_ui::Tap::Epg(index),
-            ));
+            let selected = self.cursor.selected() == Some(index);
+            let pal = theme.tv();
+            let status_color = if self.now_ms >= program.start_ms && self.now_ms < program.end_ms {
+                pal.primary
+            } else {
+                pal.ink_muted
+            };
+            body = body.child(
+                row()
+                    .key(format!("epg-{index}"))
+                    .w_full()
+                    .h(44.0)
+                    .px(16.0)
+                    .gap(16.0)
+                    .items_center()
+                    .radius(pholix_ui::tv::RADIUS_ITEM)
+                    .fill(pal.item_fill(selected))
+                    .border(
+                        pholix_ui::tv::Palette::focus_width(selected),
+                        pal.stroke_focus,
+                    )
+                    .role("button")
+                    .label(format!("{time} {} {status}", program.title))
+                    .child(
+                        text(time)
+                            .font(pholix_ui::tv::label_style())
+                            .color(pal.ink_muted)
+                            .max_lines(1),
+                    )
+                    .child(
+                        text(program.title.clone())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .font(pholix_ui::tv::body_style())
+                            .color(pal.ink)
+                            .max_lines(1),
+                    )
+                    .child(
+                        text(status.to_owned())
+                            .font(pholix_ui::tv::label_style())
+                            .color(status_color)
+                            .max_lines(1),
+                    )
+                    .on_press(theme.press(pholix_ui::Tap::Epg(index))),
+            );
         }
         let body = if pholix_ui::responsive::show_shortcuts() {
             let help = if self.catchup.is_some() {

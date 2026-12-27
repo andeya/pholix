@@ -847,19 +847,9 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
         .py(6.0)
         .child(brand_tile)
         .child(
-            col()
-                .gap(1.0)
-                .child(
-                    text("Pholix".to_owned())
-                        .font(rune::TextStyle::new(18.0, 700.0))
-                        .color(pal.ink),
-                )
-                .child(
-                    text(crate::t!("nav.tagline").to_owned())
-                        .font(tv::badge_style())
-                        .color(pal.ink_faint)
-                        .max_lines(1),
-                ),
+            text("Pholix".to_owned())
+                .font(rune::TextStyle::new(18.0, 700.0))
+                .color(pal.ink),
         );
     let mut items = col().key("nav-rail-items").w_full().gap(4.0);
     for target in NAV_ITEMS {
@@ -1288,6 +1278,12 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
 /// 输入元素本身保留自己的 key、占位符与回调。
 #[must_use]
 pub fn field_box(input: El, theme: &Theme) -> El {
+    field_box_state(input, theme, false)
+}
+
+/// 带焦点态的输入框外框：聚焦时换高亮描边，替代在标签前加三角符号的旧写法。
+#[must_use]
+pub fn field_box_state(input: El, theme: &Theme, focused: bool) -> El {
     let pal = theme.tv();
     row()
         .w_full()
@@ -1295,8 +1291,19 @@ pub fn field_box(input: El, theme: &Theme) -> El {
         .px(12.0)
         .py(8.0)
         .radius(tv::RADIUS_SHEET)
-        .fill(pal.fill_normal)
-        .border(1.0, pal.stroke_soft)
+        .fill(if focused {
+            pal.fill_focus
+        } else {
+            pal.fill_normal
+        })
+        .border(
+            if focused { 1.5 } else { 1.0 },
+            if focused {
+                pal.stroke_focus
+            } else {
+                pal.stroke_soft
+            },
+        )
         .items_center()
         .child(input.w_full())
 }

@@ -313,13 +313,16 @@ impl LiveState {
                 pholix_ui::Tap::LiveSource,
             ));
         }
-        bar = bar.child(pholix_ui::tap_chip(
-            &label,
-            true,
-            "live-group".to_owned(),
-            theme,
-            pholix_ui::Tap::LiveGroup,
-        ));
+        // 宽屏左侧已有分组列，顶部再放当前分组胶囊就是重复信息；窄屏没有分组列，胶囊是唯一入口。
+        if pholix_ui::responsive::current().uses_bottom_nav() {
+            bar = bar.child(pholix_ui::tap_chip(
+                &label,
+                true,
+                "live-group".to_owned(),
+                theme,
+                pholix_ui::Tap::LiveGroup,
+            ));
+        }
         body = body.child(bar);
         let mut channels = col().w_full().gap(4.0);
         for (index, channel) in group.channel.iter().enumerate() {
@@ -709,7 +712,10 @@ mod tests {
         assert!(rt.find("live-groups-title").is_some());
         assert!(rt.find("live-group-0").is_some());
         assert!(rt.find("live-group-1").is_some());
-        assert!(rt.find("live-group").is_some(), "保留当前分组胶囊键");
+        assert!(
+            rt.find("live-group").is_none(),
+            "宽屏左侧已有分组列，顶部不再重复当前分组胶囊"
+        );
     }
 
     #[test]
@@ -721,7 +727,8 @@ mod tests {
             state.0.view(&pholix_ui::Theme::new(true, &state.1))
         }
         let state = (LiveState::new(live()), pholix_ui::Taps::new());
-        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        // 分组胶囊只在窄屏（无左侧分组列）渲染。
+        let mut rt = rune::Runtime::new(state, view, (390.0, 844.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         rt.click("live-group");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::LiveGroup]);

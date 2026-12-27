@@ -286,6 +286,7 @@ fn error_page(theme: &pholix_ui::Theme, message: &str, can_retry: bool) -> El {
         theme,
         pholix_ui::Tap::OpenSettings,
     ));
+    // 页面标题只说「加载失败」，卡片里放具体原因与下一步，不再叠一层「操作没有完成」。
     pholix_ui::page(
         pholix_ui::t!("app.load_failed"),
         theme,
@@ -293,9 +294,9 @@ fn error_page(theme: &pholix_ui::Theme, message: &str, can_retry: bool) -> El {
             pholix_ui::EmptyState {
                 key: "load-error",
                 icon: "!",
-                title: pholix_ui::t!("app.error_title"),
-                description: message,
-                hint: pholix_ui::t!("app.error_hint"),
+                title: message,
+                description: pholix_ui::t!("app.error_hint"),
+                hint: "",
                 danger: true,
             },
             actions,
