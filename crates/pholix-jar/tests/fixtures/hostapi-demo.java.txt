@@ -4,14 +4,19 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import com.github.catvod.crawler.Spider;
+import com.github.catvod.utils.Json;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 public class HostApiDemo extends Spider {
     static class Bean {
@@ -49,6 +54,19 @@ public class HostApiDemo extends Spider {
                 posted = true;
             }
         });
+        String replaced = "https://a.example///".replaceAll("/+$", "") + "|" + "vod/demo-01".replaceFirst("^vod/", "");
+        List<String> names = new ArrayList<>(Arrays.asList("b", "a", "c"));
+        names.sort(Comparator.comparing((String value) -> value));
+        List<String> reversed = new ArrayList<>(Arrays.asList("b", "a", "c"));
+        reversed.sort(Comparator.comparing((String value) -> value).reversed());
+        List<String> words = new ArrayList<>(Arrays.asList("alpha", "beta", "gamma"));
+        String joined = words.stream().filter(word -> word.length() > 4).map(word -> word.toUpperCase()).collect(Collectors.joining(","));
+        boolean matched = words.stream().anyMatch(word -> word.startsWith("be"));
+        JsonObject linkTarget = new JsonObject();
+        linkTarget.addProperty("id", "d1");
+        String link = Json.link("導演", linkTarget);
+        String safe = Json.safeString(linkTarget, "id") + "|" + Json.isObj("{\"a\":1}") + "|" + Json.isEmpty(linkTarget, "missing");
+        int emptySize = Collections.EMPTY_LIST.size();
         JsonObject out = new JsonObject();
         out.addProperty("map", mapJson);
         out.addProperty("treeN", treeN);
@@ -62,6 +80,14 @@ public class HostApiDemo extends Spider {
         out.addProperty("decoded", decoded);
         out.addProperty("built", built);
         out.addProperty("posted", posted);
+        out.addProperty("replaced", replaced);
+        out.addProperty("sorted", String.join(",", names));
+        out.addProperty("reversed", String.join(",", reversed));
+        out.addProperty("joined", joined);
+        out.addProperty("matched", matched);
+        out.addProperty("link", link);
+        out.addProperty("safe", safe);
+        out.addProperty("emptySize", emptySize);
         return out.toString();
     }
 }

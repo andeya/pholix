@@ -187,6 +187,8 @@ fn run(
         host::GSON_BUILDER_NATIVES,
         host::INTERFACE_STUBS,
         host::ANDROID_NATIVES,
+        host::STRING_NATIVES,
+        host::FUNCTIONAL_NATIVES,
     ];
     if let Err(error) = ctx.register_natives(&tables) {
         let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));
@@ -350,11 +352,57 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
             entry.interfaces.push(iterable);
         }
     }
+    link_collections_fields(ctx)
+}
+
+/// dexvm 的 `java.util.Collections` 只有 `emptyList()` 等方法、没有 `EMPTY_LIST` 等静态字段；
+/// 真实插件会直接引用 `Collections.EMPTY_LIST`，这里补上三个空集合常量。
+fn link_collections_fields(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    let class_id = vm
+        .ensure_class_by_desc("Ljava/util/Collections;")
+        .map_err(|error| format!("Collections 宿主类加载失败：{error}"))?;
+    let empty_list = vm
+        .alloc_native("Ljava/util/ArrayList;", Native::List(Vec::new()))
+        .map_err(|error| format!("Collections.EMPTY_LIST 分配失败：{error}"))?;
+    let empty_set = vm
+        .alloc_native("Ljava/util/HashSet;", Native::Set(Vec::new()))
+        .map_err(|error| format!("Collections.EMPTY_SET 分配失败：{error}"))?;
+    let empty_map = vm
+        .alloc_native("Ljava/util/HashMap;", Native::Map(Vec::new()))
+        .map_err(|error| format!("Collections.EMPTY_MAP 分配失败：{error}"))?;
+    for (name, ty, value) in [
+        ("EMPTY_LIST", "Ljava/util/List;", empty_list),
+        ("EMPTY_SET", "Ljava/util/Set;", empty_set),
+        ("EMPTY_MAP", "Ljava/util/Map;", empty_map),
+    ] {
+        let name_id = vm.intern(name);
+        let ty_id = vm.intern(ty);
+        let Some(class) = vm.classes.get_mut(class_id as usize) else {
+            return Err("Collections 宿主类索引无效".to_owned());
+        };
+        let offset = class.statics.len() as u32;
+        class.statics.push(value);
+        class.statics_lazy.push(None);
+        class
+            .static_fields
+            .insert((name_id, ty_id), (class_id, offset));
+    }
     Ok(())
 }
 
 fn link_interface_stubs(ctx: &mut Context) -> Result<(), String> {
     let vm = ctx.vm();
+    for desc in host::STREAM_INTERFACES {
+        let class = vm
+            .ensure_class_by_desc(desc)
+            .map_err(|error| format!("宿主接口加载失败（{desc}）：{error}"))?;
+        if let Some(slot) = vm.classes.get_mut(class as usize) {
+            slot.is_interface = true;
+            slot.is_abstract = true;
+            slot.access_flags |= dexvm::vm::class::ACC_INTERFACE | dexvm::vm::class::ACC_ABSTRACT;
+        }
+    }
     for entry in host::INTERFACE_STUBS {
         let class = vm
             .ensure_class_by_desc(entry.class)

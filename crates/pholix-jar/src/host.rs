@@ -9,6 +9,7 @@
 //! 以及真实插件 `implements` 所需的 JDK/Android/CatVod 接口 stub。
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
@@ -897,6 +898,83 @@ pub static GSON_OTHER_NATIVES: &[NativeEntry] = &[
         false,
         gson_to_string_arg,
     ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "strict",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonElement;",
+        false,
+        catvod_json_strict,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "link",
+        "(Ljava/lang/String;Lcom/google/gson/JsonObject;)Ljava/lang/String;",
+        false,
+        catvod_json_link,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "isObj",
+        "(Ljava/lang/String;)Z",
+        false,
+        catvod_json_is_obj,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "isArray",
+        "(Ljava/lang/String;)Z",
+        false,
+        catvod_json_is_array,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "isEmpty",
+        "(Lcom/google/gson/JsonObject;Ljava/lang/String;)Z",
+        false,
+        catvod_json_is_empty,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "safeString",
+        "(Lcom/google/gson/JsonObject;Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        catvod_json_safe_string,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "safeListString",
+        "(Lcom/google/gson/JsonObject;Ljava/lang/String;)Ljava/util/List;",
+        false,
+        catvod_json_safe_list_string,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "safeListElement",
+        "(Lcom/google/gson/JsonObject;Ljava/lang/String;)Ljava/util/List;",
+        false,
+        catvod_json_safe_list_element,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "safeObject",
+        "(Lcom/google/gson/JsonElement;)Lcom/google/gson/JsonObject;",
+        false,
+        catvod_json_safe_object,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "toMap",
+        "(Ljava/lang/String;)Ljava/util/Map;",
+        false,
+        catvod_json_to_map,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "toMap",
+        "(Lcom/google/gson/JsonElement;)Ljava/util/Map;",
+        false,
+        catvod_json_to_map,
+    ),
 ];
 
 const URI_CLASS: &str = "Landroid/net/Uri;";
@@ -1569,6 +1647,48 @@ pub static GSON_BUILDER_NATIVES: &[NativeEntry] = &[
 pub static INTERFACE_STUBS: &[NativeEntry] = &[
     entry("Ljava/lang/Runnable;", "run", "()V", true, null),
     entry(
+        "Ljava/util/function/Function;",
+        "apply",
+        "(Ljava/lang/Object;)Ljava/lang/Object;",
+        true,
+        null,
+    ),
+    entry(
+        "Ljava/util/function/BiFunction;",
+        "apply",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        true,
+        null,
+    ),
+    entry(
+        "Ljava/util/function/Predicate;",
+        "test",
+        "(Ljava/lang/Object;)Z",
+        true,
+        null,
+    ),
+    entry(
+        "Ljava/util/function/Consumer;",
+        "accept",
+        "(Ljava/lang/Object;)V",
+        true,
+        null,
+    ),
+    entry(
+        "Ljava/util/function/Supplier;",
+        "get",
+        "()Ljava/lang/Object;",
+        true,
+        null,
+    ),
+    entry(
+        "Ljava/util/function/ToIntFunction;",
+        "applyAsInt",
+        "(Ljava/lang/Object;)I",
+        true,
+        null,
+    ),
+    entry(
         "Ljava/util/concurrent/Callable;",
         "call",
         "()Ljava/lang/Object;",
@@ -1612,6 +1732,732 @@ fn gson_builder_create(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> 
 
 fn gson_new_builder(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
     vm.alloc_native("Lcom/google/gson/GsonBuilder;", Native::Str(String::new()))
+        .map_err(NatErr::Fatal)
+}
+
+/// `java.lang.String` 上 dexvm 未提供的常用方法（正则替换）。
+pub static STRING_NATIVES: &[NativeEntry] = &[
+    entry(
+        "Ljava/lang/String;",
+        "replaceAll",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        string_replace_all,
+    ),
+    entry(
+        "Ljava/lang/String;",
+        "replaceFirst",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        string_replace_first,
+    ),
+];
+
+fn string_replace(vm: &mut Vm, args: &[JValue], limit: usize) -> Result<JValue, NatErr> {
+    let source = text_arg(vm, args, 0);
+    let pattern = text_arg(vm, args, 1);
+    let replacement = text_arg(vm, args, 2);
+    let Ok(regex) = regex::Regex::new(&pattern) else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, format!("非法正则：{pattern}")),
+        ));
+    };
+    let result = regex
+        .replacen(&source, limit, replacement.as_str())
+        .into_owned();
+    Ok(vm.alloc_string(&result))
+}
+
+fn string_replace_all(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    string_replace(vm, args, 0)
+}
+
+fn string_replace_first(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    string_replace(vm, args, 1)
+}
+
+fn catvod_json_strict(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    if text.trim().is_empty() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Value must be JSON"),
+        ));
+    }
+    let value = json_parse(vm, &text)?;
+    json_element(vm, &value)
+}
+
+fn catvod_json_link(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let name = text_arg(vm, args, 0);
+    let target = args.get(1).copied().unwrap_or(JValue::Null);
+    let Some(value) = json_of(vm, target) else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Link requires a target object"),
+        ));
+    };
+    let text = format!("[a=cr:{value}/]{name}[/a]");
+    Ok(vm.alloc_string(&text))
+}
+
+fn catvod_json_is_obj(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let flag = !text.trim().is_empty()
+        && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|value| value.is_object());
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn catvod_json_is_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let flag = !text.trim().is_empty()
+        && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|value| value.is_array());
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn catvod_json_is_empty(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let key = text_arg(vm, args, 1);
+    let empty = match args.first().copied().and_then(|value| json_of(vm, value)) {
+        Some(serde_json::Value::Object(map)) => match map.get(&key) {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Array(items)) => items.is_empty(),
+            Some(serde_json::Value::String(text)) => text.is_empty(),
+            Some(serde_json::Value::Object(object)) => object.is_empty(),
+            _ => false,
+        },
+        _ => true,
+    };
+    Ok(JValue::Int(i32::from(empty)))
+}
+
+fn catvod_json_safe_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let key = text_arg(vm, args, 1);
+    let text = match args.first().copied().and_then(|value| json_of(vm, value)) {
+        Some(serde_json::Value::Object(map)) => match map.get(&key) {
+            Some(serde_json::Value::String(text)) => text.clone(),
+            Some(serde_json::Value::Number(number)) => number.to_string(),
+            Some(serde_json::Value::Bool(flag)) => flag.to_string(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    Ok(vm.alloc_string(&text))
+}
+
+fn catvod_json_safe_list_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let key = text_arg(vm, args, 1);
+    let items = match args.first().copied().and_then(|value| json_of(vm, value)) {
+        Some(serde_json::Value::Object(mut map)) => match map.remove(&key) {
+            Some(serde_json::Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(text) => Some(text),
+                    serde_json::Value::Number(number) => Some(number.to_string()),
+                    serde_json::Value::Bool(flag) => Some(flag.to_string()),
+                    _ => None,
+                })
+                .map(|text| vm.alloc_string(&text))
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    vm.alloc_native("Ljava/util/ArrayList;", Native::List(items))
+        .map_err(NatErr::Fatal)
+}
+
+fn catvod_json_safe_list_element(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let key = text_arg(vm, args, 1);
+    let values = match args.first().copied().and_then(|value| json_of(vm, value)) {
+        Some(serde_json::Value::Object(mut map)) => match map.remove(&key) {
+            Some(serde_json::Value::Array(items)) => items,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut elements = Vec::with_capacity(values.len());
+    for value in &values {
+        elements.push(json_element(vm, value)?);
+    }
+    vm.alloc_native("Ljava/util/ArrayList;", Native::List(elements))
+        .map_err(NatErr::Fatal)
+}
+
+fn catvod_json_safe_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args
+        .first()
+        .copied()
+        .and_then(|value| json_of(vm, value))
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    json_alloc(vm, "Lcom/google/gson/JsonObject;", &value)
+}
+
+fn catvod_json_to_map(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = match args.first().copied() {
+        Some(value)
+            if vm
+                .str_of_jvalue(value)
+                .is_some_and(|text| text.trim_start().starts_with('{')) =>
+        {
+            vm.str_of_jvalue(value)
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .unwrap_or(serde_json::Value::Null)
+        }
+        Some(value) => json_of(vm, value).unwrap_or(serde_json::Value::Null),
+        None => serde_json::Value::Null,
+    };
+    let mut entries = Vec::new();
+    if let serde_json::Value::Object(map) = value {
+        for (key, item) in map {
+            let text = match item {
+                serde_json::Value::String(text) => text,
+                serde_json::Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let key = vm.alloc_string(&key);
+            let text = vm.alloc_string(&text);
+            entries.push((key, text));
+        }
+    }
+    vm.alloc_native("Ljava/util/HashMap;", Native::Map(entries))
+        .map_err(NatErr::Fatal)
+}
+
+const COMPARATOR_CLASS: &str = "Ljava/util/Comparator;";
+const STREAM_CLASS: &str = "Ljava/util/stream/Stream;";
+const COLLECTOR_CLASS: &str = "Ljava/util/stream/Collector;";
+const COLLECTORS_CLASS: &str = "Ljava/util/stream/Collectors;";
+
+/// 由宿主垫片提供、但语义上是接口的类（`dex.rs` 会把它们标成 interface）。
+pub const STREAM_INTERFACES: &[&str] = &[STREAM_CLASS, COLLECTOR_CLASS];
+
+/// `java.util.Comparator` 链式比较器（`comparing`/`thenComparing`/`reversed`）与
+/// `java.util.stream` 最小实现（`stream`/`filter`/`map`/`anyMatch`/`collect`）。
+pub static FUNCTIONAL_NATIVES: &[NativeEntry] = &[
+    entry(
+        COMPARATOR_CLASS,
+        "comparing",
+        "(Ljava/util/function/Function;)Ljava/util/Comparator;",
+        false,
+        comparator_comparing,
+    ),
+    entry(
+        COMPARATOR_CLASS,
+        "comparingInt",
+        "(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;",
+        false,
+        comparator_comparing_int,
+    ),
+    entry(
+        COMPARATOR_CLASS,
+        "naturalOrder",
+        "()Ljava/util/Comparator;",
+        false,
+        comparator_natural,
+    ),
+    entry(
+        COMPARATOR_CLASS,
+        "thenComparing",
+        "(Ljava/util/function/Function;)Ljava/util/Comparator;",
+        true,
+        comparator_then_comparing,
+    ),
+    entry(
+        COMPARATOR_CLASS,
+        "reversed",
+        "()Ljava/util/Comparator;",
+        true,
+        comparator_reversed,
+    ),
+    entry(
+        COMPARATOR_CLASS,
+        "compare",
+        "(Ljava/lang/Object;Ljava/lang/Object;)I",
+        true,
+        comparator_compare,
+    ),
+    entry(
+        STREAM_CLASS,
+        "filter",
+        "(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;",
+        true,
+        stream_filter,
+    ),
+    entry(
+        STREAM_CLASS,
+        "map",
+        "(Ljava/util/function/Function;)Ljava/util/stream/Stream;",
+        true,
+        stream_map,
+    ),
+    entry(
+        STREAM_CLASS,
+        "anyMatch",
+        "(Ljava/util/function/Predicate;)Z",
+        true,
+        stream_any_match,
+    ),
+    entry(
+        STREAM_CLASS,
+        "allMatch",
+        "(Ljava/util/function/Predicate;)Z",
+        true,
+        stream_all_match,
+    ),
+    entry(
+        STREAM_CLASS,
+        "noneMatch",
+        "(Ljava/util/function/Predicate;)Z",
+        true,
+        stream_none_match,
+    ),
+    entry(
+        STREAM_CLASS,
+        "forEach",
+        "(Ljava/util/function/Consumer;)V",
+        true,
+        stream_for_each,
+    ),
+    entry(
+        STREAM_CLASS,
+        "collect",
+        "(Ljava/util/stream/Collector;)Ljava/lang/Object;",
+        true,
+        stream_collect,
+    ),
+    entry(
+        STREAM_CLASS,
+        "toList",
+        "()Ljava/util/List;",
+        true,
+        stream_to_list,
+    ),
+    entry(STREAM_CLASS, "count", "()J", true, stream_count),
+    entry(
+        STREAM_CLASS,
+        "sorted",
+        "()Ljava/util/stream/Stream;",
+        true,
+        stream_sorted,
+    ),
+    entry(
+        STREAM_CLASS,
+        "sorted",
+        "(Ljava/util/Comparator;)Ljava/util/stream/Stream;",
+        true,
+        stream_sorted_by,
+    ),
+    entry(
+        COLLECTOR_CLASS,
+        "characteristics",
+        "()Ljava/util/Set;",
+        true,
+        null,
+    ),
+    entry(
+        COLLECTORS_CLASS,
+        "toList",
+        "()Ljava/util/stream/Collector;",
+        false,
+        collectors_to_list,
+    ),
+    entry(
+        COLLECTORS_CLASS,
+        "toSet",
+        "()Ljava/util/stream/Collector;",
+        false,
+        collectors_to_set,
+    ),
+    entry(
+        COLLECTORS_CLASS,
+        "joining",
+        "()Ljava/util/stream/Collector;",
+        false,
+        collectors_joining,
+    ),
+    entry(
+        COLLECTORS_CLASS,
+        "joining",
+        "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;",
+        false,
+        collectors_joining_delimiter,
+    ),
+    entry(
+        "Ljava/util/List;",
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        true,
+        list_stream,
+    ),
+    entry(
+        "Ljava/util/Collection;",
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        true,
+        list_stream,
+    ),
+    entry(
+        "Ljava/util/ArrayList;",
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        true,
+        list_stream,
+    ),
+    entry(
+        "Ljava/util/Set;",
+        "stream",
+        "()Ljava/util/stream/Stream;",
+        true,
+        list_stream,
+    ),
+];
+
+fn comparator_alloc(vm: &mut Vm, steps: Vec<JValue>) -> Result<JValue, NatErr> {
+    vm.alloc_native(COMPARATOR_CLASS, Native::List(steps))
+        .map_err(NatErr::Fatal)
+}
+
+fn comparator_comparing(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let function = args.first().copied().unwrap_or(JValue::Null);
+    comparator_alloc(vm, vec![JValue::Int(0), function])
+}
+
+fn comparator_comparing_int(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let function = args.first().copied().unwrap_or(JValue::Null);
+    comparator_alloc(vm, vec![JValue::Int(4), function])
+}
+
+fn comparator_natural(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    comparator_alloc(vm, vec![JValue::Int(3)])
+}
+
+fn comparator_then_comparing(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let function = args.get(1).copied().unwrap_or(JValue::Null);
+    comparator_alloc(vm, vec![JValue::Int(2), receiver, function])
+}
+
+fn comparator_reversed(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    comparator_alloc(vm, vec![JValue::Int(1), receiver])
+}
+
+fn comparator_compare(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let comparator = args.first().copied().unwrap_or(JValue::Null);
+    let left = args.get(1).copied().unwrap_or(JValue::Null);
+    let right = args.get(2).copied().unwrap_or(JValue::Null);
+    Ok(JValue::Int(compare_comparator(
+        vm, comparator, left, right,
+    )?))
+}
+
+fn compare_comparator(
+    vm: &mut Vm,
+    comparator: JValue,
+    left: JValue,
+    right: JValue,
+) -> Result<i32, NatErr> {
+    let steps = match vm.payload_of(comparator) {
+        Some(Native::List(items)) => items.clone(),
+        _ => return Ok(0),
+    };
+    let Some(JValue::Int(tag)) = steps.first().copied() else {
+        return Ok(0);
+    };
+    match tag {
+        0 => compare_by_function(vm, steps.get(1).copied(), left, right),
+        1 => Ok(-compare_comparator(
+            vm,
+            steps.get(1).copied().unwrap_or(JValue::Null),
+            left,
+            right,
+        )?),
+        2 => {
+            let first = compare_comparator(
+                vm,
+                steps.get(1).copied().unwrap_or(JValue::Null),
+                left,
+                right,
+            )?;
+            if first != 0 {
+                return Ok(first);
+            }
+            compare_by_function(vm, steps.get(2).copied(), left, right)
+        }
+        3 => Ok(compare_jvalues(vm, left, right)),
+        4 => {
+            let function = steps.get(1).copied().unwrap_or(JValue::Null);
+            let first = invoke_int_function(vm, function, left)?;
+            let second = invoke_int_function(vm, function, right)?;
+            Ok(ordering_to_int(first.cmp(&second)))
+        }
+        _ => Ok(0),
+    }
+}
+
+fn compare_by_function(
+    vm: &mut Vm,
+    function: Option<JValue>,
+    left: JValue,
+    right: JValue,
+) -> Result<i32, NatErr> {
+    let Some(function) = function else {
+        return Ok(0);
+    };
+    let first = vm
+        .invoke_virtual_args(
+            function,
+            "apply",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            vec![left],
+        )
+        .map_err(NatErr::Fatal)?;
+    let second = vm
+        .invoke_virtual_args(
+            function,
+            "apply",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            vec![right],
+        )
+        .map_err(NatErr::Fatal)?;
+    Ok(compare_jvalues(vm, first, second))
+}
+
+fn invoke_int_function(vm: &mut Vm, function: JValue, value: JValue) -> Result<i32, NatErr> {
+    match vm
+        .invoke_virtual_args(function, "applyAsInt", "(Ljava/lang/Object;)I", vec![value])
+        .map_err(NatErr::Fatal)?
+    {
+        JValue::Int(number) => Ok(number),
+        JValue::Long(number) => Ok(i32::try_from(number).unwrap_or(i32::MAX)),
+        _ => Ok(0),
+    }
+}
+
+fn compare_jvalues(vm: &Vm, left: JValue, right: JValue) -> i32 {
+    let ordering = match (left, right) {
+        (JValue::Int(first), JValue::Int(second)) => first.cmp(&second),
+        (JValue::Long(first), JValue::Long(second)) => first.cmp(&second),
+        (JValue::Double(first), JValue::Double(second)) => first.total_cmp(&second),
+        (JValue::Float(first), JValue::Float(second)) => first.total_cmp(&second),
+        (JValue::Int(first), JValue::Long(second)) => i64::from(first).cmp(&second),
+        (JValue::Long(first), JValue::Int(second)) => first.cmp(&i64::from(second)),
+        _ => {
+            let first = vm.str_of_jvalue(left).unwrap_or_default();
+            let second = vm.str_of_jvalue(right).unwrap_or_default();
+            first.cmp(&second)
+        }
+    };
+    ordering_to_int(ordering)
+}
+
+fn ordering_to_int(ordering: Ordering) -> i32 {
+    match ordering {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
+}
+
+fn stream_alloc(vm: &mut Vm, items: Vec<JValue>) -> Result<JValue, NatErr> {
+    vm.alloc_native(STREAM_CLASS, Native::List(items))
+        .map_err(NatErr::Fatal)
+}
+
+fn stream_items(vm: &Vm, value: JValue) -> Vec<JValue> {
+    match vm.payload_of(value) {
+        Some(Native::List(items)) | Some(Native::Set(items)) => items.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn list_stream(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = args
+        .first()
+        .map(|value| stream_items(vm, *value))
+        .unwrap_or_default();
+    stream_alloc(vm, items)
+}
+
+fn stream_test(vm: &mut Vm, predicate: JValue, item: JValue) -> Result<bool, NatErr> {
+    match vm
+        .invoke_virtual_args(predicate, "test", "(Ljava/lang/Object;)Z", vec![item])
+        .map_err(NatErr::Fatal)?
+    {
+        JValue::Int(flag) => Ok(flag != 0),
+        _ => Ok(false),
+    }
+}
+
+fn stream_filter(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let predicate = args.get(1).copied().unwrap_or(JValue::Null);
+    let mut kept = Vec::new();
+    for item in items {
+        if stream_test(vm, predicate, item)? {
+            kept.push(item);
+        }
+    }
+    stream_alloc(vm, kept)
+}
+
+fn stream_map(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let function = args.get(1).copied().unwrap_or(JValue::Null);
+    let mut mapped = Vec::with_capacity(items.len());
+    for item in items {
+        mapped.push(
+            vm.invoke_virtual_args(
+                function,
+                "apply",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                vec![item],
+            )
+            .map_err(NatErr::Fatal)?,
+        );
+    }
+    stream_alloc(vm, mapped)
+}
+
+fn stream_match(vm: &mut Vm, args: &[JValue], mode: u8) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let predicate = args.get(1).copied().unwrap_or(JValue::Null);
+    let mut result = match mode {
+        0 => false,
+        1 => true,
+        _ => true,
+    };
+    for item in items {
+        let matched = stream_test(vm, predicate, item)?;
+        match mode {
+            0 if matched => {
+                result = true;
+                break;
+            }
+            1 if !matched => {
+                result = false;
+                break;
+            }
+            2 if matched => {
+                result = false;
+                break;
+            }
+            _ => {}
+        }
+    }
+    Ok(JValue::Int(i32::from(result)))
+}
+
+fn stream_any_match(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    stream_match(vm, args, 0)
+}
+
+fn stream_all_match(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    stream_match(vm, args, 1)
+}
+
+fn stream_none_match(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    stream_match(vm, args, 2)
+}
+
+fn stream_for_each(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let consumer = args.get(1).copied().unwrap_or(JValue::Null);
+    for item in items {
+        vm.invoke_virtual_args(consumer, "accept", "(Ljava/lang/Object;)V", vec![item])
+            .map_err(NatErr::Fatal)?;
+    }
+    Ok(JValue::Null)
+}
+
+fn stream_collect(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let collector = args.get(1).copied().unwrap_or(JValue::Null);
+    let tag = vm.str_of_jvalue(collector).unwrap_or_default().to_owned();
+    if tag == "toList" {
+        return vm
+            .alloc_native("Ljava/util/ArrayList;", Native::List(items))
+            .map_err(NatErr::Fatal);
+    }
+    if tag == "toSet" {
+        return vm
+            .alloc_native("Ljava/util/HashSet;", Native::Set(items))
+            .map_err(NatErr::Fatal);
+    }
+    if let Some(delimiter) = tag.strip_prefix("joining:") {
+        let mut parts = Vec::with_capacity(items.len());
+        for item in items {
+            let text = match vm.str_of_jvalue(item) {
+                Some(text) => text.to_owned(),
+                None => match vm.invoke_virtual(item, "toString", "()Ljava/lang/String;") {
+                    Ok(result) => vm.str_of_jvalue(result).unwrap_or_default().to_owned(),
+                    Err(_) => String::new(),
+                },
+            };
+            parts.push(text);
+        }
+        return Ok(vm.alloc_string(&parts.join(delimiter)));
+    }
+    Ok(JValue::Null)
+}
+
+fn stream_to_list(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    vm.alloc_native("Ljava/util/ArrayList;", Native::List(items))
+        .map_err(NatErr::Fatal)
+}
+
+fn stream_count(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    Ok(JValue::Long(items.len() as i64))
+}
+
+fn stream_sorted(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let mut items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    items.sort_by(|left, right| ordering_from_int(compare_jvalues(vm, *left, *right)));
+    stream_alloc(vm, items)
+}
+
+fn stream_sorted_by(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let mut items = stream_items(vm, args.first().copied().unwrap_or(JValue::Null));
+    let comparator = args.get(1).copied().unwrap_or(JValue::Null);
+    let mut error = None;
+    items.sort_by(
+        |left, right| match compare_comparator(vm, comparator, *left, *right) {
+            Ok(result) => ordering_from_int(result),
+            Err(failure) => {
+                error = Some(failure);
+                Ordering::Equal
+            }
+        },
+    );
+    if let Some(failure) = error {
+        return Err(failure);
+    }
+    stream_alloc(vm, items)
+}
+
+fn ordering_from_int(value: i32) -> Ordering {
+    value.cmp(&0)
+}
+
+fn collectors_to_list(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native(COLLECTOR_CLASS, Native::Str("toList".to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+fn collectors_to_set(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native(COLLECTOR_CLASS, Native::Str("toSet".to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+fn collectors_joining(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native(COLLECTOR_CLASS, Native::Str("joining:".to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+fn collectors_joining_delimiter(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let delimiter = text_arg(vm, args, 0);
+    vm.alloc_native(COLLECTOR_CLASS, Native::Str(format!("joining:{delimiter}")))
         .map_err(NatErr::Fatal)
 }
 

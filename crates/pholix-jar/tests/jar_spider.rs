@@ -270,6 +270,14 @@ fn gson_builder_to_json_tree_reflection_and_android_shims() {
         "https://example.com:8443/a/b/c?x=1&y=2&z=9#frag"
     );
     assert_eq!(parsed["posted"], true);
+    assert_eq!(parsed["replaced"], "https://a.example|demo-01");
+    assert_eq!(parsed["sorted"], "a,b,c");
+    assert_eq!(parsed["reversed"], "c,b,a");
+    assert_eq!(parsed["joined"], "ALPHA,GAMMA");
+    assert_eq!(parsed["matched"], true);
+    assert_eq!(parsed["link"], r#"[a=cr:{"id":"d1"}/]導演[/a]"#);
+    assert_eq!(parsed["safe"], "d1|true|true");
+    assert_eq!(parsed["emptySize"], 0);
 }
 
 /// 真实社区 jar 冒烟：`PHOLIX_TEST_JAR=<路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、
@@ -293,5 +301,18 @@ fn real_community_jar_loads_and_answers_home() {
     let home = spider.home_content(true).unwrap();
     println!("home => {}", home.chars().take(400).collect::<String>());
     assert!(!home.trim().is_empty(), "home_content 返回空");
-    let _ = spider.category_content("1", "1", true, &BTreeMap::new());
+    let probe = |label: &str, result: Result<String, pholix_spider::SpiderError>| match result {
+        Ok(text) => println!("{label} => {}", text.chars().take(300).collect::<String>()),
+        Err(error) => println!("{label} !! {error}"),
+    };
+    probe(
+        "category",
+        spider.category_content("vod_portrait", "1", true, &BTreeMap::new()),
+    );
+    probe("search", spider.search_content("示範", false, "1"));
+    probe("detail", spider.detail_content(&["vod/demo-01".to_owned()]));
+    probe(
+        "play",
+        spider.player_content("main", "play/demo-01/1/main", &[]),
+    );
 }
