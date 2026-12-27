@@ -86,7 +86,7 @@ pub fn current_columns() -> usize {
 /// 手机触屏与电视遥控器上这些按键提示是噪音。
 #[must_use]
 pub fn show_shortcuts() -> bool {
-    !current().uses_bottom_nav() && has_physical_keyboard()
+    !current().uses_bottom_nav() && has_physical_keyboard() && !uses_leanback_nav()
 }
 
 /// 当前目标平台是否有实体键盘：桌面三系统与 Web。

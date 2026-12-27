@@ -3,7 +3,7 @@
 //! 顶层导航只留 首页 / 直播 / 我的；搜索由首页搜索入口承担，其余入口收在这里。
 
 use pholix_ui::ListCursor;
-use rune::{El, col, text};
+use rune::{El, col};
 
 /// 我的页入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +104,6 @@ impl MeState {
     /// 渲染「我的」顶层页。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let pal = theme.tv();
         let selected = self.cursor.selected();
         let mut rows = col().w_full().gap(8.0);
         for entry in ENTRIES {
@@ -117,14 +116,6 @@ impl MeState {
                 pholix_ui::Tap::MeRow(entry.index()),
             ));
         }
-        rows = rows.child(
-            text(pholix_ui::t!("me.hint"))
-                .key("me-hint")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_faint),
-        );
         pholix_ui::tab_page(pholix_ui::t!("me.title"), theme, rows)
     }
 }

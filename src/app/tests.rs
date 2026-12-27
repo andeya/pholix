@@ -3778,7 +3778,10 @@ fn voice_subtitle_page_cycles_target_language_and_returns() {
     assert!(rt.state.voice_step(1));
     let next = rt.state.voice.language_label();
     assert_ne!(next, start, "左右键应切换目标语言");
-    assert!(["en", "zh-CN", "zh-TW"].contains(&next));
+    assert!(
+        ["English", "简体中文", "繁體中文"].contains(&next),
+        "界面显示语言名而不是语言码：{next}"
+    );
 
     // 没有配置实时服务时：状态行给出可执行的提示，而不是静默。
     assert!(rt.state.voice_toggle());

@@ -1490,7 +1490,12 @@ fn player_remote_menu_layer(
 ) -> El {
     let pal = theme.tv();
     let items = super::player_remote::player_remote_items(state);
-    let list_max_h = (stage_height - 96.0).max(120.0);
+    // 菜单高度对齐整行：底部不出现只露出半行的条目。
+    const ROW_H: f32 = 48.0;
+    const ROW_GAP: f32 = 8.0;
+    let available = (stage_height - 96.0).max(120.0);
+    let visible_rows = (((available + ROW_GAP) / (ROW_H + ROW_GAP)).floor() as usize).max(2);
+    let list_max_h = visible_rows as f32 * ROW_H + (visible_rows - 1) as f32 * ROW_GAP;
     let mut list = col()
         .key("player-remote-list")
         .w_full()
@@ -1757,7 +1762,8 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 ),
         )
         .child(player_danmaku_layer(state, clip, stage_height));
-    if buffering && picture {
+    // 错误层已经给了结论，缓冲 spinner 不再叠在它后面。
+    if buffering && picture && state.error.is_none() {
         stage = stage.child(
             el().key("player-buffering")
                 .absolute(0.0, 0.0)

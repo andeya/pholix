@@ -96,9 +96,15 @@ impl VoiceSubtitle {
         tag.split('-').next().unwrap_or(tag)
     }
 
+    /// 目标语言的展示名（界面不出现 `zh-CN` 这类语言标签码）。
     #[must_use]
     pub(crate) fn language_label(&self) -> &'static str {
-        TARGET_LANGUAGES[self.language]
+        match TARGET_LANGUAGES[self.language] {
+            "en" => "English",
+            "zh-CN" => "简体中文",
+            "zh-TW" => "繁體中文",
+            other => other,
+        }
     }
 
     /// 目标语言左右切换；循环取模，永远返回 `true`。

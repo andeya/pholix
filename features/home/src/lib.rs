@@ -426,12 +426,17 @@ impl HomeState {
         } else if self.shelves.is_empty() && self.history.is_empty() {
             rows = rows.child(self.empty_view(theme, "home-empty-feed", true));
         }
-        let clock = self.clock.as_ref().map(|clock| {
-            text(clock.clone())
-                .key("home-clock")
-                .font(rune::TextStyle::new(20.0, 600.0))
-                .color(pal.ink)
-        });
+        // 电视没有系统状态栏，页头补一个时钟；桌面/手机的系统已经显示时间，不重复。
+        let clock = if leanback {
+            self.clock.as_ref().map(|clock| {
+                text(clock.clone())
+                    .key("home-clock")
+                    .font(rune::TextStyle::new(20.0, 600.0))
+                    .color(pal.ink)
+            })
+        } else {
+            None
+        };
         pholix_ui::page_with_toolbar(
             theme,
             self.logo.as_ref(),
@@ -817,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn history_strip_and_clock_render() {
+    fn history_strip_renders_and_desktop_hides_the_tv_clock() {
         let mut home = HomeState::new(vec![site("a", "A")]);
         home.freeze_clock();
         home.set_history(vec![HistoryPreview {
@@ -829,7 +834,7 @@ mod tests {
         let state = (home, pholix_ui::Taps::new());
         let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
-        assert!(rt.find("home-clock").is_some());
+        assert!(rt.find("home-clock").is_none(), "桌面页头不重复系统时钟");
         assert!(rt.find("home-history-title").is_some());
         assert!(rt.find("home-history-0").is_some());
         rt.click("home-history-0");

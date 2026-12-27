@@ -40,36 +40,102 @@ impl PluginEntry {
     }
 }
 
+/// 一条给用户看的插件错误：本地时间 · 站点名 · 一句话原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashRow {
+    pub time: String,
+    pub site: String,
+    pub reason: String,
+}
+
+impl CrashRow {
+    /// 一行展示文本。
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!("{} · {} · {}", self.time, self.site, self.reason)
+    }
+}
+
 /// 插件管理页状态。
 #[derive(Debug)]
 pub struct PluginsState {
     entries: Vec<PluginEntry>,
-    crashes: Vec<String>,
+    crashes: Vec<CrashRow>,
     cursor: ListCursor,
     note: String,
 }
 
-/// 崩溃日志首列是 Unix 秒：显示成本地 `MM-DD HH:MM`，再交给 [`soft_wrap`] 断行。
-fn humanize_crash(line: &str) -> String {
-    let Some((raw_ts, rest)) = line.split_once(' ') else {
-        return soft_wrap(line);
-    };
-    let Ok(secs) = raw_ts.parse::<i64>() else {
-        return soft_wrap(line);
-    };
-    chrono::DateTime::from_timestamp(secs, 0).map_or_else(
-        || soft_wrap(line),
-        |utc| {
-            soft_wrap(&format!(
-                "{} {}",
-                utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"),
-                rest
-            ))
-        },
-    )
+/// 把原始崩溃行（`<unix秒> <api> <message>`）翻成用户能看懂的一条记录。
+fn crash_row(line: &str, entries: &[PluginEntry]) -> CrashRow {
+    let (raw_ts, rest) = line.split_once(' ').unwrap_or(("", line));
+    let time = raw_ts
+        .parse::<i64>()
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map_or_else(
+            || "未知时间".to_owned(),
+            |utc| {
+                utc.with_timezone(&chrono::Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            },
+        );
+    let (api, message) = rest.split_once(' ').unwrap_or(("", rest));
+    CrashRow {
+        time,
+        site: site_name_for(api, entries),
+        reason: human_reason(message),
+    }
 }
 
-/// 插件崩溃日志里的 URL/堆栈没有空格；每 16 个非空白字符插入零宽断行点，避免撑破面板。
+/// 站点名：优先用配置里的站点名，其次地址的主机名。
+fn site_name_for(api: &str, entries: &[PluginEntry]) -> String {
+    if let Some(entry) = entries.iter().find(|entry| entry.api == api) {
+        return entry.name.clone();
+    }
+    let host = api
+        .split_once("://")
+        .map_or(api, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if host.is_empty() {
+        "未知站点".to_owned()
+    } else {
+        host.to_owned()
+    }
+}
+
+/// 把引擎原文压成一句人话；不把 URL、英文堆栈和百分号编码端给用户。
+fn human_reason(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if message.contains("超时") || lower.contains("timeout") || lower.contains("timed out") {
+        return "加载超时".to_owned();
+    }
+    if message.contains("Error converting from js 'module'") {
+        return "插件脚本格式不兼容".to_owned();
+    }
+    if lower.contains("network") || message.contains("请求") || message.contains("连接") {
+        return "网络请求失败".to_owned();
+    }
+    let plain: Vec<&str> = message
+        .split_whitespace()
+        .filter(|word| !word.starts_with("http://") && !word.starts_with("https://"))
+        .collect();
+    let summary = plain.join(" ");
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return "插件运行出错".to_owned();
+    }
+    let mut out: String = summary.chars().take(24).collect();
+    if summary.chars().count() > 24 {
+        out.push('…');
+    }
+    out
+}
+
+/// 插件崩溃日志里的长串没有空格；每 16 个非空白字符插入零宽断行点，避免撑破面板。
 fn soft_wrap(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + line.len() / 12);
     let mut run = 0usize;
@@ -91,10 +157,14 @@ fn soft_wrap(line: &str) -> String {
 impl PluginsState {
     #[must_use]
     pub fn new(entries: Vec<PluginEntry>, crashes: Vec<String>) -> Self {
+        let rows = crashes
+            .iter()
+            .map(|line| crash_row(line, &entries))
+            .collect();
         let cursor = ListCursor::new(entries.len());
         Self {
             entries,
-            crashes,
+            crashes: rows,
             cursor,
             note: String::new(),
         }
@@ -202,9 +272,9 @@ impl PluginsState {
                     .font(pholix_ui::tv::label_style())
                     .color(pal.ink_muted),
             );
-            for (row, line) in self.crashes.iter().enumerate() {
+            for (row, crash) in self.crashes.iter().enumerate() {
                 body = body.child(
-                    text(humanize_crash(line))
+                    text(soft_wrap(&crash.line()))
                         .key(format!("plugin-crash-{row}"))
                         .w_full()
                         .wrap()
@@ -281,18 +351,45 @@ mod tests {
     }
 
     #[test]
-    fn crash_lines_show_local_time_and_break_long_urls() {
-        let human = humanize_crash("1798298736 https://example.com/aaaa/bbbb");
-        assert!(
-            human
-                .replace('\u{200B}', "")
-                .contains("https://example.com/aaaa/bbbb"),
-            "原文保留，只插入断行点"
+    fn crash_rows_show_local_time_site_name_and_plain_reason() {
+        let entries = vec![PluginEntry {
+            name: "非凡影视".to_owned(),
+            key: "ff".to_owned(),
+            api: "https://example.com/spider.js".to_owned(),
+            cached: false,
+            fresh: false,
+            size: 0,
+        }];
+        let timeout = crash_row(
+            "1798298736 https://example.com/spider.js 插件启动超时（30s）",
+            &entries,
         );
-        assert!(!human.starts_with("1798298736"), "Unix 秒不再直接展示");
-        assert!(human.contains('\u{200B}'), "长 URL 需要零宽断行点才能换行");
-        let raw = humanize_crash("not-a-timestamp https://example.com/x");
-        assert!(raw.starts_with("not-a-timestamp"));
+        assert_eq!(timeout.site, "非凡影视");
+        assert_eq!(timeout.reason, "加载超时");
+        assert!(!timeout.time.contains("1798298736"), "Unix 秒不直接展示");
+        assert!(timeout.line().contains(" · 非凡影视 · 加载超时"));
+
+        let module = crash_row(
+            "1798298736 https://other.test/a.js Error converting from js 'module' into type 'http'",
+            &entries,
+        );
+        assert_eq!(module.site, "other.test", "未匹配到站点时用主机名");
+        assert_eq!(module.reason, "插件脚本格式不兼容");
+
+        let long = crash_row(
+            "1798298736 https://x.test/a.js something https://raw.example.com/a/very/long/path",
+            &entries,
+        );
+        assert!(!long.reason.contains("http"), "原因里不带 URL");
+        assert!(
+            long.reason.chars().count() <= 25,
+            "原因截短：{}",
+            long.reason
+        );
+
+        let raw = crash_row("not-a-timestamp", &entries);
+        assert_eq!(raw.time, "未知时间");
+        assert_eq!(raw.site, "未知站点");
     }
 
     #[test]
