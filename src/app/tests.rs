@@ -589,15 +589,26 @@ fn live_source_row_switches_to_the_next_config_source() {
 }
 
 #[test]
-fn home_renders_sites_and_opens_browse() {
+fn home_leads_with_search_and_sources_live_under_me() {
     let state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
     assert!(rt.find("page-title").is_some(), "标题必须可定位");
-    assert!(rt.find("site-0").is_some(), "站点必须可定位");
-    assert!(rt.find("home-help").is_some(), "首页快捷入口提示必须可定位");
-    rt.click("site-0");
+    assert!(
+        rt.find("home-manage-sources").is_none(),
+        "首页不再出现片源管理入口"
+    );
+    assert!(rt.find("home-search").is_some(), "搜索是首页第一动作位");
+    // 片源管理收进「我的 → 内容源」。
+    rt.click("nav-me");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Me);
+    rt.click("me-sources");
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Sources);
+    assert!(rt.find("source-open-0").is_some(), "内容源页应能打开站点");
+    rt.click("source-open-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
@@ -624,18 +635,18 @@ fn search_input_accepts_clicks_and_typing_in_app_state() {
         Some("a"),
         "嵌套在 AppState 里的搜索输入框应能接收键盘输入"
     );
-    rt.click("search-key-B");
+    rt.key(KeyEvent {
+        key: Key::Text("B".to_owned()),
+        mods: Default::default(),
+    });
     rt.frame(0.3);
     assert_eq!(
         rt.state.search.as_ref().map(SearchState::keyword),
-        Some("aB"),
-        "软键盘点击应写入同一个输入框"
+        Some("aB")
     );
-    rt.click("search-key-backspace");
-    rt.frame(0.4);
-    assert_eq!(
-        rt.state.search.as_ref().map(SearchState::keyword),
-        Some("a")
+    assert!(
+        rt.find("search-keyboard").is_none(),
+        "桌面有实体键盘，不渲染占半屏的 TV 软键盘"
     );
 }
 
@@ -752,16 +763,36 @@ fn detail_favorite_button_toggles_the_favorite() {
 #[test]
 fn stale_taps_do_not_replay_on_a_new_screen() {
     let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+    state.home_shelves = vec![catalog::FeedShelf {
+        title: "推荐".to_owned(),
+        items: vec![catalog::FeedItem {
+            site: site("a", "甲站"),
+            vod: pholix_core::model::Vod {
+                vod_id: "100".to_owned(),
+                vod_name: "测试电影".to_owned(),
+                ..pholix_core::model::Vod::default()
+            },
+        }],
+    }];
+    state
+        .home
+        .set_shelves(vec![pholix_feature_home::ShelfPreview {
+            title: "推荐".to_owned(),
+            items: vec![pholix_feature_home::PosterPreview {
+                name: "测试电影".to_owned(),
+                remark: String::new(),
+            }],
+        }]);
     assert!(
         !state.apply_tap(pholix_ui::Tap::Category(0)),
         "Home 不接受分类点击"
     );
-    assert!(state.apply_tap(pholix_ui::Tap::Home(0)));
-    assert_eq!(state.screen, Screen::Browse);
+    assert!(state.apply_tap(pholix_ui::Tap::HomePoster(0)));
+    assert_eq!(state.screen, Screen::Detail);
     state.screen = Screen::List;
     assert!(
-        !state.apply_tap(pholix_ui::Tap::Home(0)),
-        "离开首页后，旧站点点击必须丢弃"
+        !state.apply_tap(pholix_ui::Tap::HomePoster(0)),
+        "离开首页后，旧海报点击必须丢弃"
     );
     assert_eq!(state.screen, Screen::List);
 }
@@ -859,12 +890,136 @@ fn depot_enter_loads_the_selected_config() {
 }
 
 #[test]
+fn default_config_urls_take_the_first_usable_source() {
+    let urls = vec![
+        "https://bad.example/c.json".to_owned(),
+        "https://good.example/c.json".to_owned(),
+    ];
+    let result = default_config_from_urls(&urls, |url| {
+        (url == "https://good.example/c.json").then(|| {
+            r#"{"sites":[{"key":"a","name":"A","type":0,"api":"https://a.example"}]}"#.to_owned()
+        })
+    });
+    let source = result.expect("第二个地址应胜出");
+    assert_eq!(source.config.sites.len(), 1);
+    assert_eq!(source.url, "https://good.example/c.json");
+    assert!(source.text.contains("https://a.example"));
+}
+
+#[test]
+fn default_source_fetches_http_config_from_a_live_server() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = r#"{"sites":[{"key":"a","name":"A","type":0,"api":"https://a.example"}]}"#;
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    let urls = vec![format!("http://{addr}/config.json")];
+    let result = default_config_from_urls(&urls, catalog::fetch_text);
+    handle.join().unwrap();
+    let source = result.expect("本地服务的默认源配置应能载入");
+    assert_eq!(source.config.sites.len(), 1);
+    assert!(source.url.ends_with("/config.json"));
+    assert!(source.text.contains("https://a.example"));
+}
+
+#[test]
+fn default_config_urls_fail_when_no_source_is_usable() {
+    let urls = vec![
+        "https://bad.example/c.json".to_owned(),
+        "https://empty.example/c.json".to_owned(),
+    ];
+    let result = default_config_from_urls(&urls, |url| {
+        (url == "https://empty.example/c.json").then(|| r#"{"sites":[]}"#.to_owned())
+    });
+    assert!(result.is_err(), "没有站点的配置不能当默认源");
+}
+
+#[test]
+fn default_source_cache_round_trips_and_rejects_broken_cache() {
+    let dir = std::env::temp_dir().join(format!(
+        "pholix-default-cache-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        read_cached_default_config_in(&dir).is_none(),
+        "无缓存不臆造配置"
+    );
+    let source = DefaultSource {
+        config: VodConfig {
+            sites: vec![site("a", "A")],
+            ..VodConfig::default()
+        },
+        text: r#"{"sites":[{"key":"a","name":"A","type":0,"api":"https://a.example"}]}"#.to_owned(),
+        url: "https://good.example/c.json".to_owned(),
+    };
+    write_cached_default_config_in(&dir, &source);
+    let cached = read_cached_default_config_in(&dir).expect("缓存应可读回");
+    assert_eq!(cached.config.sites.len(), 1);
+    assert_eq!(cached.config.sites[0].key, "a");
+    assert_eq!(cached.url, "https://good.example/c.json");
+    std::fs::write(dir.join("default-config.json"), "{not json").unwrap();
+    assert!(
+        read_cached_default_config_in(&dir).is_none(),
+        "坏缓存视为没有"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn default_source_replaces_the_empty_home_and_then_loads_content() {
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.home.set_source_loading(true);
+    let (tx, rx) = mpsc::channel();
+    state.default_source = Some(rx);
+    tx.send(Ok(DefaultSource {
+        config: VodConfig {
+            sites: vec![site("a", "甲站")],
+            ..VodConfig::default()
+        },
+        text: String::new(),
+        url: "https://good.example/c.json".to_owned(),
+    }))
+    .unwrap();
+    assert!(state.poll_default_source());
+    assert!(!state.home.source_loading(), "结果到达后退出加载态");
+    assert_eq!(state.home.sites().len(), 1);
+    assert_eq!(state.screen, Screen::Home);
+}
+
+#[test]
+fn default_source_failure_returns_to_a_readable_empty_state() {
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.home.set_source_loading(true);
+    let (tx, rx) = mpsc::channel();
+    state.default_source = Some(rx);
+    tx.send(Err("内置片源暂时没有可用站点。".to_owned()))
+        .unwrap();
+    assert!(state.poll_default_source());
+    assert!(!state.home.source_loading());
+    assert!(state.home.config_error().is_some());
+    assert!(state.home.sites().is_empty());
+}
+
+#[test]
 fn empty_home_renders_the_missing_config_hint() {
     let state = AppState::with_home(HomeState::new(Vec::new()));
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
     assert!(rt.find("home-empty").is_some());
-    assert!(rt.find("home-help").is_some());
+    assert!(rt.find("home-empty-retry").is_some());
+    assert!(rt.find("home-help").is_none(), "首页不再出现快捷键图例");
 }
 
 #[test]
@@ -1058,6 +1213,105 @@ fn live_config_json_selects_the_home_source_and_m3u_still_parses() {
     assert_eq!(live.groups.len(), 1);
     assert_eq!(live.groups[0].channel.len(), 1);
     assert_eq!(live.groups[0].channel[0].name, "CCTV-1");
+}
+
+#[test]
+fn remote_config_filters_java_sites_and_resolves_plugin_paths() {
+    let mut state = AppState {
+        settings: SettingsState::new(Settings {
+            config_url: "https://raw.example/qist/0821.json".to_owned(),
+            ..Settings::default()
+        }),
+        ..AppState::default()
+    };
+    let make = |key: &str, kind: i32, api: &str| Site {
+        key: key.to_owned(),
+        name: key.to_owned(),
+        kind: Some(kind),
+        api: api.to_owned(),
+        ..Site::default()
+    };
+    state.adopt_config(VodConfig {
+        sites: vec![
+            make("plain", 1, "https://api.example/"),
+            make("java", 3, "csp_DemoGuard"),
+            make("js", 3, "./js/demo.js"),
+        ],
+        ..VodConfig::default()
+    });
+    let keys: Vec<&str> = state
+        .home
+        .sites()
+        .iter()
+        .map(|site| site.key.as_str())
+        .collect();
+    assert_eq!(keys, ["plain", "js"], "Java 插件站点应被过滤");
+    assert_eq!(state.home.skipped_sites(), 1);
+    let js = state
+        .home
+        .sites()
+        .iter()
+        .find(|site| site.key == "js")
+        .unwrap();
+    assert_eq!(js.api, "https://raw.example/qist/js/demo.js");
+}
+
+#[test]
+fn live_async_loading_shows_placeholder_and_applies_channels() {
+    use pholix_live::config::LiveConfig;
+    use pholix_live::model::{Channel, Group, Live};
+    let live = Live {
+        name: "测试直播".to_owned(),
+        groups: vec![Group {
+            name: "央视".to_owned(),
+            channel: vec![Channel {
+                name: "CCTV1".to_owned(),
+                urls: vec!["https://example.com/live.m3u8".to_owned()],
+                ..Channel::default()
+            }],
+            ..Group::default()
+        }],
+        ..Live::default()
+    };
+    let state = AppState {
+        screen: Screen::Live,
+        live_loading: true,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("live-loading").is_some(), "加载中先显示占位页");
+    assert!(
+        rt.find("loading-spinner").is_some(),
+        "加载占位显示 spinning"
+    );
+    let mut state = std::mem::take(&mut rt.state);
+    assert!(
+        state.apply_live_event(LiveEvent::Config(Some(Box::new(LiveLoad {
+            config: LiveConfig {
+                lives: vec![live],
+                ..LiveConfig::default()
+            },
+            index: 0,
+        }))))
+    );
+    assert!(!state.live_loading);
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("live-bar").is_some(), "加载完成显示频道栏");
+}
+
+#[test]
+fn live_error_view_offers_retry() {
+    let state = AppState {
+        screen: Screen::Live,
+        live_error: Some(pholix_ui::t!("live.load_failed").to_owned()),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("live-error").is_some());
+    assert!(rt.find("live-retry").is_some());
 }
 
 #[test]
@@ -1486,6 +1740,42 @@ fn detail_restores_rev_sort_and_rev_play_from_history() {
 }
 
 #[test]
+fn detail_restores_resume_episode_and_progress() {
+    use pholix_core::model::Vod;
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "site@@@100@@@0".to_owned(),
+            vod_flag: Some("线路B".to_owned()),
+            episode_url: Some("https://a/2".to_owned()),
+            position: 120_000,
+            duration: 600_000,
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        screen: Screen::Detail,
+        current_site: Some(site("site", "测试站")),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.apply_loaded(Loaded::Detail {
+        vod: Box::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2$$$第1集$https://b/1".to_owned(),
+            ..Vod::default()
+        }),
+        danmaku: Vec::new(),
+    }));
+    let detail = state.detail.as_ref().unwrap();
+    assert_eq!(detail.selected_episode().unwrap().url, "https://a/2");
+    assert_eq!(detail.resume_position_ms(), Some(120_000));
+}
+
+#[test]
 fn toggling_rev_sort_and_rev_play_persists_to_history() {
     use pholix_core::model::Vod;
     let database = pholix_store::Database::open_in_memory().unwrap();
@@ -1646,21 +1936,73 @@ fn history_screen_plays_the_selected_record() {
 }
 
 #[test]
-fn home_menu_opens_features_and_escape_returns_to_sites() {
-    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
-    state.home_menu = Some(2);
-    assert!(state.open_home_menu(2));
-    assert_eq!(state.screen, Screen::Search);
-    assert!(state.back());
-    assert_eq!(state.screen, Screen::Home);
+fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
+    state.home.set_shelves(vec![
+        pholix_feature_home::ShelfPreview {
+            title: "电影".to_owned(),
+            items: vec![
+                pholix_feature_home::PosterPreview {
+                    name: "甲".to_owned(),
+                    remark: String::new(),
+                },
+                pholix_feature_home::PosterPreview {
+                    name: "乙".to_owned(),
+                    remark: String::new(),
+                },
+            ],
+        },
+        pholix_feature_home::ShelfPreview {
+            title: "剧集".to_owned(),
+            items: vec![pholix_feature_home::PosterPreview {
+                name: "丙".to_owned(),
+                remark: String::new(),
+            }],
+        },
+    ]);
+    assert_eq!(state.home.selected_poster(), Some(0));
+    assert!(state.home_right());
+    assert_eq!(state.home.selected_poster(), Some(1));
+    assert!(state.home_left());
+    assert_eq!(state.home.selected_poster(), Some(0));
+    assert!(state.home_right());
+    assert!(state.home_down());
+    assert_eq!(
+        state.home.selected_poster(),
+        Some(2),
+        "下一货架同列（第二列夹到末张）"
+    );
+    assert!(state.home_up());
+    assert_eq!(state.home.selected_poster(), Some(0));
+    assert!(state.home_right());
+    assert_eq!(state.home.selected_poster(), Some(1));
+    assert!(state.home_left());
+    assert_eq!(state.home.selected_poster(), Some(0));
+    // 桌面（实体键盘）首行向上不进入快捷导航；入口只在电视/大屏出现。
+    assert!(!state.home_up(), "桌面首行向上不移动");
+    assert_eq!(state.home_menu, None);
+    // 大屏方向键进入的快捷导航：三项（搜索 / 直播 / 我的）。
     state.home_menu = Some(0);
     assert!(state.home_down());
     assert_eq!(state.home_menu, Some(1));
     assert!(state.home_up());
     assert_eq!(state.home_menu, Some(0));
-    assert!(!state.home_up(), "首项向上不移动");
-    state.home_menu = Some(4);
-    assert!(state.home_down(), "最后一项向下回到站点列表");
+    assert!(!state.home_up(), "菜单首项向上不移动");
+    state.home_menu = Some(2);
+    assert!(state.home_down(), "最后一项向下回到海报");
+    assert_eq!(state.home_menu, None);
+    state.home_menu = Some(0);
+    assert!(state.open_home_menu(0));
+    assert_eq!(state.screen, Screen::Search);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+    state.home_menu = Some(2);
+    assert!(state.open_home_menu(2));
+    assert_eq!(state.screen, Screen::Me);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+    state.home_menu = Some(0);
+    assert!(state.back(), "Esc 先退出快捷导航再离开首页");
     assert_eq!(state.home_menu, None);
 }
 
@@ -1689,6 +2031,197 @@ fn live_player_title_carries_the_current_program() {
     assert_eq!(state.player_artist, "新闻联播");
     assert_eq!(state.remote_snapshot().title, "CCTV1 · 新闻联播");
     assert_eq!(state.screen, Screen::Player);
+}
+
+#[test]
+fn network_errors_are_turned_into_readable_source_messages() {
+    let mut state = AppState::default();
+    state.set_error(
+        "error sending request for url (https://api.apibdzy.com/api.php/provide/vod?ac=list)",
+    );
+    let message = state.error.as_deref().unwrap();
+    assert!(message.contains("api.apibdzy.com"), "{message}");
+    assert!(!message.contains("error sending request"), "{message}");
+    assert!(
+        state
+            .logs
+            .back()
+            .is_some_and(|line| line.contains("error sending request")),
+        "原始错误仍保留在日志里"
+    );
+}
+
+#[test]
+fn error_back_from_category_returns_home() {
+    let mut state = AppState {
+        screen: Screen::Browse,
+        error: Some("视频源暂时无法连接".to_owned()),
+        retry_action: Some(RetryAction::Home(site("demo", "Demo"))),
+        ..AppState::default()
+    };
+    assert!(state.back());
+    assert!(state.error.is_none());
+    assert!(state.retry_action.is_none(), "返回首页同时清掉重试上下文");
+    assert_eq!(state.screen, Screen::Home, "错误页返回首页，而不是空分类页");
+}
+
+#[test]
+fn error_page_renders_retry_and_falls_back_to_home_without_context() {
+    let state = AppState {
+        screen: Screen::Browse,
+        error: Some("请求失败".to_owned()),
+        retry_action: Some(RetryAction::Home(site("demo", "Demo"))),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("error-retry").is_some(), "有请求上下文时提供重试");
+    rt.click("error-retry");
+    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::ErrorRetry]);
+
+    let state = AppState {
+        screen: Screen::Browse,
+        error: Some("本地错误".to_owned()),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("error-retry").is_none(),
+        "没有可重放请求时只显示返回首页"
+    );
+    assert!(rt.find("error-back").is_some());
+}
+
+#[test]
+fn failed_request_keeps_retry_context_until_retry_or_back() {
+    let mut state = AppState {
+        screen: Screen::Browse,
+        ..AppState::default()
+    };
+    let (_tx, rx) = mpsc::channel();
+    state.pending = Some(rx);
+    state.retry_action = Some(RetryAction::Home(site("demo", "Demo")));
+    assert!(state.apply_loaded(Loaded::Failed(
+        "error sending request for url (https://api.example.com/vod)".to_owned()
+    )));
+    assert!(state.pending.is_none());
+    assert!(state.error.is_some());
+    assert!(
+        matches!(state.retry_action, Some(RetryAction::Home(_))),
+        "失败后保留请求上下文供错误页重试"
+    );
+    assert!(state.retry_failed());
+    assert!(state.error.is_none());
+    assert!(state.pending.is_some(), "重试重新发起同一请求");
+    assert_eq!(state.screen, Screen::Browse);
+}
+
+#[test]
+fn player_request_retry_shows_loading_spinner() {
+    let state = AppState {
+        screen: Screen::Player,
+        error: Some("播放地址获取失败".to_owned()),
+        retry_action: Some(RetryAction::Player {
+            site: site("demo", "Demo"),
+            flag: "线路".to_owned(),
+            id: "ep-1".to_owned(),
+        }),
+        ..AppState::default()
+    };
+    let mut state = state;
+    assert!(state.retry_failed());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("loading-spinner").is_some(),
+        "重试等待播放地址时显示 spinning"
+    );
+}
+
+#[test]
+fn navigation_away_drops_pending_request_and_stale_response() {
+    let mut state = AppState {
+        screen: Screen::Browse,
+        ..AppState::default()
+    };
+    let (old_tx, old_rx) = mpsc::channel();
+    state.pending = Some(old_rx);
+    state.retry_action = Some(RetryAction::Home(site("demo", "Demo")));
+    assert!(state.back_page());
+    assert!(state.pending.is_none());
+    assert!(state.retry_action.is_none());
+    assert_eq!(state.screen, Screen::Home);
+    assert!(
+        old_tx.send(Loaded::Failed("迟到结果".to_owned())).is_err(),
+        "返回后 receiver 已丢弃，旧响应不会落进新页面"
+    );
+}
+
+#[test]
+fn friendly_error_separates_timeout_plugin_and_parse_failures() {
+    let mut state = AppState::default();
+    state.set_error("operation timed out for https://api.example.com/vod");
+    let timeout = state.error.as_deref().unwrap();
+    assert!(
+        timeout.contains("api.example.com") && timeout.contains("超时"),
+        "{timeout}"
+    );
+    state.set_error("该片源需要 Java 运行时，当前不支持");
+    let plugin = state.error.as_deref().unwrap();
+    assert!(plugin.contains("插件无法运行"), "{plugin}");
+    state.set_error("expected value at line 1 column 1");
+    let parse = state.error.as_deref().unwrap();
+    assert!(parse.contains("无法解析"), "{parse}");
+}
+
+#[test]
+fn sources_page_lists_toggles_and_records_health() {
+    let first = site("a", "甲站");
+    let second = site("b", "乙站");
+    let mut state = AppState {
+        screen: Screen::Sources,
+        source_directory: vec![first.clone(), second.clone()],
+        home: HomeState::new(vec![first.clone(), second.clone()]),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("source-row-0").is_some());
+    assert!(rt.find("source-open-0").is_some());
+    rt.click("source-open-0");
+    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::SourceOpen(0)]);
+    rt.click("source-toggle-0");
+    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::SourceToggle(0)]);
+
+    state = std::mem::take(&mut rt.state);
+    assert!(state.toggle_source(0));
+    assert_eq!(
+        state.settings.settings().disabled_sites,
+        vec!["a".to_owned()]
+    );
+    assert_eq!(state.home.sites().len(), 1);
+    assert_eq!(state.home.sites()[0].key, "b");
+    assert!(!state.open_directory_source(0), "停用的片源不能打开");
+    assert!(state.toggle_source(0), "再次切换恢复启用");
+    assert_eq!(state.home.sites().len(), 2);
+
+    state.screen = Screen::Browse;
+    state.current_site = Some(first);
+    assert!(state.apply_loaded(Loaded::Page(Box::default())));
+    assert_eq!(state.settings.settings().site_health.get("a"), Some(&true));
+    state.screen = Screen::Browse;
+    assert!(state.apply_loaded(Loaded::Failed("网络失败".to_owned())));
+    assert_eq!(state.settings.settings().site_health.get("a"), Some(&false));
+
+    state.error = None;
+    state.screen = Screen::Sources;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("source-status-0").is_some());
+    let mut state = std::mem::take(&mut rt.state);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Me, "内容源返回「我的」");
 }
 
 #[test]
@@ -2109,13 +2642,30 @@ fn settings_screen_opens_navigates_and_returns() {
     let mut state = AppState::default();
     assert!(state.open_settings());
     assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(
+        state.settings.page(),
+        pholix_feature_settings::SettingsPage::Main
+    );
+    // 一级进入「播放与字幕」分组，再走到倍速行。
+    assert!(state.settings.activate());
+    assert_eq!(
+        state.settings.page(),
+        pholix_feature_settings::SettingsPage::Playback
+    );
     assert!(state.settings.move_down());
     assert!(state.settings.move_down());
     assert!(state.settings.cycle(1));
     assert_eq!(state.settings.take_action(), Some(SettingsAction::Changed));
     assert!((state.settings.settings().speed - 1.25).abs() < f32::EPSILON);
+    // 第一次返回回到一级分组，第二次离开设置回「我的」。
     assert!(state.back());
-    assert_eq!(state.screen, Screen::Home);
+    assert_eq!(state.screen, Screen::Settings);
+    assert_eq!(
+        state.settings.page(),
+        pholix_feature_settings::SettingsPage::Main
+    );
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Me);
 }
 
 #[test]
@@ -2531,6 +3081,108 @@ fn home_history_strip_uses_recent_records() {
 }
 
 #[test]
+fn home_history_merges_duplicate_titles() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let now = now_millis();
+    for (key, name, position, time) in [
+        ("site@@@1@@@0", "同一部片", 10_000, now - 200),
+        ("other@@@2@@@0", "同一部片", 30_000, now - 100),
+        ("site@@@3@@@0", "另一部片", 5_000, now - 150),
+    ] {
+        database
+            .save_history(&HistoryRecord {
+                key: key.to_owned(),
+                vod_name: Some(name.to_owned()),
+                position,
+                create_time: time,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+    }
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    state.refresh_home_history();
+    let names: Vec<&str> = state
+        .home
+        .history()
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "同名只留一条：{names:?}");
+    assert!(names.contains(&"同一部片") && names.contains(&"另一部片"));
+}
+
+#[test]
+fn home_empty_paste_imports_config_url_from_clipboard() {
+    let state = AppState::with_home(HomeState::new(Vec::new()));
+    let clipboard = rune::clipboard::memory();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.use_clipboard(&clipboard);
+    rt.poll = Some(poll);
+    clipboard.set_text("https://example.com/config.json");
+    rt.frame(0.0);
+    rt.click("home-empty-paste");
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    assert_eq!(
+        rt.state.settings.settings().config_url,
+        "https://example.com/config.json"
+    );
+    assert!(rt.state.depot.is_some(), "远程配置应进入配置列表");
+}
+
+#[test]
+fn home_search_entry_tap_opens_search() {
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+    assert_eq!(state.screen, Screen::Home);
+    assert!(state.apply_tap(pholix_ui::Tap::OpenSearch));
+    assert_eq!(state.screen, Screen::Search);
+}
+
+#[test]
+fn streaming_search_appends_batches_and_finishes() {
+    use pholix_core::model::Vod;
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
+    assert!(state.open_search());
+    state.search.as_mut().unwrap().begin_search("测试");
+    let (tx, rx) = mpsc::channel();
+    state.search_stream = Some(("测试".to_owned(), rx));
+    let hit = |site_key: &str, vod_id: &str| catalog::SearchHit {
+        site: site(site_key, site_key),
+        vod: Vod {
+            vod_id: vod_id.to_owned(),
+            vod_name: "测试电影".to_owned(),
+            ..Vod::default()
+        },
+    };
+    tx.send(catalog::SearchEvent::Batch(vec![hit("a", "1")]))
+        .unwrap();
+    assert!(state.poll_search_stream(), "第一批应触发重绘");
+    {
+        let search = state.search.as_ref().unwrap();
+        assert_eq!(search.hits().len(), 1);
+        assert_eq!(search.hits()[0].sources, 1);
+        assert!(search.is_loading(), "Done 之前仍应显示仍在搜索");
+    }
+    tx.send(catalog::SearchEvent::Batch(vec![hit("b", "2")]))
+        .unwrap();
+    assert!(state.poll_search_stream());
+    {
+        let search = state.search.as_ref().unwrap();
+        assert_eq!(search.hits().len(), 1, "同名结果应合并");
+        assert_eq!(search.hits()[0].sources, 2);
+    }
+    tx.send(catalog::SearchEvent::Done).unwrap();
+    assert!(state.poll_search_stream());
+    assert!(!state.search.as_ref().unwrap().is_loading());
+    assert!(state.search_stream.is_none());
+}
+
+#[test]
 fn search_runs_and_opens_the_selected_hit() {
     use pholix_core::model::Vod;
     let site = site("a", "甲站");
@@ -2538,7 +3190,7 @@ fn search_runs_and_opens_the_selected_hit() {
     assert!(state.open_search());
     assert_eq!(state.screen, Screen::Search);
     assert!(state.handle_search_action(SearchAction::Start("测试".to_owned())));
-    assert!(state.pending.is_some(), "搜索应在后台线程执行");
+    assert!(state.search_stream.is_some(), "搜索应通过流式通道执行");
     assert_eq!(
         state
             .settings
@@ -2936,6 +3588,7 @@ fn vertical_drag_changes_the_player_volume() {
 fn audio_effect_panel_explains_the_missing_pcm_path() {
     let mut state = AppState {
         screen: Screen::Player,
+        player_more: true,
         ..AppState::default()
     };
     state.ensure_media();
@@ -2964,6 +3617,7 @@ fn audio_effect_panel_explains_the_missing_pcm_path() {
 fn voice_subtitle_page_cycles_target_language_and_returns() {
     let mut state = AppState {
         screen: Screen::Player,
+        player_more: true,
         episode_url: "https://example.test/clip.m4a".to_owned(),
         ..AppState::default()
     };
@@ -3046,6 +3700,46 @@ fn player_toggle_row_pauses_and_resumes() {
 }
 
 #[test]
+fn player_controls_hide_after_idle_while_playing() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.player_controls_at = 0.0;
+    state.player_controls_visible = true;
+    assert!(!state.refresh_player_controls_when(1.0, true));
+    assert!(state.player_controls_visible);
+    assert!(state.refresh_player_controls_when(3.5, true));
+    assert!(!state.player_controls_visible);
+    state.note_player_interaction();
+    assert!(state.player_controls_visible);
+    assert!(!state.refresh_player_controls_when(4.0, true));
+    assert_eq!(state.player_controls_at, 4.0);
+    state.player_controls_at = 0.0;
+    assert!(!state.refresh_player_controls_when(20.0, false));
+    assert!(state.player_controls_visible, "暂停/缓冲时控件保持可见");
+    state.player_more = true;
+    state.player_controls_at = 0.0;
+    assert!(!state.refresh_player_controls_when(20.0, true));
+    assert!(state.player_controls_visible, "展开更多设置时控件保持可见");
+}
+
+#[test]
+fn hidden_player_controls_leave_only_the_stage() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_controls_visible = false;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-stage").is_some());
+    assert!(rt.find("player-dock").is_none());
+    assert!(rt.find("player-topbar").is_none());
+}
+
+#[test]
 fn player_controls_sit_inside_the_first_viewport() {
     let mut state = AppState {
         screen: Screen::Player,
@@ -3063,20 +3757,28 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-prev",
         "player-toggle",
         "player-next",
-        "player-share",
         "player-switch-controls",
-        "player-subtitle-toggle",
-        "player-subtitle-track",
-        "player-audio-effect",
-        "player-voice-subtitle",
-        "player-danmaku-toggle",
-        "player-scale-toggle",
-        "player-slower",
-        "player-faster",
         "player-mute",
         "player-more",
     ] {
         assert!(rt.find(key).is_some(), "{key} 必须可定位");
+    }
+    assert!(
+        rt.find("player-mute").is_some() && rt.find("player-more").is_some(),
+        "首屏按钮最多 5 个：上一集 / 播放暂停 / 下一集 / 静音 / 更多"
+    );
+    for key in [
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-share",
+        "player-audio-effect",
+        "player-voice-subtitle",
+        "player-subtitle-track",
+        "player-scale-toggle",
+        "player-slower",
+        "player-faster",
+    ] {
+        assert!(rt.find(key).is_none(), "首屏保持克制，{key} 收进更多设置");
     }
     for key in ["player-prev", "player-toggle", "player-next", "player-more"] {
         let (_, y) = rt.find(key).unwrap();
@@ -3086,6 +3788,16 @@ fn player_controls_sit_inside_the_first_viewport() {
     rt.frame(0.1);
     assert!(rt.state.player_more, "点击「更多设置」应展开高级控制");
     for key in [
+        "player-advanced-controls",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-subtitle-track",
+        "player-audio-effect",
+        "player-voice-subtitle",
+        "player-scale-toggle",
+        "player-slower",
+        "player-faster",
+        "player-share",
         "player-subtitle-controls",
         "player-local-subtitle",
         "player-subtitle-export",
@@ -3100,12 +3812,186 @@ fn player_controls_sit_inside_the_first_viewport() {
     ] {
         assert!(rt.find(key).is_some(), "展开后 {key} 必须可定位");
     }
-    let (_, stage) = rt.find("player-stage").unwrap();
-    let (_, subtitle) = rt.find("player-subtitle-layer").unwrap();
-    assert!(
-        subtitle > stage && subtitle < stage + PLAYER_STAGE_HEIGHT * 0.5,
-        "字幕必须叠在视频画面下半部，stage 中心 {stage}，字幕 {subtitle}"
+    assert!(rt.find("player-stage").is_some());
+    assert!(rt.find("player-subtitle-layer").is_some());
+    assert!(rt.find("player-topbar").is_some(), "返回与标题叠在舞台顶部");
+    assert!(rt.find("player-dock").is_some(), "控制坞在舞台下方独立布局");
+}
+
+#[test]
+fn first_play_latency_is_recorded_once() {
+    let mut state = AppState::default();
+    assert!(!state.record_first_play(false), "没在播放不记录");
+    assert!(state.first_play_ms.is_none());
+    let logs = state.logs.len();
+    assert!(state.record_first_play(true), "第一次 Playing 记录首播耗时");
+    let first = state.first_play_ms.expect("首播耗时应写入");
+    assert!(state.logs.len() > logs, "同时写一条可读日志");
+    assert!(!state.record_first_play(true), "只记录第一次");
+    assert_eq!(state.first_play_ms, Some(first));
+}
+
+#[test]
+fn player_failure_stays_in_the_player_layer_with_retry_switch_and_back() {
+    use pholix_core::model::Vod;
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_title: "测试电影".to_owned(),
+        detail: Some(DetailState::new(Vod {
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8$$$第1集$https://example.com/b1.m3u8"
+                .to_owned(),
+            ..Vod::default()
+        })),
+        error: Some("所有线路播放失败，正在搜索其他源…".to_owned()),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("player-error-layer").is_some(), "错误层在播放页内");
+    assert!(rt.find("player-retry").is_some());
+    assert!(rt.find("player-switch-source").is_some());
+    assert!(rt.find("player-error-back").is_some());
+    assert!(rt.find("load-error").is_none(), "播放失败不踢到全局错误页");
+    rt.click("player-retry");
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Player);
+    assert_ne!(
+        rt.state.error.as_deref(),
+        Some("所有线路播放失败，正在搜索其他源…"),
+        "重试已触发重新起播（旧错误被清掉）"
     );
+}
+
+#[test]
+fn switching_source_shows_progress_instead_of_buttons() {
+    let (tx, rx) = mpsc::channel();
+    let mut state = AppState {
+        screen: Screen::Player,
+        error: Some("正在切换源：另一部片".to_owned()),
+        fallback_stage: Some(FallbackStage::Search(rx)),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-error-panel").is_some());
+    assert!(
+        rt.find("player-retry").is_none(),
+        "换源在途只显示进度与返回"
+    );
+    assert!(rt.find("player-error-back").is_some());
+    drop(tx);
+}
+
+#[test]
+fn exhausted_fallback_hides_switch_and_player_dock() {
+    use pholix_core::model::Vod;
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_title: "测试电影".to_owned(),
+        detail: Some(DetailState::new(Vod {
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+            ..Vod::default()
+        })),
+        fallback_exhausted: true,
+        error: Some(pholix_ui::t!("player.no_fallback_source").to_owned()),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-error-layer").is_some(),
+        "错误层仍在播放页内"
+    );
+    assert!(rt.find("player-retry").is_some());
+    assert!(rt.find("player-error-back").is_some());
+    assert!(
+        rt.find("player-switch-source").is_none(),
+        "候选耗尽后不再摆无效的「换源」"
+    );
+    assert!(rt.find("player-dock").is_none(), "错误态收起播放控制坞");
+    assert!(rt.find("player-controls").is_none());
+}
+
+#[test]
+fn player_error_back_returns_to_the_previous_screen() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_back: Screen::Detail,
+        error: Some("播放失败：网络不可用".to_owned()),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Detail);
+    assert!(state.error.is_none());
+}
+
+#[test]
+fn live_player_shows_buffering_and_keeps_controls_minimal() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_from_live: true,
+        player_title: "CCTV2".to_owned(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    if let Some(clip) = state.media.as_ref() {
+        clip.pause();
+    }
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-buffering").is_some(),
+        "直播等待时显示缓冲提示"
+    );
+    assert!(rt.find("player-buffering-text").is_some());
+    assert!(rt.find("player-mute").is_some());
+    assert!(
+        rt.find("player-subtitle-toggle").is_none(),
+        "直播首屏不显示字幕/弹幕/倍速/音效等影片控件"
+    );
+    assert!(rt.find("player-more").is_none());
+}
+
+#[test]
+fn missing_video_surface_falls_back_to_the_audio_track() {
+    let headers = std::collections::BTreeMap::new();
+    let video = new_clip_with_picture("https://example.test/a.m3u8", &headers, true);
+    let audio = new_clip_with_picture("https://example.test/a.m3u8", &headers, false);
+    assert!(!video.is_audio(), "有画面时走视频播放器");
+    assert!(audio.is_audio(), "无 GPU 画面时改走音轨");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cpu_first_env_decides_whether_macos_paints_on_gpu() {
+    assert!(!macos_paints_on_gpu(Some("only")));
+    assert!(!macos_paints_on_gpu(Some("ONLY")));
+    assert!(macos_paints_on_gpu(Some("gpu")));
+    assert!(macos_paints_on_gpu(Some("prefer-gpu")));
+    assert!(macos_paints_on_gpu(Some("off")));
+    assert!(macos_paints_on_gpu(Some("0")));
+}
+
+#[test]
+fn video_surface_needs_native_metal_unless_headless() {
+    assert!(video_picture_supported(true, false));
+    assert!(video_picture_supported(false, true));
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    assert!(
+        !video_picture_supported(false, false),
+        "Apple 上 CPU 渲染器画不出视频表面"
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    assert!(video_picture_supported(false, false));
 }
 
 #[test]
@@ -3191,11 +4077,16 @@ fn scrub_target_maps_horizontal_position_to_time() {
 #[test]
 fn scrub_line_marks_position_and_clocks_time() {
     assert_eq!(
-        view::scrub_line(30.0, Some(120.0)),
+        view::scrub_line(30.0, Some(120.0), false),
         "00:30 ━━━━━●━━━━━━━━━━━━━━ 02:00"
     );
-    assert_eq!(view::scrub_line(3725.0, None), "LIVE  1:02:05");
-    assert_eq!(view::scrub_line(0.0, Some(0.0)), "LIVE  00:00");
+    assert_eq!(view::scrub_line(3725.0, None, true), "LIVE  1:02:05");
+    assert_eq!(
+        view::scrub_line(0.0, Some(0.0), false),
+        "00:00 / --:--",
+        "点播时长未知时不冒充直播"
+    );
+    assert_eq!(view::scrub_line(30.0, Some(120.0), true), "LIVE  00:30");
 }
 
 #[test]
@@ -3388,7 +4279,7 @@ fn preload_waits_for_the_setting_and_targets_the_adjacent_episode() {
     );
     state.begin_preload_watch(true);
     assert!(!state.preloader.is_waiting(), "默认关闭预取");
-    assert!(state.settings.select(14));
+    assert!(state.settings.select(3));
     assert!(state.settings.activate());
     assert_eq!(
         state.settings.take_action(),
@@ -3848,7 +4739,7 @@ fn applying_a_subtitle_font_registers_and_persists_it() {
             .any(|line| line.contains("已设置字幕字体")),
         "设置成功要写日志"
     );
-    assert!(rt.state.settings.select(37));
+    assert!(rt.state.settings.select(24));
     assert!(rt.state.settings.activate());
     assert!(rt.state.handle_settings_action());
     assert!(rt.state.subtitle_font_family.is_none());
@@ -3882,7 +4773,7 @@ fn applying_a_danmaku_font_registers_and_resets_it() {
             .any(|line| line.contains("已设置弹幕字体")),
         "设置成功要写日志"
     );
-    assert!(rt.state.settings.select(39));
+    assert!(rt.state.settings.select(26));
     assert!(rt.state.settings.activate());
     assert!(rt.state.handle_settings_action());
     assert!(rt.state.danmaku_font_family.is_none());
@@ -5427,7 +6318,7 @@ fn plugin_manager_lists_type_three_sites() {
 fn translation_services_screen_toggles_and_edits_services() {
     use pholix_subtitle::translate::Service;
     let mut state = AppState::default();
-    assert!(state.settings.select(41));
+    assert!(state.settings.select(28));
     assert!(state.settings.activate());
     assert!(state.handle_settings_action());
     assert_eq!(state.screen, Screen::TranslationServices);
@@ -5487,7 +6378,7 @@ fn translation_services_screen_toggles_and_edits_services() {
 fn translation_services_can_be_reordered_manually() {
     use pholix_subtitle::translate::Service;
     let mut state = AppState::default();
-    assert!(state.settings.select(41));
+    assert!(state.settings.select(28));
     assert!(state.settings.activate());
     assert!(state.handle_settings_action());
     assert!(state.translation_services.as_mut().unwrap().select(1));
@@ -5847,7 +6738,7 @@ fn chatgpt_account_page_opens_and_signs_out() {
     use pholix_subtitle::translate::chatgpt::{AccountState, Identity, Token};
 
     let mut state = AppState::default();
-    assert!(state.settings.select(41));
+    assert!(state.settings.select(28));
     assert!(state.settings.activate());
     assert!(state.handle_settings_action());
     assert_eq!(state.screen, Screen::TranslationServices);
@@ -6165,40 +7056,45 @@ fn fixture_site_ui_click_matrix() {
     rt.poll = Some(poll);
     rt.frame(0.0);
 
-    // 空态：历史/收藏有设计态卡片与返回按钮。
-    for (menu, screen, key) in [
-        ("home-menu-1", Screen::History, "history-empty"),
-        ("home-menu-3", Screen::Favorites, "favorites-empty"),
+    // 「我的」：历史/收藏/内容源/设置四个入口；子页不显示返回按钮（由主导航管理）。
+    rt.click("nav-me");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Me);
+    for (row, screen, key) in [
+        ("me-history", Screen::History, "history-empty"),
+        ("me-favorites", Screen::Favorites, "favorites-empty"),
     ] {
-        rt.click(menu);
+        rt.click(row);
         rt.frame(0.1);
         assert_eq!(rt.state.screen, screen);
         assert!(rt.find(key).is_some(), "{key} 空态应渲染");
-        assert!(rt.find("back").is_some(), "非首页应能点击返回");
-        rt.click("back");
+        assert!(rt.find("back").is_none(), "顶层 Tab 页面不应出现返回按钮");
+        rt.click("nav-me");
         rt.frame(0.2);
-        assert_eq!(rt.state.screen, Screen::Home);
+        assert_eq!(rt.state.screen, Screen::Me);
     }
 
-    // 设置页：行可点击进入配置地址，保存后返回设置，再返回首页。
-    rt.click("home-menu-4");
+    // 设置页：我的 → 设置 → 内容源组 → 高级设置 → 配置地址行，返回后仍可回首页。
+    rt.click("me-settings");
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Settings);
-    // 配置地址行在首屏之外：像真实键盘/遥控器一样按 ↓ 把焦点滚进视口再点击。
-    for _ in 0..13 {
-        rt.update(|state: &mut AppState, tx: &mut Tx| {
-            assert!(on_key(
-                state,
-                &KeyEvent {
-                    key: Key::Down,
-                    mods: Default::default(),
-                },
-                tx,
-            ));
-        });
-        rt.frame(0.05);
-    }
-    rt.click("setting-13");
+    assert_eq!(
+        rt.state.settings.page(),
+        pholix_feature_settings::SettingsPage::Main
+    );
+    rt.click("settings-group-1");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.settings.page(),
+        pholix_feature_settings::SettingsPage::Sources
+    );
+    rt.click("setting-46");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.settings.page(),
+        pholix_feature_settings::SettingsPage::Advanced
+    );
+    rt.click("setting-37");
     rt.frame(0.2);
     assert_eq!(
         rt.state.text_edit.as_ref().map(TextSettingState::kind),
@@ -6208,25 +7104,37 @@ fn fixture_site_ui_click_matrix() {
     rt.click("back");
     rt.frame(0.3);
     assert_eq!(rt.state.screen, Screen::Settings);
-    rt.click("back");
+    rt.click("nav-home");
     rt.frame(0.4);
     assert_eq!(rt.state.screen, Screen::Home);
 
-    // 直播：入口可点击，直播源或空态都能返回。
-    rt.click("home-menu-0");
+    // 直播：入口立刻进入直播页（后台加载）；加载完成显示频道栏，否则至少是加载/空态。
+    rt.click("nav-live");
     rt.frame(0.1);
-    rt.frame(0.2);
+    for _ in 0..20 {
+        if !rt.state.live_loading {
+            break;
+        }
+        rt.frame(0.1);
+    }
     assert_eq!(rt.state.screen, Screen::Live);
     assert!(
-        rt.find("live-bar").is_some() || rt.find("live-empty").is_some(),
-        "直播页应显示频道栏或空态"
+        rt.find("live-bar").is_some()
+            || rt.find("live-empty").is_some()
+            || rt.find("live-loading").is_some(),
+        "直播页应显示频道栏、加载态或空态"
     );
-    rt.click("back");
+    rt.click("nav-home");
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Home);
 
     // 站点 → 分类 → 列表 → 详情：每一层都能用「返回」按钮回退。
-    rt.click("site-0");
+    rt.click("nav-me");
+    rt.frame(0.1);
+    rt.click("me-sources");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Sources);
+    rt.click("source-open-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert!(settle(&mut rt, "点击站点"));
@@ -6235,16 +7143,19 @@ fn fixture_site_ui_click_matrix() {
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Home);
 
-    for step in ["site-0", "category-0"] {
-        rt.click(step);
-        rt.frame(0.1);
-        rt.frame(0.2);
-        if rt.state.screen == Screen::Browse {
-            assert!(settle(&mut rt, "站点分类"));
-        } else {
-            assert!(settle(&mut rt, "分类列表"));
-        }
-    }
+    rt.click("nav-me");
+    rt.frame(0.1);
+    rt.click("me-sources");
+    rt.frame(0.1);
+    rt.click("source-open-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "站点分类"));
+    assert_eq!(rt.state.screen, Screen::Browse);
+    rt.click("category-0");
+    rt.frame(0.1);
+    rt.frame(0.2);
+    assert!(settle(&mut rt, "分类列表"));
     assert_eq!(rt.state.screen, Screen::List);
     rt.click("vod-0");
     rt.frame(0.1);
@@ -6283,6 +7194,344 @@ fn fixture_site_ui_click_matrix() {
     assert_eq!(rt.state.screen, Screen::Detail);
 }
 
+/// 真实配置的插件与直播探测（默认不跑）：验证能力过滤、JS 插件加载与直播异步加载。
+///
+/// `PHOLIX_REAL_CONFIG=/path/0821.json PHOLIX_REAL_BASE=https://raw.example/0821.json \
+///  cargo test -p pholix-app --lib real_plugin_and_live_smoke -- --ignored --nocapture`
+#[test]
+#[ignore = "真实配置插件/直播探测需联网：设置 PHOLIX_REAL_CONFIG 与 PHOLIX_REAL_BASE"]
+fn real_plugin_and_live_smoke() {
+    let path =
+        std::env::var("PHOLIX_REAL_CONFIG").expect("set PHOLIX_REAL_CONFIG to a config JSON");
+    let base = std::env::var("PHOLIX_REAL_BASE").expect("set PHOLIX_REAL_BASE to config URL");
+    let text = std::fs::read_to_string(&path).expect("read real config");
+    let ConfigDocument::Vod(config) = parse_json(&text).expect("parse real config") else {
+        panic!("real config should be a VOD config: {path}");
+    };
+    let mut state = AppState {
+        settings: SettingsState::new(Settings {
+            config_url: base,
+            ..Settings::default()
+        }),
+        ..AppState::default()
+    };
+    state.adopt_config(*config);
+    eprintln!(
+        "supported sites: {}, skipped: {}",
+        state.home.sites().len(),
+        state.home.skipped_sites()
+    );
+    assert!(
+        !state.home.sites().is_empty(),
+        "should keep supported sites"
+    );
+    let wanted = std::env::var("PHOLIX_REAL_SITE").ok();
+    if let Some(js) = state
+        .home
+        .sites()
+        .iter()
+        .find(|site| {
+            site.kind == Some(3)
+                && site.api.ends_with(".js")
+                && wanted
+                    .as_ref()
+                    .is_none_or(|wanted| site.key.contains(wanted) || site.name.contains(wanted))
+        })
+        .cloned()
+    {
+        let rx = catalog::home(js.clone(), None).expect("spawn js home");
+        match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+            Ok(Loaded::Page(page)) => {
+                eprintln!(
+                    "js plugin ok: {} -> {} categories, {} titles",
+                    js.name,
+                    page.categories.len(),
+                    page.list.len()
+                );
+                if let Some(category) = page.categories.first().cloned()
+                    && let Some(rx) = catalog::category(
+                        js.clone(),
+                        category.type_id.clone(),
+                        std::collections::BTreeMap::new(),
+                        "1".to_owned(),
+                        None,
+                    )
+                {
+                    match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+                        Ok(Loaded::Page(page)) => {
+                            eprintln!(
+                                "js category ok: {} -> {} titles",
+                                category.type_name,
+                                page.list.len()
+                            );
+                            if let Some(vod) = page.list.first().cloned()
+                                && let Some(rx) =
+                                    catalog::detail(js.clone(), vod.vod_id.clone(), None)
+                            {
+                                match rx.recv_timeout(std::time::Duration::from_secs(45)) {
+                                    Ok(Loaded::Detail { vod, .. }) => eprintln!(
+                                        "js detail ok: {} -> {} episodes",
+                                        vod.vod_name,
+                                        vod.vod_play_url.matches('#').count() + 1
+                                    ),
+                                    Ok(Loaded::Failed(error)) => {
+                                        eprintln!("js detail failed: {}: {error}", js.name);
+                                    }
+                                    Ok(_) => {}
+                                    Err(_) => eprintln!("js detail timeout: {}", js.name),
+                                }
+                            }
+                        }
+                        Ok(Loaded::Failed(error)) => {
+                            eprintln!("js category failed: {}: {error}", js.name);
+                        }
+                        Ok(_) => {}
+                        Err(_) => eprintln!("js category timeout: {}", js.name),
+                    }
+                }
+            }
+            Ok(Loaded::Failed(error)) => eprintln!("js plugin failed: {}: {error}", js.name),
+            Ok(_) => eprintln!("js plugin unexpected payload: {}", js.name),
+            Err(_) => eprintln!("js plugin timeout: {}", js.name),
+        }
+    } else {
+        eprintln!("no JS plugin site in config");
+    }
+    let started = std::time::Instant::now();
+    assert!(state.start_live_load());
+    while state.live_loading && started.elapsed() < std::time::Duration::from_secs(25) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        state.poll_live();
+    }
+    assert!(!state.live_loading, "live load should finish within 25s");
+    let channels: usize = state.live.as_ref().map_or(0, |live| {
+        live.live()
+            .groups
+            .iter()
+            .map(|group| group.channel.len())
+            .sum()
+    });
+    eprintln!(
+        "live loaded in {} ms: {} sources, {} channels",
+        started.elapsed().as_millis(),
+        state.live_sources.len(),
+        channels
+    );
+    assert!(channels > 0, "live config should produce channels");
+}
+
+/// 首页聚合真实源冒烟（默认不跑；需联网与 `PHOLIX_REAL_CONFIG`）：
+///
+/// `PHOLIX_REAL_CONFIG=/path/0821.json cargo test -p pholix-app --lib real_home_feed_smoke -- --ignored --nocapture`
+///
+/// 验证内置源形态的社区配置能直接聚合出货架，并记录首批上屏耗时。
+#[test]
+#[ignore = "真实社区配置首页聚合需联网：设置 PHOLIX_REAL_CONFIG 指向本地配置 JSON"]
+fn real_home_feed_smoke() {
+    let path = std::env::var("PHOLIX_REAL_CONFIG").expect("set PHOLIX_REAL_CONFIG");
+    let text = std::fs::read_to_string(&path).expect("read real config");
+    let ConfigDocument::Vod(config) = parse_json(&text).expect("parse real config") else {
+        panic!("real config should be a VOD config: {path}");
+    };
+    let base = std::env::var("PHOLIX_REAL_BASE").ok();
+    let (sites, _) = filter_supported_sites(config.sites, base.as_deref());
+    assert!(!sites.is_empty(), "config has no supported sites");
+    let started = std::time::Instant::now();
+    let rx = catalog::home_feed(sites, None).expect("spawn home feed");
+    while let Ok(event) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        eprintln!(
+            "home feed: {} shelves after {} ms",
+            event.shelves.len(),
+            started.elapsed().as_millis()
+        );
+        if !event.shelves.is_empty() {
+            for shelf in &event.shelves {
+                let with_pic = shelf
+                    .items
+                    .iter()
+                    .filter(|item| !item.vod.vod_pic.trim().is_empty())
+                    .count();
+                eprintln!(
+                    "  shelf {}: {} titles ({with_pic} with cover)",
+                    shelf.title,
+                    shelf.items.len()
+                );
+            }
+            return;
+        }
+    }
+    panic!("real home feed produced no shelves");
+}
+
+/// 真实配置起播链路冒烟（默认不跑；需联网与 `PHOLIX_REAL_CONFIG` / `PHOLIX_REAL_BASE`）：
+///
+/// `PHOLIX_REAL_CONFIG=/tmp/0821.json PHOLIX_REAL_BASE=https://raw.githubusercontent.com/qist/tvbox/master/0821.json cargo test -p pholix-app --lib real_play_resolve_smoke -- --ignored --nocapture`
+///
+/// 量「从启动到拿到可播放地址」的耗时，验收 10 秒门禁。
+#[test]
+#[ignore = "真实配置起播链路需联网：设置 PHOLIX_REAL_CONFIG 与 PHOLIX_REAL_BASE"]
+fn real_play_resolve_smoke() {
+    let path = std::env::var("PHOLIX_REAL_CONFIG").expect("set PHOLIX_REAL_CONFIG");
+    let base = std::env::var("PHOLIX_REAL_BASE").ok();
+    let text = std::fs::read_to_string(&path).expect("read config");
+    let ConfigDocument::Vod(config) = parse_json(&text).expect("parse real config") else {
+        panic!("real config should be a VOD config: {path}");
+    };
+    let started = std::time::Instant::now();
+    let (sites, _) = filter_supported_sites(config.sites, base.as_deref());
+    let rx = catalog::home_feed(sites, None).expect("spawn home feed");
+    let mut picked = None;
+    while let Ok(event) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        if let Some(found) = event
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .find(|item| !needs_player_content(&item.site))
+        {
+            picked = Some(found.clone());
+            break;
+        }
+    }
+    let item = picked.expect("feed should expose a direct-play title");
+    let rx =
+        catalog::detail(item.site.clone(), item.vod.vod_id.clone(), None).expect("spawn detail");
+    let vod = match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+        Ok(Loaded::Detail { vod, .. }) => *vod,
+        other => panic!("detail failed: {other:?}"),
+    };
+    let flags = pholix_core::detail::flags(&vod);
+    let flag = flags.first().expect("detail should have a line");
+    let episode = flag.episodes.first().expect("line should have an episode");
+    assert!(!episode.url.is_empty(), "episode url should not be empty");
+    let elapsed = started.elapsed().as_millis();
+    eprintln!(
+        "play resolve: {} / {} / {} -> {} in {elapsed} ms",
+        item.site.name, vod.vod_name, flag.flag, episode.url
+    );
+    assert!(
+        elapsed < 10_000,
+        "从启动到拿到播放地址应 ≤10 秒（实际 {elapsed} ms）"
+    );
+}
+
+/// 真实社区配置冒烟（默认不跑；需联网与 `PHOLIX_REAL_CONFIG`）：
+///
+/// `PHOLIX_REAL_CONFIG=/path/config.json cargo test -p pholix-app --lib real_config_smoke -- --ignored --nocapture`
+///
+/// 验证真实配置能被解析、首页能渲染出站点与搜索入口，并从其中的直连普通站点
+/// 真实拉取一次首页；社区配置常见的失效站点只打印不失败，至少一个站点可用即通过。
+#[test]
+#[ignore = "真实社区配置需联网：设置 PHOLIX_REAL_CONFIG 指向本地配置 JSON 后手动运行"]
+fn real_config_smoke() {
+    let path =
+        std::env::var("PHOLIX_REAL_CONFIG").expect("set PHOLIX_REAL_CONFIG to a config JSON");
+    let text = std::fs::read_to_string(&path).expect("read real config");
+    let ConfigDocument::Vod(config) = parse_json(&text).expect("parse real config") else {
+        panic!("real config should be a VOD config, not a depot: {path}");
+    };
+    let sites: Vec<Site> = config
+        .sites
+        .into_iter()
+        .filter(|site| site.hide != Some(1))
+        .collect();
+    assert!(!sites.is_empty(), "real config should provide sites");
+    let state = AppState::with_home(HomeState::new(sites.clone()));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("home-search").is_some(),
+        "home should render the search entry"
+    );
+    assert!(
+        rt.find("home-manage-sources").is_none(),
+        "home should not render source management"
+    );
+
+    let plain: Vec<Site> = sites
+        .iter()
+        .filter(|site| site.kind != Some(3) && site.searchable != Some(0) && !site.api.is_empty())
+        .cloned()
+        .collect();
+    assert!(
+        !plain.is_empty(),
+        "real config has no plain (non-spider) site to smoke test"
+    );
+    let mut failures = Vec::new();
+    let mut keyword: Option<String> = None;
+    for site in plain.iter().take(5) {
+        let Some(rx) = catalog::home(site.clone(), None) else {
+            failures.push(format!("{}: spawn failed", site.name));
+            continue;
+        };
+        match rx.recv_timeout(std::time::Duration::from_secs(8)) {
+            Ok(Loaded::Page(page)) if !page.categories.is_empty() || !page.list.is_empty() => {
+                eprintln!(
+                    "real config ok: {} sites; {} -> {} categories, {} titles",
+                    sites.len(),
+                    site.name,
+                    page.categories.len(),
+                    page.list.len()
+                );
+                keyword = page
+                    .list
+                    .first()
+                    .map(|vod| vod.vod_name.clone())
+                    .or_else(|| {
+                        page.categories
+                            .first()
+                            .map(|category| category.type_name.clone())
+                    })
+                    .filter(|name| !name.is_empty());
+                break;
+            }
+            Ok(Loaded::Page(_)) => failures.push(format!("{}: empty page", site.name)),
+            Ok(Loaded::Failed(error)) => failures.push(format!("{}: {error}", site.name)),
+            Ok(_) => failures.push(format!("{}: unexpected payload", site.name)),
+            Err(_) => failures.push(format!("{}: timeout", site.name)),
+        }
+    }
+    let Some(keyword) = keyword else {
+        panic!("no plain site answered: {}", failures.join("; "));
+    };
+
+    // 流式搜索：任一站点返回即发 Batch；全部结束（或 12s 上限）发 Done。
+    let started = std::time::Instant::now();
+    let search_sites: Vec<Site> = plain.iter().take(8).cloned().collect();
+    let rx = catalog::search_all_stream(search_sites, keyword.clone(), None)
+        .expect("streaming search should spawn");
+    let mut batches = 0usize;
+    let mut hits = 0usize;
+    let mut first_batch_ms = None;
+    let mut done = false;
+    let deadline = started + std::time::Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(remaining.min(std::time::Duration::from_secs(2))) {
+            Ok(catalog::SearchEvent::Batch(batch)) => {
+                first_batch_ms.get_or_insert_with(|| started.elapsed().as_millis());
+                batches += 1;
+                hits += batch.len();
+            }
+            Ok(catalog::SearchEvent::Done) => {
+                done = true;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(done, "streaming search should end with Done");
+    assert!(
+        batches > 0 && hits > 0,
+        "no search batch for {keyword:?}; home failures: {}",
+        failures.join("; ")
+    );
+    eprintln!(
+        "real stream search ok: keyword={keyword:?}, first batch {} ms, {batches} batches, {hits} hits",
+        first_batch_ms.unwrap_or(0)
+    );
+}
+
 /// P0 端到端：真实 HTTP 语料站点 → 配置 → 站点 → 分类 → 列表 → 详情 → 播放地址。
 ///
 /// 覆盖 type 0（XML）与 type 4（JSON）两条解析路径；每一步同时断言语料站点
@@ -6316,8 +7565,24 @@ fn fixture_site_end_to_end() {
     rt.frame(0.0);
 
     // --- type 0（XML 站）---
-    assert!(rt.find("site-0").is_some(), "首页应渲染站点 0");
-    rt.click("site-0");
+    assert!(rt.find("home-search").is_some(), "首页应渲染搜索入口");
+    let mut first_poster = false;
+    for _ in 0..400 {
+        if rt.find("home-poster-0").is_some() {
+            first_poster = true;
+            break;
+        }
+        rt.frame(0.05);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(first_poster, "首页应出现推荐货架海报");
+    rt.click("nav-me");
+    rt.frame(0.1);
+    rt.click("me-sources");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Sources);
+    assert!(rt.find("source-open-0").is_some(), "内容源应列出站点 0");
+    rt.click("source-open-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
@@ -6371,30 +7636,13 @@ fn fixture_site_end_to_end() {
     }
     assert_eq!(rt.state.screen, Screen::Home, "应能返回首页");
     rt.frame(0.1);
-    // 两张站点卡并排时第二张可能在 600pt 视口之外；`Runtime::find` 只能定位被绘制的
-    // 元素。像用户一样按一次 ↓：`on_key` 会把获得焦点的卡片滚进视口。
-    rt.update(|state: &mut AppState, tx: &mut Tx| {
-        assert!(
-            on_key(
-                state,
-                &KeyEvent {
-                    key: Key::Down,
-                    mods: Default::default(),
-                },
-                tx,
-            ),
-            "↓ 键在首页应被处理"
-        );
-    });
+    rt.click("nav-me");
     rt.frame(0.1);
-    rt.frame(0.2);
-    assert_eq!(
-        rt.state.home.cursor().selected(),
-        Some(1),
-        "↓ 键应把焦点移到站点 1"
-    );
-    assert!(rt.find("site-1").is_some(), "站点 1 应在获得焦点后滚进视口");
-    rt.click("site-1");
+    rt.click("me-sources");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Sources);
+    assert!(rt.find("source-open-1").is_some(), "内容源应列出站点 1");
+    rt.click("source-open-1");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Browse);
@@ -6439,7 +7687,12 @@ fn fixture_site_end_to_end() {
     }
     assert_eq!(rt.state.screen, Screen::Home);
     rt.frame(0.1);
-    rt.click("site-2");
+    rt.click("nav-me");
+    rt.frame(0.1);
+    rt.click("me-sources");
+    rt.frame(0.1);
+    assert!(rt.find("source-open-2").is_some(), "内容源应列出站点 2");
+    rt.click("source-open-2");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Browse);

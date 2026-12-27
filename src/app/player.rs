@@ -3,7 +3,40 @@
 use super::*;
 
 impl AppState {
+    /// 播放页错误层「重试」：优先重放失败前的请求，其次重新起播当前剧集/频道。
+    pub(crate) fn player_retry(&mut self) -> bool {
+        self.playback_failed = false;
+        self.fallback_stage = None;
+        if self.retry_action.is_some() {
+            return self.retry_failed();
+        }
+        self.error = None;
+        if self.player_from_live {
+            return self.play_channel();
+        }
+        if self.detail.is_some() {
+            return self.play_selected();
+        }
+        false
+    }
+
+    /// 播放页错误层「换源」：清掉失败记录，重新搜索同名影片的其他片源。
+    pub(crate) fn retry_source_fallback(&mut self) -> bool {
+        if self.player_from_live || self.screen != Screen::Player {
+            return false;
+        }
+        self.fallback_failed.clear();
+        self.fallback_exhausted = false;
+        self.fallback_stage = None;
+        self.error = None;
+        if !self.try_source_fallback() {
+            self.error = Some(pholix_ui::t!("player.no_fallback_source").to_owned());
+        }
+        true
+    }
+
     pub(crate) fn play_selected(&mut self) -> bool {
+        self.note_play_request();
         // 用户手动选集/换线路时，丢弃在途的自动换源结果。
         self.fallback_stage = None;
         let Some(episode) = self
@@ -48,8 +81,15 @@ impl AppState {
         if let Some(site) = self.current_site.clone()
             && needs_player_content(&site)
         {
-            self.pending = catalog::player(site, flag, episode.url.clone(), None);
-            if self.pending.is_some() {
+            let retry = RetryAction::Player {
+                site: site.clone(),
+                flag: flag.clone(),
+                id: episode.url.clone(),
+            };
+            if self.set_request(
+                catalog::player(site, flag, episode.url.clone(), None),
+                retry,
+            ) {
                 return true;
             }
         }
@@ -160,7 +200,13 @@ impl AppState {
         clip: Player,
         header: &std::collections::BTreeMap<String, String>,
     ) {
+        self.note_play_request();
         self.playback_failed = false;
+        self.live_wait_started = if self.player_from_live {
+            now_millis()
+        } else {
+            0
+        };
         self.subtitle_note.clear();
         self.subtitle_more = None;
         self.subtitle_delay = 0.0;

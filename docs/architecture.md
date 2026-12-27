@@ -121,7 +121,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | 复杂度/重复 | `bash scripts/quality.sh`（crapper/dryer） | `cc_over_10=164 dup_ge_080=190 dup_ge_090=9` |
 | 像素回归 | `rune-pkg headless --baseline packaging/golden` | `home` 逐字节稳定 |
 | 端到端 | `scripts/e2e.sh`（本地语料站点 + 真机/模拟器） | mac 交互链路、android 模拟器、web 构建 |
-| 真机 | iOS 模拟器、Android 模拟器、macOS 12.6 实机 | 已跑，证据在 `docs/evidence/` |
+| 真机 | iOS 模拟器、Android 模拟器、macOS 13+ 实机 | 已跑，证据在 `docs/evidence/` |
 
 ## 7. 构建与体积/性能档
 

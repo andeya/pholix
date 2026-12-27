@@ -26,8 +26,6 @@ pub const RADIUS_SHEET: f32 = 28.0;
 pub const FOCUS_STROKE: f32 = 1.5;
 /// 默认海报比例：宽 / 高（`Style.rect().getRatio() == 0.75`，3:4 竖版）。
 pub const POSTER_ASPECT: f32 = 0.75;
-/// TV 首页功能入口方块（`` 100dp × 100dp）。
-pub const TILE_SIZE: f32 = 100.0;
 /// TV 首页工具栏标志（`` 48dp）。
 pub const LOGO_SIZE: f32 = 48.0;
 
@@ -68,6 +66,12 @@ pub struct Palette {
     pub on_badge: Color,
     /// 错误/危险提示色（深色柔和红，浅色深红；仅用于错误状态，不参与常规页面）。
     pub danger: Color,
+    /// 指针悬停时的填充色（桌面/Web 鼠标反馈；触屏与遥控器不触发）。
+    pub fill_hover: Color,
+    /// 主操作按钮填充色（深色白底黑字，浅色墨底白字）。
+    pub primary: Color,
+    /// 主操作按钮文字色。
+    pub on_primary: Color,
 }
 
 impl Palette {
@@ -95,6 +99,9 @@ impl Palette {
                 screen: Color::srgb_u8(0x14, 0x12, 0x18),
                 on_badge: white,
                 danger: Color::srgb_u8(0xff, 0x8a, 0x80),
+                fill_hover: white.alpha(0.10),
+                primary: white,
+                on_primary: Color::srgb_u8(0x14, 0x12, 0x18),
             }
         } else {
             let ink = Color::srgb_u8(0x18, 0x16, 0x1c);
@@ -117,6 +124,9 @@ impl Palette {
                 screen: Color::srgb_u8(0xf6, 0xf5, 0xf8),
                 on_badge: Color::WHITE,
                 danger: Color::srgb_u8(0xb3, 0x26, 0x1e),
+                fill_hover: black.alpha(0.12),
+                primary: ink,
+                on_primary: Color::WHITE,
             }
         }
     }

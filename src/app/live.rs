@@ -306,7 +306,8 @@ impl AppState {
     /// 收藏页里的直播频道直接起播。
     pub(crate) fn play_live_favorite(&mut self, name: &str) -> bool {
         if self.live.is_none() {
-            self.load_live_sources();
+            self.start_live_load();
+            return false;
         }
         let channel = self.live.as_ref().and_then(|live| {
             live.live()
@@ -385,21 +386,108 @@ impl AppState {
             live.set_programs(programs);
         }
     }
-    /// 首次进入直播时装载配置；启动时已装载则不重复读盘。
-    pub(crate) fn load_live_sources(&mut self) -> bool {
+    /// 异步开始加载直播配置（首次进入 / 刷新 / 重试）；立即返回，结果由 [`Self::poll_live`] 落地。
+    pub(crate) fn start_live_load(&mut self) -> bool {
+        if self.live_pending.is_some() {
+            return false;
+        }
+        self.live_loading = true;
+        self.live_error = None;
         let config_url = self.settings.settings().config_url;
-        let Some(load) = load_live(&config_url) else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wake = self.wake.0.clone();
+            let (tx, rx) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("pholix-live".to_owned())
+                .spawn(move || {
+                    let _ = tx.send(LiveEvent::Config(load_live(&config_url).map(Box::new)));
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                })
+                .is_ok();
+            if spawned {
+                self.live_pending = Some(rx);
+            } else {
+                self.live_loading = false;
+                self.live_error = Some(pholix_ui::t!("live.load_failed").to_owned());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let event = LiveEvent::Config(load_live(&config_url).map(Box::new));
+            self.apply_live_event(event);
+        }
+        true
+    }
+    /// 轮询直播后台任务（配置加载或切换源）；返回显示是否变化。
+    pub(crate) fn poll_live(&mut self) -> bool {
+        let Some(rx) = &self.live_pending else {
             return false;
         };
-        self.live_sources = load.config.lives;
-        self.live_source = load.index;
-        self.live = self
-            .live_sources
-            .get(self.live_source)
-            .cloned()
-            .map(LiveState::new);
-        self.epg.clear();
-        self.epg_pending = None;
+        match rx.try_recv() {
+            Ok(event) => self.apply_live_event(event),
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.live_pending = None;
+                self.live_loading = false;
+                self.live_error = Some(pholix_ui::t!("live.load_failed").to_owned());
+                true
+            }
+        }
+    }
+    /// 把直播后台任务结果并入状态。
+    pub(crate) fn apply_live_event(&mut self, event: LiveEvent) -> bool {
+        self.live_pending = None;
+        self.live_loading = false;
+        match event {
+            LiveEvent::Config(Some(load)) => {
+                let load = *load;
+                self.live_error = None;
+                self.live_sources = load.config.lives;
+                self.live_source = load.index;
+                self.live = self
+                    .live_sources
+                    .get(self.live_source)
+                    .cloned()
+                    .map(LiveState::new);
+                self.epg.clear();
+                self.epg_pending = None;
+                if self.screen == Screen::Live {
+                    self.enter_live();
+                } else if self.screen == Screen::Home
+                    && self
+                        .live_sources
+                        .get(self.live_source)
+                        .is_some_and(|live| live.boot)
+                {
+                    self.open_live();
+                }
+            }
+            LiveEvent::Config(None) => {
+                if self.live.is_none() {
+                    self.live_error = Some(pholix_ui::t!("live.load_failed").to_owned());
+                }
+            }
+            LiveEvent::Source { index, live } => match live {
+                Some(live) => {
+                    let live = *live;
+                    if let Some(slot) = self.live_sources.get_mut(index) {
+                        *slot = live.clone();
+                    } else if index == self.live_sources.len() {
+                        self.live_sources.push(live.clone());
+                    }
+                    self.live_source = index;
+                    self.live = Some(LiveState::new(live));
+                    self.epg.clear();
+                    self.epg_pending = None;
+                    self.live_error = None;
+                    self.enter_live();
+                }
+                None => self.live_error = Some(pholix_ui::t!("live.load_failed").to_owned()),
+            },
+        }
         true
     }
     pub(crate) fn apply_live_source_label(&mut self) {
@@ -417,24 +505,34 @@ impl AppState {
         };
         live.set_source(name, self.live_source, total);
     }
-    /// 切换直播配置源；未内联频道的源在首次切换时下载。
+    /// 切换直播配置源；已内联频道立刻切换，未下载的源后台拉取。
     pub(crate) fn switch_live_source(&mut self, step: i32) -> bool {
+        if self.live_pending.is_some() {
+            return false;
+        }
         let Some(index) = self.live_source_step(step) else {
             return false;
         };
-        self.load_live_source_at(index);
-        if self
-            .live_sources
-            .get(index)
-            .is_none_or(|live| live.groups.is_empty())
-        {
+        let Some(target) = self.live_sources.get(index).cloned() else {
             return false;
+        };
+        if !target.groups.is_empty() {
+            self.live_source = index;
+            self.live = Some(LiveState::new(target));
+            self.epg.clear();
+            self.epg_pending = None;
+            self.enter_live();
+            return true;
         }
-        self.live_source = index;
-        self.live = Some(LiveState::new(self.live_sources[index].clone()));
-        self.epg.clear();
-        self.epg_pending = None;
-        self.enter_live();
+        self.live_loading = true;
+        self.live_error = None;
+        match spawn_live_source(index, target, self.wake.0.clone()) {
+            Some(rx) => self.live_pending = Some(rx),
+            None => {
+                self.live_loading = false;
+                self.live_error = Some(pholix_ui::t!("live.load_failed").to_owned());
+            }
+        }
         true
     }
     /// 目标源下标；只有一个源或没变化时返回 None。
@@ -445,26 +543,6 @@ impl AppState {
         }
         let index = (self.live_source as i32 + step).rem_euclid(total as i32) as usize;
         (index != self.live_source).then_some(index)
-    }
-    /// 源配置若还没有内联频道，先取回文本并解析。
-    pub(crate) fn load_live_source_at(&mut self, index: usize) {
-        let Some(live) = self.live_sources.get_mut(index) else {
-            return;
-        };
-        if !live.groups.is_empty() {
-            return;
-        }
-        let name = live.name.clone();
-        let epg = live.epg.clone();
-        if let Some(text) = fetch_live_source(live) {
-            pholix_live::parser::parse_source(live, &text);
-            if live.name.is_empty() {
-                live.name = name;
-            }
-            if live.epg.is_empty() {
-                live.epg = epg;
-            }
-        }
     }
     /// 进入直播页：源标签、收藏台、EPG 与封面。
     pub(crate) fn enter_live(&mut self) {
@@ -505,11 +583,23 @@ impl AppState {
         self.epg_pending = Some(load_epg(urls));
     }
     pub(crate) fn open_live(&mut self) -> bool {
-        if self.live.is_none() {
-            self.load_live_sources();
-        }
+        self.cancel_request();
+        self.error = None;
         self.screen = Screen::Live;
-        self.enter_live();
+        if self.live.is_none() && !self.live_loading {
+            if self.live_sources.is_empty() {
+                self.start_live_load();
+            } else {
+                self.live = self
+                    .live_sources
+                    .get(self.live_source)
+                    .cloned()
+                    .map(LiveState::new);
+            }
+        }
+        if self.live.is_some() && !self.live_loading {
+            self.enter_live();
+        }
         true
     }
 }
@@ -518,6 +608,15 @@ impl AppState {
 pub(crate) struct LiveLoad {
     pub(crate) config: pholix_live::config::LiveConfig,
     pub(crate) index: usize,
+}
+
+/// 直播后台任务结果：完整配置加载，或切换源时的单源频道下载。
+pub(crate) enum LiveEvent {
+    Config(Option<Box<LiveLoad>>),
+    Source {
+        index: usize,
+        live: Option<Box<pholix_live::model::Live>>,
+    },
 }
 
 /// 直播 depot 的第一条子配置地址；非 depot JSON 返回 `None`。
@@ -554,6 +653,70 @@ pub(crate) fn fetch_live_source(live: &pholix_live::model::Live) -> Option<Strin
     } else {
         None
     }
+}
+
+/// 后台拉取一个尚未内联频道的直播源并解析频道。
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_live_source(
+    index: usize,
+    mut live: pholix_live::model::Live,
+    wake: Option<Waker>,
+) -> Option<Receiver<LiveEvent>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-live-source".to_owned())
+        .spawn(move || {
+            let name = live.name.clone();
+            let epg = live.epg.clone();
+            let mut result = None;
+            if let Some(text) = fetch_live_source(&live) {
+                pholix_live::parser::parse_source(&mut live, &text);
+                if live.name.is_empty() {
+                    live.name = name;
+                }
+                if live.epg.is_empty() {
+                    live.epg = epg;
+                }
+                if !live.groups.is_empty() {
+                    result = Some(Box::new(live));
+                }
+            }
+            let _ = tx.send(LiveEvent::Source {
+                index,
+                live: result,
+            });
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+/// 浏览器无后台线程：就绪后一次性返回结果。
+#[cfg(target_arch = "wasm32")]
+fn spawn_live_source(
+    index: usize,
+    mut live: pholix_live::model::Live,
+    wake: Option<Waker>,
+) -> Option<Receiver<LiveEvent>> {
+    let mut result = None;
+    if let Some(text) = fetch_live_source(&live) {
+        pholix_live::parser::parse_source(&mut live, &text);
+        if !live.groups.is_empty() {
+            result = Some(Box::new(live));
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    tx.send(LiveEvent::Source {
+        index,
+        live: result,
+    })
+    .ok()?;
+    if let Some(wake) = wake {
+        wake();
+    }
+    Some(rx)
 }
 
 /// 直播源：`PHOLIX_LIVE` 可为 URL 或本地路径；再回退到约定的本地文件。
@@ -609,25 +772,54 @@ pub(crate) fn load_live(config_url: &str) -> Option<LiveLoad> {
         let Some((mut config, index)) = live_from_text(&source, &text) else {
             continue;
         };
-        // 先应用直播配置级网络设置，再下载内联地址与后续 EPG/台标。
-        catalog::configure_live(&config);
-        let live = &mut config.lives[index];
-        if live.groups.is_empty()
-            && let Some(inner) = fetch_live_source(live)
-        {
-            pholix_live::parser::parse_source(live, &inner);
-        }
-        if live.epg.is_empty() {
-            // 部分直播配置只在顶层给 `epg`，选中源里没有。
-            if let Ok(object) = serde_json::from_str::<serde_json::Value>(&text)
-                && let Some(epg) = object.get("epg").and_then(serde_json::Value::as_str)
-            {
-                live.epg = epg.to_owned();
-            }
-        }
-        if live.groups.is_empty() {
+        if config.lives.is_empty() {
             continue;
         }
+        // 配置里的 `./list.txt`、`./js/xxx.js` 等相对地址按配置地址解析。
+        let base = config_base_url(&source);
+        for live in &mut config.lives {
+            live.url = resolve_config_url(base.as_deref(), &live.url);
+            live.api = resolve_config_url(base.as_deref(), &live.api);
+        }
+        let top_epg = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|object| {
+                object
+                    .get("epg")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        // 先应用直播配置级网络设置，再下载内联地址与后续 EPG/台标。
+        catalog::configure_live(&config);
+        let order: Vec<usize> = (0..config.lives.len())
+            .map(|offset| (index + offset) % config.lives.len())
+            .take(3)
+            .collect();
+        let mut chosen = None;
+        for candidate in order {
+            let mut live = config.lives[candidate].clone();
+            if live.groups.is_empty()
+                && let Some(inner) = fetch_live_source(&live)
+            {
+                pholix_live::parser::parse_source(&mut live, &inner);
+            }
+            if live.groups.is_empty() {
+                continue;
+            }
+            if live.epg.is_empty() {
+                // 部分直播配置只在顶层给 `epg`，选中源里没有。
+                if let Some(epg) = &top_epg {
+                    live.epg.clone_from(epg);
+                }
+            }
+            config.lives[candidate] = live;
+            chosen = Some(candidate);
+            break;
+        }
+        let Some(index) = chosen else {
+            continue;
+        };
+        config.home = index;
         return Some(LiveLoad { config, index });
     }
     catalog::configure_live(&pholix_live::config::LiveConfig::default());

@@ -3325,6 +3325,7 @@ dependencies = [
  "pholix-feature-home",
  "pholix-feature-list",
  "pholix-feature-live",
+ "pholix-feature-me",
  "pholix-feature-player",
  "pholix-feature-plugins",
  "pholix-feature-search",
@@ -3450,6 +3451,14 @@ name = "pholix-feature-live"
 version = "0.1.0"
 dependencies = [
  "pholix-live",
+ "pholix-ui",
+ "rune",
+]
+
+[[package]]
+name = "pholix-feature-me"
+version = "0.1.0"
+dependencies = [
  "pholix-ui",
  "rune",
 ]
@@ -3604,13 +3613,23 @@ dependencies = [
 name = "pholix-py"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "base64 0.22.1",
+ "cbc",
+ "cipher 0.4.4",
+ "des",
+ "ecb",
+ "md-5 0.10.6",
  "pholix-net",
  "pholix-spider",
+ "rand 0.8.8",
  "rustpython-pylib",
  "rustpython-stdlib",
  "rustpython-vm",
+ "scraper",
  "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
 ]
 
 [[package]]

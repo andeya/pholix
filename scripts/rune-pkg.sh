@@ -112,9 +112,10 @@ fi
 
 # macOS 产物的最低系统版本：Info.plist 的 LSMinimumSystemVersion 来自 rune.toml
 # 的 `min_macos`，二进制自身的 LC_BUILD_VERSION 来自编译期的 MACOSX_DEPLOYMENT_TARGET，
-# 两者必须一致，否则 plist 声称支持 12.x 而二进制实际要求更高（上游默认 13.0）。
+# 两者必须一致，否则 plist 声称支持 13.x 而二进制实际要求更高（上游默认 13.0）。
+# 产品底线是 macOS 13：12.x 落到 CPU 渲染器，画不出视频表面。
 if [ "${1:-}" = mac ] || [ "${1:-}" = all ]; then
-  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 fi
 
 exec "$tool" "$@"

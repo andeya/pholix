@@ -169,3 +169,183 @@ pub(crate) fn load_config_preferring_with_error(
         Err(error) => (ConfigDocument::Vod(Box::default()), Some(error.to_string())),
     }
 }
+
+/// 内置推荐源地址列表：首次启动且没有用户配置时按序尝试，成功后缓存到数据目录。
+///
+/// 这是数据不是代码：换源只改这里。社区源随时可能失效，因此失败只进可重试空态。
+pub(crate) const DEFAULT_CONFIG_URLS: &[&str] = &[
+    "https://raw.githubusercontent.com/qist/tvbox/master/0821.json",
+    "https://raw.githubusercontent.com/qist/tvbox/master/jsm.json",
+];
+
+/// 内置源缓存文件名（数据目录下）。
+const DEFAULT_CONFIG_CACHE: &str = "default-config.json";
+/// 内置源来源地址缓存：相对插件路径按它补全。
+const DEFAULT_CONFIG_CACHE_URL: &str = "default-config.url";
+
+/// 内置源地址列表；测试/冒烟可用 `PHOLIX_DEFAULT_CONFIG` 覆盖（空白分隔多个地址）。
+pub(crate) fn default_config_urls() -> Vec<String> {
+    if let Ok(value) = std::env::var("PHOLIX_DEFAULT_CONFIG") {
+        let urls: Vec<String> = value
+            .split_whitespace()
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !urls.is_empty() {
+            return urls;
+        }
+    }
+    DEFAULT_CONFIG_URLS
+        .iter()
+        .map(|url| (*url).to_owned())
+        .collect()
+}
+
+/// 用户没有给出任何配置来源：没有 `PHOLIX_CONFIG`、没有设置里的地址、没有本地配置文件。
+pub(crate) fn config_source_absent() -> bool {
+    if std::env::var("PHOLIX_CONFIG").is_ok_and(|value| !value.trim().is_empty()) {
+        return false;
+    }
+    if !load_settings().config_url.trim().is_empty() {
+        return false;
+    }
+    // 用「读得到」而不是「文件存在」：存在但无权限（如 Android 共享目录）的配置
+    // 既不会被载入，也不能挡住内置推荐源。
+    !config_candidates()
+        .into_iter()
+        .any(|path| std::fs::read_to_string(path).is_ok())
+}
+
+/// 内置源拉取成功的产物：配置、原文与来源地址（相对路径按来源地址补全）。
+#[derive(Debug)]
+pub(crate) struct DefaultSource {
+    pub(crate) config: VodConfig,
+    pub(crate) text: String,
+    pub(crate) url: String,
+}
+
+/// 按序尝试内置源地址：首个解析出站点的配置胜出，连同原文与地址一起返回。
+pub(crate) fn default_config_from_urls(
+    urls: &[String],
+    fetch: impl Fn(&str) -> Option<String>,
+) -> Result<DefaultSource, String> {
+    let mut last_error = None;
+    for url in urls {
+        let Some(text) = fetch(url) else {
+            last_error = Some(pholix_ui::t!("home.default_source_failed").to_owned());
+            continue;
+        };
+        match parse_json(&text) {
+            Ok(ConfigDocument::Vod(config)) if !config.sites.is_empty() => {
+                return Ok(DefaultSource {
+                    config: *config,
+                    text,
+                    url: url.clone(),
+                });
+            }
+            Ok(ConfigDocument::Vod(_) | ConfigDocument::Depot(_)) => {
+                last_error = Some(pholix_ui::t!("home.default_source_empty").to_owned());
+            }
+            Err(_) => {
+                last_error = Some(pholix_ui::t!("home.default_source_failed").to_owned());
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| pholix_ui::t!("home.default_source_failed").to_owned()))
+}
+
+/// 读取上次成功下载的内置源配置（含来源地址）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_cached_default_config() -> Option<DefaultSource> {
+    let dir = catalog::data_dir()?;
+    read_cached_default_config_in(&dir)
+}
+
+/// 从指定目录读内置源缓存；空/坏/无站点/缺来源地址的缓存视为没有。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_cached_default_config_in(dir: &std::path::Path) -> Option<DefaultSource> {
+    let text = std::fs::read_to_string(dir.join(DEFAULT_CONFIG_CACHE)).ok()?;
+    let url = std::fs::read_to_string(dir.join(DEFAULT_CONFIG_CACHE_URL))
+        .ok()?
+        .trim()
+        .to_owned();
+    if url.is_empty() {
+        return None;
+    }
+    match parse_json(&text).ok()? {
+        ConfigDocument::Vod(config) if !config.sites.is_empty() => Some(DefaultSource {
+            config: *config,
+            text,
+            url,
+        }),
+        _ => None,
+    }
+}
+
+/// 读取内置源缓存（Web 无本地数据目录）。
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn read_cached_default_config() -> Option<DefaultSource> {
+    None
+}
+
+/// 写入内置源缓存（原文 + 来源地址）；失败不影响本次使用。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_cached_default_config(source: &DefaultSource) {
+    if let Some(dir) = catalog::data_dir() {
+        write_cached_default_config_in(&dir, source);
+    }
+}
+
+/// 把内置源原文与来源地址原子写入指定目录：先写 `.part` 再改名。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_cached_default_config_in(dir: &std::path::Path, source: &DefaultSource) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(dir);
+    for (name, body) in [
+        (DEFAULT_CONFIG_CACHE, source.text.as_str()),
+        (DEFAULT_CONFIG_CACHE_URL, source.url.as_str()),
+    ] {
+        let path = dir.join(name);
+        let part = dir.join(format!("{name}.part"));
+        let written =
+            std::fs::File::create(&part).and_then(|mut file| file.write_all(body.as_bytes()));
+        if written.is_ok() {
+            let _ = std::fs::rename(part, path);
+        }
+    }
+}
+
+/// 写入内置源缓存（Web 无本地数据目录，空操作）。
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn write_cached_default_config(_source: &DefaultSource) {}
+
+/// 后台拉取内置推荐源：首个成功解析的配置写缓存并交回 UI。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_default_config(
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<DefaultSource, String>>> {
+    let urls = default_config_urls();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-default-source".to_owned())
+        .spawn(move || {
+            let result = default_config_from_urls(&urls, catalog::fetch_text);
+            if let Ok(source) = &result {
+                write_cached_default_config(source);
+            }
+            let _ = tx.send(result);
+            if let Some(wake) = wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(rx)
+}
+
+/// Web 宿主没有后台线程与网络配置拉取：不自动载入内置源。
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn fetch_default_config(
+    _wake: Option<Waker>,
+) -> Option<Receiver<Result<DefaultSource, String>>> {
+    None
+}

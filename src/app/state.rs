@@ -135,6 +135,8 @@ pub(crate) enum CoverSlot {
     Favorite(usize),
     /// 首页最近观看横条；换批时旧下标结果丢弃。
     HomeHistory(usize),
+    /// 首页推荐货架海报：扁平下标与 [`pholix_feature_home::HomeState`] 的货架顺序一致。
+    HomeShelf(usize),
     /// 首页壁纸，不随页面切换丢弃。
     Wall,
     /// 首页配置标志，不随页面切换丢弃。

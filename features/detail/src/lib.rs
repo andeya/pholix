@@ -16,6 +16,15 @@ pub struct DetailState {
     cover: Option<rune::Image>,
     /// 「详情」按钮：展开/收起完整简介。
     plot_expanded: bool,
+    /// 上次观看的剧集与进度；有值时主按钮改为「继续播放」。
+    resume: Option<ResumePoint>,
+}
+
+/// 续播定位：剧集展示名 + 毫秒进度。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResumePoint {
+    episode: String,
+    position_ms: i64,
 }
 
 impl DetailState {
@@ -37,6 +46,7 @@ impl DetailState {
             favorite: false,
             cover: None,
             plot_expanded: false,
+            resume: None,
         }
     }
 
@@ -144,6 +154,56 @@ impl DetailState {
         self.episode_cursor.select(index)
     }
 
+    /// 用历史记录定位上次观看的线路/剧集，并把主按钮切到「继续播放」。
+    ///
+    /// 优先匹配上次线路名，其次在所有线路里按 `episode_url` 查找；
+    /// 进度无效或剧集已不存在时返回 `false`（按钮保持「立即播放」）。
+    pub fn restore_resume(
+        &mut self,
+        flag_name: Option<&str>,
+        episode_url: &str,
+        position_ms: i64,
+    ) -> bool {
+        if episode_url.is_empty() || position_ms <= 0 {
+            return false;
+        }
+        let preferred =
+            flag_name.and_then(|name| self.flags.iter().position(|item| item.flag == name));
+        let found = preferred
+            .and_then(|index| {
+                self.flags[index]
+                    .episodes
+                    .iter()
+                    .position(|episode| episode.url == episode_url)
+                    .map(|episode| (index, episode))
+            })
+            .or_else(|| {
+                self.flags.iter().enumerate().find_map(|(index, item)| {
+                    item.episodes
+                        .iter()
+                        .position(|episode| episode.url == episode_url)
+                        .map(|episode| (index, episode))
+                })
+            });
+        let Some((flag_index, episode_index)) = found else {
+            return false;
+        };
+        self.flag_cursor.select(flag_index);
+        self.episode_cursor = ListCursor::new(self.flags[flag_index].episodes.len());
+        self.episode_cursor.select(episode_index);
+        self.resume = Some(ResumePoint {
+            episode: self.flags[flag_index].episodes[episode_index].name.clone(),
+            position_ms,
+        });
+        true
+    }
+
+    /// 续播进度（毫秒）；未定位到历史时为 `None`。
+    #[must_use]
+    pub fn resume_position_ms(&self) -> Option<i64> {
+        self.resume.as_ref().map(|resume| resume.position_ms)
+    }
+
     /// 左右换线路，剧集焦点回到第一集。
     pub fn move_flag(&mut self, forward: bool) -> bool {
         let moved = if forward {
@@ -228,12 +288,14 @@ impl DetailState {
                 }
             },
         }
-        body = body.child(
-            text(pholix_ui::t!("detail.picker_help"))
-                .key("picker-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("detail.picker_help"))
+                    .key("picker-help")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(title, theme, body)
     }
 
@@ -280,18 +342,36 @@ impl DetailState {
                 .font(pholix_ui::tv::title_style())
                 .color(pal.ink),
         );
-        // 动作行：收藏/详情都是与选集同款的可聚焦标签。
+        let playable = self
+            .selected_flag()
+            .is_some_and(|flag| !flag.episodes.is_empty());
+        // 动作行：一个实心主 CTA（播放当前剧集）+ 次要动作（收藏/简介）。
         let favorite_label = if self.favorite {
             pholix_ui::t!("detail.favorite_on")
         } else {
             pholix_ui::t!("detail.favorite_off")
         };
-        let mut actions = row().w_full().gap(8.0).child(
+        let play_label = if self.resume.is_some() {
+            pholix_ui::t!("detail.resume")
+        } else {
+            pholix_ui::t!("detail.play_now")
+        };
+        let mut actions = row().w_full().gap(8.0);
+        if playable {
+            actions = actions.child(pholix_ui::tap_button_primary(
+                play_label,
+                "detail-play-action".to_owned(),
+                theme,
+                pholix_ui::Tap::Episode(self.episode_cursor.selected().unwrap_or(0)),
+            ));
+        }
+        actions = actions.child(
             el().key("detail-favorite")
-                .h(36.0)
+                .h(40.0)
                 .px(14.0)
                 .radius(pholix_ui::tv::RADIUS_SHEET)
                 .fill(pal.fill_normal)
+                .hover(pal.fill_hover)
                 .border(1.0, pal.stroke_soft)
                 .center()
                 .role("button")
@@ -325,6 +405,26 @@ impl DetailState {
             );
         }
         info = info.child(actions);
+        if let Some(resume) = &self.resume {
+            let time = format_clock(resume.position_ms);
+            let note = if resume.episode.is_empty() {
+                pholix_ui::tf!("detail.resume_note_time", ("time", &time))
+            } else {
+                pholix_ui::tf!(
+                    "detail.resume_note",
+                    ("episode", &resume.episode),
+                    ("time", &time)
+                )
+            };
+            info = info.child(
+                text(note)
+                    .key("detail-resume-note")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+            );
+        }
         if !self.vod.vod_remarks.is_empty() {
             info = info.child(
                 text(self.vod.vod_remarks.clone())
@@ -368,11 +468,7 @@ impl DetailState {
             );
         }
         let plot = if self.plot_expanded {
-            self.vod
-                .vod_content
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
+            clean_plot(&self.vod.vod_content)
         } else {
             collapse_plot(&self.vod.vod_content, 160)
         };
@@ -396,9 +492,6 @@ impl DetailState {
             400.0
         };
         let stage_height = stage_width * 9.0 / 16.0;
-        let playable = self
-            .selected_flag()
-            .is_some_and(|flag| !flag.episodes.is_empty());
         let mut preview = el()
             .key("detail-preview")
             .w(stage_width)
@@ -419,7 +512,7 @@ impl DetailState {
                     .w_full()
                     .h_full()
                     .radius(pholix_ui::tv::RADIUS_CARD)
-                    .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+                    .pixels_fit(cover.pixels(), SurfaceFit::Fit),
             );
         }
         if playable {
@@ -443,21 +536,7 @@ impl DetailState {
                 .child(info.grow(1.0).min_w(0.0))
         };
         let mut body = col().w_full().gap(16.0).child(header);
-        let flag_chips = self
-            .flags
-            .iter()
-            .enumerate()
-            .map(|(index, flag)| {
-                pholix_ui::tap_chip(
-                    flag.show_or_flag(),
-                    Some(index) == self.flag_cursor.selected(),
-                    format!("flag-{index}"),
-                    theme,
-                    pholix_ui::Tap::Flag(index),
-                )
-            })
-            .collect();
-        body = body.child(pholix_ui::grid_of(flag_chips, 4, 8.0));
+        // 剧集是主信息；只有一条线路时完全不出现线路行，多条线路按次级信息放在剧集之后。
         body = body.child(
             text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
@@ -473,7 +552,7 @@ impl DetailState {
                         .color(pal.ink_muted),
                 );
             }
-            let episode_chips = flag
+            let episode_chips: Vec<El> = flag
                 .episodes
                 .iter()
                 .enumerate()
@@ -487,7 +566,32 @@ impl DetailState {
                     )
                 })
                 .collect();
-            body = body.child(pholix_ui::grid_of(episode_chips, 5, 8.0));
+            // 剧集标签按内容宽度换行：手机不挤压长剧名，电视也不会留下大片空白列。
+            body = body.child(row().w_full().flex_wrap().gap(8.0).children(episode_chips));
+        }
+        if self.flags.len() > 1 {
+            let flag_chips: Vec<El> = self
+                .flags
+                .iter()
+                .enumerate()
+                .map(|(index, flag)| {
+                    pholix_ui::tap_chip(
+                        flag.show_or_flag(),
+                        Some(index) == self.flag_cursor.selected(),
+                        format!("flag-{index}"),
+                        theme,
+                        pholix_ui::Tap::Flag(index),
+                    )
+                })
+                .collect();
+            body = body.child(
+                row()
+                    .key("detail-flags")
+                    .w_full()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .children(flag_chips),
+            );
         }
         pholix_ui::page_bare(theme, body)
     }
@@ -500,9 +604,92 @@ pub enum PickerKind {
     Episode,
 }
 
+/// 毫秒进度格式化为 `mm:ss`，超过一小时用 `h:mm:ss`。
+fn format_clock(position_ms: i64) -> String {
+    let total = position_ms.max(0) / 1000;
+    let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+/// 片源简介常带网页标签和实体（如 `<p>&nbsp;`）；去掉标签、解常见实体、压成一行。
+fn clean_plot(content: &str) -> String {
+    let mut stripped = String::with_capacity(content.len());
+    let mut in_tag = false;
+    for ch in content.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                stripped.push(' ');
+            }
+            '>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            _ => stripped.push(ch),
+        }
+    }
+    let decoded = decode_entities(&stripped);
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 解 `&nbsp;`、`&amp;` 等常见 HTML 实体与十进制/十六进制数字实体。
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(';') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        let decoded = match name {
+            "nbsp" | "ensp" | "emsp" | "thinsp" => Some(' '),
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            "ldquo" | "rdquo" => Some('"'),
+            "lsquo" | "rsquo" => Some('\''),
+            "middot" => Some('·'),
+            "hellip" => Some('…'),
+            "mdash" => Some('—'),
+            "ndash" => Some('–'),
+            _ => name
+                .strip_prefix('#')
+                .and_then(|number| {
+                    if let Some(hex) = number
+                        .strip_prefix('x')
+                        .or_else(|| number.strip_prefix('X'))
+                    {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        number.parse::<u32>().ok()
+                    }
+                })
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(ch) => out.push(ch),
+            None => {
+                out.push('&');
+                out.push_str(name);
+                out.push(';');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 简介压成一行并限长：长简介会把剧集挤出首屏，尽量一屏看到线路。
 fn collapse_plot(content: &str, max_chars: usize) -> String {
-    let joined = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = clean_plot(content);
     if joined.chars().count() <= max_chars {
         joined
     } else {
@@ -538,6 +725,52 @@ mod tests {
         assert!(state.move_flag(true));
         assert_eq!(state.selected_flag().unwrap().flag, "线路B");
         assert_eq!(state.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn restore_resume_selects_the_last_watched_episode() {
+        let mut state = DetailState::new(vod());
+        assert!(state.restore_resume(Some("线路A"), "https://a/2", 30_000));
+        assert_eq!(state.selected_episode().unwrap().name, "第2集");
+        assert_eq!(state.resume_position_ms(), Some(30_000));
+        assert_eq!(format_clock(30_000), "00:30");
+
+        let mut other = DetailState::new(vod());
+        assert!(!other.restore_resume(None, "https://missing", 30_000));
+        assert!(other.resume_position_ms().is_none());
+
+        // 上次线路名不匹配时仍按剧集地址在所有线路里查找。
+        let mut moved = DetailState::new(vod());
+        assert!(moved.restore_resume(Some("线路A"), "https://b/1", 5_000));
+        assert_eq!(moved.selected_flag().unwrap().flag, "线路B");
+        assert_eq!(moved.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn detail_view_marks_resume_cta_and_note() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let mut detail = DetailState::new(vod());
+        assert!(detail.restore_resume(Some("线路A"), "https://a/2", 30_000));
+        let mut rt = rune::Runtime::new(
+            (detail, pholix_ui::Taps::new()),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-play-action").is_some());
+        assert!(rt.find("detail-resume-note").is_some());
+        rt.click("detail-play-action");
+        assert_eq!(
+            rt.state.1.drain(),
+            vec![pholix_ui::Tap::Episode(1)],
+            "主按钮应播放续播剧集"
+        );
     }
 
     #[test]
@@ -577,6 +810,10 @@ mod tests {
     #[test]
     fn plot_and_people_are_shortened_into_one_line() {
         assert_eq!(collapse_plot("  a\n b  ", 10), "a b");
+        assert_eq!(
+            clean_plot("<p>&nbsp;少年 <b>修行</b>&amp; 成长&#65306;</p><br/>终成强者"),
+            "少年 修行 & 成长： 终成强者",
+        );
         assert_eq!(
             collapse_plot("一二三四五六", 4),
             "一二三四…",
@@ -722,5 +959,35 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("flag-0").is_some());
         assert!(rt.find("episode-1").is_some());
+        let (_, episode_y) = rt.find("episode-1").unwrap();
+        let (_, flag_y) = rt.find("flag-0").unwrap();
+        assert!(
+            episode_y < flag_y,
+            "剧集是主信息，多条线路放在剧集之后（episode y={episode_y}, flag y={flag_y}）"
+        );
+    }
+
+    #[test]
+    fn single_line_detail_hides_the_line_row() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (
+            DetailState::new(Vod {
+                vod_name: "单线剧".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://a/1#第2集$https://a/2".to_owned(),
+                ..Vod::default()
+            }),
+            pholix_ui::Taps::new(),
+        );
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("episode-0").is_some());
+        assert!(rt.find("flag-0").is_none(), "只有一条线路时不出现线路行");
+        assert!(rt.find("detail-flags").is_none());
     }
 }

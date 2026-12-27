@@ -9,9 +9,19 @@ publish = false
 workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aes = "0.8"
 base64 = "0.22"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["alloc", "block-padding"] }
+des = "0.8"
+ecb = "0.1"
+md-5 = "0.10"
 pholix-net = { path = "../pholix-net" }
 pholix-spider = { path = "../pholix-spider" }
+rand = "0.8"
+scraper = "0.20"
+sha1 = "0.10"
+sha2 = "0.10"
 # `rustpython-pylib`（冻结的 Python 层标准库）必须启用：`json`/`re`/`urllib` 是 Python
 # 源码模块，只有 `_json`/`math` 这类在 `rustpython-stdlib` 里是原生模块。
 rustpython-pylib = { version = "0.6", features = ["freeze-stdlib"] }

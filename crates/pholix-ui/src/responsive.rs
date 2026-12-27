@@ -26,7 +26,7 @@ impl DeviceClass {
     pub fn sidebar_width(self) -> f32 {
         match self {
             Self::Compact => 0.0,
-            Self::Medium => 180.0,
+            Self::Medium => 200.0,
             Self::Expanded => 220.0,
         }
     }
@@ -82,6 +82,44 @@ pub fn current_columns() -> usize {
     columns(current())
 }
 
+/// 桌面类平台（实体键盘 + 指针）才显示快捷键图例；
+/// 手机触屏与电视遥控器上这些按键提示是噪音。
+#[must_use]
+pub fn show_shortcuts() -> bool {
+    !current().uses_bottom_nav() && has_physical_keyboard()
+}
+
+/// 当前目标平台是否有实体键盘：桌面三系统与 Web。
+fn has_physical_keyboard() -> bool {
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_arch = "wasm32"
+    ))
+}
+
+/// 是否需要在页面内自绘 TV 软键盘。
+///
+/// - 桌面/Web：实体键盘，直接键入。
+/// - 手机竖屏（Compact）：系统输入法（Rune 集成 IME）。
+/// - Android 电视/大屏：没有系统输入法，必须用自绘软键盘。
+#[must_use]
+pub fn needs_soft_keyboard() -> bool {
+    !current().uses_bottom_nav() && cfg!(target_os = "android")
+}
+
+/// Android 大屏端（电视、横屏平板）没有可点击的侧栏与实体键盘，
+/// 首页需要一排方向键可达的顶层入口，顶层页需要可返回的返回键。
+#[must_use]
+pub fn uses_leanback_nav() -> bool {
+    leanback_nav(current(), cfg!(target_os = "android"))
+}
+
+fn leanback_nav(class: DeviceClass, android: bool) -> bool {
+    android && !class.uses_bottom_nav()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +148,40 @@ mod tests {
         assert_eq!(compact.sidebar_width(), 0.0);
         assert!(!DeviceClass::Expanded.uses_bottom_nav());
         assert_eq!(DeviceClass::Expanded.sidebar_width(), 220.0);
+        assert_eq!(DeviceClass::Medium.sidebar_width(), 200.0);
+    }
+
+    #[test]
+    fn leanback_nav_is_only_for_android_big_screens() {
+        assert!(
+            !leanback_nav(DeviceClass::Compact, true),
+            "手机竖屏有底部导航"
+        );
+        assert!(
+            !leanback_nav(DeviceClass::Medium, false),
+            "桌面与 iPad 有侧栏"
+        );
+        assert!(
+            leanback_nav(DeviceClass::Medium, true),
+            "Android 大屏/电视需要页内导航"
+        );
+        assert!(leanback_nav(DeviceClass::Expanded, true));
+    }
+
+    #[test]
+    fn keyboard_follows_the_platform() {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux",
+            target_arch = "wasm32"
+        )) {
+            // 桌面/Web 永远有实体键盘，不需要自绘 TV 软键盘。
+            assert!(!needs_soft_keyboard());
+        }
+        if cfg!(target_os = "android") {
+            // Android 只有非 Compact 的大屏（电视/平板）才自绘软键盘。
+            assert_eq!(needs_soft_keyboard(), !current().uses_bottom_nav());
+        }
     }
 }

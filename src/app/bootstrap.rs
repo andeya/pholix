@@ -24,14 +24,20 @@ impl AppState {
         #[cfg(target_arch = "wasm32")]
         let (_, spider_rx) = mpsc::channel();
         let (report_tx, report_rx) = mpsc::channel();
-        let live_load = load_live(&prefs.config_url);
-        let live_source = live_load.as_ref().map_or(0, |load| load.index);
-        let live_sources = live_load.map(|load| load.config.lives).unwrap_or_default();
         let mut state = Self {
             screen: Screen::Home,
             home,
+            me: MeState::default(),
             home_menu: None,
             home_clock_min: 0,
+            started_at: std::time::Instant::now(),
+            play_started_at: None,
+            first_play_ms: None,
+            default_source: None,
+            default_source_base: None,
+            home_shelves: Vec::new(),
+            home_feed: None,
+            detail_back: Screen::List,
             depot: None,
             parses: Vec::new(),
             web_parse: None,
@@ -51,13 +57,18 @@ impl AppState {
             picker: None,
             cover_epoch: 0,
             cover_queue: std::collections::VecDeque::new(),
-            cover_pending: None,
-            live: live_sources.get(live_source).cloned().map(LiveState::new),
-            live_sources,
-            live_source,
+            cover_pending: Vec::new(),
+            live: None,
+            live_pending: None,
+            live_loading: false,
+            live_error: None,
+            live_sources: Vec::new(),
+            live_source: 0,
             current_site: None,
             current_category: None,
+            source_directory: Vec::new(),
             pending: None,
+            retry_action: None,
             list_page: 1,
             list_pages: 0,
             list_append: false,
@@ -69,7 +80,10 @@ impl AppState {
             player_episode_label: String::new(),
             player_artwork: String::new(),
             player_from_live: false,
+            live_wait_started: 0,
             player_more: false,
+            player_controls_visible: true,
+            player_controls_at: -1.0,
             pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),
@@ -129,6 +143,7 @@ impl AppState {
             fallback_stage: None,
             fallback_hits: Vec::new(),
             fallback_failed: std::collections::BTreeSet::new(),
+            fallback_exhausted: false,
             fallback_resume_ms: 0,
             fallback_keyword: String::new(),
             fallback_episode: String::new(),
@@ -143,6 +158,7 @@ impl AppState {
             history_state: None,
             favorites_state: None,
             search: None,
+            search_stream: None,
             search_words_rx: None,
             search_word_query: None,
             settings: SettingsState::new(prefs),
@@ -224,7 +240,7 @@ impl AppState {
                 .live_sources
                 .get(self.live_source)
                 .is_some_and(|live| live.boot);
-        if boot && self.live.is_some() {
+        if boot && (self.live.is_some() || self.settings.settings().boot_live) {
             self.open_live()
         } else {
             false
@@ -237,11 +253,126 @@ impl AppState {
         }
         self.logs.push_back(line.into());
     }
+    /// 设置当前请求与可重试上下文；`receiver` 为空时不覆盖重试上下文。
+    pub(crate) fn set_request(
+        &mut self,
+        receiver: Option<Receiver<Loaded>>,
+        retry: RetryAction,
+    ) -> bool {
+        self.pending = receiver;
+        if self.pending.is_some() {
+            self.retry_action = Some(retry);
+            true
+        } else {
+            false
+        }
+    }
+    /// 离开页面或返回时丢弃在途请求，旧响应不会再落进新页面。
+    pub(crate) fn cancel_request(&mut self) {
+        self.pending = None;
+        self.retry_action = None;
+    }
+    /// 错误页「重试」：按失败前的请求上下文重新发一次，不改变当前片源/分类/剧集。
+    pub(crate) fn retry_failed(&mut self) -> bool {
+        let Some(action) = self.retry_action.clone() else {
+            return false;
+        };
+        self.error = None;
+        match action {
+            RetryAction::Home(site) => {
+                self.current_site = Some(site.clone());
+                self.browse = BrowseState::default();
+                self.screen = Screen::Browse;
+                let retry = RetryAction::Home(site.clone());
+                self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+            }
+            RetryAction::Category {
+                site,
+                type_id,
+                extend,
+                page,
+                append,
+            } => {
+                self.current_site = Some(site.clone());
+                self.screen = Screen::List;
+                if append {
+                    if let Ok(number) = page.parse::<u32>() {
+                        self.list_page = number;
+                    }
+                    self.list_append = true;
+                } else {
+                    self.list = None;
+                    self.list_page = 1;
+                    self.list_pages = 0;
+                    self.list_append = false;
+                }
+                let retry = RetryAction::Category {
+                    site: site.clone(),
+                    type_id: type_id.clone(),
+                    extend: extend.clone(),
+                    page: page.clone(),
+                    append,
+                };
+                self.set_request(
+                    catalog::category(site, type_id, extend, page, self.wake.0.clone()),
+                    retry,
+                )
+            }
+            RetryAction::Detail { site, id } => {
+                self.current_site = Some(site.clone());
+                self.screen = Screen::Detail;
+                let retry = RetryAction::Detail {
+                    site: site.clone(),
+                    id: id.clone(),
+                };
+                self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
+            }
+            RetryAction::Player { site, flag, id } => {
+                self.current_site = Some(site.clone());
+                self.screen = Screen::Player;
+                let retry = RetryAction::Player {
+                    site: site.clone(),
+                    flag: flag.clone(),
+                    id: id.clone(),
+                };
+                self.set_request(catalog::player(site, flag, id, None), retry)
+            }
+            RetryAction::Parse { parse, url, header } => {
+                let retry = RetryAction::Parse {
+                    parse: parse.clone(),
+                    url: url.clone(),
+                    header: header.clone(),
+                };
+                self.set_request(
+                    catalog::parse_json(parse, url, header, self.wake.0.clone()),
+                    retry,
+                )
+            }
+        }
+    }
+    /// 记录当前片源最近一次请求是否可达，供「管理片源」显示。
+    pub(crate) fn mark_site_health(&mut self, available: bool) {
+        let Some(key) = self
+            .current_site
+            .as_ref()
+            .map(|site| site.key.clone())
+            .filter(|key| !key.is_empty())
+        else {
+            return;
+        };
+        let mut settings = self.settings.settings().clone();
+        if settings.site_health.get(&key) == Some(&available) {
+            return;
+        }
+        settings.site_health.insert(key, available);
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings);
+    }
     /// 设置用户可见错误，同时写一条日志，供遥控页回看。
     pub(crate) fn set_error(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.push_log(pholix_ui::tf!("log.error", ("message", &message)));
-        self.error = Some(message);
+        self.error = Some(friendly_error(&message));
     }
     /// Depot 结果落地；`Vod` 直接进首页，`Depot` 则替换候选列表。
     pub(crate) fn apply_config_document(&mut self, document: ConfigDocument) -> bool {
@@ -268,9 +399,35 @@ impl AppState {
         self.parses = config.parses;
         self.config_flags = config.flags;
         self.config_danmaku = config.danmaku;
-        self.home = HomeState::new(config.sites);
-        self.home.set_notice(&config.notice);
-        self.home.set_config_error(None);
+        let base = config_base_url(&self.settings.settings().config_url)
+            .or_else(|| self.default_source_base.clone());
+        let (sites, skipped) = filter_supported_sites(config.sites, base.as_deref());
+        let disabled = self.settings.settings().disabled_sites.clone();
+        self.source_directory = sites.clone();
+        let active: Vec<Site> = sites
+            .into_iter()
+            .filter(|site| !disabled.contains(&site.key))
+            .collect();
+        let mut home = HomeState::new(active);
+        home.set_total_sites(self.source_directory.len());
+        home.set_config_error(None);
+        home.set_skipped_sites(skipped.total);
+        home.set_skipped_breakdown(skipped.java, skipped.node);
+        if home.sites().is_empty() && self.source_directory.is_empty() && skipped.total > 0 {
+            home.set_config_error(Some(pholix_ui::tf!(
+                "home.unsupported_sites",
+                ("count", &skipped.total)
+            )));
+        }
+        self.home = home;
+        self.live_sources.clear();
+        self.live = None;
+        self.live_source = 0;
+        self.live_pending = None;
+        self.live_loading = false;
+        self.live_error = None;
+        self.epg.clear();
+        self.epg_pending = None;
         self.refresh_home_history();
         self.home_menu = None;
         self.queue_wall(&config.wallpaper);
@@ -278,8 +435,159 @@ impl AppState {
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
+        self.detail_back = Screen::List;
         self.screen = Screen::Home;
         self.error = None;
+        self.start_home_feed();
+    }
+    /// 后台拉取内置推荐源；首帧显示加载态，成功后走正常的配置接入路径。
+    pub(crate) fn start_default_source(&mut self) -> bool {
+        if self.default_source.is_some() {
+            return false;
+        }
+        let Some(rx) = fetch_default_config(self.wake.0.clone()) else {
+            self.home.set_source_loading(false);
+            return false;
+        };
+        self.default_source = Some(rx);
+        self.home.set_source_loading(true);
+        self.home.set_config_error(None);
+        true
+    }
+    /// 内置推荐源的结果回流。
+    pub(crate) fn poll_default_source(&mut self) -> bool {
+        let Some(rx) = self.default_source.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(source)) => {
+                self.home.set_source_loading(false);
+                self.default_source_base = Some(source.url);
+                self.adopt_config(source.config);
+                true
+            }
+            Ok(Err(message)) => {
+                self.home.set_source_loading(false);
+                self.home.set_config_error(Some(message));
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.default_source = Some(rx);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.home.set_source_loading(false);
+                self.home
+                    .set_config_error(Some(pholix_ui::t!("home.default_source_empty").to_owned()));
+                true
+            }
+        }
+    }
+    /// 重拉首页推荐货架：清掉旧货架与封面，后台按站点流式刷新。
+    pub(crate) fn start_home_feed(&mut self) -> bool {
+        self.home_feed = None;
+        self.home_shelves.clear();
+        self.home.set_shelves(Vec::new());
+        self.home.set_feed_loading(false);
+        let sites = self.home.sites().to_vec();
+        let Some(rx) = catalog::home_feed(sites, self.wake.0.clone()) else {
+            return false;
+        };
+        self.home_feed = Some(rx);
+        self.home.set_feed_loading(true);
+        true
+    }
+    /// 首页推荐货架的结果回流：每次站点到达即刷新货架与海报封面。
+    pub(crate) fn poll_home_feed(&mut self) -> bool {
+        let Some(rx) = self.home_feed.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(event) => {
+                self.home_shelves = event.shelves;
+                let previews: Vec<ShelfPreview> = self
+                    .home_shelves
+                    .iter()
+                    .map(|shelf| ShelfPreview {
+                        title: shelf.title.clone(),
+                        items: shelf
+                            .items
+                            .iter()
+                            .map(|item| PosterPreview {
+                                name: item.vod.vod_name.clone(),
+                                remark: item.vod.vod_remarks.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                self.home.set_shelves(previews);
+                self.queue_home_shelf_covers();
+                self.home_feed = Some(rx);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.home_feed = Some(rx);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.home.set_feed_loading(false);
+                true
+            }
+        }
+    }
+    /// 首页货架海报封面入队；先丢弃旧的货架封面任务与在途结果。
+    pub(crate) fn queue_home_shelf_covers(&mut self) {
+        self.cover_queue
+            .retain(|job| !matches!(job.slot, CoverSlot::HomeShelf(_)));
+        self.cover_pending
+            .retain(|(_, slot, _)| !matches!(slot, CoverSlot::HomeShelf(_)));
+        let mut flat = 0;
+        let mut jobs: Vec<(usize, String, std::collections::BTreeMap<String, String>)> = Vec::new();
+        for shelf in &self.home_shelves {
+            for item in &shelf.items {
+                jobs.push((flat, item.vod.vod_pic.clone(), item.site.header.clone()));
+                flat += 1;
+            }
+        }
+        for (flat, pic, headers) in jobs {
+            if !pic.trim().is_empty() {
+                self.enqueue_cover(CoverSlot::HomeShelf(flat), &pic, &headers);
+            }
+        }
+    }
+    /// 打开首页第 `index` 张海报（扁平下标）：按片名直达详情，返回回到首页。
+    pub(crate) fn open_home_poster(&mut self, index: usize) -> bool {
+        let mut offset = 0;
+        let mut item = None;
+        for shelf in &self.home_shelves {
+            if index < offset + shelf.items.len() {
+                item = shelf.items.get(index - offset).cloned();
+                break;
+            }
+            offset += shelf.items.len();
+        }
+        let Some(item) = item else {
+            return false;
+        };
+        self.current_site = Some(item.site.clone());
+        self.current_category = None;
+        self.detail = None;
+        self.detail_back = Screen::Home;
+        self.reset_covers();
+        self.error = None;
+        self.screen = Screen::Detail;
+        let retry = RetryAction::Detail {
+            site: item.site.clone(),
+            id: item.vod.vod_id.clone(),
+        };
+        self.set_request(
+            catalog::detail(
+                item.site.clone(),
+                item.vod.vod_id.clone(),
+                self.wake.0.clone(),
+            ),
+            retry,
+        )
     }
     /// 把当前配置写入 `Config` 表，整库备份才有可校验的配置。
     #[cfg(not(target_arch = "wasm32"))]
@@ -294,6 +602,11 @@ impl AppState {
             return;
         }
         let url = self.settings.settings().config_url;
+        let url = if url.trim().is_empty() {
+            self.default_source_base.clone().unwrap_or_default()
+        } else {
+            url
+        };
         let _ = db.save_config(&pholix_store::model::ConfigRecord {
             time: now_millis(),
             url: (!url.is_empty()).then_some(url),
@@ -344,7 +657,7 @@ impl AppState {
     }
     pub(crate) fn home_down(&mut self) -> bool {
         match self.home_menu {
-            Some(index) if index + 1 < 5 => {
+            Some(index) if index + 1 < pholix_feature_home::HOME_MENU_ITEMS => {
                 self.home_menu = Some(index + 1);
                 true
             }
@@ -362,36 +675,45 @@ impl AppState {
                 self.home_menu = Some(index - 1);
                 true
             }
-            None if self.home.cursor().index() == 0 => {
-                self.home_menu = Some(4);
+            None if self.home.move_up() => true,
+            None if pholix_ui::responsive::uses_leanback_nav() => {
+                self.home_menu = Some(pholix_feature_home::HOME_MENU_ITEMS - 1);
                 true
             }
-            None => self.home.move_up(),
+            None => false,
         }
     }
-    /// 首页动作条：`0` 直播、`1` 历史、`2` 搜索、`3` 收藏、`4` 设置。
+    /// 首页向左：菜单内左移，货架内上一张；已在最左返回 `false`。
+    pub(crate) fn home_left(&mut self) -> bool {
+        match self.home_menu {
+            Some(index) if index > 0 => {
+                self.home_menu = Some(index - 1);
+                true
+            }
+            Some(_) => false,
+            None => self.home.move_left(),
+        }
+    }
+    /// 首页向右：菜单内右移，货架内下一张；已在最右返回 `false`。
+    pub(crate) fn home_right(&mut self) -> bool {
+        match self.home_menu {
+            Some(index) if index + 1 < pholix_feature_home::HOME_MENU_ITEMS => {
+                self.home_menu = Some(index + 1);
+                true
+            }
+            Some(_) => false,
+            None => self.home.move_right(),
+        }
+    }
+    /// 首页快捷导航：`0` 搜索、`1` 直播、`2` 我的。
     pub(crate) fn open_home_menu(&mut self, index: usize) -> bool {
         self.home_menu = None;
         match index {
-            0 => self.open_live(),
-            1 => self.open_history(),
-            2 => self.open_search(),
-            3 => self.open_favorites(),
-            4 => self.open_settings(),
+            0 => self.open_search(),
+            1 => self.open_live(),
+            2 => self.open_me(),
             _ => false,
         }
-    }
-    pub(crate) fn open_selected_site(&mut self) -> bool {
-        self.home_menu = None;
-        let Some(site) = self.home.selected().cloned() else {
-            return false;
-        };
-        self.current_site = Some(site.clone());
-        self.browse = BrowseState::default();
-        self.error = None;
-        self.screen = Screen::Browse;
-        self.pending = catalog::home(site, self.wake.0.clone());
-        true
     }
     pub(crate) fn open_selected_category(&mut self) -> bool {
         let (Some(site), Some(category)) =
@@ -410,14 +732,23 @@ impl AppState {
         self.list_page = 1;
         self.list_pages = 0;
         self.list_append = false;
-        self.pending = catalog::category(
-            site,
-            category.type_id,
-            extend,
-            "1".to_owned(),
-            self.wake.0.clone(),
-        );
-        true
+        let retry = RetryAction::Category {
+            site: site.clone(),
+            type_id: category.type_id.clone(),
+            extend: extend.clone(),
+            page: "1".to_owned(),
+            append: false,
+        };
+        self.set_request(
+            catalog::category(
+                site,
+                category.type_id,
+                extend,
+                "1".to_owned(),
+                self.wake.0.clone(),
+            ),
+            retry,
+        )
     }
     /// 列表页下一页；无更多、请求在途或不在列表页时返回 `false`。
     pub(crate) fn load_more(&mut self) -> bool {
@@ -434,14 +765,25 @@ impl AppState {
             return false;
         };
         let page = self.list_page + 1;
-        self.pending = catalog::category(
-            site,
-            category.type_id,
-            self.browse.extend(),
-            page.to_string(),
-            self.wake.0.clone(),
-        );
-        if self.pending.is_none() {
+        let page_text = page.to_string();
+        let extend = self.browse.extend();
+        let retry = RetryAction::Category {
+            site: site.clone(),
+            type_id: category.type_id.clone(),
+            extend: extend.clone(),
+            page: page_text.clone(),
+            append: true,
+        };
+        if !self.set_request(
+            catalog::category(
+                site,
+                category.type_id,
+                extend,
+                page_text,
+                self.wake.0.clone(),
+            ),
+            retry,
+        ) {
             return false;
         }
         self.list_page = page;
@@ -461,14 +803,30 @@ impl AppState {
             return false;
         };
         self.detail = None;
+        self.detail_back = Screen::List;
         self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;
-        self.pending = catalog::detail(site, id, self.wake.0.clone());
-        true
+        let retry = RetryAction::Detail {
+            site: site.clone(),
+            id: id.clone(),
+        };
+        self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
     }
     pub(crate) fn back(&mut self) -> bool {
         if self.error.take().is_some() {
+            self.cancel_request();
+            if self.screen == Screen::Player {
+                // 播放页错误层在层内返回：回到进入播放前那一页（详情/首页/直播）。
+                self.playback_failed = false;
+                self.fallback_stage = None;
+                return self.back_leave();
+            }
+            if self.screen != Screen::Home {
+                self.screen = Screen::Home;
+                self.home_menu = None;
+                self.refresh_home_history();
+            }
             return true;
         }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
@@ -477,6 +835,9 @@ impl AppState {
         if matches!(self.screen, Screen::Settings | Screen::DanmakuSearch)
             && self.text_edit.take().is_some()
         {
+            return true;
+        }
+        if self.screen == Screen::Settings && self.settings.back_page() {
             return true;
         }
         if self.screen == Screen::Home && self.depot.take().is_some() {
@@ -503,15 +864,18 @@ impl AppState {
     }
     /// 普通页面的上一层：只改屏幕。
     pub(crate) fn back_page(&mut self) -> bool {
-        self.screen = match self.screen {
+        self.cancel_request();
+        let next = match self.screen {
+            Screen::Sources | Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
             Screen::Browse => Screen::Home,
             Screen::List => Screen::Browse,
-            Screen::Detail => Screen::List,
+            Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::List),
             Screen::Cast => Screen::Settings,
             Screen::Epg => Screen::Live,
             Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
             _ => Screen::Home,
         };
+        self.screen = next;
         if self.screen == Screen::Home {
             self.refresh_home_history();
         }
@@ -519,6 +883,7 @@ impl AppState {
     }
     /// 浮层页面：清掉浮层状态再回到宿主屏幕。
     pub(crate) fn back_overlay(&mut self) -> bool {
+        self.cancel_request();
         match self.screen {
             Screen::Picker => {
                 self.picker = None;
@@ -554,6 +919,7 @@ impl AppState {
     }
     /// 有额外收尾的页面：网页、弹窗、播放、搜索弹幕、更新。
     pub(crate) fn back_leave(&mut self) -> bool {
+        self.cancel_request();
         match self.screen {
             Screen::Home => false,
             Screen::Web => self.close_web(),
@@ -590,7 +956,17 @@ impl AppState {
     }
     /// 后台任务完成；返回状态是否变化。
     pub(crate) fn apply_loaded(&mut self, loaded: Loaded) -> bool {
+        let failed = matches!(loaded, Loaded::Failed(_));
         self.pending = None;
+        if !failed {
+            self.retry_action = None;
+        }
+        if matches!(
+            self.screen,
+            Screen::Browse | Screen::List | Screen::Detail | Screen::Player
+        ) {
+            self.mark_site_health(!failed);
+        }
         match loaded {
             Loaded::Page(page) => self.apply_loaded_page(*page),
             Loaded::Detail { vod, danmaku } => self.apply_loaded_detail(vod, danmaku),
@@ -606,14 +982,7 @@ impl AppState {
                 let Some(search) = self.search.as_mut() else {
                     return false;
                 };
-                search.set_hits(
-                    hits.into_iter()
-                        .map(|hit| pholix_feature_search::SearchHit {
-                            site: hit.site,
-                            vod: hit.vod,
-                        })
-                        .collect(),
-                );
+                search.set_hits(feature_search_hits(hits));
                 self.screen == Screen::Search
             }
             Loaded::Failed(message) => {
@@ -703,6 +1072,7 @@ impl AppState {
         let mut detail = DetailState::new(*vod);
         self.rev_sort = false;
         self.rev_play = false;
+        let mut resume = None;
         if let Some(site) = self.current_site.as_ref() {
             let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
             detail.set_favorite(self.history_db.is_favorite(&key));
@@ -712,7 +1082,11 @@ impl AppState {
                 if record.rev_sort {
                     detail.reverse_episodes();
                 }
+                resume = Some((record.vod_flag, record.episode_url, record.position));
             }
+        }
+        if let Some((flag, url, position)) = resume {
+            detail.restore_resume(flag.as_deref(), url.as_deref().unwrap_or(""), position);
         }
         self.detail = Some(detail);
         self.reset_covers();
@@ -749,11 +1123,19 @@ impl AppState {
             .or_else(|| self.parses.iter().find(|parse| parse.kind == Some(1)))
             .cloned();
         if let Some(parse) = parse {
-            self.pending = catalog::parse_json(
-                parse,
-                source.to_owned(),
-                play.header.clone(),
-                self.wake.0.clone(),
+            let retry = RetryAction::Parse {
+                parse: parse.clone(),
+                url: source.to_owned(),
+                header: play.header.clone(),
+            };
+            self.set_request(
+                catalog::parse_json(
+                    parse,
+                    source.to_owned(),
+                    play.header.clone(),
+                    self.wake.0.clone(),
+                ),
+                retry,
             );
             return;
         }
@@ -766,4 +1148,72 @@ impl AppState {
     pub(crate) fn selected_category(&mut self) {
         self.current_category = self.browse.selected().cloned();
     }
+}
+
+/// 从错误文本里取主机名，供用户判断是哪个片源不可达。
+fn error_host(message: &str) -> Option<&str> {
+    message
+        .find("http://")
+        .or_else(|| message.find("https://"))
+        .map(|start| &message[start..])
+        .and_then(|url| url.split_once("://").map(|(_, rest)| rest))
+        .map(|rest| {
+            rest.split(['/', ')', ' ', '\n'])
+                .next()
+                .unwrap_or(rest)
+                .trim()
+        })
+        .filter(|host| !host.is_empty())
+}
+
+/// 把底层错误转成用户可读、可执行的中文提示；原始错误仍保留在日志中。
+fn friendly_error(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    let host = error_host(message);
+    let plugin_unsupported = (message.contains("插件")
+        && (message.contains("不支持")
+            || message.contains("无法运行")
+            || message.contains("需要 Java")
+            || message.contains("需要 Node")
+            || message.contains("加载失败")))
+        || message.contains("Java 插件")
+        || message.contains("Node 插件")
+        || message.contains("需要 Java 运行时")
+        || message.contains("需要 Node 运行时");
+    if plugin_unsupported {
+        return pholix_ui::tf!("app.plugin_error", ("message", &message.trim()));
+    }
+    let is_timeout =
+        lower.contains("timed out") || lower.contains("timeout") || message.contains("超时");
+    if is_timeout {
+        return match host {
+            Some(host) => pholix_ui::tf!("app.timeout_error", ("host", &host)),
+            None => pholix_ui::t!("app.timeout_error_generic").to_owned(),
+        };
+    }
+    let is_network = [
+        "error sending request",
+        "connection refused",
+        "connection reset",
+        "dns error",
+        "connect error",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if is_network {
+        return match host {
+            Some(host) => pholix_ui::tf!("app.network_error", ("host", &host)),
+            None => pholix_ui::t!("app.network_error_generic").to_owned(),
+        };
+    }
+    let is_parse = lower.contains("invalid json")
+        || lower.contains("expected value")
+        || lower.contains("eof while parsing")
+        || message.contains("解析失败")
+        || message.contains("无法解析")
+        || message.contains("没有返回地址");
+    if is_parse {
+        return pholix_ui::t!("app.parse_error").to_owned();
+    }
+    message.to_owned()
 }

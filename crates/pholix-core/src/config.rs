@@ -646,6 +646,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn site_ext_accepts_json_objects_and_keeps_strings() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "sites": [
+                    {"key": "a", "name": "A", "type": 3, "api": "csp_AppRJ", "ext": {"url": "http://x"}},
+                    {"key": "b", "name": "B", "type": 1, "api": "http://b/", "ext": "plain"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let ConfigDocument::Vod(config) = parse(&value).unwrap() else {
+            panic!("expected vod config");
+        };
+        assert_eq!(config.sites.len(), 2);
+        assert_eq!(config.sites[0].ext, r#"{"url":"http://x"}"#);
+        assert_eq!(config.sites[1].ext, "plain");
+    }
+
+    #[test]
     fn parses_service_subtitle_tokens_and_translation_defaults() {
         let value: Value = serde_json::from_str(
             r#"{

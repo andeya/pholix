@@ -15,6 +15,25 @@ impl AppState {
         clip.play();
         self.media = Some(clip);
     }
+    /// 从系统剪贴板读取配置地址并立即导入；非法内容在首页空态给出提示。
+    pub(crate) fn paste_config_url(&mut self, tx: &mut Tx) -> bool {
+        tx.read_clipboard(|state: &mut AppState, content, tx| {
+            let url = content.text().trim();
+            if !is_config_url(url) {
+                state
+                    .home
+                    .set_config_error(Some(pholix_ui::t!("home.empty_paste_invalid").to_owned()));
+                tx.request_poll();
+                return;
+            }
+            state.settings.set_config_url(url.to_owned());
+            save_settings(state.settings.settings());
+            state.reload_config();
+            tx.request_poll();
+        });
+        true
+    }
+
     /// 从详情页当前剧集起播；解析/JX 留给后续引擎选择。
     /// 当前页选中项的默认动作（Enter 或点击）。
     pub(crate) fn activate(&mut self) -> bool {
@@ -40,7 +59,10 @@ impl AppState {
         match self.screen {
             Screen::Home => match self.home_menu {
                 Some(index) => self.open_home_menu(index),
-                None => self.open_selected_site(),
+                None => match self.home.selected_poster() {
+                    Some(index) => self.home.select(index) && self.open_home_poster(index),
+                    None => false,
+                },
             },
             Screen::Browse => {
                 self.selected_category();
@@ -84,6 +106,7 @@ impl AppState {
     }
     pub(crate) fn activate_modal(&mut self) -> bool {
         match self.screen {
+            Screen::Me => self.activate_me(),
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),
             Screen::Cast => self.cast_selected(),
@@ -97,12 +120,22 @@ impl AppState {
     }
     /// 消费一次点击：按屏幕族分派，落到具体行。
     pub(crate) fn apply_tap(&mut self, tap: pholix_ui::Tap) -> bool {
+        self.note_player_interaction();
         match tap {
             pholix_ui::Tap::Nav(target) => return self.navigate_nav(target),
             pholix_ui::Tap::Back => return self.back(),
+            pholix_ui::Tap::ErrorRetry => return self.retry_failed(),
+            pholix_ui::Tap::OpenSources => return self.open_sources(),
+            pholix_ui::Tap::SourceToggle(index) => return self.toggle_source(index),
+            pholix_ui::Tap::SourceOpen(index) => return self.open_directory_source(index),
             pholix_ui::Tap::OpenSettings => return self.open_settings(),
             pholix_ui::Tap::ReloadConfig => return self.reload_config(),
             pholix_ui::Tap::OpenConfigUrl => return self.open_config_url(),
+            pholix_ui::Tap::OpenSearch => return self.open_search(),
+            pholix_ui::Tap::LiveRetry => {
+                self.live_error = None;
+                return self.start_live_load();
+            }
             pholix_ui::Tap::SaveEdit => return self.save_active_edit(),
             _ => {}
         }
@@ -123,6 +156,10 @@ impl AppState {
             Screen::Player | Screen::Picker | Screen::AudioEffect => self.tap_playback(tap),
             Screen::Live | Screen::Epg => self.tap_guide(tap),
             Screen::Search | Screen::DanmakuSearch => self.tap_find(tap),
+            Screen::Me => match tap {
+                pholix_ui::Tap::MeRow(index) => self.me.select(index) && self.activate_me(),
+                _ => false,
+            },
             Screen::History | Screen::Favorites => self.tap_library(tap),
             Screen::Settings
             | Screen::SubtitleServices
@@ -147,7 +184,9 @@ impl AppState {
             pholix_ui::Tap::Depot(index) => {
                 self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
             }
-            pholix_ui::Tap::Home(index) => self.home.select(index) && self.activate(),
+            pholix_ui::Tap::HomePoster(index) => {
+                self.home.select(index) && self.open_home_poster(index)
+            }
             pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             _ => false,
@@ -221,6 +260,8 @@ impl AppState {
             | pholix_ui::Tap::PlayerOpeningReset
             | pholix_ui::Tap::PlayerEnding
             | pholix_ui::Tap::PlayerEndingReset => self.tap_marks(tap),
+            pholix_ui::Tap::PlayerRetry => self.player_retry(),
+            pholix_ui::Tap::PlayerSwitchSource => self.retry_source_fallback(),
             _ => self.tap_player_options(tap),
         }
     }
@@ -298,6 +339,10 @@ impl AppState {
             pholix_ui::Tap::PlayerRevPlay => self.toggle_rev_play(),
             pholix_ui::Tap::PlayerMore => {
                 self.player_more = !self.player_more;
+                true
+            }
+            pholix_ui::Tap::PlayerReveal => {
+                self.note_player_interaction();
                 true
             }
             _ => false,
@@ -464,6 +509,9 @@ impl AppState {
     pub(crate) fn tap_settings(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
             pholix_ui::Tap::Settings(index) => self.settings.select(index) && self.activate(),
+            pholix_ui::Tap::SettingsGroup(index) => {
+                self.settings.open_group(index) && self.handle_settings_action()
+            }
             _ => false,
         }
     }

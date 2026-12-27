@@ -60,7 +60,7 @@ impl HistoryState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return pholix_ui::page(
+            return pholix_ui::tab_page(
                 pholix_ui::t!("history.title"),
                 theme,
                 pholix_ui::empty_state(
@@ -78,6 +78,7 @@ impl HistoryState {
             );
         }
         let pal = theme.tv();
+        let mut body = col().key("history").gap(16.0);
         let cards = self
             .records
             .iter()
@@ -103,28 +104,30 @@ impl HistoryState {
                 )
             })
             .collect();
-        let body = col()
-            .key("history")
-            .gap(16.0)
-            .child(pholix_ui::poster_grid(
+        body =
+            body.child(pholix_ui::poster_grid(
                 cards,
                 pholix_ui::responsive::current_columns(),
             ))
-            .child(row().w_full().justify_center().child(pholix_ui::tap_button(
-                pholix_ui::t!("history.delete"),
-                "history-delete".to_owned(),
-                theme,
-                pholix_ui::Tap::HistoryDelete,
-            )))
-            .child(
+            .child(row().w_full().justify_center().child(
+                pholix_ui::tap_button_danger(
+                    pholix_ui::t!("history.delete"),
+                    "history-delete".to_owned(),
+                    theme,
+                    pholix_ui::Tap::HistoryDelete,
+                ),
+            ));
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
                 text(pholix_ui::t!("history.help"))
                     .key("history-help")
                     .w_full()
                     .wrap()
                     .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
+                    .color(pal.ink_faint),
             );
-        pholix_ui::page(pholix_ui::t!("history.title"), theme, body)
+        }
+        pholix_ui::tab_page(pholix_ui::t!("history.title"), theme, body)
     }
 }
 impl FavoritesState {
@@ -183,7 +186,7 @@ impl FavoritesState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return pholix_ui::page(
+            return pholix_ui::tab_page(
                 pholix_ui::t!("favorites.title"),
                 theme,
                 pholix_ui::empty_state(
@@ -248,21 +251,28 @@ impl FavoritesState {
             ));
         }
         body = flush(&mut section_cards, body, columns);
-        body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
-            pholix_ui::t!("history.delete"),
-            "favorites-delete".to_owned(),
-            theme,
-            pholix_ui::Tap::FavoriteDelete,
-        )));
         body = body.child(
-            text(pholix_ui::t!("favorites.help"))
-                .key("favorites-help")
+            row()
                 .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted),
+                .justify_center()
+                .child(pholix_ui::tap_button_danger(
+                    pholix_ui::t!("history.delete"),
+                    "favorites-delete".to_owned(),
+                    theme,
+                    pholix_ui::Tap::FavoriteDelete,
+                )),
         );
-        pholix_ui::page(pholix_ui::t!("favorites.title"), theme, body)
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("favorites.help"))
+                    .key("favorites-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_faint),
+            );
+        }
+        pholix_ui::tab_page(pholix_ui::t!("favorites.title"), theme, body)
     }
 }
 impl EpgState {
@@ -412,17 +422,21 @@ impl EpgState {
                 pholix_ui::Tap::Epg(index),
             ));
         }
-        let help = if self.catchup.is_some() {
-            pholix_ui::t!("epg.help_catchup")
+        let body = if pholix_ui::responsive::show_shortcuts() {
+            let help = if self.catchup.is_some() {
+                pholix_ui::t!("epg.help_catchup")
+            } else {
+                pholix_ui::t!("epg.help")
+            };
+            body.child(
+                text(help)
+                    .key("epg-help")
+                    .font(type_::LABEL)
+                    .color(tok::theme(dark).text_secondary),
+            )
         } else {
-            pholix_ui::t!("epg.help")
+            body
         };
-        let body = body.child(
-            text(help)
-                .key("epg-help")
-                .font(type_::LABEL)
-                .color(tok::theme(dark).text_secondary),
-        );
         pholix_ui::page(&title, theme, body)
     }
 }

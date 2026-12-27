@@ -359,6 +359,7 @@ fn load(engine: &JsEngine, source: &str, options: &JsSpiderOptions) -> Result<()
         &options.url
     };
     engine.register_module(name, source);
+    engine.prefetch_modules(name, source);
     engine.eval_module(source, name)?;
     let quoted = serde_json::to_string(name).unwrap_or_else(|_| "\"plugin.js\"".to_owned());
     let bootstrap = include_str!("../assets/js/lib/spider.js").replacen("%s", &quoted, 1);

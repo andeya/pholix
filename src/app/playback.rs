@@ -4,6 +4,67 @@
 
 use super::*;
 
+// 视频表面是 GPU 纹理：Apple 上 Rune 落到 CPU 渲染器时（Rune Metal 门槛是 macOS 13；
+// 13+ 的 Intel 机器在自动模式下也会留在此路径）
+// 无法出画，挂上 `.video()` 会让整帧退化成黑屏。这时改走音轨播放器，并在播放页把原因说清楚。
+// headless 用虚拟帧，不依赖宿主 GPU。
+pub(crate) fn video_picture_available() -> bool {
+    // 取证/测试开关：任何宿主都能强制走「无法出画」的降级界面。
+    if std::env::var("PHOLIX_NO_VIDEO").is_ok_and(|value| !value.is_empty()) {
+        return false;
+    }
+    // 单测里的 `Runtime::new` 是 headless 渲染，但没有 `--scene` 参数，`is_headless()` 为假。
+    if cfg!(test) || rune::is_headless() {
+        return true;
+    }
+    #[cfg(target_os = "ios")]
+    {
+        video_picture_supported(
+            rune::gpu::backend::current() == rune::GpuBackend::Metal,
+            false,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        rune::gpu::backend::current() == rune::GpuBackend::Metal
+            && macos_paints_on_gpu(std::env::var("RUNE_CPU_FIRST").ok().as_deref())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        video_picture_supported(true, false)
+    }
+}
+
+/// macOS 上视频表面只在 GPU 渲染时可用：
+/// - `RUNE_CPU_FIRST=only` 强制 CPU；`=gpu`/`prefer-gpu`/`off`/`0` 强制 GPU；
+/// - 默认 `auto` 下 Rune 在 macOS 13+ 把 Intel 机器留在 CpuPainter，
+///   用 Rune 自己的判定 `has_auto_shared_event_device()` 对齐。
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_paints_on_gpu(cpu_first_env: Option<&str>) -> bool {
+    let raw = cpu_first_env.map(str::trim);
+    match raw {
+        Some(value) if value.eq_ignore_ascii_case("only") => false,
+        Some(value)
+            if value == "0"
+                || value.eq_ignore_ascii_case("off")
+                || value.eq_ignore_ascii_case("gpu")
+                || value.eq_ignore_ascii_case("prefer-gpu") =>
+        {
+            true
+        }
+        _ => rune::gpu::metal::has_auto_shared_event_device(),
+    }
+}
+
+#[cfg(any(
+    target_os = "ios",
+    not(any(target_os = "macos", target_os = "ios")),
+    test
+))]
+pub(crate) fn video_picture_supported(metal_backend: bool, headless: bool) -> bool {
+    headless || !cfg!(any(target_os = "macos", target_os = "ios")) || metal_backend
+}
+
 /// 换源续播位置：前 3 秒视为从头，片尾前 5 秒封顶，避免新源立即结束。
 pub(crate) fn resume_position_ms(position: f64, duration: Option<f64>) -> i64 {
     if !position.is_finite() || position < 3.0 {

@@ -686,12 +686,14 @@ impl DialogState {
         for (index, button) in self.buttons.iter().enumerate() {
             body = body.child(dialog_button_row(self, index, button, theme));
         }
-        body = body.child(
-            text(pholix_ui::t!("dialog.help"))
-                .key("dialog-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("dialog.help"))
+                    .key("dialog-help")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(&self.title, theme, body)
     }
 

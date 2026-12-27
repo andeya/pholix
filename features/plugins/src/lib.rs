@@ -174,14 +174,16 @@ impl PluginsState {
                 );
             }
         }
-        body = body.child(
-            text(pholix_ui::t!("plugins.help"))
-                .key("plugins-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("plugins.help"))
+                    .key("plugins-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+            );
+        }
         if !self.note.is_empty() {
             body = body.child(
                 text(self.note.clone())

@@ -9,6 +9,7 @@ use rustpython_vm::scope::Scope;
 use rustpython_vm::{Interpreter, PyObjectRef, PyResult, Settings, VirtualMachine};
 
 use crate::host;
+use crate::native;
 
 /// 预置：把 JSON 数组展开成位置参数，结果再序列化回 JSON 文本。
 const PRELUDE: &str = r#"
@@ -156,9 +157,11 @@ fn run(
         .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB);
     let stdlib = rustpython_stdlib::stdlib_module_defs(&builder.ctx);
     let host = host::module_def(&builder.ctx);
+    let native = native::module_def(&builder.ctx);
     let interpreter = builder
         .add_native_modules(&stdlib)
         .add_native_module(host)
+        .add_native_module(native)
         .build();
     interpreter.enter(|vm| {
         let scope = vm.new_scope_with_builtins();
@@ -166,7 +169,8 @@ fn run(
         let compat = crate::compat::install(vm);
         let base = compat.as_ref().ok().cloned();
         let loaded = compat
-            .and_then(|_| vm.run_string(scope.clone(), PRELUDE, "<pholix-prelude>"))
+            .and_then(|_| crate::shims::install(vm))
+            .and_then(|()| vm.run_string(scope.clone(), PRELUDE, "<pholix-prelude>"))
             .and_then(|_| vm.run_string(scope.clone(), source, "<pholix-spider>"))
             .and_then(|_| attach_spider(vm, &scope, base.as_ref()))
             .map(|_| ())
@@ -453,6 +457,87 @@ def proxy(params):
             .proxy(&std::collections::BTreeMap::new())
             .unwrap_err();
         assert!(error.to_string().contains("headers"), "{error}");
+    }
+
+    #[test]
+    fn python_ecosystem_shims_cover_requests_bs4_pyquery_and_crypto() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut buffer = [0_u8; 4096];
+            let _ = socket.read(&mut buffer);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 7\r\nConnection: close\r\n\r\npholix!",
+            );
+        });
+
+        let mut spider = spider(&format!(
+            r#"
+from bs4 import BeautifulSoup
+from pyquery import PyQuery as pq
+from Crypto.Cipher import AES
+from Crypto.Hash import MD5, SHA256
+from Crypto.Random import get_random_bytes
+from Crypto.Util.Padding import pad, unpad
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+import requests
+
+HTML = '<ul><li class="item"><a href="/a">A</a></li><li class="item"><a href="/b">B</a></li></ul>'
+
+
+def homeContent(filter):
+    soup = BeautifulSoup(HTML, "html.parser")
+    links = soup.find_all("a")
+    doc = pq(HTML)
+    key = b"0123456789abcdef"
+    iv = b"abcdef0123456789"
+    encrypted = AES.new(key, AES.MODE_CBC, iv).encrypt(pad(b"hello pholix", 16))
+    decrypted = unpad(AES.new(key, AES.MODE_CBC, iv).decrypt(encrypted), 16)
+    cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+    encryptor = cipher.encryptor()
+    ciphertext = encryptor.update(pad(b"hello", 16)) + encryptor.finalize()
+    decryptor = cipher.decryptor()
+    unpadder = padding.PKCS7(128).unpadder()
+    plaintext = unpadder.update(decryptor.update(ciphertext) + decryptor.finalize()) + unpadder.finalize()
+    return {{
+        "texts": [link.text for link in links],
+        "pq_href": doc("li.item").eq(1).find("a").attr("href"),
+        "aes": decrypted.decode(),
+        "crypto": plaintext.decode(),
+        "md5": MD5.new(b"abc").hexdigest(),
+        "sha256": SHA256.new(b"abc").hexdigest(),
+        "random": len(get_random_bytes(8)),
+    }}
+
+
+def searchContent(key, quick, page):
+    response = requests.get("http://{address}/test", headers={{"X-Test": "1"}}, timeout=5)
+    return {{"text": response.text, "status": response.status_code, "ctype": response.headers.get("Content-Type")}}
+"#
+        ));
+        let home: serde_json::Value =
+            serde_json::from_str(&spider.home_content(true).unwrap()).unwrap();
+        assert_eq!(home["texts"], serde_json::json!(["A", "B"]));
+        assert_eq!(home["pq_href"], "/b");
+        assert_eq!(home["aes"], "hello pholix");
+        assert_eq!(home["crypto"], "hello");
+        assert_eq!(home["md5"], "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            home["sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(home["random"], 8);
+        let search: serde_json::Value =
+            serde_json::from_str(&spider.search_content("k", false, "1").unwrap()).unwrap();
+        assert_eq!(search["text"], "pholix!");
+        assert_eq!(search["status"], 200);
+        assert_eq!(search["ctype"], "text/plain; charset=utf-8");
     }
 
     #[test]

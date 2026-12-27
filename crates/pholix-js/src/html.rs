@@ -21,6 +21,9 @@ const MAX_ROWS: usize = 1024;
 const MAX_FIELDS: usize = 32;
 const MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_NAME: usize = 128;
+const MAX_DRPY_INPUT: usize = 8 * 1024 * 1024;
+const MAX_DRPY_EXPR: usize = 4 * 1024;
+const MAX_DRPY_ROWS: usize = 4096;
 
 struct Field {
     name: String,
@@ -44,6 +47,8 @@ enum Filter {
     Eq(i64),
     Lt(i64),
     Gt(i64),
+    First,
+    Last,
     /// `:not(inner)`：内层选择器/伪类不命中时保留。
     Not(Box<Matcher>),
     /// `:has(inner)`：存在命中内层的后代时保留。
@@ -123,6 +128,13 @@ impl Matcher {
                         index.saturating_add(1).min(nodes.len())
                     });
                     nodes.drain(..skip);
+                }
+                Filter::First => nodes.truncate(1),
+                Filter::Last => {
+                    if let Some(last) = nodes.last().copied() {
+                        nodes.clear();
+                        nodes.push(last);
+                    }
                 }
                 Filter::Not(inner) => nodes.retain(|node| !inner.matches(*node)),
                 Filter::Has(inner) => {
@@ -371,6 +383,8 @@ fn parse_filter(name: &str, argument: &str) -> Result<Filter, String> {
                 _ => Filter::Gt(index),
             })
         }
+        "first" => Ok(Filter::First),
+        "last" => Ok(Filter::Last),
         "not" | "has" => {
             let inner = argument.trim();
             if inner.is_empty() {
@@ -405,6 +419,11 @@ fn unquote(text: &str) -> &str {
 /// 识别选择器末尾的 Jsoup 伪类，返回（剩余选择器、伪类名、参数）。
 fn jsoup_suffix(text: &str) -> Option<(String, String, String)> {
     if !text.ends_with(')') {
+        let colon = text.rfind(':')?;
+        let name = &text[colon + 1..];
+        if matches!(name, "first" | "last") {
+            return Some((text[..colon].to_owned(), name.to_owned(), String::new()));
+        }
         return None;
     }
     let mut stack = Vec::new();
@@ -443,7 +462,16 @@ fn jsoup_suffix(text: &str) -> Option<(String, String, String)> {
     let name = &head[colon + 1..];
     if !matches!(
         name,
-        "contains" | "containsOwn" | "matches" | "eq" | "lt" | "gt" | "not" | "has"
+        "contains"
+            | "containsOwn"
+            | "matches"
+            | "eq"
+            | "lt"
+            | "gt"
+            | "first"
+            | "last"
+            | "not"
+            | "has"
     ) {
         return None;
     }
@@ -480,6 +508,250 @@ fn string(options: &Map<String, Value>, key: &str) -> Result<String, String> {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// drpy 规则的输出选项：文本、内部 HTML 或属性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DrpyOption {
+    Text,
+    Html,
+    Attr(String),
+}
+
+/// drpy `pdfh(html, parse)`：取首个匹配节点的文本、HTML 或属性。
+///
+/// 选择器语法来自 drpy 的 Jsoup 风格：`A&&B&&Text`、`img&&src`、`li:eq(1)&&Text`。
+///
+/// # Errors
+/// HTML/表达式超限或选择器非法。
+pub(crate) fn drpy_pdfh(source: &str, expression: &str) -> Result<String, crate::JsError> {
+    if utf16_len(source) > MAX_DRPY_INPUT {
+        return Err(crate::JsError::new("drpy HTML 输入超过 8 MiB"));
+    }
+    if expression.trim().is_empty() {
+        return Ok(String::new());
+    }
+    if utf16_len(expression) > MAX_DRPY_EXPR {
+        return Err(crate::JsError::new("drpy 选择器超过 4096 字符"));
+    }
+    let parts = split_drpy_chain(expression);
+    let (selectors, option) = drpy_parts(&parts, true);
+    if selectors.is_empty() {
+        return Ok(String::new());
+    }
+    let document = Html::parse_document(source);
+    let nodes = drpy_select(&document, &selectors, true)?;
+    let Some(node) = nodes.first().copied() else {
+        return Ok(String::new());
+    };
+    Ok(match option {
+        None => outer_html(node),
+        Some(DrpyOption::Text) => node.text().collect::<String>(),
+        Some(DrpyOption::Html) => node.inner_html(),
+        Some(DrpyOption::Attr(attribute)) => node
+            .value()
+            .attr(attribute.as_str())
+            .unwrap_or("")
+            .to_owned(),
+    })
+}
+
+/// drpy `pdfa(html, parse)`：按选择器返回所有命中节点（默认 outerHTML）。
+///
+/// # Errors
+/// HTML/表达式超限、选择器非法或结果超过上限。
+pub(crate) fn drpy_pdfa(source: &str, expression: &str) -> Result<Vec<String>, crate::JsError> {
+    if utf16_len(source) > MAX_DRPY_INPUT {
+        return Err(crate::JsError::new("drpy HTML 输入超过 8 MiB"));
+    }
+    if expression.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    if utf16_len(expression) > MAX_DRPY_EXPR {
+        return Err(crate::JsError::new("drpy 选择器超过 4096 字符"));
+    }
+    let parts = split_drpy_chain(expression);
+    let (selectors, option) = drpy_parts(&parts, false);
+    if selectors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let document = Html::parse_document(source);
+    let nodes = drpy_select(&document, &selectors, false)?;
+    let mut result = Vec::with_capacity(nodes.len().min(64));
+    for node in nodes {
+        if result.len() == MAX_DRPY_ROWS {
+            return Err(crate::JsError::new("drpy 选择器命中超过 4096 个节点"));
+        }
+        result.push(match &option {
+            None => outer_html(node),
+            Some(DrpyOption::Text) => node.text().collect::<String>(),
+            Some(DrpyOption::Html) => node.inner_html(),
+            Some(DrpyOption::Attr(attribute)) => node
+                .value()
+                .attr(attribute.as_str())
+                .unwrap_or("")
+                .to_owned(),
+        });
+    }
+    Ok(result)
+}
+
+/// 按 `&&` 拆分 drpy 选择器链，忽略括号/引号内的 `&&`。
+fn split_drpy_chain(expression: &str) -> Vec<String> {
+    let bytes = expression.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut depth = 0_usize;
+    let mut quote = 0_u8;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if escaped {
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' | b'"' | b'`' => quote = byte,
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'&' if depth == 0 && bytes.get(index + 1) == Some(&b'&') => {
+                parts.push(expression[start..index].trim().to_owned());
+                index += 2;
+                start = index;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    parts.push(expression[start..].trim().to_owned());
+    parts
+}
+
+/// 拆分出选择器链与末尾输出选项；`pdfh` 兼容 drpy 把任意末尾简单标识符当属性名。
+fn drpy_parts(parts: &[String], pdfh: bool) -> (Vec<String>, Option<DrpyOption>) {
+    let indices: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, part)| (!part.is_empty()).then_some(index))
+        .collect();
+    let Some(&last_index) = indices.last() else {
+        return (Vec::new(), None);
+    };
+    if indices.len() < 2 {
+        return (indices.iter().map(|i| parts[*i].clone()).collect(), None);
+    }
+    let last = parts[last_index].trim();
+    let option = drpy_option(last, pdfh);
+    if option.is_some() {
+        let selectors = indices[..indices.len() - 1]
+            .iter()
+            .map(|i| parts[*i].clone())
+            .collect();
+        (selectors, option)
+    } else {
+        (indices.iter().map(|i| parts[*i].clone()).collect(), None)
+    }
+}
+
+fn drpy_option(text: &str, pdfh: bool) -> Option<DrpyOption> {
+    if text.eq_ignore_ascii_case("text") {
+        return Some(DrpyOption::Text);
+    }
+    if text.eq_ignore_ascii_case("html") {
+        return Some(DrpyOption::Html);
+    }
+    if pdfh {
+        if is_plain_drpy_name(text) {
+            return Some(DrpyOption::Attr(text.to_ascii_lowercase()));
+        }
+        return None;
+    }
+    is_known_drpy_attr(text).then(|| DrpyOption::Attr(text.to_ascii_lowercase()))
+}
+
+fn is_plain_drpy_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+}
+
+fn is_known_drpy_attr(text: &str) -> bool {
+    const ATTRS: &[&str] = &[
+        "href", "src", "style", "title", "alt", "value", "content", "poster", "datetime", "author",
+        "plot", "url", "rel", "target", "width", "height",
+    ];
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("data-") || lower.starts_with("aria-") || ATTRS.contains(&lower.as_str())
+}
+
+/// 沿 `&&` 链逐级选择；`lookup_all` 为真时中间级只保留首个命中（drpy pdfh 语义）。
+fn drpy_select<'a>(
+    document: &'a Html,
+    selectors: &[String],
+    lookup_all: bool,
+) -> Result<Vec<ElementRef<'a>>, crate::JsError> {
+    let last_index = selectors.len().saturating_sub(1);
+    let mut current: Option<Vec<ElementRef<'a>>> = None;
+    for (index, segment) in selectors.iter().enumerate() {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let matcher = parse_matcher(trimmed.to_owned(), true).map_err(crate::JsError::new)?;
+        let mut nodes = match &current {
+            None => matcher.select_document(document),
+            Some(parents) => {
+                let mut nodes: Vec<ElementRef<'a>> = Vec::new();
+                for parent in parents {
+                    for node in matcher.select(*parent, true) {
+                        if !nodes.iter().any(|existing| existing.id() == node.id()) {
+                            nodes.push(node);
+                        }
+                    }
+                }
+                nodes
+            }
+        };
+        let narrow = (lookup_all || index < last_index) && !has_collection_pseudo(trimmed);
+        if narrow {
+            nodes.truncate(1);
+        }
+        if nodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        current = Some(nodes);
+    }
+    Ok(current.unwrap_or_default())
+}
+
+/// 选择器是否显式声明了集合型伪类；drpy 不会给这类片段补 `:eq(0)`。
+fn has_collection_pseudo(selector: &str) -> bool {
+    selector.contains(":eq(")
+        || selector.contains(":lt(")
+        || selector.contains(":gt(")
+        || selector.ends_with(":first")
+        || selector.ends_with(":last")
+}
+
+/// 序列化节点 outerHTML；drpy `pdfa` 把元素作为字符串交给后续 `pdfh`。
+fn outer_html(node: ElementRef<'_>) -> String {
+    node.html()
 }
 
 #[cfg(test)]
@@ -622,5 +894,36 @@ mod tests {
         let plan = plan(r#""q":{"selector":"li","maxRows":1,"fields":{"a":{}}}"#);
         assert!(query("<li>1</li><li>2</li>", &plan).is_err());
         assert!(query(&"a".repeat(MAX_INPUT + 1), &plan).is_err());
+    }
+
+    #[test]
+    fn drpy_pdfh_pdfa_handles_selector_chains_and_options() {
+        let html = r#"<html><body>
+          <div class="d-touch"><span class="name">CCTV1</span><span class="name">CCTV2</span></div>
+          <ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul>
+          <img src="/img.jpg" data-src="/lazy.jpg">
+          <script>var a = 1;</script>
+        </body></html>"#;
+        assert_eq!(
+            drpy_pdfh(html, "body&&.d-touch&&.name:eq(1)&&Text").unwrap(),
+            "CCTV2"
+        );
+        assert_eq!(drpy_pdfh(html, "img&&data-src").unwrap(), "/lazy.jpg");
+        assert_eq!(drpy_pdfh(html, "body&&script&&Html").unwrap(), "var a = 1;");
+        assert_eq!(drpy_pdfh(html, "ul&&li:first&&Text").unwrap(), "A");
+        assert_eq!(drpy_pdfh(html, "#missing&&Text").unwrap(), "");
+
+        let tabs = drpy_pdfa(html, "body&&.d-touch").unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].starts_with("<div class=\"d-touch\">"));
+        assert_eq!(drpy_pdfh(&tabs[0], ".name:eq(0)&&Text").unwrap(), "CCTV1");
+        let rows = drpy_pdfa(html, "ul&&li:lt(2)").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            drpy_pdfh(&rows[1], "a&&href").unwrap(),
+            "/b",
+            "pdfa 返回节点 outerHTML，可继续交给 pdfh"
+        );
+        assert!(drpy_pdfh(html, "body&&div[").is_err());
     }
 }

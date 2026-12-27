@@ -93,18 +93,18 @@ if [[ " $TARGETS " == *" mac "* ]]; then
   #    headless 不能按键，所以这里断言的是选择页，而不是站点）。
   : >"$LOG"
   if PHOLIX_CONFIG="$BASE/config.json" PHOLIX_DATA_DIR="$OUT/mac-data" \
-    bash scripts/rune-pkg.sh headless --scene home --theme dark --size 960x600 \
+    bash scripts/rune-pkg.sh headless --scene home-depot --theme dark --size 960x600 \
     >"$OUT/mac-headless.log" 2>&1; then
     pass "mac: headless home rendered"
   else
     fail "mac: headless home failed (see $OUT/mac-headless.log)"
   fi
   expect_requests mac /config.json
-  TREE=target/dev/headless/home-dark.json
+  TREE=target/dev/headless/home-depot-dark.json
   if [ -f "$TREE" ]; then
     mkdir -p "$OUT/mac"
-    cp "$TREE" "$OUT/mac/home-dark.json"
-    cp target/dev/headless/home-dark.png "$OUT/mac/" 2>/dev/null
+    cp "$TREE" "$OUT/mac/home-depot-dark.json"
+    cp target/dev/headless/home-depot-dark.png "$OUT/mac/" 2>/dev/null
     grep -qF '"depot-0"' "$TREE" \
       && pass "mac: remote config shows the depot page" \
       || fail "mac: depot page not rendered"

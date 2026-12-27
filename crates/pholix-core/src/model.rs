@@ -8,6 +8,89 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Gson 兼容的字符串反序列化。
+///
+/// 真实采集站常把 `vod_id`、`type_id`、`vod_year` 等写成 JSON 数字，而的
+/// Gson 会把这些值强转成字符串；这里按同样口径接受字符串、数字、布尔与 `null`。
+mod lenient {
+    use std::fmt;
+
+    use serde::Deserializer;
+    use serde::de::{self, Visitor};
+    use serde_json::Value;
+
+    struct LenientString;
+
+    impl<'de> Visitor<'de> for LenientString {
+        type Value = String;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a string, number, boolean, or null")
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<String, E> {
+            Ok(value.to_owned())
+        }
+
+        fn visit_string<E: de::Error>(self, value: String) -> Result<String, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_f64<E: de::Error>(self, value: f64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_bool<E: de::Error>(self, value: bool) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<String, E> {
+            Ok(String::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<String, E> {
+            Ok(String::new())
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
+            string(deserializer)
+        }
+    }
+
+    /// 接受任意标量并转成字符串；`null` 变为空串。
+    pub fn string<'de, D>(deserializer: D) -> Result<String, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(LenientString)
+    }
+
+    /// 电视 `Site.ext` 既可能是字符串也可能是 JSON 对象/数组；统一序列化成字符串。
+    pub fn ext<'de, D>(deserializer: D) -> Result<String, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value {
+            Value::String(text) => text,
+            Value::Null => String::new(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            object @ (Value::Object(_) | Value::Array(_)) => object.to_string(),
+        })
+    }
+}
+
 /// 内容源。JSON 键与一致。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,7 +103,11 @@ pub struct Site {
     pub lang: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub api: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "lenient::ext",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub ext: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jar: String,
@@ -144,16 +231,22 @@ pub struct Category {
     #[serde(
         rename = "type_id",
         alias = "id",
-        skip_serializing_if = "String::is_empty"
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
     )]
     pub type_id: String,
     #[serde(
         rename = "type_name",
         alias = "name",
-        skip_serializing_if = "String::is_empty"
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
     )]
     pub type_name: String,
-    #[serde(rename = "type_flag", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "type_flag",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub type_flag: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
@@ -193,35 +286,94 @@ pub struct FilterValue {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vod {
-    #[serde(rename = "vod_id", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_id",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_id: String,
-    #[serde(rename = "vod_name", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_name",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_name: String,
-    #[serde(rename = "type_name", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "type_name",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub type_name: String,
-    #[serde(rename = "vod_pic", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_pic",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_pic: String,
-    #[serde(rename = "vod_remarks", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_remarks",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_remarks: String,
-    #[serde(rename = "vod_year", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_year",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_year: String,
-    #[serde(rename = "vod_area", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_area",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_area: String,
-    #[serde(rename = "vod_director", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_director",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_director: String,
-    #[serde(rename = "vod_actor", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_actor",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_actor: String,
-    #[serde(rename = "vod_content", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_content",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_content: String,
-    #[serde(rename = "vod_play_from", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_play_from",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_play_from: String,
-    #[serde(rename = "vod_play_url", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_play_url",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_play_url: String,
-    #[serde(rename = "vod_play_id", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_play_id",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_play_id: String,
-    #[serde(rename = "vod_tag", skip_serializing_if = "String::is_empty")]
+    #[serde(
+        rename = "vod_tag",
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub vod_tag: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cate: Option<Cate>,
@@ -294,7 +446,10 @@ pub struct Result {
     pub header: BTreeMap<String, String>,
     #[serde(rename = "playbackReport", skip_serializing_if = "Option::is_none")]
     pub playback_report: Option<Value>,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub msg: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<Web>,
@@ -508,6 +663,26 @@ mod tests {
         assert_eq!(encoded["playUrl"], "x?url=");
         assert_eq!(encoded["type"], 3);
         assert!(encoded.get("searchable").is_none());
+    }
+
+    #[test]
+    fn result_accepts_numeric_ids_and_null_strings() {
+        let result: Result = serde_json::from_value(json!({
+            "class": [{"type_id": 1, "type_name": "电影"}],
+            "list": [{
+                "vod_id": 84020,
+                "vod_name": "示例影片",
+                "vod_year": 2026,
+                "vod_remarks": null
+            }],
+            "pagecount": 4293
+        }))
+        .unwrap();
+        assert_eq!(result.categories[0].type_id, "1");
+        assert_eq!(result.list[0].vod_id, "84020");
+        assert_eq!(result.list[0].vod_year, "2026");
+        assert_eq!(result.list[0].vod_remarks, "");
+        assert_eq!(result.pagecount, Some(4293));
     }
 
     #[test]

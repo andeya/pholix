@@ -115,6 +115,10 @@ pub struct Settings {
     pub hot_words: Vec<String>,
     /// 搜索软键盘注音模式。
     pub search_zhuyin: bool,
+    /// 用户在「管理片源」里停用的点播源 key。
+    pub disabled_sites: Vec<String>,
+    /// 点播源最近一次请求结果（key → 是否可达）；未出现的源尚未探测。
+    pub site_health: std::collections::BTreeMap<String, bool>,
 }
 
 /// 单个字幕翻译服务的配置（加启用开关）。
@@ -512,6 +516,8 @@ impl Default for Settings {
             search_records: Vec::new(),
             hot_words: Vec::new(),
             search_zhuyin: false,
+            disabled_sites: Vec::new(),
+            site_health: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -530,6 +536,8 @@ pub enum SettingsAction {
     ExportBackup,
     /// 从最新备份恢复。
     ImportBackup,
+    /// 打开片源管理页（启用/停用、可达状态）。
+    Sources,
     /// 编辑需 Token 的字幕站密钥。
     SubtitleKeys,
     /// 编辑配置地址。
@@ -553,7 +561,195 @@ pub enum SettingsAction {
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
-const ROWS: usize = 45;
+
+// 行号按用户心智顺序分组：播放 → 画面/字幕/弹幕 → 直播 → 弹幕/字幕/翻译
+// → 投屏/遥控 → 数据/备份 → 源/扩展 → 外观/应用。改动顺序时同步常量与测试。
+const ROW_DANMAKU: usize = 0;
+const ROW_SUBTITLE: usize = 1;
+const ROW_SPEED: usize = 2;
+const ROW_PRELOAD: usize = 3;
+const ROW_SCALE: usize = 4;
+const ROW_SUBTITLE_SIZE: usize = 5;
+const ROW_SUBTITLE_BOTTOM: usize = 6;
+const ROW_DANMAKU_SIZE: usize = 7;
+const ROW_DANMAKU_ALPHA: usize = 8;
+const ROW_DANMAKU_SECONDS: usize = 9;
+const ROW_DANMAKU_SCROLL: usize = 10;
+const ROW_DANMAKU_TOP: usize = 11;
+const ROW_DANMAKU_BOTTOM: usize = 12;
+const ROW_LIVE_ACROSS: usize = 13;
+const ROW_LIVE_CHANGE: usize = 14;
+const ROW_LIVE_INVERT: usize = 15;
+const ROW_BOOT_LIVE: usize = 16;
+const ROW_DANMAKU_LOAD: usize = 17;
+const ROW_DANMAKU_AUTO: usize = 18;
+const ROW_DANMAKU_SPIDER_FIRST: usize = 19;
+const ROW_DANMAKU_API: usize = 20;
+const ROW_SUBTITLE_SITES: usize = 21;
+const ROW_SUBTITLE_KEYS: usize = 22;
+const ROW_SUBTITLE_FONT: usize = 23;
+const ROW_SUBTITLE_FONT_RESET: usize = 24;
+const ROW_DANMAKU_FONT: usize = 25;
+const ROW_DANMAKU_FONT_RESET: usize = 26;
+const ROW_TRANSLATE_LANG: usize = 27;
+const ROW_TRANSLATION_SERVICES: usize = 28;
+const ROW_CAST: usize = 29;
+const ROW_CAST_RECEIVE: usize = 30;
+const ROW_REMOTE: usize = 31;
+const ROW_EXPORT_BACKUP: usize = 32;
+const ROW_IMPORT_BACKUP: usize = 33;
+const ROW_CLEAR_HISTORY: usize = 34;
+const ROW_CLEAR_FAVORITES: usize = 35;
+const ROW_INCOGNITO: usize = 36;
+const ROW_CONFIG_URL: usize = 37;
+const ROW_RELOAD_CONFIG: usize = 38;
+const ROW_PLUGINS: usize = 39;
+const ROW_USER_AGENT: usize = 40;
+const ROW_THEME: usize = 41;
+const ROW_LANGUAGE: usize = 42;
+const ROW_AUTO_UPDATE: usize = 43;
+const ROW_CHECK_UPDATE: usize = 44;
+const ROW_SOURCES: usize = 45;
+/// 内容源组里的「高级设置」入口：直播/弹幕/字体/翻译语言/UA 收进独立子页。
+const ROW_ADVANCED: usize = 46;
+
+/// 设置一级分组：一级只有这四行，原 45 个设置项按组进入子页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Main,
+    /// 播放与字幕：弹幕、字幕、倍速、画面比例与字号位置。
+    Playback,
+    /// 内容源：片源管理、配置地址、字幕/弹幕源与翻译服务（≤10 行）。
+    Sources,
+    /// 高级设置：直播、弹幕加载策略、字体、翻译语言与 User-Agent。
+    Advanced,
+    /// 数据与同步：备份恢复、清空、无痕、投屏与遥控。
+    Data,
+    /// 关于：主题、语言、更新、插件。
+    About,
+}
+
+/// 一级分组的页序：下标即 `Tap::SettingsGroup` 的索引。
+const MAIN_PAGES: [SettingsPage; 4] = [
+    SettingsPage::Playback,
+    SettingsPage::Sources,
+    SettingsPage::Data,
+    SettingsPage::About,
+];
+
+/// 播放与字幕组（顺序即组页内顺序）。
+const PAGE_PLAYBACK: [usize; 13] = [
+    ROW_DANMAKU,
+    ROW_SUBTITLE,
+    ROW_SPEED,
+    ROW_PRELOAD,
+    ROW_SCALE,
+    ROW_SUBTITLE_SIZE,
+    ROW_SUBTITLE_BOTTOM,
+    ROW_DANMAKU_SIZE,
+    ROW_DANMAKU_ALPHA,
+    ROW_DANMAKU_SECONDS,
+    ROW_DANMAKU_SCROLL,
+    ROW_DANMAKU_TOP,
+    ROW_DANMAKU_BOTTOM,
+];
+
+/// 内容源组：一级只放用户会改的东西（配置地址收进高级）。
+const PAGE_SOURCES: [usize; 7] = [
+    ROW_SOURCES,
+    ROW_RELOAD_CONFIG,
+    ROW_SUBTITLE_SITES,
+    ROW_SUBTITLE_KEYS,
+    ROW_TRANSLATION_SERVICES,
+    ROW_DANMAKU_API,
+    ROW_ADVANCED,
+];
+
+/// 高级设置组：直播、弹幕加载、字体、翻译语言、User-Agent、配置地址。
+const PAGE_ADVANCED: [usize; 14] = [
+    ROW_CONFIG_URL,
+    ROW_LIVE_ACROSS,
+    ROW_LIVE_CHANGE,
+    ROW_LIVE_INVERT,
+    ROW_BOOT_LIVE,
+    ROW_DANMAKU_LOAD,
+    ROW_DANMAKU_AUTO,
+    ROW_DANMAKU_SPIDER_FIRST,
+    ROW_SUBTITLE_FONT,
+    ROW_SUBTITLE_FONT_RESET,
+    ROW_DANMAKU_FONT,
+    ROW_DANMAKU_FONT_RESET,
+    ROW_TRANSLATE_LANG,
+    ROW_USER_AGENT,
+];
+
+/// 数据与同步组。
+const PAGE_DATA: [usize; 8] = [
+    ROW_EXPORT_BACKUP,
+    ROW_IMPORT_BACKUP,
+    ROW_CLEAR_HISTORY,
+    ROW_CLEAR_FAVORITES,
+    ROW_INCOGNITO,
+    ROW_CAST,
+    ROW_CAST_RECEIVE,
+    ROW_REMOTE,
+];
+
+/// 关于组。
+const PAGE_ABOUT: [usize; 5] = [
+    ROW_THEME,
+    ROW_LANGUAGE,
+    ROW_AUTO_UPDATE,
+    ROW_CHECK_UPDATE,
+    ROW_PLUGINS,
+];
+
+/// 组页包含的行号。
+fn rows_of(page: SettingsPage) -> &'static [usize] {
+    match page {
+        SettingsPage::Main => &[],
+        SettingsPage::Playback => &PAGE_PLAYBACK,
+        SettingsPage::Sources => &PAGE_SOURCES,
+        SettingsPage::Advanced => &PAGE_ADVANCED,
+        SettingsPage::Data => &PAGE_DATA,
+        SettingsPage::About => &PAGE_ABOUT,
+    }
+}
+
+/// 页的行数（一级是分组数，其余是组内行数）。
+fn page_len(page: SettingsPage) -> usize {
+    if page == SettingsPage::Main {
+        MAIN_PAGES.len()
+    } else {
+        rows_of(page).len()
+    }
+}
+
+/// 某一行所属的组页。
+fn page_of_row(row: usize) -> Option<SettingsPage> {
+    [
+        SettingsPage::Playback,
+        SettingsPage::Sources,
+        SettingsPage::Advanced,
+        SettingsPage::Data,
+        SettingsPage::About,
+    ]
+    .into_iter()
+    .find(|page| rows_of(*page).contains(&row))
+}
+
+/// 分组/子页标题。
+fn page_label(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::Main => pholix_ui::t!("settings.title"),
+        SettingsPage::Playback => pholix_ui::t!("settings.group_playback"),
+        SettingsPage::Sources => pholix_ui::t!("settings.group_sources"),
+        SettingsPage::Advanced => pholix_ui::t!("settings.advanced"),
+        SettingsPage::Data => pholix_ui::t!("settings.group_data"),
+        SettingsPage::About => pholix_ui::t!("settings.group_about"),
+    }
+}
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
@@ -565,8 +761,12 @@ const DANMAKU_SECONDS: [u8; 5] = [4, 6, 8, 10, 12];
 pub struct SettingsState {
     settings: Settings,
     cursor: ListCursor,
+    /// 当前所在页：一级分组或某个组页。
+    page: SettingsPage,
     action: Option<SettingsAction>,
     note: String,
+    /// 破坏性操作第一次触发后的待确认行号；移动到其它行即取消。
+    armed: Option<usize>,
 }
 
 impl SettingsState {
@@ -574,18 +774,65 @@ impl SettingsState {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
-            cursor: ListCursor::new(ROWS),
+            cursor: ListCursor::new(MAIN_PAGES.len()),
+            page: SettingsPage::Main,
             action: None,
             note: String::new(),
+            armed: None,
         }
     }
 
-    /// 当前设置行的元素键。
+    /// 当前所在页。
+    #[must_use]
+    pub fn page(&self) -> SettingsPage {
+        self.page
+    }
+
+    /// 当前组页里的真实行号；一级分组页返回 `None`。
+    #[must_use]
+    pub fn cursor_row(&self) -> Option<usize> {
+        rows_of(self.page).get(self.cursor.index()).copied()
+    }
+
+    /// 进入第 `index` 个一级分组（0 播放与字幕、1 内容源、2 数据与同步、3 关于）。
+    pub fn open_group(&mut self, index: usize) -> bool {
+        let Some(page) = MAIN_PAGES.get(index).copied() else {
+            return false;
+        };
+        self.open_subpage(page)
+    }
+
+    /// 切到指定子页并重置焦点。
+    fn open_subpage(&mut self, page: SettingsPage) -> bool {
+        self.page = page;
+        self.cursor = ListCursor::new(page_len(page));
+        self.armed = None;
+        true
+    }
+
+    /// 返回上一层：高级 → 内容源 → 一级；一级再返回交给外壳回「我的」。
+    pub fn back_page(&mut self) -> bool {
+        if self.page == SettingsPage::Main {
+            return false;
+        }
+        let parent = if self.page == SettingsPage::Advanced {
+            SettingsPage::Sources
+        } else {
+            SettingsPage::Main
+        };
+        self.open_subpage(parent)
+    }
+
+    /// 当前设置项的元素键：一级是分组行，组页是 `setting-<行号>`。
     #[must_use]
     pub fn selection_key(&self) -> Option<String> {
-        self.cursor
-            .selected()
-            .map(|index| format!("setting-{index}"))
+        self.cursor.selected().map(|index| {
+            if self.page == SettingsPage::Main {
+                format!("settings-group-{index}")
+            } else {
+                format!("setting-{index}")
+            }
+        })
     }
 
     pub fn settings(&self) -> Settings {
@@ -904,15 +1151,36 @@ impl SettingsState {
     }
 
     pub fn move_down(&mut self) -> bool {
-        self.cursor.move_next()
+        let moved = self.cursor.move_next();
+        if moved {
+            self.armed = None;
+        }
+        moved
     }
 
     pub fn move_up(&mut self) -> bool {
-        self.cursor.move_prev()
+        let moved = self.cursor.move_prev();
+        if moved {
+            self.armed = None;
+        }
+        moved
     }
 
+    /// 选中第 `index` 个设置项（0..46）；自动切到它所在的组页。
     pub fn select(&mut self, index: usize) -> bool {
-        self.cursor.select(index)
+        let Some(page) = page_of_row(index) else {
+            return false;
+        };
+        let Some(position) = rows_of(page).iter().position(|row| *row == index) else {
+            return false;
+        };
+        self.page = page;
+        self.cursor.reset(rows_of(page).len());
+        if !self.cursor.select(position) {
+            return false;
+        }
+        self.armed = None;
+        true
     }
 
     /// 备份结果等一次性提示；替换为空串可清除。
@@ -925,130 +1193,98 @@ impl SettingsState {
         self.action.take()
     }
 
-    /// Enter：开关当前项或执行动作。
+    /// Enter：一级进入分组；组页里开关当前项或执行动作；破坏性操作需二次确认。
     pub fn activate(&mut self) -> bool {
-        match self.cursor.index() {
-            0 => self.toggle_danmaku(),
-            1 => self.toggle_subtitle(),
-            2 => self.cycle_speed(1),
-            3 => {
-                self.action = Some(SettingsAction::ReloadConfig);
-                true
-            }
-            4 => {
-                self.action = Some(SettingsAction::ClearHistory);
-                true
-            }
-            5 => {
-                self.action = Some(SettingsAction::ClearFavorites);
-                true
-            }
-            6 => {
-                self.action = Some(SettingsAction::Cast);
-                true
-            }
-            7 => {
-                self.settings.cast_receive = !self.settings.cast_receive;
-                self.action = Some(SettingsAction::Changed);
-                true
-            }
-            8 => {
-                self.action = Some(SettingsAction::ExportBackup);
-                true
-            }
-            9 => {
-                self.action = Some(SettingsAction::ImportBackup);
-                true
-            }
-            10 => {
-                self.action = Some(SettingsAction::SubtitleKeys);
-                true
-            }
-            11 => {
-                self.settings.incognito = !self.settings.incognito;
-                self.action = Some(SettingsAction::Changed);
-                true
-            }
-            12 => {
-                self.settings.remote_enabled = !self.settings.remote_enabled;
-                self.action = Some(SettingsAction::Changed);
-                true
-            }
-            13 => {
-                self.action = Some(SettingsAction::ConfigUrl);
-                true
-            }
-            14 => {
+        if self.page == SettingsPage::Main {
+            let index = self.cursor.index();
+            return self.open_group(index);
+        }
+        let Some(row) = self.cursor_row() else {
+            return false;
+        };
+        if row == ROW_ADVANCED {
+            return self.open_subpage(SettingsPage::Advanced);
+        }
+        if is_destructive(row) && self.armed != Some(row) {
+            self.armed = Some(row);
+            self.action = None;
+            return true;
+        }
+        self.armed = None;
+        self.activate_row(row)
+    }
+
+    fn activate_row(&mut self, row: usize) -> bool {
+        match row {
+            ROW_DANMAKU => self.toggle_danmaku(),
+            ROW_SUBTITLE => self.toggle_subtitle(),
+            ROW_SPEED => self.cycle_speed(1),
+            ROW_PRELOAD => {
                 self.settings.preload_next = !self.settings.preload_next;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            15 => self.cycle_scale(1),
-            16 => self.cycle_subtitle_size(1),
-            17 => self.cycle_subtitle_bottom(1),
-            18 => self.cycle_danmaku_scale(1),
-            19 => self.cycle_danmaku_alpha(1),
-            20 => self.cycle_danmaku_seconds(1),
-            21 => self.toggle_danmaku_show_scroll(),
-            22 => self.toggle_danmaku_show_top(),
-            23 => self.toggle_danmaku_show_bottom(),
-            24 => self.cycle_theme(1),
-            25 => {
-                self.action = Some(SettingsAction::Plugins);
-                true
-            }
-            26 => {
-                self.action = Some(SettingsAction::UserAgent);
-                true
-            }
-            27 => {
+            ROW_SCALE => self.cycle_scale(1),
+            ROW_SUBTITLE_SIZE => self.cycle_subtitle_size(1),
+            ROW_SUBTITLE_BOTTOM => self.cycle_subtitle_bottom(1),
+            ROW_DANMAKU_SIZE => self.cycle_danmaku_scale(1),
+            ROW_DANMAKU_ALPHA => self.cycle_danmaku_alpha(1),
+            ROW_DANMAKU_SECONDS => self.cycle_danmaku_seconds(1),
+            ROW_DANMAKU_SCROLL => self.toggle_danmaku_show_scroll(),
+            ROW_DANMAKU_TOP => self.toggle_danmaku_show_top(),
+            ROW_DANMAKU_BOTTOM => self.toggle_danmaku_show_bottom(),
+            ROW_LIVE_ACROSS => {
                 self.settings.live_across = !self.settings.live_across;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            28 => {
+            ROW_LIVE_CHANGE => {
                 self.settings.live_change = !self.settings.live_change;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            29 => {
+            ROW_LIVE_INVERT => {
                 self.settings.live_invert = !self.settings.live_invert;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            30 => {
+            ROW_BOOT_LIVE => {
                 self.settings.boot_live = !self.settings.boot_live;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            31 => {
+            ROW_DANMAKU_LOAD => {
                 self.settings.danmaku_load = !self.settings.danmaku_load;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            32 => {
+            ROW_DANMAKU_AUTO => {
                 self.settings.danmaku_auto = !self.settings.danmaku_auto;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            33 => {
+            ROW_DANMAKU_SPIDER_FIRST => {
                 self.settings.danmaku_spider_first = !self.settings.danmaku_spider_first;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            34 => {
+            ROW_DANMAKU_API => {
                 self.action = Some(SettingsAction::DanmakuApiUrl);
                 true
             }
-            35 => {
+            ROW_SUBTITLE_SITES => {
                 self.action = Some(SettingsAction::SubtitleServices);
                 true
             }
-            36 => {
+            ROW_SUBTITLE_KEYS => {
+                self.action = Some(SettingsAction::SubtitleKeys);
+                true
+            }
+            ROW_SUBTITLE_FONT => {
                 self.action = Some(SettingsAction::SubtitleFont);
                 true
             }
-            37 => {
+            ROW_SUBTITLE_FONT_RESET => {
                 if self.settings.subtitle_font_file.is_empty() {
                     self.note = pholix_ui::t!("settings.default_font_note").to_owned();
                 } else {
@@ -1057,11 +1293,11 @@ impl SettingsState {
                 }
                 true
             }
-            38 => {
+            ROW_DANMAKU_FONT => {
                 self.action = Some(SettingsAction::DanmakuFont);
                 true
             }
-            39 => {
+            ROW_DANMAKU_FONT_RESET => {
                 if self.settings.danmaku_font_file.is_empty() {
                     self.note = pholix_ui::t!("settings.default_font_note").to_owned();
                 } else {
@@ -1070,43 +1306,126 @@ impl SettingsState {
                 }
                 true
             }
-            40 => self.cycle_translate_lang(1),
-            41 => {
+            ROW_TRANSLATE_LANG => self.cycle_translate_lang(1),
+            ROW_TRANSLATION_SERVICES => {
                 self.action = Some(SettingsAction::TranslationServices);
                 true
             }
-            42 => self.cycle_language(1),
-            43 => {
+            ROW_CAST => {
+                self.action = Some(SettingsAction::Cast);
+                true
+            }
+            ROW_CAST_RECEIVE => {
+                self.settings.cast_receive = !self.settings.cast_receive;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            ROW_REMOTE => {
+                self.settings.remote_enabled = !self.settings.remote_enabled;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            ROW_EXPORT_BACKUP => {
+                self.action = Some(SettingsAction::ExportBackup);
+                true
+            }
+            ROW_IMPORT_BACKUP => {
+                self.action = Some(SettingsAction::ImportBackup);
+                true
+            }
+            ROW_CLEAR_HISTORY => {
+                self.action = Some(SettingsAction::ClearHistory);
+                true
+            }
+            ROW_CLEAR_FAVORITES => {
+                self.action = Some(SettingsAction::ClearFavorites);
+                true
+            }
+            ROW_INCOGNITO => {
+                self.settings.incognito = !self.settings.incognito;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
+            ROW_CONFIG_URL => {
+                self.action = Some(SettingsAction::ConfigUrl);
+                true
+            }
+            ROW_RELOAD_CONFIG => {
+                self.action = Some(SettingsAction::ReloadConfig);
+                true
+            }
+            ROW_PLUGINS => {
+                self.action = Some(SettingsAction::Plugins);
+                true
+            }
+            ROW_USER_AGENT => {
+                self.action = Some(SettingsAction::UserAgent);
+                true
+            }
+            ROW_THEME => self.cycle_theme(1),
+            ROW_LANGUAGE => self.cycle_language(1),
+            ROW_AUTO_UPDATE => {
                 self.settings.update = !self.settings.update;
                 self.action = Some(SettingsAction::Changed);
                 true
             }
-            44 => {
+            ROW_CHECK_UPDATE => {
                 self.action = Some(SettingsAction::CheckUpdate);
+                true
+            }
+            ROW_SOURCES => {
+                self.action = Some(SettingsAction::Sources);
                 true
             }
             _ => false,
         }
     }
 
-    /// 左右键：开关或倍速档位。
+    /// 左右键：开关或档位切换；一级分组页与破坏性行不响应。
     pub fn cycle(&mut self, step: i32) -> bool {
-        match self.cursor.index() {
-            0 | 1 | 11 | 12 | 14 | 21 | 22 | 23 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 43 => {
-                self.activate()
-            }
-            2 => self.cycle_speed(step),
-            15 => self.cycle_scale(step),
-            16 => self.cycle_subtitle_size(step),
-            17 => self.cycle_subtitle_bottom(step),
-            18 => self.cycle_danmaku_scale(step),
-            19 => self.cycle_danmaku_alpha(step),
-            20 => self.cycle_danmaku_seconds(step),
-            24 => self.cycle_theme(step),
-            40 => self.cycle_translate_lang(step),
-            42 => self.cycle_language(step),
+        let Some(row) = self.cursor_row() else {
+            return false;
+        };
+        if is_destructive(row) {
+            return false;
+        }
+        self.armed = None;
+        match row {
+            ROW_DANMAKU
+            | ROW_SUBTITLE
+            | ROW_PRELOAD
+            | ROW_DANMAKU_SCROLL
+            | ROW_DANMAKU_TOP
+            | ROW_DANMAKU_BOTTOM
+            | ROW_LIVE_ACROSS
+            | ROW_LIVE_CHANGE
+            | ROW_LIVE_INVERT
+            | ROW_BOOT_LIVE
+            | ROW_DANMAKU_LOAD
+            | ROW_DANMAKU_AUTO
+            | ROW_DANMAKU_SPIDER_FIRST
+            | ROW_CAST_RECEIVE
+            | ROW_REMOTE
+            | ROW_INCOGNITO
+            | ROW_AUTO_UPDATE => self.activate_row(row),
+            ROW_SPEED => self.cycle_speed(step),
+            ROW_SCALE => self.cycle_scale(step),
+            ROW_SUBTITLE_SIZE => self.cycle_subtitle_size(step),
+            ROW_SUBTITLE_BOTTOM => self.cycle_subtitle_bottom(step),
+            ROW_DANMAKU_SIZE => self.cycle_danmaku_scale(step),
+            ROW_DANMAKU_ALPHA => self.cycle_danmaku_alpha(step),
+            ROW_DANMAKU_SECONDS => self.cycle_danmaku_seconds(step),
+            ROW_TRANSLATE_LANG => self.cycle_translate_lang(step),
+            ROW_THEME => self.cycle_theme(step),
+            ROW_LANGUAGE => self.cycle_language(step),
             _ => false,
         }
+    }
+
+    /// 破坏性操作是否已进入二次确认状态；视图据此显示「再次点击确认」。
+    #[must_use]
+    pub fn confirms(&self, row: usize) -> bool {
+        self.armed == Some(row)
     }
 
     fn toggle_danmaku_show_scroll(&mut self) -> bool {
@@ -1219,8 +1538,9 @@ impl SettingsState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let pal = theme.tv();
-        let index = self.cursor.index();
+        if self.page == SettingsPage::Main {
+            return self.main_view(theme);
+        }
         let rows = [
             (
                 pholix_ui::t!("settings.danmaku"),
@@ -1233,32 +1553,6 @@ impl SettingsState {
             (
                 pholix_ui::t!("settings.default_speed"),
                 format!("{:.2}x", self.settings.speed),
-            ),
-            (pholix_ui::t!("settings.reload_config"), String::new()),
-            (pholix_ui::t!("settings.clear_history"), String::new()),
-            (pholix_ui::t!("settings.clear_favorites"), String::new()),
-            (pholix_ui::t!("settings.cast_device"), String::new()),
-            (
-                pholix_ui::t!("settings.cast_receive"),
-                on_off(self.settings.cast_receive),
-            ),
-            (pholix_ui::t!("settings.export_backup"), String::new()),
-            (pholix_ui::t!("settings.import_backup"), String::new()),
-            (
-                pholix_ui::t!("settings.subtitle_keys"),
-                key_summary(&self.settings),
-            ),
-            (
-                pholix_ui::t!("settings.incognito"),
-                on_off(self.settings.incognito),
-            ),
-            (
-                pholix_ui::t!("settings.remote"),
-                on_off(self.settings.remote_enabled),
-            ),
-            (
-                pholix_ui::t!("settings.config_url"),
-                config_summary(&self.settings),
             ),
             (
                 pholix_ui::t!("settings.preload_next"),
@@ -1307,15 +1601,6 @@ impl SettingsState {
                 on_off(self.settings.danmaku_show_bottom),
             ),
             (
-                pholix_ui::t!("settings.theme"),
-                theme_label(self.theme()).to_owned(),
-            ),
-            (pholix_ui::t!("settings.plugins"), String::new()),
-            (
-                pholix_ui::t!("settings.user_agent"),
-                ua_summary(&self.settings),
-            ),
-            (
                 pholix_ui::t!("settings.live_across"),
                 on_off(self.settings.live_across),
             ),
@@ -1352,6 +1637,10 @@ impl SettingsState {
                 subtitle_services_summary(&self.settings),
             ),
             (
+                pholix_ui::t!("settings.subtitle_keys"),
+                key_summary(&self.settings),
+            ),
+            (
                 pholix_ui::t!("settings.subtitle_font"),
                 font_summary(&self.settings.subtitle_font_file),
             ),
@@ -1369,6 +1658,37 @@ impl SettingsState {
                 pholix_ui::t!("settings.translation_services"),
                 translation_services_summary(&self.settings),
             ),
+            (pholix_ui::t!("settings.cast_device"), String::new()),
+            (
+                pholix_ui::t!("settings.cast_receive"),
+                on_off(self.settings.cast_receive),
+            ),
+            (
+                pholix_ui::t!("settings.remote"),
+                on_off(self.settings.remote_enabled),
+            ),
+            (pholix_ui::t!("settings.export_backup"), String::new()),
+            (pholix_ui::t!("settings.import_backup"), String::new()),
+            (pholix_ui::t!("settings.clear_history"), String::new()),
+            (pholix_ui::t!("settings.clear_favorites"), String::new()),
+            (
+                pholix_ui::t!("settings.incognito"),
+                on_off(self.settings.incognito),
+            ),
+            (
+                pholix_ui::t!("settings.config_url"),
+                config_summary(&self.settings),
+            ),
+            (pholix_ui::t!("settings.reload_config"), String::new()),
+            (pholix_ui::t!("settings.plugins"), String::new()),
+            (
+                pholix_ui::t!("settings.user_agent"),
+                ua_summary(&self.settings),
+            ),
+            (
+                pholix_ui::t!("settings.theme"),
+                theme_label(self.theme()).to_owned(),
+            ),
             (
                 pholix_ui::t!("settings.language"),
                 pholix_ui::i18n::language_label(&self.settings.language),
@@ -1378,36 +1698,72 @@ impl SettingsState {
                 on_off(self.settings.update),
             ),
             (pholix_ui::t!("settings.check_update"), String::new()),
+            (pholix_ui::t!("settings.manage_sources"), String::new()),
+            (pholix_ui::t!("settings.advanced"), String::new()),
         ];
+        let selected = self.cursor_row();
         let mut body = col().w_full().gap(2.0);
-        for (row, (name, value)) in rows.into_iter().enumerate() {
-            if let Some(title) = section_title(row) {
-                body = body.child(pholix_ui::section_header(
-                    &format!("settings-section-{row}"),
-                    title,
-                    None,
-                    theme,
-                ));
-            }
-            body = body.child(pholix_ui::setting_row(
+        for &row in rows_of(self.page) {
+            let (name, value) = &rows[row];
+            let (value, tone) = if self.confirms(row) {
+                (
+                    pholix_ui::t!("settings.confirm_again").to_owned(),
+                    pholix_ui::RowTone::Danger,
+                )
+            } else if is_destructive(row) {
+                (value.clone(), pholix_ui::RowTone::Danger)
+            } else {
+                (value.clone(), pholix_ui::RowTone::Normal)
+            };
+            body = body.child(pholix_ui::setting_row_toned(
                 name,
                 &value,
-                row == index,
+                selected == Some(row),
+                tone,
                 format!("setting-{row}"),
                 theme,
                 pholix_ui::Tap::Settings(row),
             ));
         }
-        body = body.child(
-            text(pholix_ui::t!("settings.help"))
-                .key("settings-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted),
-        );
-        if !self.note.is_empty() {
+        body = body.child(self.footer(theme));
+        pholix_ui::page(page_label(self.page), theme, body)
+    }
+
+    /// 一级设置：四个分组入口（播放与字幕 / 内容源 / 数据与同步 / 关于）。
+    fn main_view(&self, theme: &pholix_ui::Theme) -> El {
+        let selected = self.cursor.selected();
+        let mut body = col().w_full().gap(8.0);
+        for (index, page) in MAIN_PAGES.into_iter().enumerate() {
+            body = body.child(pholix_ui::setting_row(
+                page_label(page),
+                "›",
+                selected == Some(index),
+                format!("settings-group-{index}"),
+                theme,
+                pholix_ui::Tap::SettingsGroup(index),
+            ));
+        }
+        if pholix_ui::responsive::show_shortcuts() {
+            let pal = theme.tv();
             body = body.child(
+                text(pholix_ui::t!("settings.help"))
+                    .key("settings-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_faint),
+            );
+        }
+        body = body.child(self.footer(theme));
+        pholix_ui::tab_page(pholix_ui::t!("settings.title"), theme, body)
+    }
+
+    /// 页脚：一次性提示（备份结果、默认字体等）。
+    fn footer(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
+        let mut footer = col().w_full().gap(6.0);
+        if !self.note.is_empty() {
+            footer = footer.child(
                 text(self.note.clone())
                     .key("settings-note")
                     .w_full()
@@ -1416,23 +1772,16 @@ impl SettingsState {
                     .color(pal.ink_muted),
             );
         }
-        pholix_ui::page(pholix_ui::t!("settings.title"), theme, body)
+        footer
     }
 }
 
-/// 设置页分节标题：只插在已有行号边界上，不改动 `Tap::Settings(row)` 的下标。
-fn section_title(row: usize) -> Option<&'static str> {
-    match row {
-        0 => Some(pholix_ui::t!("settings.section_playback")),
-        3 => Some(pholix_ui::t!("settings.section_data")),
-        11 => Some(pholix_ui::t!("settings.section_privacy")),
-        14 => Some(pholix_ui::t!("settings.section_experience")),
-        25 => Some(pholix_ui::t!("settings.section_extensions")),
-        27 => Some(pholix_ui::t!("settings.section_live")),
-        31 => Some(pholix_ui::t!("settings.section_content")),
-        42 => Some(pholix_ui::t!("settings.section_app")),
-        _ => None,
-    }
+/// 清空记录、恢复备份会覆盖本机数据：需要二次确认并标危险色。
+fn is_destructive(row: usize) -> bool {
+    matches!(
+        row,
+        ROW_IMPORT_BACKUP | ROW_CLEAR_HISTORY | ROW_CLEAR_FAVORITES
+    )
 }
 
 /// 字幕翻译目标语言的自称。
@@ -1715,14 +2064,16 @@ impl SubtitleServicesState {
                 pholix_ui::Tap::SubtitleService(row),
             ));
         }
-        body = body.child(
-            text(pholix_ui::t!("settings.subtitle_sites_footer"))
-                .key("subtitle-services-footer")
-                .w_full()
-                .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("settings.subtitle_sites_footer"))
+                    .key("subtitle-services-footer")
+                    .w_full()
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), theme, body)
     }
 }
@@ -1870,14 +2221,16 @@ impl SubtitleKeysState {
             theme,
             pholix_ui::Tap::SaveEdit,
         )));
-        body = body.child(
-            text(pholix_ui::t!("settings.subtitle_keys_footer"))
-                .key("keys-footer")
-                .w_full()
-                .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("settings.subtitle_keys_footer"))
+                    .key("keys-footer")
+                    .w_full()
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), theme, body)
     }
 }
@@ -2105,12 +2458,14 @@ impl TranslationServicesState {
                     .color(t.text_secondary),
             );
         }
-        body = body.child(
-            text(pholix_ui::t!("settings.translation_services_footer"))
-                .key("translation-services-footer")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("settings.translation_services_footer"))
+                    .key("translation-services-footer")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(pholix_ui::t!("settings.translation_services"), theme, body)
     }
 }
@@ -2334,12 +2689,14 @@ impl ChatGptAccountState {
                     .color(t.text_secondary),
             );
         }
-        body = body.child(
-            text(pholix_ui::t!("settings.chatgpt_footer"))
-                .key("chatgpt-account-footer")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("settings.chatgpt_footer"))
+                    .key("chatgpt-account-footer")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), theme, body)
     }
 }
@@ -2704,12 +3061,14 @@ impl TranslationServiceEditState {
             theme,
             pholix_ui::Tap::SaveEdit,
         )));
-        body = body.child(
-            text(pholix_ui::t!("settings.translation_edit_footer"))
-                .key("translation-edit-footer")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("settings.translation_edit_footer"))
+                    .key("translation-edit-footer")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(
             &pholix_ui::tf!(
                 "settings.translation_edit_title",
@@ -2819,7 +3178,7 @@ impl TextSettingState {
     ) -> El {
         let t = rune::tok::theme(theme.is_dark());
         let (title, key, help, footer) = self.copy();
-        let body = col()
+        let mut body = col()
             .w_full()
             .gap(8.0)
             .child(
@@ -2852,13 +3211,15 @@ impl TextSettingState {
                 format!("{key}-save"),
                 theme,
                 pholix_ui::Tap::SaveEdit,
-            ))
-            .child(
+            ));
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
                 text(footer)
                     .key(format!("{key}-footer"))
                     .font(type_::LABEL)
                     .color(t.text_secondary),
             );
+        }
         pholix_ui::page(title, theme, body)
     }
 }
@@ -2991,7 +3352,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(45), "越界选择被拒绝");
+        assert!(!state.select(47), "越界选择被拒绝");
     }
 
     #[test]
@@ -3001,7 +3362,7 @@ mod tests {
             font_summary(&state.settings().subtitle_font_file),
             pholix_ui::t!("settings.default")
         );
-        assert!(state.select(36));
+        assert!(state.select(23));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleFont));
         let mut settings = state.settings();
@@ -3011,7 +3372,7 @@ mod tests {
             font_summary(&state.settings().subtitle_font_file),
             "思源黑体.ttf"
         );
-        assert!(state.select(37));
+        assert!(state.select(24));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert_eq!(state.settings().subtitle_font_file, "");
@@ -3022,7 +3383,7 @@ mod tests {
     #[test]
     fn danmaku_font_row_picks_and_resets_the_font() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(38));
+        assert!(state.select(25));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::DanmakuFont));
         let mut settings = state.settings();
@@ -3032,7 +3393,7 @@ mod tests {
             font_summary(&state.settings().danmaku_font_file),
             "弹幕体.otf"
         );
-        assert!(state.select(39));
+        assert!(state.select(26));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert_eq!(state.settings().danmaku_font_file, "");
@@ -3041,7 +3402,7 @@ mod tests {
     #[test]
     fn plugin_row_opens_the_manager() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(25));
+        assert!(state.select(39));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Plugins));
     }
@@ -3049,7 +3410,7 @@ mod tests {
     #[test]
     fn user_agent_row_opens_editor_and_summarizes_override() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(26));
+        assert!(state.select(40));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::UserAgent));
         state.set_user_agent("Custom/1.0".to_owned());
@@ -3069,7 +3430,7 @@ mod tests {
     #[test]
     fn scale_row_cycles_fit_stretch_crop() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(15));
+        assert!(state.select(4));
         assert_eq!(state.scale_mode(), 0);
         assert!(state.activate());
         assert_eq!(state.scale_mode(), 1);
@@ -3085,12 +3446,12 @@ mod tests {
         let mut state = SettingsState::new(Settings::default());
         assert_eq!(state.subtitle_size(), 100);
         assert_eq!(state.subtitle_bottom(), 44);
-        assert!(state.select(16));
+        assert!(state.select(5));
         assert!(state.activate());
         assert_eq!(state.subtitle_size(), 125);
         assert!(state.cycle(1));
         assert_eq!(state.subtitle_size(), 150);
-        assert!(state.select(17));
+        assert!(state.select(6));
         assert!(state.activate());
         assert_eq!(state.subtitle_bottom(), 60);
         assert!(state.cycle(-1));
@@ -3099,12 +3460,12 @@ mod tests {
         assert_eq!(state.subtitle_size(), 175);
         state.set_subtitle_bottom(0);
         assert_eq!(state.subtitle_bottom(), 20);
-        assert!(state.select(18));
+        assert!(state.select(7));
         assert!(state.activate());
         assert_eq!(state.danmaku_scale(), 125);
         assert!(state.cycle(-1));
         assert_eq!(state.danmaku_scale(), 100);
-        assert!(state.select(19));
+        assert!(state.select(8));
         assert!(state.activate());
         assert_eq!(state.danmaku_alpha(), 40);
         assert!(state.cycle(-1));
@@ -3113,14 +3474,14 @@ mod tests {
         assert_eq!(state.danmaku_scale(), 150);
         state.set_danmaku_alpha(0);
         assert_eq!(state.danmaku_alpha(), 40);
-        assert!(state.select(20));
+        assert!(state.select(9));
         assert!(state.activate());
         assert_eq!(state.danmaku_seconds(), 10);
         assert!(state.cycle(-1));
         assert_eq!(state.danmaku_seconds(), 8);
         state.set_danmaku_seconds(1);
         assert_eq!(state.danmaku_seconds(), 4);
-        assert!(state.select(24));
+        assert!(state.select(41));
         assert!(state.activate());
         assert_eq!(state.theme(), 1);
         assert!(state.cycle(1));
@@ -3136,11 +3497,11 @@ mod tests {
         let mut state = SettingsState::new(Settings::default());
         for (row, get) in [
             (
-                21_usize,
+                10_usize,
                 SettingsState::danmaku_show_scroll as fn(&SettingsState) -> bool,
             ),
-            (22, SettingsState::danmaku_show_top),
-            (23, SettingsState::danmaku_show_bottom),
+            (11, SettingsState::danmaku_show_top),
+            (12, SettingsState::danmaku_show_bottom),
         ] {
             assert!(state.select(row));
             assert!(get(&state));
@@ -3172,7 +3533,7 @@ mod tests {
     #[test]
     fn remote_row_toggles_its_own_flag() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(12));
+        assert!(state.select(31));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().remote_enabled);
@@ -3183,7 +3544,7 @@ mod tests {
     #[test]
     fn config_row_opens_editor_and_summarizes_the_host() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(13));
+        assert!(state.select(37));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ConfigUrl));
         assert_eq!(config_summary(&state.settings()), "");
@@ -3207,20 +3568,103 @@ mod tests {
     #[test]
     fn toggles_preferences_and_reports_changes() {
         let mut state = SettingsState::new(Settings::default());
+        assert!(state.select(ROW_DANMAKU));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(!state.settings().danmaku);
-        assert!(state.move_down());
+        assert!(state.select(ROW_SUBTITLE));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(!state.settings().subtitle);
     }
 
     #[test]
+    fn main_page_lists_four_groups_and_enter_opens_one() {
+        let mut state = SettingsState::new(Settings::default());
+        assert_eq!(state.page(), SettingsPage::Main);
+        assert!(state.move_down());
+        assert!(state.move_down());
+        assert!(state.activate());
+        assert_eq!(state.page(), SettingsPage::Data);
+        assert!(state.cursor_row().is_some());
+        assert!(state.back_page());
+        assert_eq!(state.page(), SettingsPage::Main);
+        assert!(!state.back_page(), "一级再返回交给外壳");
+        assert!(state.open_group(1));
+        assert_eq!(state.page(), SettingsPage::Sources);
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Sources));
+        assert!(!state.open_group(4), "越界分组被拒绝");
+    }
+
+    #[test]
+    fn sources_page_stays_short_and_opens_advanced() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(state.open_group(1));
+        assert_eq!(state.page(), SettingsPage::Sources);
+        assert!(
+            rows_of(state.page()).len() <= 10,
+            "内容源子页首屏 ≤10 行，实际 {}",
+            rows_of(state.page()).len()
+        );
+        assert!(rows_of(state.page()).contains(&ROW_ADVANCED));
+        assert!(
+            !rows_of(state.page()).contains(&ROW_CONFIG_URL),
+            "配置地址属于高级设置，不出现在内容源首屏"
+        );
+        assert!(
+            rows_of(SettingsPage::Advanced).contains(&ROW_CONFIG_URL),
+            "配置地址收进高级设置"
+        );
+        // 走到「高级设置」行并 Enter：进入高级子页。
+        while state.cursor_row() != Some(ROW_ADVANCED) {
+            assert!(state.move_down());
+        }
+        assert!(state.activate());
+        assert_eq!(state.page(), SettingsPage::Advanced);
+        for row in [ROW_USER_AGENT, ROW_LIVE_ACROSS, ROW_SUBTITLE_FONT] {
+            assert!(rows_of(state.page()).contains(&row), "高级子页应包含 {row}");
+        }
+        // 返回层级：高级 → 内容源 → 一级。
+        assert!(state.back_page());
+        assert_eq!(state.page(), SettingsPage::Sources);
+        assert!(state.back_page());
+        assert_eq!(state.page(), SettingsPage::Main);
+        assert!(!state.back_page());
+        // 每行仍只有一个归属组页：直接按行号选择会切到对应页。
+        assert!(state.select(ROW_USER_AGENT));
+        assert_eq!(state.page(), SettingsPage::Advanced);
+        assert_eq!(state.cursor_row(), Some(ROW_USER_AGENT));
+        assert!(state.select(ROW_THEME));
+        assert_eq!(state.page(), SettingsPage::About);
+    }
+
+    #[test]
+    fn main_view_shows_only_the_four_groups() {
+        fn render(
+            state: &(SettingsState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(SettingsState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (
+            SettingsState::new(Settings::default()),
+            pholix_ui::Taps::new(),
+        );
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for index in 0..4 {
+            assert!(rt.find(&format!("settings-group-{index}")).is_some());
+        }
+        assert!(rt.find("setting-0").is_none(), "一级不直接展示 45 个设置项");
+        rt.click("settings-group-1");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::SettingsGroup(1)]);
+    }
+
+    #[test]
     fn cycles_speed_in_both_directions() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.move_down());
-        assert!(state.move_down());
+        assert!(state.select(ROW_SPEED));
         assert!(state.cycle(1));
         assert!((state.settings().speed - 1.25).abs() < f32::EPSILON);
         assert!(state.cycle(-1));
@@ -3232,32 +3676,57 @@ mod tests {
     #[test]
     fn last_row_starts_casting() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..6 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_CAST));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Cast));
     }
 
     #[test]
-    fn backup_rows_report_actions() {
+    fn backup_rows_report_actions_and_import_needs_confirmation() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..8 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_EXPORT_BACKUP));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ExportBackup));
-        assert!(state.move_down());
+        assert!(state.select(ROW_IMPORT_BACKUP));
+        // 第一次只进入待确认态，不覆盖本机数据。
         assert!(state.activate());
+        assert!(state.confirms(ROW_IMPORT_BACKUP));
+        assert_eq!(state.take_action(), None);
+        // 再次触发才真正恢复。
+        assert!(state.activate());
+        assert!(!state.confirms(ROW_IMPORT_BACKUP));
         assert_eq!(state.take_action(), Some(SettingsAction::ImportBackup));
+    }
+
+    #[test]
+    fn destructive_rows_require_a_second_confirmation() {
+        let mut state = SettingsState::new(Settings::default());
+        for (row, action) in [
+            (ROW_CLEAR_HISTORY, SettingsAction::ClearHistory),
+            (ROW_CLEAR_FAVORITES, SettingsAction::ClearFavorites),
+        ] {
+            assert!(state.select(row));
+            assert!(state.activate());
+            assert!(state.confirms(row), "第一次触发只进入确认态");
+            assert_eq!(state.take_action(), None);
+            assert!(!state.cycle(1), "破坏性行不响应左右键");
+            assert!(state.activate());
+            assert!(!state.confirms(row));
+            assert_eq!(state.take_action(), Some(action));
+        }
+        // 移走光标会取消待确认，不会在回来时误触发。
+        assert!(state.select(ROW_CLEAR_HISTORY));
+        assert!(state.activate());
+        assert!(state.confirms(ROW_CLEAR_HISTORY));
+        assert!(state.move_down());
+        assert!(!state.confirms(ROW_CLEAR_HISTORY));
+        assert_eq!(state.take_action(), None);
     }
 
     #[test]
     fn receive_row_toggles_and_reports_a_preference_change() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..7 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_CAST_RECEIVE));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().cast_receive);
@@ -3266,9 +3735,7 @@ mod tests {
     #[test]
     fn key_row_opens_editor_and_counts_configured_sites() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..10 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_SUBTITLE_KEYS));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleKeys));
         assert_eq!(key_count(&state.settings()), 0);
@@ -3298,9 +3765,7 @@ mod tests {
     #[test]
     fn incognito_row_toggles_and_reports_a_change() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..11 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_INCOGNITO));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().incognito);
@@ -3309,7 +3774,7 @@ mod tests {
     #[test]
     fn preload_row_toggles_and_reports_a_change() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(14));
+        assert!(state.select(ROW_PRELOAD));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().preload_next);
@@ -3323,17 +3788,17 @@ mod tests {
         assert!(state.settings().live_across);
         assert!(state.settings().live_change);
         assert!(!state.settings().live_invert);
-        assert!(state.select(27));
+        assert!(state.select(13));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(!state.settings().live_across);
-        assert!(state.select(28));
+        assert!(state.select(14));
         assert!(state.cycle(1));
         assert!(!state.settings().live_change);
-        assert!(state.select(29));
+        assert!(state.select(15));
         assert!(state.activate());
         assert!(state.settings().live_invert);
-        assert!(state.select(30));
+        assert!(state.select(16));
         assert!(state.activate());
         assert!(state.settings().boot_live);
     }
@@ -3345,17 +3810,17 @@ mod tests {
         assert!(!state.settings().danmaku_auto);
         assert!(!state.settings().danmaku_spider_first);
         assert!(state.settings().danmaku_api_url.is_empty());
-        assert!(state.select(31));
+        assert!(state.select(17));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert!(state.settings().danmaku_load);
-        assert!(state.select(32));
+        assert!(state.select(18));
         assert!(state.cycle(1));
         assert!(state.settings().danmaku_auto);
-        assert!(state.select(33));
+        assert!(state.select(19));
         assert!(state.activate());
         assert!(state.settings().danmaku_spider_first);
-        assert!(state.select(34));
+        assert!(state.select(20));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::DanmakuApiUrl));
         let editor = TextSettingState::danmaku_api_url(" https://api.test/s?name={name} ");
@@ -3446,15 +3911,15 @@ mod tests {
     #[test]
     fn reports_maintenance_actions() {
         let mut state = SettingsState::new(Settings::default());
-        for _ in 0..3 {
-            assert!(state.move_down());
-        }
+        assert!(state.select(ROW_RELOAD_CONFIG));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ReloadConfig));
-        assert!(state.move_down());
+        assert!(state.select(ROW_CLEAR_HISTORY));
+        assert!(state.activate());
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ClearHistory));
-        assert!(state.move_down());
+        assert!(state.select(ROW_CLEAR_FAVORITES));
+        assert!(state.activate());
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::ClearFavorites));
     }
@@ -3462,7 +3927,7 @@ mod tests {
     fn translate_language_row_cycles_targets() {
         let mut state = SettingsState::new(Settings::default());
         assert_eq!(state.settings().subtitle_translate_lang, "zh-CN");
-        assert!(state.select(40));
+        assert!(state.select(27));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Changed));
         assert_eq!(state.settings().subtitle_translate_lang, "en");
@@ -3598,7 +4063,7 @@ mod tests {
                 &[("ready", &5), ("total", &9)]
             )
         );
-        assert!(state.select(35));
+        assert!(state.select(21));
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::SubtitleServices));
     }
@@ -3873,7 +4338,7 @@ mod tests {
     fn translation_services_row_opens_the_page_and_edits_or_toggles() {
         use pholix_subtitle::translate::Service;
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.select(41));
+        assert!(state.select(28));
         assert!(state.activate());
         assert_eq!(
             state.take_action(),

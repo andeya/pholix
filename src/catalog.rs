@@ -51,32 +51,74 @@ pub enum Loaded {
     Failed(String),
 }
 
+/// 流式跨站搜索事件：每个站点返回即发一批 `Batch`，等待结束（全部返回或超时）发 `Done`。
+#[derive(Debug)]
+pub enum SearchEvent {
+    Batch(Vec<SearchHit>),
+    Done,
+}
+
+/// 流式搜索最长等待：慢站不再阻塞首屏，到点结束等待，迟到结果丢弃。
+pub const SEARCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(12);
+
+/// 同步取站点首页（首页聚合与 `home` 共用）。
+fn fetch_home_page(site: &Site) -> Result<VodResult, pholix_spider::SpiderError> {
+    if pholix_spider::plain::is_spider(site) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut result = js_spider::home(site)?;
+            pholix_spider::set_types(site, &mut result);
+            return Ok(result);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err(pholix_spider::SpiderError::new(
+                "Web 宿主暂不支持 JS 插件站点",
+            ));
+        }
+    }
+    let mut site = request_site(site.clone());
+    let mut result = with_client(|client| {
+        pholix_spider::plain::fetch_ext(client, &mut site);
+        let query = pholix_spider::plain::home_query(&site)?;
+        let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+        pholix_spider::plain::fetch_pic(client, &site, result)
+    })?;
+    pholix_spider::set_types(&site, &mut result);
+    Ok(result)
+}
+
+/// 同步取分类第一页（首页聚合与 `category` 共用）。
+fn fetch_category_page(
+    site: &Site,
+    tid: &str,
+    extend: &std::collections::BTreeMap<String, String>,
+) -> Result<VodResult, pholix_spider::SpiderError> {
+    let page = "1".to_owned();
+    if pholix_spider::plain::is_spider(site) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            return js_spider::category(site, tid, &page, extend);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err(pholix_spider::SpiderError::new(
+                "Web 宿主暂不支持 JS 插件站点",
+            ));
+        }
+    }
+    let site = request_site(site.clone());
+    let query = pholix_spider::plain::category_query(&site, tid, &page, extend)?;
+    with_client(|client| {
+        let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+        pholix_spider::plain::fetch_pic(client, &site, result)
+    })
+}
+
 /// 首页：分类与推荐列表。
 pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        if pholix_spider::plain::is_spider(&site) {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let mut result = js_spider::home(&site)?;
-                pholix_spider::set_types(&site, &mut result);
-                return Ok(Loaded::Page(Box::new(result)));
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                return Err(pholix_spider::SpiderError::new(
-                    "Web 宿主暂不支持 JS 插件站点",
-                ));
-            }
-        }
-        let mut site = request_site(site);
-        let mut result = with_client(|client| {
-            pholix_spider::plain::fetch_ext(client, &mut site);
-            let query = pholix_spider::plain::home_query(&site)?;
-            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
-            pholix_spider::plain::fetch_pic(client, &site, result)
-        })?;
-        pholix_spider::set_types(&site, &mut result);
-        Ok(Loaded::Page(Box::new(result)))
+        fetch_home_page(&site).map(|result| Loaded::Page(Box::new(result)))
     })
 }
 
@@ -108,6 +150,250 @@ pub fn category(
             with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?;
         Ok(Loaded::Page(Box::new(result)))
     })
+}
+
+/// 首页聚合：站点数上限。
+pub const FEED_SITE_LIMIT: usize = 4;
+/// 首页聚合：货架数上限。
+pub const FEED_SHELF_LIMIT: usize = 3;
+/// 首页聚合：每个货架的影片数上限。
+pub const FEED_ITEM_LIMIT: usize = 12;
+/// 首页聚合：每个站点取几个分类。
+const FEED_CATEGORY_LIMIT: usize = 2;
+/// 首页聚合最长等待；任一站点先到先上屏，慢站不阻塞首屏，但给移动网络留足余量。
+pub const FEED_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 首页货架的一条影片：带来源站点，点击直达详情。
+#[derive(Debug, Clone)]
+pub struct FeedItem {
+    pub site: Site,
+    pub vod: Vod,
+}
+
+/// 首页一个货架。
+#[derive(Debug, Clone)]
+pub struct FeedShelf {
+    pub title: String,
+    pub items: Vec<FeedItem>,
+}
+
+/// 首页内容流事件：每次站点返回都发一份合并后的全量货架快照。
+#[derive(Debug)]
+pub struct FeedEvent {
+    pub shelves: Vec<FeedShelf>,
+}
+
+/// 首页内容流：并发取每个站点的首页与首分类，到达即合并上屏，总等待有上限。
+///
+/// 站点失败静默跳过；全部失败时通道断开，由调用方落到空态。
+pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedEvent>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // 直连站点优先：插件站点启动慢、依赖远端源码，放后面兜底。
+        let mut targets: Vec<Site> = sites
+            .into_iter()
+            .filter(|site| !site.api.trim().is_empty())
+            .collect();
+        targets.sort_by_key(pholix_spider::plain::is_spider);
+        targets.truncate(FEED_SITE_LIMIT);
+        if targets.is_empty() {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("pholix-feed".to_owned())
+            .spawn(move || {
+                let (site_tx, site_rx) = mpsc::channel::<Vec<FeedShelf>>();
+                for site in targets {
+                    let site_tx = site_tx.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("pholix-feed-site".to_owned())
+                        .spawn(move || {
+                            let shelves = feed_shelves_for_site(&site);
+                            if !shelves.is_empty() {
+                                let _ = site_tx.send(shelves);
+                            }
+                        });
+                }
+                drop(site_tx);
+                let mut shelves: Vec<FeedShelf> = Vec::new();
+                let deadline = std::time::Instant::now() + FEED_DEADLINE;
+                loop {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let Ok(incoming) = site_rx.recv_timeout(remaining) else {
+                        break;
+                    };
+                    merge_feed_shelves(&mut shelves, incoming);
+                    if tx
+                        .send(FeedEvent {
+                            shelves: shelves.clone(),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                }
+            })
+            .ok()?;
+        Some(rx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (sites, wake);
+        None
+    }
+}
+
+/// 单站点可提供的货架：首页自带列表进「推荐」，再按常见分类取第一页。
+#[cfg(not(target_arch = "wasm32"))]
+fn feed_shelves_for_site(site: &Site) -> Vec<FeedShelf> {
+    let mut shelves = Vec::new();
+    let Ok(home) = fetch_home_page(site) else {
+        return shelves;
+    };
+    if !home.list.is_empty() {
+        shelves.push(FeedShelf {
+            title: pholix_ui::t!("home.shelf_recommend").to_owned(),
+            items: feed_items(site, home.list),
+        });
+    }
+    for category in pick_feed_categories(&home.categories) {
+        let extend = category_extend(category);
+        let Ok(page) = fetch_category_page(site, &category.type_id, &extend) else {
+            continue;
+        };
+        let items = feed_items(site, page.list);
+        if !items.is_empty() {
+            shelves.push(FeedShelf {
+                title: category.type_name.clone(),
+                items,
+            });
+        }
+    }
+    shelves
+}
+
+/// 分类默认筛选：与分类页初始选中一致，每个筛选取第一个可用值。
+fn category_extend(
+    category: &pholix_core::model::Category,
+) -> std::collections::BTreeMap<String, String> {
+    category
+        .filters
+        .iter()
+        .filter_map(|filter| {
+            if filter.key.is_empty() {
+                return None;
+            }
+            let value = filter.value.iter().find(|value| !value.v.is_empty())?;
+            Some((filter.key.clone(), value.v.clone()))
+        })
+        .collect()
+}
+
+/// 货架影片入库前的清洗：无 id/无名的条目丢弃，最多取 [`FEED_ITEM_LIMIT`] 条。
+#[cfg(not(target_arch = "wasm32"))]
+fn feed_items(site: &Site, list: Vec<Vod>) -> Vec<FeedItem> {
+    list.into_iter()
+        .filter(|vod| !vod.vod_id.trim().is_empty() && !vod.vod_name.trim().is_empty())
+        .take(FEED_ITEM_LIMIT)
+        .map(|vod| FeedItem {
+            site: site.clone(),
+            vod,
+        })
+        .collect()
+}
+
+/// 分类挑选：先按常见视频分类关键词，最多取 [`FEED_CATEGORY_LIMIT`] 个，不足再补前几个可用分类。
+fn pick_feed_categories(
+    categories: &[pholix_core::model::Category],
+) -> Vec<&pholix_core::model::Category> {
+    const KEYWORDS: [&str; 6] = ["电影", "剧集", "电视剧", "连续剧", "动漫", "综艺"];
+    let usable = |category: &&pholix_core::model::Category| {
+        !category.type_id.is_empty() && !category.type_name.is_empty()
+    };
+    let mut picked: Vec<&pholix_core::model::Category> = Vec::new();
+    for keyword in KEYWORDS {
+        if picked.len() >= FEED_CATEGORY_LIMIT {
+            break;
+        }
+        if let Some(category) = categories
+            .iter()
+            .filter(usable)
+            .find(|category| category.type_name.contains(keyword))
+            && !picked
+                .iter()
+                .any(|existing| existing.type_id == category.type_id)
+        {
+            picked.push(category);
+        }
+    }
+    for category in categories.iter().filter(usable) {
+        if picked.len() >= FEED_CATEGORY_LIMIT {
+            break;
+        }
+        if !picked
+            .iter()
+            .any(|existing| existing.type_id == category.type_id)
+        {
+            picked.push(category);
+        }
+    }
+    picked
+}
+
+/// 把一批货架合并进现有货架：同名货架合并、片名去重、按条数取前几个。
+fn merge_feed_shelves(shelves: &mut Vec<FeedShelf>, incoming: Vec<FeedShelf>) {
+    for shelf in incoming {
+        let title = shelf.title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        if !shelves
+            .iter()
+            .any(|existing| existing.title.eq_ignore_ascii_case(title))
+        {
+            shelves.push(FeedShelf {
+                title: title.to_owned(),
+                items: Vec::new(),
+            });
+        }
+        let Some(target) = shelves
+            .iter_mut()
+            .find(|existing| existing.title.eq_ignore_ascii_case(title))
+        else {
+            continue;
+        };
+        for item in shelf.items {
+            if target.items.len() >= FEED_ITEM_LIMIT {
+                break;
+            }
+            let name = item.vod.vod_name.trim().to_lowercase();
+            if name.is_empty()
+                || item.vod.vod_id.trim().is_empty()
+                || target
+                    .items
+                    .iter()
+                    .any(|existing| existing.vod.vod_name.trim().to_lowercase() == name)
+            {
+                continue;
+            }
+            target.items.push(item);
+        }
+    }
+    shelves.retain(|shelf| !shelf.items.is_empty());
+    shelves.sort_by(|a, b| {
+        b.items
+            .len()
+            .cmp(&a.items.len())
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    shelves.truncate(FEED_SHELF_LIMIT);
 }
 
 /// 详情；载荷里没有 `list` 时返回空详情错误。
@@ -148,6 +434,23 @@ pub struct SearchHit {
     pub vod: Vod,
 }
 
+/// 单站搜索：JS 插件站点走 `js_spider`，其余直接请求站点；失败返回 `None`。
+#[cfg(not(target_arch = "wasm32"))]
+fn search_site(site: Site, keyword: &str) -> Option<(Site, VodResult)> {
+    let result = if pholix_spider::plain::is_spider(&site) {
+        js_spider::search(&site, keyword).ok()?
+    } else {
+        let site = request_site(site.clone());
+        let query = pholix_spider::plain::search_query(&site, keyword, false, "1").ok()?;
+        with_client(|client| {
+            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+            pholix_spider::plain::fetch_pic(client, &site, result)
+        })
+        .ok()?
+    };
+    Some((site, result))
+}
+
 /// 并发搜索所有可搜索的普通站点，结果按站点顺序合并；单站失败不影响其它站。
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_all(
@@ -166,23 +469,7 @@ pub fn search_all(
                 .into_iter()
                 .map(|site| {
                     let keyword = keyword.clone();
-                    scope.spawn(move || {
-                        let result = if pholix_spider::plain::is_spider(&site) {
-                            js_spider::search(&site, &keyword).ok()?
-                        } else {
-                            let site = request_site(site.clone());
-                            let query =
-                                pholix_spider::plain::search_query(&site, &keyword, false, "1")
-                                    .ok()?;
-                            with_client(|client| {
-                                let result =
-                                    pholix_spider::plain::fetch_result(client, &query, &site)?;
-                                pholix_spider::plain::fetch_pic(client, &site, result)
-                            })
-                            .ok()?
-                        };
-                        Some((site, result))
-                    })
+                    scope.spawn(move || search_site(site, &keyword))
                 })
                 .collect();
             for handle in handles {
@@ -197,6 +484,72 @@ pub fn search_all(
         });
         Ok(Loaded::Search(hits))
     })
+}
+
+/// 流式跨站搜索：任一站点返回即上屏，慢站不阻塞首屏；总等待上限 [`SEARCH_DEADLINE`]。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_all_stream(
+    sites: Vec<Site>,
+    keyword: String,
+    wake: Option<Waker>,
+) -> Option<Receiver<SearchEvent>> {
+    let targets: Vec<Site> = sites
+        .into_iter()
+        .filter(|site| site.searchable != Some(0))
+        .collect();
+    let (event_tx, event_rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("pholix-search".to_owned())
+        .spawn(move || {
+            let (site_tx, site_rx) = mpsc::channel::<Vec<SearchHit>>();
+            for site in targets {
+                let keyword = keyword.clone();
+                let site_tx = site_tx.clone();
+                let _ = std::thread::Builder::new()
+                    .name("pholix-search-site".to_owned())
+                    .spawn(move || {
+                        let Some((site, result)) = search_site(site, &keyword) else {
+                            return;
+                        };
+                        let hits: Vec<SearchHit> = result
+                            .list
+                            .into_iter()
+                            .map(|vod| SearchHit {
+                                site: site.clone(),
+                                vod,
+                            })
+                            .collect();
+                        if !hits.is_empty() {
+                            let _ = site_tx.send(hits);
+                        }
+                    });
+            }
+            drop(site_tx);
+            let deadline = std::time::Instant::now() + SEARCH_DEADLINE;
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match site_rx.recv_timeout(remaining) {
+                    Ok(hits) => {
+                        if event_tx.send(SearchEvent::Batch(hits)).is_err() {
+                            break;
+                        }
+                        if let Some(wake) = &wake {
+                            wake();
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = event_tx.send(SearchEvent::Done);
+            if let Some(wake) = &wake {
+                wake();
+            }
+        })
+        .ok()?;
+    Some(event_rx)
 }
 
 /// 浏览器目标按站点顺序搜索：单线程 wasm 无法开并发线程。
@@ -230,6 +583,63 @@ pub fn search_all(
         }
         Ok(Loaded::Search(hits))
     })
+}
+
+/// 浏览器单线程流式搜索：逐站点顺序发送批次，结束后发送 `Done`。
+#[cfg(target_arch = "wasm32")]
+pub fn search_all_stream(
+    sites: Vec<Site>,
+    keyword: String,
+    wake: Option<Waker>,
+) -> Option<Receiver<SearchEvent>> {
+    let (tx, rx) = mpsc::channel();
+    for site in sites.into_iter().filter(|site| site.searchable != Some(0)) {
+        if pholix_spider::plain::is_spider(&site) {
+            continue;
+        }
+        let site = request_site(site);
+        let Some(query) = pholix_spider::plain::search_query(&site, &keyword, false, "1").ok()
+        else {
+            continue;
+        };
+        let Ok(result) = with_client(|client| {
+            let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
+            pholix_spider::plain::fetch_pic(client, &site, result)
+        }) else {
+            continue;
+        };
+        let hits: Vec<SearchHit> = result
+            .list
+            .into_iter()
+            .map(|vod| SearchHit {
+                site: site.clone(),
+                vod,
+            })
+            .collect();
+        if !hits.is_empty() {
+            tx.send(SearchEvent::Batch(hits)).ok()?;
+        }
+    }
+    tx.send(SearchEvent::Done).ok()?;
+    if let Some(wake) = wake {
+        wake();
+    }
+    Some(rx)
+}
+
+/// 当前构建能否运行该点播源：直连站点总是支持；type 3 仅支持 JS/Python 插件。
+#[must_use]
+pub fn site_supported(site: &Site) -> bool {
+    if !pholix_spider::plain::is_spider(site) {
+        return true;
+    }
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    matches!(
+        pholix_spider::SpiderKind::detect(&site.api),
+        Some(pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python)
+    )
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
@@ -801,6 +1211,12 @@ mod js_spider {
             return Ok(cached.source.clone());
         }
         let fetch_api = super::convert_url(&site.api);
+        if !(fetch_api.starts_with("http://") || fetch_api.starts_with("https://")) {
+            return Err(SpiderError::new(pholix_ui::tf!(
+                "catalog.invalid_plugin_url",
+                ("api", &site.api)
+            )));
+        }
         let source = match super::with_client(|client| {
             client
                 .get_text(&fetch_api)
@@ -833,9 +1249,24 @@ mod js_spider {
         {
             return Ok(Arc::clone(spider));
         }
+        let kind = pholix_spider::SpiderKind::detect(&site.api).ok_or_else(|| {
+            SpiderError::new(pholix_ui::tf!(
+                "catalog.invalid_plugin_url",
+                ("api", &site.api)
+            ))
+        })?;
+        match kind {
+            pholix_spider::SpiderKind::Java => {
+                return Err(SpiderError::new(pholix_ui::t!("catalog.java_unsupported")));
+            }
+            pholix_spider::SpiderKind::Node => {
+                return Err(SpiderError::new(pholix_ui::t!("catalog.node_unsupported")));
+            }
+            pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python => {}
+        }
         let source = source_text(site, &key)?;
-        let spider = match pholix_spider::SpiderKind::detect(&site.api) {
-            Some(pholix_spider::SpiderKind::Python) => SharedSpider::Py(
+        let spider = match kind {
+            pholix_spider::SpiderKind::Python => SharedSpider::Py(
                 pholix_py::PySpider::spawn(
                     &source,
                     pholix_py::PySpiderOptions {
@@ -1372,7 +1803,6 @@ pub fn search_words(
 )]
 struct NetworkRules {
     hosts: Vec<String>,
-    doh: Vec<pholix_core::config::Doh>,
     proxy: Vec<pholix_core::config::Proxy>,
     headers: Vec<pholix_core::config::Header>,
 }
@@ -1381,7 +1811,6 @@ impl NetworkRules {
     fn from_vod(config: &pholix_core::config::VodConfig) -> Self {
         Self {
             hosts: config.hosts.clone(),
-            doh: config.doh.clone(),
             proxy: config.proxy.clone(),
             headers: config.headers.clone(),
         }
@@ -1390,7 +1819,6 @@ impl NetworkRules {
     fn from_live(config: &pholix_live::config::LiveConfig) -> Self {
         Self {
             hosts: config.hosts.clone(),
-            doh: config.doh.clone(),
             proxy: config.proxy.clone(),
             headers: config.headers.clone(),
         }
@@ -1492,12 +1920,8 @@ fn client_config(vod: &NetworkRules, live: &NetworkRules) -> pholix_net::http::C
                 hosts.insert(host.trim().to_owned(), ip.trim().to_owned());
             }
         }
-        let doh = vod.doh.iter().chain(&live.doh).find_map(|entry| {
-            if entry.url.is_empty() {
-                return None;
-            }
-            pholix_net::doh::DohConfig::new(&entry.url, &entry.ips).ok()
-        });
+        // 只在设置页由用户显式选择 DoH；配置里的 `doh` 列表不自动启用，
+        // 否则第一项不可达（如 dns.google 被墙）会让全部请求失败。
         let proxies = vod
             .proxy
             .iter()
@@ -1509,7 +1933,6 @@ fn client_config(vod: &NetworkRules, live: &NetworkRules) -> pholix_net::http::C
             .collect();
         pholix_net::http::ClientConfig {
             hosts,
-            doh,
             proxies,
             headers,
             ..pholix_net::http::ClientConfig::default()
@@ -1830,6 +2253,30 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn search_stream_emits_a_batch_then_done() {
+        let _plugin = plugin_lock::guard();
+        let site = site(serve_plugin());
+        let rx = search_all_stream(vec![site], "关键词".to_owned(), None).unwrap();
+        let mut hits = Vec::new();
+        let mut done = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(SearchEvent::Batch(batch)) => hits.extend(batch),
+                Ok(SearchEvent::Done) => {
+                    done = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(done, "流式搜索应以 Done 结束");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].vod.vod_name, "搜索:关键词");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn type3_home_prefers_non_empty_video_content() {
         let _plugin = plugin_lock::guard();
         const VIDEO_PLUGIN: &str = r#"
@@ -2038,10 +2485,6 @@ mod tests {
     fn client_config_merges_vod_and_live_network_rules() {
         let vod = NetworkRules {
             hosts: vec!["a.example=1.1.1.1".to_owned()],
-            doh: vec![pholix_core::config::Doh {
-                url: "https://dns.example/dns-query".to_owned(),
-                ..pholix_core::config::Doh::default()
-            }],
             proxy: vec![pholix_core::config::Proxy {
                 name: "vod".to_owned(),
                 hosts: vec!["a.example".to_owned()],
@@ -2057,7 +2500,6 @@ mod tests {
                 "a.example=2.2.2.2".to_owned(),
                 "b.example=3.3.3.3".to_owned(),
             ],
-            doh: Vec::new(),
             proxy: vec![pholix_core::config::Proxy {
                 name: "live".to_owned(),
                 hosts: vec!["b.example".to_owned()],
@@ -2084,7 +2526,10 @@ mod tests {
             config.headers[1].headers.get("Referer").map(String::as_str),
             Some("https://live.example")
         );
-        assert!(config.doh.is_some());
+        assert!(
+            config.doh.is_none(),
+            "配置里的 DoH 列表不自动启用，默认走系统 DNS"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2130,5 +2575,121 @@ mod word_tests {
         assert_eq!(parse_words(&format!("[{}]", items.join(","))).len(), 10);
         assert_eq!(escape_query("测试 a&b"), "%E6%B5%8B%E8%AF%95%20a%26b");
         assert!(suggest_words_url("测试").ends_with("key=%E6%B5%8B%E8%AF%95"));
+    }
+}
+
+#[cfg(test)]
+mod feed_tests {
+    use super::*;
+
+    fn vod(id: &str, name: &str) -> Vod {
+        Vod {
+            vod_id: id.to_owned(),
+            vod_name: name.to_owned(),
+            ..Vod::default()
+        }
+    }
+
+    fn shelf(title: &str, items: Vec<(&str, &str)>) -> FeedShelf {
+        FeedShelf {
+            title: title.to_owned(),
+            items: items
+                .into_iter()
+                .map(|(id, name)| FeedItem {
+                    site: Site {
+                        key: "a".to_owned(),
+                        ..Site::default()
+                    },
+                    vod: vod(id, name),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn merge_combines_same_title_dedupes_names_and_caps_items() {
+        let mut shelves = Vec::new();
+        merge_feed_shelves(
+            &mut shelves,
+            vec![shelf("电影", vec![("1", "甲"), ("2", "乙")])],
+        );
+        let owned: Vec<(String, String)> = [
+            ("3".to_owned(), "甲".to_owned()), // 同名去重
+            ("4".to_owned(), "丙".to_owned()),
+        ]
+        .into_iter()
+        .chain((0..20).map(|index| (format!("x{index}"), format!("新片{index}"))))
+        .collect();
+        let extra: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
+        merge_feed_shelves(&mut shelves, vec![shelf("电影", extra)]);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].items.len(), FEED_ITEM_LIMIT);
+        let names: Vec<&str> = shelves[0]
+            .items
+            .iter()
+            .map(|item| item.vod.vod_name.as_str())
+            .collect();
+        assert_eq!(&names[..3], ["甲", "乙", "丙"]);
+    }
+
+    #[test]
+    fn merge_keeps_the_three_biggest_shelves_and_drops_empty_ones() {
+        let mut shelves = Vec::new();
+        merge_feed_shelves(
+            &mut shelves,
+            vec![
+                shelf("小", vec![("1", "甲")]),
+                shelf("空", Vec::new()),
+                shelf("大", vec![("2", "乙"), ("3", "丙")]),
+                shelf("二", vec![("4", "丁"), ("5", "戊")]),
+                shelf("四", vec![("6", "己"), ("7", "庚")]),
+            ],
+        );
+        assert_eq!(shelves.len(), FEED_SHELF_LIMIT);
+        assert!(shelves.iter().all(|shelf| shelf.title != "空"));
+        assert!(shelves.iter().all(|shelf| shelf.title != "小"));
+    }
+
+    #[test]
+    fn pick_categories_prefers_common_video_names_and_falls_back_to_first_usable() {
+        let categories = vec![
+            pholix_core::model::Category {
+                type_id: "0".to_owned(),
+                type_name: "直播".to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+            pholix_core::model::Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+            pholix_core::model::Category {
+                type_id: "2".to_owned(),
+                type_name: "剧集".to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+        ];
+        let picked: Vec<&str> = pick_feed_categories(&categories)
+            .into_iter()
+            .map(|category| category.type_name.as_str())
+            .collect();
+        assert_eq!(picked, ["电影", "剧集"]);
+
+        let plain = vec![pholix_core::model::Category {
+            type_id: "9".to_owned(),
+            type_name: "随便".to_owned(),
+            ..pholix_core::model::Category::default()
+        }];
+        let picked = pick_feed_categories(&plain);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].type_name, "随便");
+    }
+
+    #[test]
+    fn home_feed_with_no_sites_returns_none() {
+        assert!(home_feed(Vec::new(), None).is_none());
     }
 }

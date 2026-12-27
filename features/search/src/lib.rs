@@ -18,10 +18,13 @@ const ZHUYIN_CHARS: &str =
     "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ0123456789";
 
 /// 一条跨站搜索结果。
+///
+/// 同一片名在多个站点命中时合并为一条，`site` 保留首个片源，`sources` 记录可用片源数。
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     pub site: Site,
     pub vod: Vod,
+    pub sources: usize,
 }
 
 /// 页面交给 app 的动作。
@@ -162,11 +165,86 @@ impl SearchState {
         self.cursor = ListCursor::new(0);
     }
 
-    /// 用新结果替换列表，光标回到第一条。
+    /// 用新结果替换列表：同名跨站命中合并为一条并累计片源数，
+    /// 精确匹配关键词的片名排在前面；光标回到第一条。
     pub fn set_hits(&mut self, hits: Vec<SearchHit>) {
-        self.cursor = ListCursor::new(hits.len());
-        self.hits = hits;
+        self.hits.clear();
+        self.merge_hits(hits);
+        self.sort_hits();
+        self.cursor = ListCursor::new(self.hits.len());
         self.loading = false;
+    }
+
+    /// 追加流式搜索的一批结果：同名合并进已有条目，尽量保持当前选中的片名。
+    pub fn append_hits(&mut self, hits: Vec<SearchHit>) {
+        let selected = self.selected().map(|hit| hit.vod.vod_name.clone());
+        self.merge_hits(hits);
+        self.sort_hits();
+        let index = selected
+            .and_then(|name| self.hits.iter().position(|hit| hit.vod.vod_name == name))
+            .or(self.cursor.selected())
+            .unwrap_or(0);
+        self.cursor = ListCursor::new(self.hits.len());
+        if !self.hits.is_empty() {
+            self.cursor.select(index.min(self.hits.len() - 1));
+        }
+    }
+
+    /// 所有站点都返回（或达到等待上限）：停止「仍在搜索」状态。
+    pub fn finish_search(&mut self) {
+        self.loading = false;
+    }
+
+    /// 是否仍在等待搜索结果（已有部分结果时仍为 `true`）。
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// 当前 `searched` 是否对应 `keyword`（用于丢弃过期流式结果）。
+    #[must_use]
+    pub fn is_query(&self, keyword: &str) -> bool {
+        self.searched.as_deref() == Some(keyword)
+    }
+
+    fn merge_hits(&mut self, hits: Vec<SearchHit>) {
+        let mut slots: std::collections::HashMap<String, usize> = self
+            .hits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, hit)| {
+                let key = title_key(&hit.vod.vod_name);
+                (!key.is_empty()).then_some((key, index))
+            })
+            .collect();
+        for mut hit in hits {
+            hit.sources = hit.sources.max(1);
+            let key = title_key(&hit.vod.vod_name);
+            if !key.is_empty()
+                && let Some(&slot) = slots.get(&key)
+            {
+                let primary = &mut self.hits[slot];
+                primary.sources += hit.sources;
+                fill_missing(&mut primary.vod, &hit.vod);
+                continue;
+            }
+            if !key.is_empty() {
+                slots.insert(key, self.hits.len());
+            }
+            self.hits.push(hit);
+        }
+    }
+
+    fn sort_hits(&mut self) {
+        let keyword = self
+            .searched
+            .as_deref()
+            .unwrap_or_else(|| self.input.text.trim())
+            .to_owned();
+        if !keyword.is_empty() {
+            self.hits
+                .sort_by_key(|hit| title_rank(&hit.vod.vod_name, &keyword));
+        }
     }
 
     #[must_use]
@@ -210,6 +288,9 @@ impl SearchState {
     fn submit(&mut self) {
         if self.results_current() {
             self.action = Some(SearchAction::Open(self.cursor.index()));
+            return;
+        }
+        if self.loading && self.searched.as_deref() == Some(self.keyword()) {
             return;
         }
         let keyword = self.keyword().to_owned();
@@ -303,7 +384,8 @@ impl SearchState {
         self.set_input("");
     }
 
-    /// 输入框与软键盘同页：宽屏左栏为输入 + 键盘、右栏为结果/搜索记录；手机竖屏单栏。
+    /// 输入框与内容同页：桌面搜索框在上、结果铺满内容区；手机单栏；
+    /// 只有没有系统输入法的电视大屏才并排显示自绘软键盘。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         self.view_in::<Self>(theme, |state| Some(state))
@@ -380,27 +462,35 @@ impl SearchState {
             .child(submit);
         let results = self.results_view::<S>(theme, access);
         if compact {
-            return pholix_ui::page(
+            return pholix_ui::tab_page(
                 pholix_ui::t!("search.title"),
                 theme,
                 col().w_full().gap(12.0).child(search_bar).child(results),
             );
         }
-        let left = col()
-            .w(316.0)
-            .gap(12.0)
-            .child(search_bar)
-            .child(self.keyboard_view::<S>(theme, access));
-        let right = col().grow(1.0).min_w(0.0).child(results);
-        pholix_ui::page(
+        if pholix_ui::responsive::needs_soft_keyboard() {
+            let left = col()
+                .w(316.0)
+                .gap(12.0)
+                .child(search_bar)
+                .child(self.keyboard_view::<S>(theme, access));
+            let right = col().grow(1.0).min_w(0.0).child(results);
+            return pholix_ui::tab_page(
+                pholix_ui::t!("search.title"),
+                theme,
+                row()
+                    .w_full()
+                    .gap(24.0)
+                    .items_start()
+                    .child(left)
+                    .child(right),
+            );
+        }
+        // 桌面/Web：有实体键盘，不占一栏放软键盘；搜索框全宽，结果按设备列数铺满。
+        pholix_ui::tab_page(
             pholix_ui::t!("search.title"),
             theme,
-            row()
-                .w_full()
-                .gap(24.0)
-                .items_start()
-                .child(left)
-                .child(right),
+            col().w_full().gap(16.0).child(search_bar).child(results),
         )
     }
 
@@ -411,16 +501,35 @@ impl SearchState {
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
         let pal = theme.tv();
-        if self.loading {
-            return text(pholix_ui::t!("search.loading"))
-                .key("search-loading")
+        if self.loading && self.hits.is_empty() {
+            return row()
                 .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted);
+                .items_center()
+                .gap(12.0)
+                .child(pholix_ui::loading_indicator(theme))
+                .child(
+                    text(pholix_ui::t!("search.loading"))
+                        .key("search-loading")
+                        .grow(1.0)
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
+                );
         }
         if self.results_current() {
-            return self.hits_view(theme);
+            let view = self.hits_view(theme);
+            return if self.loading {
+                view.child(
+                    text(pholix_ui::t!("search.loading_more"))
+                        .key("search-loading-more")
+                        .w_full()
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
+                )
+            } else {
+                view
+            };
         }
         // 当前关键词已经搜过一次且没有结果：显示空态。
         let searched_current =
@@ -464,17 +573,21 @@ impl SearchState {
                 ))
                 .child(self.words_view::<S>(theme, access));
         }
-        rows.child(
-            text(pholix_ui::t!("search.help"))
-                .key("search-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted),
-        )
+        if self.records.is_empty() && self.words.is_empty() {
+            rows = rows.child(
+                text(pholix_ui::t!("search.help"))
+                    .key("search-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+            );
+        }
+        rows
     }
 
     fn hits_view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
         let mut cards = Vec::new();
         for (index, hit) in self.hits.iter().enumerate() {
             let name = if hit.vod.vod_name.is_empty() {
@@ -482,12 +595,15 @@ impl SearchState {
             } else {
                 hit.vod.vod_name.as_str()
             };
+            // 用户眼里是「几个片源」，不是站点名：单源不标角标，多源标片源数。
+            let source_label = (hit.sources > 1)
+                .then(|| pholix_ui::tf!("search.sources", ("count", &hit.sources)));
             cards.push(pholix_ui::vod_card(
                 pholix_ui::PosterCard {
                     title: name,
                     remark: Some(&hit.vod.vod_remarks),
                     year: Some(&hit.vod.vod_year),
-                    site: Some(&hit.site.name),
+                    site: source_label.as_deref(),
                     cover: None,
                 },
                 self.cursor.selected() == Some(index),
@@ -496,14 +612,19 @@ impl SearchState {
                 pholix_ui::Tap::Search(index),
             ));
         }
-        // 桌面侧栏会压缩右栏宽度：960pt 一列，宽屏与手机竖屏两列。
-        let window_w = rune::memo::window_size().map_or(960.0, |(w, _)| w);
-        let columns = if pholix_ui::responsive::current().uses_bottom_nav() || window_w >= 1120.0 {
-            2
-        } else {
-            1
-        };
-        pholix_ui::poster_grid(cards, columns)
+        let count = pholix_ui::tf!("search.results_count", ("count", &self.hits.len()));
+        let columns = pholix_ui::responsive::current_columns();
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(
+                text(count)
+                    .key("search-results-count")
+                    .w_full()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+            )
+            .child(pholix_ui::poster_grid(cards, columns))
     }
 
     fn records_view<S: 'static>(
@@ -655,6 +776,7 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
         .px(14.0)
         .radius(pholix_ui::tv::RADIUS_SHEET)
         .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
         .center()
         .child(
@@ -680,6 +802,7 @@ fn search_key<S: 'static>(
         .px(if label.chars().count() > 1 { 10.0 } else { 0.0 })
         .radius(pholix_ui::tv::RADIUS_ITEM)
         .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
         .center()
         .child(
@@ -693,6 +816,42 @@ fn search_key<S: 'static>(
                 action(state, tx);
             }
         })
+}
+
+/// 片名归一化：去空白、忽略大小写，用于跨站合并同名结果。
+fn title_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 关键词命中排序：完全匹配 0、包含 1、其余 2。
+fn title_rank(name: &str, keyword: &str) -> u8 {
+    let name = title_key(name);
+    let keyword = title_key(keyword);
+    if name == keyword {
+        0
+    } else if name.contains(&keyword) {
+        1
+    } else {
+        2
+    }
+}
+
+/// 合并片源时补齐主结果缺失的展示字段，不覆盖已有值。
+fn fill_missing(primary: &mut Vod, other: &Vod) {
+    for (target, source) in [
+        (&mut primary.vod_pic, &other.vod_pic),
+        (&mut primary.vod_remarks, &other.vod_remarks),
+        (&mut primary.vod_year, &other.vod_year),
+        (&mut primary.vod_actor, &other.vod_actor),
+        (&mut primary.vod_director, &other.vod_director),
+    ] {
+        if target.is_empty() {
+            target.clone_from(source);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -710,6 +869,7 @@ mod tests {
                 vod_name: name.to_owned(),
                 ..Vod::default()
             },
+            sources: 1,
         }
     }
 
@@ -735,6 +895,133 @@ mod tests {
             state.selected().map(|hit| hit.vod.vod_name.as_str()),
             Some("B")
         );
+    }
+
+    #[test]
+    fn duplicate_titles_across_sites_merge_into_one_entry() {
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        let first = SearchHit {
+            site: Site {
+                key: "a".to_owned(),
+                name: "甲站".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: "剧名".to_owned(),
+                vod_pic: "a.jpg".to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        };
+        let second = SearchHit {
+            site: Site {
+                key: "b".to_owned(),
+                name: "乙站".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: " 剧名 ".to_owned(),
+                vod_remarks: "HD".to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        };
+        state.set_hits(vec![first, second]);
+        assert_eq!(state.hits().len(), 1, "跨站同名结果应合并");
+        let merged = &state.hits()[0];
+        assert_eq!(merged.site.key, "a", "保留首个片源");
+        assert_eq!(merged.sources, 2);
+        assert_eq!(merged.vod.vod_pic, "a.jpg", "保留主结果已有字段");
+        assert_eq!(merged.vod.vod_remarks, "HD", "补齐主结果缺失字段");
+    }
+
+    #[test]
+    fn append_hits_merges_and_keeps_manual_selection() {
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        state.set_hits(vec![hit("剧名"), hit("另一部")]);
+        assert!(state.move_down());
+        assert_eq!(
+            state.selected().map(|hit| hit.vod.vod_name.as_str()),
+            Some("另一部")
+        );
+        state.append_hits(vec![SearchHit {
+            site: Site {
+                key: "b".to_owned(),
+                name: "乙站".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: "剧名".to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        }]);
+        assert_eq!(state.hits().len(), 2);
+        assert_eq!(state.hits()[0].sources, 2);
+        assert_eq!(
+            state.selected().map(|hit| hit.vod.vod_name.as_str()),
+            Some("另一部"),
+            "追加批次不应打断用户当前选择"
+        );
+    }
+
+    #[test]
+    fn submit_is_ignored_while_the_same_query_is_loading() {
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        state.submit();
+        assert_eq!(state.take_action(), None, "等待首批结果时不重复搜索");
+    }
+
+    #[test]
+    fn streaming_hits_render_before_done() {
+        fn render(state: SearchState) -> rune::Runtime<SearchState> {
+            let mut rt = rune::Runtime::new(
+                state,
+                |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                    state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+                },
+                (960.0, 600.0),
+                rune::Env::new(true, 2.0),
+            );
+            rt.frame(0.0);
+            rt
+        }
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        let mut rt = render(state);
+        assert!(rt.find("search-loading").is_some());
+        assert!(rt.find("search-0").is_none());
+
+        let mut state = std::mem::take(&mut rt.state);
+        state.append_hits(vec![hit("剧名")]);
+        let mut rt = render(state);
+        assert!(rt.find("search-0").is_some(), "首批结果应先上屏");
+        assert!(
+            rt.find("search-loading-more").is_some(),
+            "仍有关键词在搜索时应提示继续加载"
+        );
+
+        let mut state = std::mem::take(&mut rt.state);
+        state.finish_search();
+        let rt = render(state);
+        assert!(rt.find("search-loading-more").is_none());
+        assert!(rt.find("search-0").is_some());
+    }
+
+    #[test]
+    fn exact_title_matches_rank_before_partial_matches() {
+        let mut state = SearchState::default();
+        state.begin_search("三体");
+        state.set_hits(vec![hit("三体 第二季"), hit("三体")]);
+        let titles: Vec<&str> = state
+            .hits()
+            .iter()
+            .map(|hit| hit.vod.vod_name.as_str())
+            .collect();
+        assert_eq!(titles, ["三体", "三体 第二季"]);
     }
 
     #[test]
@@ -859,19 +1146,25 @@ mod tests {
         );
     }
 
+    /// TV 软键盘是独立视图（只在 Android 大屏渲染）：单测直接挂它验证按键逻辑。
+    fn keyboard_runtime(state: SearchState) -> rune::Runtime<SearchState> {
+        rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                let theme = pholix_ui::Theme::new(true, &pholix_ui::Taps::new());
+                state.keyboard_view::<SearchState>(&theme, |state| Some(state))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        )
+    }
+
     #[test]
     fn zhuyin_toggle_switches_keyboard_layout_and_emits_an_action() {
         let mut state = SearchState::default();
         state.set_words(Vec::new(), true);
         assert!(state.words_suggest());
-        let mut rt = rune::Runtime::new(
-            state,
-            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
-                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
-            },
-            (960.0, 600.0),
-            rune::Env::new(true, 2.0),
-        );
+        let mut rt = keyboard_runtime(state);
         rt.frame(0.0);
         assert!(rt.find("search-key-A").is_some());
         rt.click("search-key-zhuyin");
@@ -906,8 +1199,9 @@ mod tests {
     }
 
     #[test]
-    fn wide_view_renders_keyboard_controls_and_character_keys() {
-        let state = SearchState::default();
+    fn desktop_view_hides_the_tv_keyboard_and_shows_result_count() {
+        let mut state = SearchState::default();
+        state.set_hits(vec![hit("A"), hit("B")]);
         let mut rt = rune::Runtime::new(
             state,
             |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
@@ -918,6 +1212,18 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("search-input").is_some());
+        assert!(
+            rt.find("search-keyboard").is_none(),
+            "桌面有实体键盘，不应渲染 TV 软键盘"
+        );
+        assert!(rt.find("search-results-count").is_some());
+        assert!(rt.find("search-0").is_some());
+    }
+
+    #[test]
+    fn tv_keyboard_renders_character_and_control_keys() {
+        let mut rt = keyboard_runtime(SearchState::default());
+        rt.frame(0.0);
         assert!(rt.find("search-keyboard").is_some());
         for key in [
             "search-key-A",

@@ -43,6 +43,7 @@ pholix-feature-home = { path = "features/home" }
 pholix-feature-list = { path = "features/list" }
 pholix-feature-detail = { path = "features/detail" }
 pholix-feature-live = { path = "features/live" }
+pholix-feature-me = { path = "features/me" }
 pholix-feature-search = { path = "features/search" }
 pholix-feature-settings = { path = "features/settings" }
 pholix-feature-plugins = { path = "features/plugins" }

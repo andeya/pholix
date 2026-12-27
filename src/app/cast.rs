@@ -550,16 +550,21 @@ impl CastState {
                     .color(t.text_secondary),
             );
         }
-        body = body.child(
-            text(if self.searching {
-                pholix_ui::t!("cast.searching")
-            } else {
-                pholix_ui::t!("cast.help")
-            })
-            .key("cast-help")
-            .font(type_::LABEL)
-            .color(t.text_secondary),
-        );
+        let hint = if self.searching {
+            Some(pholix_ui::t!("cast.searching"))
+        } else if pholix_ui::responsive::show_shortcuts() {
+            Some(pholix_ui::t!("cast.help"))
+        } else {
+            None
+        };
+        if let Some(hint) = hint {
+            body = body.child(
+                text(hint)
+                    .key("cast-help")
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            );
+        }
         pholix_ui::page(pholix_ui::t!("cast.title"), theme, body)
     }
 }

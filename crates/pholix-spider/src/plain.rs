@@ -469,13 +469,11 @@ pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
                 let value = text
                     .unescape()
                     .map_or_else(|_| String::new(), |text| text.into_owned());
-                if let Some(category) = category.as_mut() {
-                    category.type_name.push_str(&value);
-                } else if let Some((_, urls)) = flag.as_mut() {
-                    urls.push_str(&value);
-                } else if let (Some(vod), Some(field)) = (vod.as_mut(), field.as_deref()) {
-                    apply_field(vod, field, value);
-                }
+                apply_xml_text(&mut category, &mut flag, &mut vod, field.as_deref(), &value);
+            }
+            Ok(Event::CData(data)) => {
+                let value = String::from_utf8_lossy(data.as_ref()).into_owned();
+                apply_xml_text(&mut category, &mut flag, &mut vod, field.as_deref(), &value);
             }
             Ok(Event::End(tag)) => {
                 let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
@@ -507,6 +505,23 @@ pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
         }
     }
     Ok(result)
+}
+
+/// 把 XML 文本/CDATA 落到当前分类、剧集或字段；的采集接口大量字段使用 CDATA。
+fn apply_xml_text(
+    category: &mut Option<pholix_core::model::Category>,
+    flag: &mut Option<(String, String)>,
+    vod: &mut Option<pholix_core::model::Vod>,
+    field: Option<&str>,
+    value: &str,
+) {
+    if let Some(category) = category.as_mut() {
+        category.type_name.push_str(value);
+    } else if let Some((_, urls)) = flag.as_mut() {
+        urls.push_str(value);
+    } else if let (Some(vod), Some(field)) = (vod.as_mut(), field) {
+        apply_field(vod, field, value.to_owned());
+    }
 }
 
 fn attribute(tag: &quick_xml::events::BytesStart<'_>, key: &str) -> String {
@@ -844,6 +859,40 @@ mod tests {
         plain_site.categories = vec!["剧集".to_owned()];
         assert_eq!(pic_ids(&plain_site, &result).as_deref(), Some(""));
         assert!(pic_ids(&site(3), &result).is_none());
+    }
+
+    #[test]
+    fn xml_result_parses_cdata_fields_and_detail_play_lines() {
+        let list = r#"<rss><list page="1" pagecount="2"><video>
+            <id>101068</id>
+            <name><![CDATA[爱情片标题]]></name>
+            <type><![CDATA[爱情片]]></type>
+            <pic><![CDATA[https://img.example/101068.jpg]]></pic>
+            <note><![CDATA[HD]]></note>
+            <year>2026</year>
+        </video></list></rss>"#;
+        let result = xml_result(list).unwrap();
+        assert_eq!(result.list.len(), 1);
+        let vod = &result.list[0];
+        assert_eq!(vod.vod_id, "101068");
+        assert_eq!(vod.vod_name, "爱情片标题");
+        assert_eq!(vod.type_name, "爱情片");
+        assert_eq!(vod.vod_pic, "https://img.example/101068.jpg");
+        assert_eq!(vod.vod_remarks, "HD");
+        assert_eq!(vod.vod_year, "2026");
+
+        let detail = r#"<rss><list><video>
+            <id>101068</id>
+            <name><![CDATA[爱情片标题]]></name>
+            <dl><dd flag="ffm3u8"><![CDATA[第1集$https://cdn.example/1.m3u8#第2集$https://cdn.example/2.m3u8]]></dd></dl>
+        </video></list></rss>"#;
+        let result = xml_result(detail).unwrap();
+        let vod = &result.list[0];
+        assert_eq!(vod.vod_play_from, "ffm3u8");
+        assert!(
+            vod.vod_play_url
+                .contains("第1集$https://cdn.example/1.m3u8#第2集$https://cdn.example/2.m3u8")
+        );
     }
 
     #[test]

@@ -10,8 +10,8 @@ category = "public.app-category.entertainment"
 copyright = "© Pholix"
 formats = ["app", "dmg"]
 out_dir = "dist"
-# A default of 13.0 would lock out 12.x via LaunchServices; Rune falls back to the CPU renderer on 12.x automatically.
-min_macos = "12.0"
+# Rune's Metal backend requires macOS 13; below that the CPU renderer cannot draw the video surface.
+min_macos = "13.0"
 
 [android]
 manifest = "packaging/android/AndroidManifest.xml"

@@ -36,6 +36,7 @@ pub(super) fn remote_media_key(command: &pholix_remote::Command) -> Option<Key> 
 pub(super) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = on_key_inner(state, event, tx);
     if handled {
+        state.note_player_interaction();
         reveal_selection(state, tx);
     }
     handled
@@ -43,7 +44,8 @@ pub(super) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
 /// 遥控器移动选中项后把它滚进视口；列表超过一屏时仍能看到焦点。
 pub(super) fn reveal_selection(state: &AppState, tx: &mut Tx) {
     let key = match state.screen {
-        Screen::Home
+        Screen::Me
+        | Screen::Home
         | Screen::Browse
         | Screen::List
         | Screen::Detail
@@ -64,12 +66,9 @@ fn selection_key_pages(state: &AppState) -> Option<String> {
     match state.screen {
         Screen::Home => match state.home_menu {
             Some(index) => Some(format!("home-menu-{index}")),
-            None => state
-                .home
-                .cursor()
-                .selected()
-                .map(|index| format!("site-{index}")),
+            None => state.home.selection_key(),
         },
+        Screen::Me => state.me.selection_key(),
         Screen::Browse => state.browse.selection_key(),
         Screen::List => state.list.as_ref().and_then(ListState::selection_key),
         Screen::Detail => state.detail.as_ref().and_then(DetailState::selection_key),
@@ -139,7 +138,8 @@ pub(super) fn translation_reorder_delta(event: &KeyEvent) -> Option<isize> {
 /// Key::Down 在各屏幕上的移动。
 fn key_down(state: &mut AppState) -> bool {
     match state.screen {
-        Screen::Home
+        Screen::Me
+        | Screen::Home
         | Screen::Browse
         | Screen::List
         | Screen::Detail
@@ -157,6 +157,7 @@ fn key_down(state: &mut AppState) -> bool {
 }
 fn key_down_pages(state: &mut AppState) -> bool {
     match state.screen {
+        Screen::Me => state.me.move_down(),
         Screen::Home => state.home_down(),
         Screen::Browse => state.browse.move_down(),
         Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
@@ -225,7 +226,8 @@ fn key_down_rest(state: &mut AppState) -> bool {
 /// Key::Up 在各屏幕上的移动。
 fn key_up(state: &mut AppState) -> bool {
     match state.screen {
-        Screen::Home
+        Screen::Me
+        | Screen::Home
         | Screen::Browse
         | Screen::List
         | Screen::Detail
@@ -243,6 +245,7 @@ fn key_up(state: &mut AppState) -> bool {
 }
 fn key_up_pages(state: &mut AppState) -> bool {
     match state.screen {
+        Screen::Me => state.me.move_up(),
         Screen::Home => state.home_up(),
         Screen::Browse => state.browse.move_up(),
         Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
@@ -344,6 +347,13 @@ impl Dir {
 
 fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
     match state.screen {
+        Screen::Home => {
+            if dir.is_next() {
+                state.home_right()
+            } else {
+                state.home_left()
+            }
+        }
         Screen::Browse => key_horizontal_browse(state, dir),
         Screen::Detail | Screen::Picker => key_horizontal_flag(state, dir),
         Screen::Live => key_horizontal_live(state, dir),

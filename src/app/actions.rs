@@ -31,14 +31,72 @@ impl AppState {
             _ => false,
         }
     }
+    pub(crate) fn open_sources(&mut self) -> bool {
+        self.cancel_request();
+        self.error = None;
+        if self.source_directory.is_empty() && !self.home.sites().is_empty() {
+            self.source_directory = self.home.sites().to_vec();
+            self.home.set_total_sites(self.source_directory.len());
+        }
+        self.screen = Screen::Sources;
+        true
+    }
+    pub(crate) fn open_directory_source(&mut self, index: usize) -> bool {
+        let Some(site) = self.source_directory.get(index).cloned() else {
+            return false;
+        };
+        if self.settings.settings().disabled_sites.contains(&site.key) {
+            return false;
+        }
+        self.current_site = Some(site.clone());
+        self.browse = BrowseState::default();
+        self.home_menu = None;
+        self.error = None;
+        self.screen = Screen::Browse;
+        let retry = RetryAction::Home(site.clone());
+        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+    }
+    pub(crate) fn toggle_source(&mut self, index: usize) -> bool {
+        let Some(site) = self.source_directory.get(index).cloned() else {
+            return false;
+        };
+        let mut settings = self.settings.settings().clone();
+        if let Some(position) = settings
+            .disabled_sites
+            .iter()
+            .position(|key| key == &site.key)
+        {
+            settings.disabled_sites.remove(position);
+        } else {
+            settings.disabled_sites.push(site.key.clone());
+        }
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings);
+        self.apply_source_filter();
+        true
+    }
+    pub(crate) fn apply_source_filter(&mut self) {
+        let disabled = self.settings.settings().disabled_sites.clone();
+        let active: Vec<Site> = self
+            .source_directory
+            .iter()
+            .filter(|site| !disabled.contains(&site.key))
+            .cloned()
+            .collect();
+        self.home.set_sites(active);
+        self.home.set_total_sites(self.source_directory.len());
+    }
     pub(crate) fn open_settings(&mut self) -> bool {
+        self.cancel_request();
         self.screen = Screen::Settings;
         self.text_edit = None;
         self.error = None;
+        self.settings.back_page();
         true
     }
     /// 主导航（侧栏/底部导航）切换页面。
     pub(crate) fn navigate_nav(&mut self, target: pholix_ui::NavTarget) -> bool {
+        self.cancel_request();
         self.error = None;
         match target {
             pholix_ui::NavTarget::Home => {
@@ -48,14 +106,32 @@ impl AppState {
                 true
             }
             pholix_ui::NavTarget::Live => self.open_live(),
-            pholix_ui::NavTarget::History => self.open_history(),
-            pholix_ui::NavTarget::Search => self.open_search(),
-            pholix_ui::NavTarget::Favorites => self.open_favorites(),
-            pholix_ui::NavTarget::Settings => self.open_settings(),
+            pholix_ui::NavTarget::Me => self.open_me(),
+        }
+    }
+    /// 打开「我的」顶层页。
+    pub(crate) fn open_me(&mut self) -> bool {
+        self.cancel_request();
+        self.error = None;
+        self.home_menu = None;
+        self.screen = Screen::Me;
+        true
+    }
+    /// 激活「我的」页当前入口。
+    pub(crate) fn activate_me(&mut self) -> bool {
+        let Some(entry) = self.me.selected() else {
+            return false;
+        };
+        match entry {
+            MeEntry::History => self.open_history(),
+            MeEntry::Favorites => self.open_favorites(),
+            MeEntry::Sources => self.open_sources(),
+            MeEntry::Settings => self.open_settings(),
         }
     }
     /// 首页空态/错误页的「填写配置地址」：打开设置里的配置地址输入页。
     pub(crate) fn open_config_url(&mut self) -> bool {
+        self.cancel_request();
         let url = self.settings.settings().config_url;
         self.text_edit = Some(TextSettingState::config_url(&url));
         self.screen = Screen::Settings;
@@ -817,13 +893,7 @@ impl AppState {
     }
     /// 刷新首页「最近观看」横条（最多 8 条），并排队封面。
     pub(crate) fn refresh_home_history(&mut self) {
-        let records: Vec<_> = self
-            .history_db
-            .recent()
-            .unwrap_or_default()
-            .into_iter()
-            .take(8)
-            .collect();
+        let records = Self::dedupe_history_by_name(self.history_db.recent().unwrap_or_default(), 8);
         let previews = records
             .iter()
             .map(|record| HistoryPreview {
@@ -839,12 +909,8 @@ impl AppState {
         // 丢掉上一批首页历史封面任务，避免旧下标贴到新条目上。
         self.cover_queue
             .retain(|job| !matches!(job.slot, CoverSlot::HomeHistory(_)));
-        if matches!(
-            self.cover_pending.as_ref().map(|(_, slot, _)| slot),
-            Some(CoverSlot::HomeHistory(_))
-        ) {
-            self.cover_pending = None;
-        }
+        self.cover_pending
+            .retain(|(_, slot, _)| !matches!(slot, CoverSlot::HomeHistory(_)));
         let headers = std::collections::BTreeMap::new();
         let pics: Vec<String> = records
             .iter()
@@ -854,8 +920,30 @@ impl AppState {
             self.enqueue_cover(CoverSlot::HomeHistory(index), pic, &headers);
         }
     }
+    /// 同名记录只留最近一条；限长 `limit`。
+    ///
+    /// 「继续观看」按片子归并：不同片源/入口的同一部片子只出现一次。
+    fn dedupe_history_by_name(
+        records: Vec<pholix_store::model::HistoryRecord>,
+        limit: usize,
+    ) -> Vec<pholix_store::model::HistoryRecord> {
+        let mut kept = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for record in records {
+            let name = record.vod_name.as_deref().map(str::trim).unwrap_or("");
+            if !name.is_empty() && !seen.insert(name.to_lowercase()) {
+                continue;
+            }
+            kept.push(record);
+            if kept.len() >= limit {
+                break;
+            }
+        }
+        kept
+    }
     /// 读取最近 60 条历史并切到历史页。
     pub(crate) fn open_history(&mut self) -> bool {
+        self.cancel_request();
         let records = self.history_db.recent().unwrap_or_default();
         let pics: Vec<String> = records
             .iter()
@@ -934,8 +1022,13 @@ impl AppState {
             && needs_player_content(&site)
         {
             let flag = record.vod_flag.unwrap_or_default();
-            self.pending = catalog::player(site, flag, url, None);
-            return true;
+            self.cancel_request();
+            let retry = RetryAction::Player {
+                site: site.clone(),
+                flag: flag.clone(),
+                id: url.clone(),
+            };
+            return self.set_request(catalog::player(site, flag, url, None), retry);
         }
         let header = self
             .current_site
@@ -946,6 +1039,7 @@ impl AppState {
     }
     /// 搜索页保留上次关键词、搜索记录、热词与注音键盘设置。
     pub(crate) fn open_search(&mut self) -> bool {
+        self.cancel_request();
         let settings = self.settings.settings();
         self.search.get_or_insert_with(SearchState::default);
         if let Some(search) = self.search.as_mut() {
@@ -976,15 +1070,17 @@ impl AppState {
                 self.settings.replace_settings(settings.clone());
                 save_settings(settings);
                 let sites = self.home.sites().to_vec();
-                let pending = catalog::search_all(sites, keyword, self.wake.0.clone());
-                if pending.is_none() {
+                let stream_keyword = keyword.clone();
+                let stream = catalog::search_all_stream(sites, keyword, self.wake.0.clone());
+                self.search_stream = None;
+                if stream.is_none() {
                     if let Some(search) = self.search.as_mut() {
                         search.set_loading(false);
                     }
                     self.set_error(pholix_ui::t!("search.unavailable"));
                     return true;
                 }
-                self.pending = pending;
+                self.search_stream = stream.map(|rx| (stream_keyword, rx));
                 true
             }
             SearchAction::Zhuyin(enabled) => {
@@ -1010,12 +1106,19 @@ impl AppState {
                 self.detail = None;
                 self.reset_covers();
                 self.screen = Screen::Detail;
-                self.pending = catalog::detail(hit.site, hit.vod.vod_id, self.wake.0.clone());
-                self.pending.is_some()
+                let retry = RetryAction::Detail {
+                    site: hit.site.clone(),
+                    id: hit.vod.vod_id.clone(),
+                };
+                self.set_request(
+                    catalog::detail(hit.site, hit.vod.vod_id, self.wake.0.clone()),
+                    retry,
+                )
             }
         }
     }
     pub(crate) fn open_favorites(&mut self) -> bool {
+        self.cancel_request();
         let mut records = self.history_db.keeps(0).unwrap_or_default();
         records.extend(self.history_db.keeps(1).unwrap_or_default());
         records.sort_by_key(|record| (record.kind, std::cmp::Reverse(record.create_time)));
@@ -1095,7 +1198,13 @@ impl AppState {
         self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;
-        self.pending = catalog::detail(site, vod_id.to_owned(), self.wake.0.clone());
-        self.pending.is_some()
+        let retry = RetryAction::Detail {
+            site: site.clone(),
+            id: vod_id.to_owned(),
+        };
+        self.set_request(
+            catalog::detail(site, vod_id.to_owned(), self.wake.0.clone()),
+            retry,
+        )
     }
 }

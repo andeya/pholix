@@ -48,6 +48,102 @@ impl AppState {
         false
     }
 
+    /// 记录一次播放页交互：立即显示控件并重新计时。
+    pub(crate) fn note_player_interaction(&mut self) {
+        if self.screen == Screen::Player {
+            self.player_controls_at = -1.0;
+            self.player_controls_visible = true;
+        }
+    }
+
+    /// 每帧刷新播放页控件显隐：只有播放中且 3 秒无操作才隐藏；
+    /// 暂停、缓冲或展开「更多设置」时保持显示。返回显隐是否变化。
+    pub(crate) fn refresh_player_controls(&mut self, now: f64) -> bool {
+        let playing = self
+            .media
+            .as_ref()
+            .is_some_and(|clip| clip.state() == rune::PlayerState::Playing);
+        self.refresh_player_controls_when(now, playing)
+    }
+
+    /// [`Self::refresh_player_controls`] 的纯判定部分，方便单测覆盖播放/暂停分支。
+    pub(crate) fn refresh_player_controls_when(&mut self, now: f64, playing: bool) -> bool {
+        if self.screen != Screen::Player {
+            let changed = !self.player_controls_visible;
+            self.player_controls_visible = true;
+            self.player_controls_at = -1.0;
+            return changed;
+        }
+        if !playing || self.player_more {
+            let changed = !self.player_controls_visible;
+            self.player_controls_visible = true;
+            self.player_controls_at = now;
+            return changed;
+        }
+        if self.player_controls_at < 0.0 {
+            self.player_controls_at = now;
+            let changed = !self.player_controls_visible;
+            self.player_controls_visible = true;
+            return changed;
+        }
+        if self.player_controls_visible
+            && now - self.player_controls_at >= PLAYER_CONTROLS_IDLE_SECS
+        {
+            self.player_controls_visible = false;
+            return true;
+        }
+        false
+    }
+
+    /// 轮询流式搜索：先到先上屏，过期关键词的批次丢弃，`Done` 或断连结束等待。
+    pub(crate) fn poll_search_stream(&mut self) -> bool {
+        let Some((keyword, rx)) = self.search_stream.take() else {
+            return false;
+        };
+        let mut dirty = false;
+        let mut keep = true;
+        loop {
+            match rx.try_recv() {
+                Ok(catalog::SearchEvent::Batch(hits)) => {
+                    if self
+                        .search
+                        .as_ref()
+                        .is_some_and(|search| search.is_query(&keyword))
+                        && let Some(search) = self.search.as_mut()
+                    {
+                        search.append_hits(feature_search_hits(hits));
+                        dirty = true;
+                    }
+                }
+                Ok(catalog::SearchEvent::Done) => {
+                    if let Some(search) = self.search.as_mut()
+                        && search.is_query(&keyword)
+                    {
+                        search.finish_search();
+                        dirty = true;
+                    }
+                    keep = false;
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(search) = self.search.as_mut()
+                        && search.is_query(&keyword)
+                    {
+                        search.finish_search();
+                        dirty = true;
+                    }
+                    keep = false;
+                    break;
+                }
+            }
+        }
+        if keep {
+            self.search_stream = Some((keyword, rx));
+        }
+        dirty
+    }
+
     /// 所有线路都失败后，搜索同名影片的其他源；返回是否发起了搜索。
     pub(crate) fn try_source_fallback(&mut self) -> bool {
         if self.fallback_stage.is_some() || self.screen != Screen::Player || self.player_from_live {
@@ -63,6 +159,7 @@ impl AppState {
         if self.fallback_keyword != keyword {
             self.fallback_keyword.clone_from(&keyword);
             self.fallback_failed.clear();
+            self.fallback_exhausted = false;
         }
         let sites: Vec<Site> = self
             .home
@@ -202,12 +299,14 @@ impl AppState {
                 from_key: self.history_key.clone(),
                 rx,
             });
+            self.fallback_exhausted = false;
             self.error = Some(pholix_ui::tf!(
                 "player.switching_source",
                 ("name", &hit.vod.vod_name)
             ));
             return true;
         }
+        self.fallback_exhausted = true;
         self.error = Some(pholix_ui::t!("player.no_fallback_source").to_owned());
         true
     }
@@ -754,8 +853,8 @@ impl AppState {
         self.list = None;
         self.error = None;
         self.screen = Screen::Browse;
-        self.pending = catalog::home(site, self.wake.0.clone());
-        true
+        let retry = RetryAction::Home(site.clone());
+        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
 
     /// 目标站点：指定 key 优先，空 key 时按当前页取选中站点。
@@ -775,28 +874,20 @@ impl AppState {
                 });
         }
         if self.screen == Screen::Home {
-            self.home
-                .selected()
-                .cloned()
-                .or_else(|| self.current_site.clone())
+            self.current_site.clone()
         } else {
             self.current_site
                 .clone()
-                .or_else(|| self.home.selected().cloned())
+                .or_else(|| self.home.sites().first().cloned())
         }
     }
 
-    /// 重载直播配置；本来就在直播页时重新进入。
-    #[cfg(not(target_arch = "wasm32"))]
+    /// 重新加载直播配置（后台执行）；直播页保持加载态，完成后自动回流。
     pub(crate) fn refresh_live(&mut self) -> bool {
-        let was_live = self.screen == Screen::Live;
-        if !self.load_live_sources() {
-            self.set_error(pholix_ui::t!("live.load_failed"));
-            return true;
-        }
-        if was_live {
-            return self.open_live();
-        }
+        self.live = None;
+        self.live_sources.clear();
+        self.live_error = None;
+        self.start_live_load();
         true
     }
 
@@ -814,8 +905,11 @@ impl AppState {
             return false;
         }
         self.error = None;
-        self.pending = catalog::detail(site, id, self.wake.0.clone());
-        self.pending.is_some()
+        let retry = RetryAction::Detail {
+            site: site.clone(),
+            id: id.clone(),
+        };
+        self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
     }
 
     /// 刷新当前播放：有选集就重起当前集，否则用已记录的地址。
@@ -992,11 +1086,29 @@ impl AppState {
 
     /// 重新读取配置并切到对应入口；清掉旧站点状态。
     pub(crate) fn reload_config(&mut self) -> bool {
+        self.cancel_request();
         self.depot = None;
         self.text_edit = None;
         let config_url = self.settings.settings().config_url;
         let (document, config_error) = load_config_preferring_with_error(&config_url);
         match document {
+            ConfigDocument::Vod(config)
+                if config.sites.is_empty() && config_error.is_none() && config_source_absent() =>
+            {
+                if let Some(cached) = read_cached_default_config() {
+                    self.default_source_base = Some(cached.url);
+                    self.adopt_config(cached.config);
+                } else {
+                    self.home = HomeState::new(Vec::new());
+                    self.home_shelves.clear();
+                    self.home_feed = None;
+                    self.screen = Screen::Home;
+                    self.error = None;
+                    if !cfg!(test) {
+                        self.start_default_source();
+                    }
+                }
+            }
             ConfigDocument::Vod(config) => {
                 self.adopt_config(*config);
                 self.home.set_config_error(config_error);
@@ -1006,6 +1118,8 @@ impl AppState {
                 depot.error = config_error;
                 self.depot = Some(depot);
                 self.home = HomeState::new(Vec::new());
+                self.home_shelves.clear();
+                self.home_feed = None;
                 self.screen = Screen::Home;
                 self.error = None;
             }
@@ -1139,6 +1253,9 @@ impl AppState {
                     Some(TranslationServicesState::new(self.settings.settings()));
                 self.sync_chatgpt_views();
                 self.screen = Screen::TranslationServices;
+            }
+            SettingsAction::Sources => {
+                self.open_sources();
             }
             SettingsAction::Plugins => self.open_plugins(),
             SettingsAction::Cast => {

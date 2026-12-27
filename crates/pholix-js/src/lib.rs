@@ -191,6 +191,25 @@ fn install_stream(
     Ok(())
 }
 
+/// drpy 规则宿主：`pdfh` / `pdfa` 的 Rust 实现（Jsoup 风格 `&&` 选择器链）。
+fn install_drpy(ctx: Ctx<'_>) -> rquickjs::Result<()> {
+    let pdfh = Function::new(ctx.clone(), |html: String, expression: String| -> String {
+        match html::drpy_pdfh(&html, &expression) {
+            Ok(value) => serde_json::json!({ "ok": value }).to_string(),
+            Err(error) => serde_json::json!({ "err": error.to_string() }).to_string(),
+        }
+    })?;
+    ctx.globals().set("__pholix_drpy_pdfh", pdfh)?;
+    let pdfa = Function::new(ctx.clone(), |html: String, expression: String| -> String {
+        match html::drpy_pdfa(&html, &expression) {
+            Ok(value) => serde_json::json!({ "ok": value }).to_string(),
+            Err(error) => serde_json::json!({ "err": error.to_string() }).to_string(),
+        }
+    })?;
+    ctx.globals().set("__pholix_drpy_pdfa", pdfa)?;
+    Ok(())
+}
+
 /// 杂项绑定：睡眠、base64、摘要与本地存储。
 fn install_misc(ctx: Ctx<'_>, local: Rc<RefCell<LocalStore>>) -> rquickjs::Result<()> {
     let sleep = Function::new(ctx.clone(), |millis: u64| {
@@ -628,6 +647,7 @@ impl JsEngine {
                 // `node:zlib` 与加密/文本绑定：只依赖 `ctx`（`fs` 另需数据目录）。
                 install_bytes(ctx.clone(), fs_root.clone())?;
                 install_crypto_and_text(ctx.clone())?;
+                install_drpy(ctx.clone())?;
                 install_misc(ctx.clone(), Rc::clone(&local))?;
                 ctx.eval::<(), _>(
                     r#"globalThis.console = {
@@ -708,6 +728,43 @@ impl JsEngine {
                         if (result.err !== undefined) throw new Error(result.err);
                         return result.ok;
                     };
+                    const drpyPdfh = (element, expression) => {
+                        const reply = JSON.parse(__pholix_drpy_pdfh(
+                            element == null ? "" : String(element),
+                            expression == null ? "" : String(expression),
+                        ));
+                        if (reply.err !== undefined) throw new Error(String(reply.err));
+                        return reply.ok;
+                    };
+                    const drpyPdfa = (element, expression) => {
+                        const reply = JSON.parse(__pholix_drpy_pdfa(
+                            element == null ? "" : String(element),
+                            expression == null ? "" : String(expression),
+                        ));
+                        if (reply.err !== undefined) throw new Error(String(reply.err));
+                        return reply.ok;
+                    };
+                    const drpyPd = (element, expression, base) => {
+                        const value = drpyPdfh(element, expression);
+                        if (!value) return "";
+                        if (/^https?:\/\//i.test(value) || value.startsWith("//")) return value;
+                        const root = base || globalThis.MY_URL || globalThis.HOST || "";
+                        return globalThis.joinUrl(root, value);
+                    };
+                    globalThis.pdfh = drpyPdfh;
+                    globalThis.pdfa = drpyPdfa;
+                    globalThis.pd = drpyPd;
+                    globalThis.jsp = {pdfh: drpyPdfh, pdfa: drpyPdfa, pd: drpyPd};
+                    globalThis.request = (url, options) => {
+                        const result = hostReq(url, options);
+                        if (result && result.error) throw new Error(String(result.error));
+                        return result && result.content != null ? String(result.content) : "";
+                    };
+                    globalThis.post = (url, body, headers) => globalThis.request(url, {
+                        method: "POST",
+                        body: typeof body === "string" ? body : JSON.stringify(body == null ? "" : body),
+                        headers: headers || {},
+                    });
                     globalThis.local = {
                         get(key, fallback = null) {
                             const result = JSON.parse(__pholix_local("get", String(key), ""));
@@ -969,6 +1026,11 @@ impl JsEngine {
         self.modules.register(name, source);
     }
 
+    /// 并发预取 ES 模块依赖图中的相对 http(s) 模块；失败项留给加载器报错。
+    pub fn prefetch_modules(&self, entry: &str, source: &str) {
+        module::prefetch(&self.modules, entry, source);
+    }
+
     /// 设置 `catvod:host.siteKey`；模块插件用它在 `local` 中隔离数据。
     ///
     /// # Errors
@@ -984,14 +1046,25 @@ impl JsEngine {
     /// # Errors
     /// 语法错误、模块加载失败、顶层 Promise 拒绝或结果无法序列化。
     pub fn eval_module(&self, source: &str, name: &str) -> Result<(), JsError> {
-        self.context
-            .with(|ctx| {
+        self.context.with(|ctx| {
+            let result = (|| -> Result<(), rquickjs::Error> {
                 let module = Module::declare(ctx.clone(), name, source)?;
                 let (_module, promise) = module.eval()?;
                 settle(&ctx, promise.into_value())?;
-                Ok::<_, rquickjs::Error>(())
-            })
-            .map_err(|error| JsError::new(format!("{error:?}")))
+                Ok(())
+            })();
+            match result {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let caught = ctx.catch();
+                    let detail = caught
+                        .as_exception()
+                        .and_then(rquickjs::Exception::message)
+                        .unwrap_or_else(|| format!("{error:?}"));
+                    Err(JsError::new(detail))
+                }
+            }
+        })
     }
 
     /// 设置执行截止时间；`None` 取消。超时由 quickjs 中断处理器中止当前脚本。
@@ -2868,6 +2941,30 @@ mod tests {
         assert!(
             error.contains("HTML query requires 1..16 queries"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn drpy_pdfh_and_pdfa_globals_drive_rulekit_rules() {
+        let engine = JsEngine::new().unwrap();
+        let html = r#"<div class="d-touch"><span class="name">CCTV1</span><span class="name">CCTV2</span><a class="me" href="/play/1">go</a></div>"#;
+        let html = serde_json::to_string(html).unwrap();
+        let source = format!(
+            r#"(() => {{
+                const html = {html};
+                const tabs = pdfa(html, "body&&.d-touch");
+                return [
+                    tabs.length,
+                    pdfh(tabs[0], ".name:eq(1)&&Text"),
+                    pdfh(html, "a.me&&href"),
+                    pd(html, "a.me&&href", "https://example.com/list/"),
+                    jsp.pdfh(html, "body&&script&&Html"),
+                ];
+            }})()"#
+        );
+        assert_eq!(
+            engine.eval_json(&source).unwrap(),
+            r#"[1,"CCTV2","/play/1","https://example.com/play/1",""]"#
         );
     }
 

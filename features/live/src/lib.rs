@@ -268,7 +268,7 @@ impl LiveState {
         let pal = theme.tv();
         let title = pholix_ui::t!("live.title").to_owned();
         let Some(group) = self.selected_group() else {
-            return pholix_ui::page(
+            return pholix_ui::tab_page(
                 &title,
                 theme,
                 pholix_ui::empty_state(
@@ -468,15 +468,17 @@ impl LiveState {
                     ),
             );
         }
-        body = body.child(
-            text(pholix_ui::t!("live.help"))
-                .key("live-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted),
-        );
-        pholix_ui::page(&title, theme, body)
+        if pholix_ui::responsive::show_shortcuts() {
+            body = body.child(
+                text(pholix_ui::t!("live.help"))
+                    .key("live-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_faint),
+            );
+        }
+        pholix_ui::tab_page(&title, theme, body)
     }
 }
 

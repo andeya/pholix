@@ -7,7 +7,7 @@ impl AppState {
     pub(crate) fn reset_covers(&mut self) {
         self.cover_epoch = self.cover_epoch.wrapping_add(1);
         self.cover_queue.clear();
-        self.cover_pending = None;
+        self.cover_pending.clear();
     }
     /// 按页面顺序排队；站点请求头随任务带走。
     pub(crate) fn enqueue_cover(
@@ -29,15 +29,15 @@ impl AppState {
         self.cover_queue.push_back(CoverJob { slot, url, headers });
         self.start_next_cover();
     }
-    /// 串行下载封面：一次一个，避免一页几十张图同时抢带宽。
+    /// 并发下载封面：最多 [`COVER_CONCURRENCY`] 个在途，既不让一屏海报排到十几秒，
+    /// 也不让几十张图同时抢带宽。
     pub(crate) fn start_next_cover(&mut self) {
-        if self.cover_pending.is_some() {
-            return;
-        }
-        while let Some(job) = self.cover_queue.pop_front() {
+        while self.cover_pending.len() < COVER_CONCURRENCY {
+            let Some(job) = self.cover_queue.pop_front() else {
+                break;
+            };
             if let Some(rx) = spawn_cover(job.url, job.headers, self.wake.0.clone()) {
-                self.cover_pending = Some((self.cover_epoch, job.slot, rx));
-                return;
+                self.cover_pending.push((self.cover_epoch, job.slot, rx));
             }
         }
     }
@@ -110,6 +110,17 @@ impl AppState {
         let image = rune::ImageCache::new(waker).load(bytes);
         self.store_cover(slot, image)
     }
+    /// 把解码好的海报写进扁平下标对应的（货架，列）；换批后下标对不上则丢弃。
+    pub(crate) fn store_home_shelf_cover(&mut self, flat: usize, image: rune::Image) -> bool {
+        let mut offset = 0;
+        for (shelf, entry) in self.home_shelves.iter().enumerate() {
+            if flat < offset + entry.items.len() {
+                return self.home.set_shelf_cover(shelf, flat - offset, image);
+            }
+            offset += entry.items.len();
+        }
+        false
+    }
     /// 只有当前页面的槽位才值得解码封面。
     pub(crate) fn cover_visible(&self, slot: CoverSlot) -> bool {
         match slot {
@@ -118,7 +129,7 @@ impl AppState {
             CoverSlot::Live(_) => self.screen == Screen::Live,
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
-            CoverSlot::HomeHistory(_) => self.screen == Screen::Home,
+            CoverSlot::HomeHistory(_) | CoverSlot::HomeShelf(_) => self.screen == Screen::Home,
             CoverSlot::Wall | CoverSlot::Logo => true,
         }
     }
@@ -149,6 +160,7 @@ impl AppState {
                 .as_mut()
                 .is_some_and(|favorites| favorites.set_cover(index, image)),
             CoverSlot::HomeHistory(index) => self.home.set_history_cover(index, image),
+            CoverSlot::HomeShelf(flat) => self.store_home_shelf_cover(flat, image),
             CoverSlot::Wall => {
                 self.home.set_wall(image);
                 true
@@ -246,6 +258,9 @@ pub(crate) fn spawn_cover(
         .ok()?;
     Some(rx)
 }
+
+/// 封面并发上限：四张同时下载，首屏第一排先到。
+const COVER_CONCURRENCY: usize = 4;
 
 /// 封面缓存目录：与 JS 插件 `local` 复用 `PHOLIX_DATA_DIR`/用户数据目录。
 #[cfg(not(target_arch = "wasm32"))]

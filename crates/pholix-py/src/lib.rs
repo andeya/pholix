@@ -9,6 +9,10 @@ mod compat;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod shims;
+#[cfg(not(target_arch = "wasm32"))]
 mod spider;
 
 #[cfg(not(target_arch = "wasm32"))]

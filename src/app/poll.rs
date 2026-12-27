@@ -9,6 +9,7 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_services(state, tx);
     dirty |= poll_web_page(state);
     dirty |= poll_page_actions(state);
+    dirty |= state.poll_search_stream();
     dirty |= poll_search_words(state);
     dirty |= poll_cast_channels(state);
     dirty |= poll_epg_channels(state);
@@ -17,8 +18,10 @@ pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_danmaku(state);
     dirty |= poll_voice_subtitle(state);
     dirty |= poll_page_load(state);
+    dirty |= state.refresh_player_controls(now);
     dirty |= poll_tick(state, now);
     dirty |= poll_playback(state, now);
+    dirty |= poll_live_wait(state);
     dirty
 }
 /// 每帧先处理外部起播请求、点击队列与字体注册；它们是用户动作的直接后果。
@@ -70,6 +73,7 @@ fn poll_tap(state: &mut AppState, tap: pholix_ui::Tap, tx: &mut Tx) -> bool {
             state.export_subtitle(tx);
             false
         }
+        (_, pholix_ui::Tap::PasteConfig) => state.paste_config_url(tx),
         (_, pholix_ui::Tap::PlayerShare) => {
             state.share_playback(tx);
             false
@@ -118,7 +122,10 @@ fn poll_services(state: &mut AppState, tx: &mut Tx) -> bool {
     let mut dirty = false;
     dirty |= state.poll_remote(tx);
     dirty |= state.poll_epg_state();
+    dirty |= state.poll_live();
     dirty |= state.poll_depot();
+    dirty |= state.poll_default_source();
+    dirty |= state.poll_home_feed();
     dirty |= state.poll_keys();
     dirty |= state.poll_translation_models();
     dirty |= state.poll_translation_probe();
@@ -300,7 +307,8 @@ fn poll_epg_channels(state: &mut AppState) -> bool {
 /// 封面按槽位流水线：取回一张就填槽并启动下一张。
 fn poll_covers(state: &mut AppState) -> bool {
     let mut dirty = false;
-    if let Some((epoch, slot, rx)) = state.cover_pending.take() {
+    let pending = std::mem::take(&mut state.cover_pending);
+    for (epoch, slot, rx) in pending {
         match rx.try_recv() {
             Ok(Ok(bytes)) => {
                 if epoch == state.cover_epoch && state.set_cover(slot, bytes) {
@@ -309,11 +317,11 @@ fn poll_covers(state: &mut AppState) -> bool {
             }
             Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                state.cover_pending = Some((epoch, slot, rx));
+                state.cover_pending.push((epoch, slot, rx));
             }
         }
-        state.start_next_cover();
     }
+    state.start_next_cover();
     dirty
 }
 fn poll_subtitles(state: &mut AppState, now: f64) -> bool {
@@ -510,12 +518,47 @@ fn poll_tick(state: &mut AppState, now: f64) -> bool {
     }
     dirty
 }
+impl AppState {
+    /// 当前是否第一次真正开始播放（播放页 + 媒体 Playing）。
+    pub(crate) fn note_first_play(&mut self) -> bool {
+        let playing = self.screen == Screen::Player
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|clip| clip.state() == rune::PlayerState::Playing);
+        self.record_first_play(playing)
+    }
+
+    /// 记下第一次起播请求的时间（详情点播放 / 直播换台 / 直接起播）。
+    pub(crate) fn note_play_request(&mut self) {
+        if self.first_play_ms.is_none() && self.play_started_at.is_none() {
+            self.play_started_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// 首播耗时从「发出起播请求」算到媒体第一次 `Playing`，不是从进程启动算。
+    pub(crate) fn record_first_play(&mut self, playing: bool) -> bool {
+        if !playing || self.first_play_ms.is_some() {
+            return false;
+        }
+        let ms = self.play_started_at.map_or_else(
+            || self.started_at.elapsed().as_millis(),
+            |t| t.elapsed().as_millis(),
+        );
+        self.first_play_ms = Some(ms);
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("pholix: first_play_ms={ms}");
+        self.push_log(pholix_ui::tf!("log.first_play", ("ms", &ms)));
+        true
+    }
+}
+
 /// 播放页每帧：跳过片头片尾、预加载、历史落盘、播毕续播、失败回退。
 fn poll_playback(state: &mut AppState, now: f64) -> bool {
+    let mut dirty = state.note_first_play();
     let Some(snapshot) = playback_snapshot(state) else {
-        return false;
+        return dirty;
     };
-    let mut dirty = false;
     let time = match skip_target(state, &snapshot) {
         Some(target) => {
             if let Some(clip) = state.media.as_ref() {
@@ -594,6 +637,41 @@ fn poll_playback_end(state: &mut AppState) -> bool {
     state.play_next_episode()
 }
 /// 播放失败：先记错，能自动换线/换集就清掉错误，否则换源搜索。
+/// 直播长时间停在 Loading/Ready 且没有画面：按设置切下一条线路，全部失败给明确错误。
+fn poll_live_wait(state: &mut AppState) -> bool {
+    const LIVE_WAIT_TIMEOUT_MS: i64 = 6_000;
+    if state.screen != Screen::Player || !state.player_from_live {
+        return false;
+    }
+    let Some(clip) = state.media.as_ref() else {
+        return false;
+    };
+    if matches!(
+        clip.state(),
+        rune::PlayerState::Playing | rune::PlayerState::Failed(_) | rune::PlayerState::Ended
+    ) || clip.time() > 0.0
+    {
+        state.live_wait_started = 0;
+        return false;
+    }
+    let now = now_millis();
+    if state.live_wait_started == 0 {
+        state.live_wait_started = now;
+        return false;
+    }
+    if now.saturating_sub(state.live_wait_started) < LIVE_WAIT_TIMEOUT_MS {
+        return false;
+    }
+    state.live_wait_started = 0;
+    if state.settings.settings().live_change && state.next_live_line() {
+        state.error = None;
+        return true;
+    }
+    state.playback_failed = true;
+    state.error = Some(pholix_ui::t!("live.stream_unavailable").to_owned());
+    true
+}
+
 fn poll_playback_failure(state: &mut AppState) -> bool {
     if state.playback_failed {
         return false;

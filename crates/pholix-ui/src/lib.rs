@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Align, Color, El, SurfaceFit, TxHandler, col, el, row, text};
+use rune::{
+    Align, Color, Cycle, DotCycle, DotCycleDot, El, SurfaceFit, TxHandler, col, el, row, text,
+};
 use rune_kit::Kit;
 
 pub mod i18n;
@@ -78,21 +80,45 @@ impl ListCursor {
     }
 }
 
-/// 页面骨架：标题 + 内容，统一背景/间距。
+/// 子页面骨架：返回按钮 + 标题 + 内容，统一背景/间距。
+///
+/// 只有从上级进入的子页（分类、列表、详情、设置子页）用它；
+/// 主导航直接到达的顶层页面用 [`tab_page`]，不显示返回按钮。
 #[must_use]
 pub fn page(title: &str, theme: &Theme, body: El) -> El {
     page_with_background(title, theme, body, None)
+}
+
+/// 顶层标签页骨架：标题 + 内容；桌面/手机由侧栏或底部导航管理，不显示返回按钮。
+///
+/// Android 电视/大屏没有可点击的侧栏，头部补返回按钮回到首页。
+#[must_use]
+pub fn tab_page(title: &str, theme: &Theme, body: El) -> El {
+    let pal = theme.tv();
+    let mut heading = row().w_full().items_center().gap(12.0);
+    if responsive::uses_leanback_nav() {
+        heading = heading.child(back_button(theme));
+    }
+    let header = header_frame(
+        heading.key("page-title-row").child(
+            text(title.to_owned())
+                .key("page-title")
+                .grow(1.0)
+                .max_lines(1)
+                .font(tv::title_style())
+                .color(pal.ink),
+        ),
+    );
+    let content = content_column().pt(0.0).child(body);
+    page_root(theme, None, Some(header), content)
 }
 
 /// 与 [`page`] 相同，但在内容下方铺一张半透明壁纸。
 #[must_use]
 pub fn page_with_background(
     title: &str,
-
     theme: &Theme,
-
     body: El,
-
     wall: Option<&rune::Image>,
 ) -> El {
     let pal = theme.tv();
@@ -126,6 +152,7 @@ pub fn back_button(theme: &Theme) -> El {
         .px(12.0)
         .radius(tv::RADIUS_SHEET)
         .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
         .center()
         .role("button")
@@ -154,6 +181,139 @@ pub struct EmptyState<'a> {
     pub hint: &'a str,
     /// 错误色图标与标题（常规空态为 `false`）。
     pub danger: bool,
+}
+
+const LOADING_FADE: &[(f32, f32)] = &[(0.0, 0.22), (0.5, 1.0), (1.0, 0.22)];
+
+const LOADING_DOTS: &[DotCycleDot] = &[
+    DotCycleDot {
+        x: 24.0,
+        y: 14.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.0,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 23.071,
+        y: 21.071,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.125,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 18.0,
+        y: 24.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.25,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 10.929,
+        y: 21.071,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.375,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 6.0,
+        y: 14.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.5,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 8.929,
+        y: 6.929,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.625,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 14.0,
+        y: 4.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.75,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+    DotCycleDot {
+        x: 21.071,
+        y: 6.929,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: Some(Cycle {
+            period: 1.0,
+            phase: 0.875,
+            stops: LOADING_FADE,
+            still: 0.35,
+            fps: 30.0,
+        }),
+    },
+];
+
+/// 进行中指示器：一圈依次亮起的圆点，供加载页与异步占位复用。
+#[must_use]
+pub fn loading_indicator(theme: &Theme) -> El {
+    let pal = theme.tv();
+    el().key("loading-spinner")
+        .w(32.0)
+        .h(32.0)
+        .dot_cycle(DotCycle {
+            view: 32.0,
+            color: pal.primary,
+            fps: 30.0,
+            dots: LOADING_DOTS,
+            essential: true,
+        })
 }
 
 /// 居中状态卡片：图标 + 标题 + 说明 + 可选提示 + 操作按钮。
@@ -370,59 +530,24 @@ pub fn tv_toolbar(
     bar
 }
 
-/// 首页功能入口：的 100×100 方块（18sp 文字 + 焦点描边）。
+/// 电视/大屏顶层入口标签：等宽铺满一行，按内容宽度伸缩，焦点由描边表达。
 #[must_use]
-pub fn function_tile(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
+pub fn leanback_tab(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
     el().key(key)
-        .w(tv::TILE_SIZE)
-        .h(tv::TILE_SIZE)
-        .radius(tv::RADIUS_ITEM)
+        .grow(1.0)
+        .min_w(0.0)
+        .h(72.0)
+        .radius(tv::RADIUS_CARD)
         .fill(pal.item_fill(selected))
+        .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .center()
-        .child(
-            text(label.to_owned())
-                .font(tv::setting_style())
-                .color(pal.ink)
-                .align(Align::Center)
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
-}
-
-/// 首页功能快捷入口：横向图标 + 标签的紧凑卡片（跨平台首页操作条）。
-#[must_use]
-pub fn quick_action(
-    label: &str,
-    glyph: &str,
-    selected: bool,
-    key: String,
-    theme: &Theme,
-    tap: Tap,
-) -> El {
-    let pal = theme.tv();
-    let compact = responsive::current().uses_bottom_nav();
-    let width = if compact { 104.0 } else { 128.0 };
-    el().key(key)
-        .w(width)
-        .h(64.0)
-        .px(12.0)
-        .gap(8.0)
-        .items_center()
-        .radius(16.0)
-        .fill(pal.item_fill(selected))
-        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .role("button")
         .label(label.to_owned())
         .child(
-            text(glyph.to_owned())
-                .font(rune::TextStyle::new(19.0, 600.0))
-                .color(if selected { pal.ink } else { pal.ink_muted }),
-        )
-        .child(
             text(label.to_owned())
-                .font(rune::TextStyle::new(15.0, 600.0))
+                .font(rune::TextStyle::new(18.0, 600.0))
                 .color(pal.ink)
                 .max_lines(1),
         )
@@ -451,6 +576,7 @@ pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap:
         .items_center()
         .radius(16.0)
         .fill(pal.item_fill(selected))
+        .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .role("button")
         .label(label.to_owned())
@@ -655,30 +781,18 @@ mod tests {
 pub enum NavTarget {
     Home,
     Live,
-    History,
-    Search,
-    Favorites,
-    Settings,
+    /// 我的：历史、收藏、内容源、设置。
+    Me,
 }
 
 /// 主导航项（供侧栏与底部导航共用）。
-const NAV_ITEMS: [NavTarget; 6] = [
-    NavTarget::Home,
-    NavTarget::Live,
-    NavTarget::History,
-    NavTarget::Search,
-    NavTarget::Favorites,
-    NavTarget::Settings,
-];
+const NAV_ITEMS: [NavTarget; 3] = [NavTarget::Home, NavTarget::Live, NavTarget::Me];
 
 fn nav_label(target: NavTarget) -> &'static str {
     match target {
         NavTarget::Home => crate::t!("nav.home"),
         NavTarget::Live => crate::t!("nav.live"),
-        NavTarget::History => crate::t!("nav.history"),
-        NavTarget::Search => crate::t!("nav.search"),
-        NavTarget::Favorites => crate::t!("nav.favorites"),
-        NavTarget::Settings => crate::t!("nav.settings"),
+        NavTarget::Me => crate::t!("nav.me"),
     }
 }
 
@@ -686,10 +800,7 @@ fn nav_glyph(target: NavTarget) -> &'static str {
     match target {
         NavTarget::Home => "⌂",
         NavTarget::Live => "▷",
-        NavTarget::History => "≡",
-        NavTarget::Search => "?",
-        NavTarget::Favorites => "★",
-        NavTarget::Settings => "⚙",
+        NavTarget::Me => "☰",
     }
 }
 
@@ -697,10 +808,7 @@ fn nav_key(target: NavTarget) -> &'static str {
     match target {
         NavTarget::Home => "nav-home",
         NavTarget::Live => "nav-live",
-        NavTarget::History => "nav-history",
-        NavTarget::Search => "nav-search",
-        NavTarget::Favorites => "nav-favorites",
-        NavTarget::Settings => "nav-settings",
+        NavTarget::Me => "nav-me",
     }
 }
 
@@ -708,6 +816,7 @@ fn nav_key(target: NavTarget) -> &'static str {
 #[must_use]
 pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
     let pal = theme.tv();
+    let sidebar_width = responsive::current().sidebar_width();
     let brand = row()
         .key("nav-brand")
         .w_full()
@@ -758,6 +867,11 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
                 } else {
                     pal.fill_normal
                 })
+                .hover(if selected {
+                    pal.fill_focus
+                } else {
+                    pal.fill_hover
+                })
                 .border(if selected { 1.5 } else { 0.0 }, pal.stroke_focus)
                 .role("button")
                 .label(nav_label(target).to_owned())
@@ -780,7 +894,7 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
     }
     col()
         .key("nav-rail")
-        .w(220.0)
+        .w(sidebar_width)
         .h_full()
         .shrink()
         .fill(pal.sheet)
@@ -792,7 +906,7 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
         .child(items)
 }
 
-/// 手机/窄屏底部导航：六项等宽，当前页高亮。
+/// 手机/窄屏底部导航：三项等宽，当前页高亮。
 #[must_use]
 pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
     let pal = theme.tv();
@@ -813,6 +927,11 @@ pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
                     pal.fill_focus
                 } else {
                     Color::TRANSPARENT
+                })
+                .hover(if selected {
+                    pal.fill_focus
+                } else {
+                    pal.fill_hover
                 })
                 .border(if selected { 1.0 } else { 0.0 }, pal.stroke_soft)
                 .role("button")
@@ -850,20 +969,40 @@ pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tap {
     Depot(usize),
-    Home(usize),
+    /// 首页推荐货架的海报：扁平下标。
+    HomePoster(usize),
     /// 首页最近观看横条：点第几条直接续播。
     HomeHistory(usize),
+    /// 首页快捷导航（电视/大屏方向键条目）：搜索/直播/我的。
     HomeMenu(usize),
     /// 主导航（侧栏 / 底部导航）。
     Nav(NavTarget),
     /// 返回上一页/关闭当前浮层。
     Back,
+    /// 全屏错误页：重试失败前的请求。
+    ErrorRetry,
+    /// 首页「管理片源」：进入片源启用/停用与状态页。
+    OpenSources,
+    /// 管理片源页：切换第几个片源的启用状态。
+    SourceToggle(usize),
+    /// 管理片源页：打开第几个已启用片源。
+    SourceOpen(usize),
     /// 打开设置页。
     OpenSettings,
     /// 重新读取配置。
     ReloadConfig,
     /// 打开设置里的配置地址编辑页。
     OpenConfigUrl,
+    /// 首页搜索入口：跳到搜索页。
+    OpenSearch,
+    /// 「我的」页的入口行：历史/收藏/内容源/设置。
+    MeRow(usize),
+    /// 设置一级分组：第几个分组（播放与字幕/内容源/数据与同步/关于）。
+    SettingsGroup(usize),
+    /// 首页空态：从系统剪贴板读取配置地址并导入。
+    PasteConfig,
+    /// 直播源加载失败页：重试后台加载。
+    LiveRetry,
     /// 详情页的「收藏 / 取消收藏」。
     DetailFavorite,
     /// 详情页简介展开/收起。
@@ -909,6 +1048,12 @@ pub enum Tap {
     PlayerShare,
     /// 播放页展开/收起高级设置。
     PlayerMore,
+    /// 播放页控件隐藏后，点击画面重新显示控件。
+    PlayerReveal,
+    /// 播放页内错误层：重试当前剧集/频道。
+    PlayerRetry,
+    /// 播放页内错误层：换一个片源。
+    PlayerSwitchSource,
     /// 字幕提前 0.5 秒。
     PlayerSubtitleEarlier,
     /// 字幕延后 0.5 秒。
@@ -1116,6 +1261,7 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
         .px(14.0)
         .radius(tv::RADIUS_SHEET)
         .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
         .center()
         .role("button")
@@ -1132,6 +1278,50 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
 #[must_use]
 pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
     plain_button(label, key, theme).on_press(theme.press(tap))
+}
+
+/// 破坏性操作按钮：危险色文字 + 普通描边，和主操作/普通按钮拉开层级。
+#[must_use]
+pub fn tap_button_danger(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .h(36.0)
+        .px(14.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
+        .border(1.0, pal.stroke_soft)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(tv::label_style())
+                .color(pal.danger)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 主操作按钮：实心高对比底色，一屏只放一个，放在页面/详情的首要动作位。
+#[must_use]
+pub fn tap_button_primary(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .h(40.0)
+        .px(18.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.primary)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(15.0, 700.0))
+                .color(pal.on_primary)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。
@@ -1238,6 +1428,13 @@ pub fn tap_row_h(
         .on_press(theme.press(tap))
 }
 
+/// 设置行的语义色：普通行，或需要小心的破坏性操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowTone {
+    Normal,
+    Danger,
+}
+
 /// 设置行（``）：18sp 标签居左、16sp 当前值弱化靠右，选中行高亮描边。
 #[must_use]
 pub fn setting_row(
@@ -1248,7 +1445,29 @@ pub fn setting_row(
     theme: &Theme,
     tap: Tap,
 ) -> El {
+    setting_row_toned(label, value, selected, RowTone::Normal, key, theme, tap)
+}
+
+/// 带语义色的设置行：`RowTone::Danger` 把标签染成危险色，用于清空/恢复等不可逆操作。
+#[must_use]
+pub fn setting_row_toned(
+    label: &str,
+    value: &str,
+    selected: bool,
+    tone: RowTone,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
     let pal = theme.tv();
+    let label_color = match tone {
+        RowTone::Normal => pal.ink,
+        RowTone::Danger => pal.danger,
+    };
+    let value_color = match tone {
+        RowTone::Normal => pal.ink_muted,
+        RowTone::Danger => pal.danger,
+    };
     let mut content = row()
         .w_full()
         .h_full()
@@ -1258,7 +1477,7 @@ pub fn setting_row(
         .child(
             text(label.to_owned())
                 .font(tv::setting_style())
-                .color(pal.ink)
+                .color(label_color)
                 .grow(1.0)
                 .max_lines(1),
         );
@@ -1266,7 +1485,7 @@ pub fn setting_row(
         content = content.child(
             text(value.to_owned())
                 .font(tv::body_style())
-                .color(pal.ink_muted)
+                .color(value_color)
                 .max_lines(1),
         );
     }
@@ -1275,6 +1494,7 @@ pub fn setting_row(
         .h(52.0)
         .radius(tv::RADIUS_ITEM)
         .fill(pal.item_fill(selected))
+        .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(content)
         .on_press(theme.press(tap))
@@ -1308,7 +1528,8 @@ const CARD_MAX_WIDTH: f32 = 320.0;
 fn poster_metrics() -> (f32, f32) {
     let class = responsive::current();
     let window_w = rune::memo::window_size().map_or(960.0, |(w, _)| w);
-    let width = window_w.min(class.content_max_width());
+    // 侧栏占用的宽度不属于内容区；不减掉就会在桌面把末列挤出可视范围。
+    let width = (window_w - class.sidebar_width()).min(class.content_max_width());
     let pad = if class.uses_bottom_nav() {
         tv::PAGE_PAD_COMPACT
     } else {
@@ -1349,20 +1570,42 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
             .h(cover_height)
             .radius(tv::RADIUS_CARD)
             .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        // 默认海报：固定的深色海报面，任何主题下都看得出是"待放的海报"，
+        // 不再用浅色主题的 5% 黑叠层（那会像一块白空框）。
         None => el()
             .w_full()
             .h(cover_height)
             .radius(tv::RADIUS_CARD)
-            .fill(pal.fill_normal)
+            .gradient(
+                Color::srgb_u8(0x36, 0x3d, 0x4d),
+                Color::srgb_u8(0x14, 0x17, 0x20),
+            )
             .center()
-            .px(8.0)
+            .px(10.0)
             .child(
-                text(card.title.to_owned())
+                col()
                     .w_full()
-                    .font(tv::body_style())
-                    .color(pal.ink_faint)
-                    .align(Align::Center)
-                    .max_lines(3),
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        text("▶")
+                            .font(rune::TextStyle::new(34.0, 600.0))
+                            .color(Color::WHITE.alpha(0.82)),
+                    )
+                    .child(
+                        el().w(28.0)
+                            .h(2.0)
+                            .radius(1.0)
+                            .fill(Color::WHITE.alpha(0.35)),
+                    )
+                    .child(
+                        text(card.title.to_owned())
+                            .w_full()
+                            .font(tv::body_style())
+                            .color(Color::WHITE.alpha(0.92))
+                            .align(Align::Center)
+                            .max_lines(3),
+                    ),
             ),
     };
     let mut stack = col().w_full().h(cover_height).child(cover_box);
@@ -1411,6 +1654,7 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
         .key(key)
         .w(card_width)
         .radius(tv::RADIUS_CARD)
+        .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .on_press(theme.press(tap))
         .child(stack)
@@ -1500,6 +1744,7 @@ pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Ta
         .px(12.0)
         .radius(tv::RADIUS_ITEM)
         .fill(pal.item_fill(selected))
+        .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .center()
         .child(

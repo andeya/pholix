@@ -4,9 +4,12 @@
 //! `assets://js/lib/catvod.js`，其它名字按 URI 相对解析。
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::LazyLock;
+use std::time::Duration;
 
+use regex::Regex;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver as ResolverTrait};
 use rquickjs::{Ctx, Error, Module, Result};
 
@@ -63,6 +66,101 @@ impl ModuleRegistry {
             .ok()
             .and_then(|sources| sources.get(name).cloned())
     }
+
+    fn contains(&self, name: &str) -> bool {
+        self.sources
+            .try_borrow()
+            .ok()
+            .is_some_and(|sources| sources.contains_key(name))
+    }
+}
+
+/// 预取 ES 模块依赖图：并发拉取相对 http(s) 依赖，抵消顺序加载的冷启动延迟。
+///
+/// 只做优化；失败的模块留给顺序加载器按原错误路径报告。
+pub fn prefetch(registry: &ModuleRegistry, entry: &str, source: &str) {
+    const MAX_DEPTH: usize = 6;
+    const MAX_MODULES: usize = 48;
+    let Some(pattern) = import_pattern() else {
+        return;
+    };
+    let mut seen = BTreeSet::new();
+    let mut frontier: Vec<(String, String)> = imports(source, entry, pattern);
+    let mut fetched = 0_usize;
+    for _ in 0..MAX_DEPTH {
+        frontier.retain(|(name, _)| {
+            is_remote(name) && !registry.contains(name) && seen.insert(name.clone())
+        });
+        if frontier.is_empty() || fetched >= MAX_MODULES {
+            break;
+        }
+        frontier.truncate(MAX_MODULES - fetched);
+        let count = frontier.len();
+        fetched += count;
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = frontier
+                .drain(..)
+                .map(|(name, _)| {
+                    scope.spawn(move || {
+                        let result = fetch_module(&name);
+                        (name, result)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect::<Vec<_>>()
+        });
+        frontier.clear();
+        for (name, result) in results {
+            let Ok(source) = result else {
+                continue;
+            };
+            frontier.extend(imports(&source, &name, pattern));
+            registry.register(&name, &source);
+        }
+    }
+}
+
+fn import_pattern() -> Option<&'static Regex> {
+    static PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?:import|export)\s+(?:(?:[^;"']*?\s+from\s+)|(?:\*\s+from\s+))?["']([^"']+)["']"#,
+        )
+        .ok()
+    });
+    PATTERN.as_ref()
+}
+
+fn imports(source: &str, base: &str, pattern: &Regex) -> Vec<(String, String)> {
+    pattern
+        .captures_iter(source)
+        .filter_map(|capture| capture.get(1))
+        .map(|specifier| {
+            let name = ModuleResolver::normalize(base, specifier.as_str());
+            (name, base.to_owned())
+        })
+        .collect()
+}
+
+fn is_remote(name: &str) -> bool {
+    name.starts_with("http://") || name.starts_with("https://")
+}
+
+/// 并发预取用 HTTP 拉取；超时短于顺序加载的 30s，失败后由加载器重试并报错。
+fn fetch_module(name: &str) -> std::result::Result<String, String> {
+    let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig {
+        read_timeout: Duration::from_secs(20),
+        ..pholix_net::http::ClientConfig::default()
+    })
+    .map_err(|error| error.to_string())?;
+    let mut request = pholix_net::http::Request::new(name);
+    request.options.timeout_ms = 20_000;
+    client
+        .execute(&request)
+        .map(|response| response.text())
+        .map_err(|error| error.to_string())
 }
 
 /// 模块名解析器。
@@ -130,18 +228,23 @@ impl ModuleLoader {
             return Ok((*source).to_owned());
         }
         if name.starts_with("http://") || name.starts_with("https://") {
-            let client =
-                pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
-                    .map_err(|error| {
-                        Error::new_from_js_message(
-                            "module",
-                            "http",
-                            format!("客户端初始化失败：{error}"),
-                        )
-                    })?;
-            return client.get_text(name).map_err(|error| {
-                Error::new_from_js_message("module", "http", format!("{name}: {error}"))
-            });
+            let client = pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig {
+                read_timeout: std::time::Duration::from_secs(30),
+                ..pholix_net::http::ClientConfig::default()
+            })
+            .map_err(|error| {
+                Error::new_from_js_message("module", "http", format!("客户端初始化失败：{error}"))
+            })?;
+            let mut request = pholix_net::http::Request::new(name);
+            request.options.timeout_ms = 30_000;
+            let source = client
+                .execute(&request)
+                .map(|response| response.text())
+                .map_err(|error| {
+                    Error::new_from_js_message("module", "http", format!("{name}: {error}"))
+                })?;
+            self.registry.register(name, &source);
+            return Ok(source);
         }
         Err(Error::new_from_js_message(
             "module",

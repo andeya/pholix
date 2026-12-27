@@ -1,0 +1,13 @@
+[package]
+name = "pholix-feature-me"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+pholix-ui = { path = "../../crates/pholix-ui" }
+rune = { workspace = true }
+
+[lints]
+workspace = true

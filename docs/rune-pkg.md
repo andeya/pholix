@@ -27,7 +27,7 @@ bash scripts/rune-pkg.sh doctor --strict
 | `size` | 只读报告 release profile 与所有产物大小 | 默认读 `dist/` |
 | `doctor [--strict]` | 外部工具预检（SDK/NDK/JDK/targets/zig/xwin） | 只读；`--strict` 缺项退出非零 |
 | `version [X.Y.Z]` | 查询/同步各平台清单版本 | 可 `--dry-run` |
-| `icons` | 由 `assets/icon-1024.png` 重建平台图标 | 需要 macOS |
+| `icons` | 由 `assets/icon-1024.png` 重建平台图标（macOS/Windows/Android/iOS + `assets/icon-256.png`） | 需要 macOS；Web `icon-192/512` 用 `sips` 同步，改图标后需重建 `dist/` 各平台产物 |
 
 `all/mac/windows/linux/android/ios/wasm` 默认 release，`--debug` 切换；`dev`、
 `android run`/`ios run` 支持 `--screenshot PNG [--settle 秒]` 在每次启动后抓取渲染结果（Android 用 `adb exec-out screencap -p`，iOS 用 `simctl io … screenshot`）。

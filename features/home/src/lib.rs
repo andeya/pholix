@@ -1,8 +1,13 @@
-//! `home` 页面：站点列表与键盘焦点；只依赖 `pholix-ui`、`pholix-core`。
+//! `home` 页面：搜索、继续观看与推荐货架；只依赖 `pholix-ui`、`pholix-core`。
+//!
+//! 首页不再呈现站点/配置：站点只是后台供给，界面单位是片子。
 
 use pholix_core::model::Site;
 use pholix_ui::ListCursor;
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
+
+/// 电视顶部菜单项数：搜索 / 直播 / 我的。
+pub const HOME_MENU_ITEMS: usize = 3;
 
 /// 首页最近观看条目的显示数据；记录读取由宿主完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,20 +18,50 @@ pub struct HistoryPreview {
     pub remark: String,
 }
 
+/// 货架海报的显示数据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PosterPreview {
+    /// 片名。
+    pub name: String,
+    /// 备注角标（如「更新至 12 集」）；空串不显示。
+    pub remark: String,
+}
+
+/// 首页一个推荐货架。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShelfPreview {
+    /// 货架标题（来自分类名或「推荐」）。
+    pub title: String,
+    /// 货架里的片子。
+    pub items: Vec<PosterPreview>,
+}
+
 /// 首页状态。
 #[derive(Debug, Default)]
 pub struct HomeState {
     sites: Vec<Site>,
+    /// 扁平海报焦点（按货架顺序展平）。
     cursor: ListCursor,
-    notice: Option<String>,
     wall: Option<rune::Image>,
     logo: Option<rune::Image>,
     history: Vec<HistoryPreview>,
     history_covers: Vec<Option<rune::Image>>,
+    shelves: Vec<ShelfPreview>,
+    shelf_covers: Vec<Vec<Option<rune::Image>>>,
+    /// 推荐货架后台请求在途。
+    feed_loading: bool,
+    /// 零配置首启：正在后台寻找内置片源。
+    source_loading: bool,
     clock: Option<String>,
     clock_frozen: bool,
     /// 最近一次配置加载失败的原因；空态页把它作为补充说明。
     config_error: Option<String>,
+    /// 配置里因缺少 Java/Node 插件运行时被跳过的可见站点数。
+    skipped_sites: usize,
+    skipped_java: usize,
+    skipped_node: usize,
+    /// 配置里可用站点的总数（含被用户停用的项）。
+    total_sites: usize,
 }
 
 impl HomeState {
@@ -37,18 +72,25 @@ impl HomeState {
             .into_iter()
             .filter(|site| site.hide != Some(1))
             .collect();
-        let cursor = ListCursor::new(sites.len());
+        let sites_count = sites.len();
         Self {
             sites,
-            cursor,
-            notice: None,
+            cursor: ListCursor::new(0),
             wall: None,
             logo: None,
             history: Vec::new(),
             history_covers: Vec::new(),
+            shelves: Vec::new(),
+            shelf_covers: Vec::new(),
+            feed_loading: false,
+            source_loading: false,
             clock: None,
             clock_frozen: false,
             config_error: None,
+            skipped_sites: 0,
+            skipped_java: 0,
+            skipped_node: 0,
+            total_sites: sites_count,
         }
     }
 
@@ -60,16 +102,6 @@ impl HomeState {
     #[must_use]
     pub fn cursor(&self) -> ListCursor {
         self.cursor
-    }
-
-    /// 配置里的 `notice`；空串视为没有公告。
-    pub fn set_notice(&mut self, notice: &str) {
-        self.notice = (!notice.trim().is_empty()).then(|| notice.to_owned());
-    }
-
-    #[must_use]
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
     }
 
     /// 配置 `wallpaper` 解码后的背景；重复设置会替换旧图。
@@ -102,7 +134,55 @@ impl HomeState {
         true
     }
 
-    /// 工具栏时钟文本（`HH:MM:SS`）；空串/未设置时不显示。
+    /// 替换推荐货架；海报焦点夹到新范围内，旧封面槽作废。
+    pub fn set_shelves(&mut self, shelves: Vec<ShelfPreview>) {
+        self.shelf_covers = shelves
+            .iter()
+            .map(|shelf| vec![None; shelf.items.len()])
+            .collect();
+        self.cursor.reset(flat_len(&shelves));
+        self.shelves = shelves;
+    }
+
+    #[must_use]
+    pub fn shelves(&self) -> &[ShelfPreview] {
+        &self.shelves
+    }
+
+    /// 收下第 `shelf` 个货架第 `index` 张海报的封面；越界或换批后忽略。
+    pub fn set_shelf_cover(&mut self, shelf: usize, index: usize, cover: rune::Image) -> bool {
+        let Some(slot) = self
+            .shelf_covers
+            .get_mut(shelf)
+            .and_then(|covers| covers.get_mut(index))
+        else {
+            return false;
+        };
+        *slot = Some(cover);
+        true
+    }
+
+    /// 推荐货架后台请求是否在途。
+    pub fn set_feed_loading(&mut self, loading: bool) {
+        self.feed_loading = loading;
+    }
+
+    #[must_use]
+    pub fn feed_loading(&self) -> bool {
+        self.feed_loading
+    }
+
+    /// 内置推荐源是否正在后台拉取。
+    pub fn set_source_loading(&mut self, loading: bool) {
+        self.source_loading = loading;
+    }
+
+    #[must_use]
+    pub fn source_loading(&self) -> bool {
+        self.source_loading
+    }
+
+    /// 工具栏时钟文本（`HH:MM`）；空串/未设置时不显示。
     pub fn set_clock(&mut self, clock: impl Into<String>) {
         let clock = clock.into();
         self.clock = (!clock.trim().is_empty()).then_some(clock);
@@ -136,39 +216,179 @@ impl HomeState {
         self.config_error.as_deref()
     }
 
+    /// 记录因缺少插件运行时被跳过的可见站点数。
+    pub fn set_skipped_sites(&mut self, count: usize) {
+        self.skipped_sites = count;
+    }
+
+    /// 记录被跳过的 Java/Node 源数量；由「我的 → 内容源」解释具体原因。
+    pub fn set_skipped_breakdown(&mut self, java: usize, node: usize) {
+        self.skipped_java = java;
+        self.skipped_node = node;
+    }
+
+    #[must_use]
+    pub fn skipped_java(&self) -> usize {
+        self.skipped_java
+    }
+
+    #[must_use]
+    pub fn skipped_node(&self) -> usize {
+        self.skipped_node
+    }
+
+    /// 用启用中的站点替换列表；保留公告、历史、壁纸与跳过统计。
+    pub fn set_sites(&mut self, sites: Vec<Site>) {
+        self.sites = sites
+            .into_iter()
+            .filter(|site| site.hide != Some(1))
+            .collect();
+    }
+
+    /// 记录配置里可用站点总数（含用户停用项）。
+    pub fn set_total_sites(&mut self, total: usize) {
+        self.total_sites = total;
+    }
+
+    #[must_use]
+    pub fn skipped_sites(&self) -> usize {
+        self.skipped_sites
+    }
+
+    /// 全部货架的扁平条目数。
+    #[must_use]
+    pub fn poster_count(&self) -> usize {
+        flat_len(&self.shelves)
+    }
+
+    /// 向下：到下一个货架同一列；没有下一行返回 `false`。
     pub fn move_down(&mut self) -> bool {
-        self.cursor.move_next()
+        let Some(flat) = self.cursor.selected() else {
+            if self.poster_count() == 0 {
+                return false;
+            }
+            self.cursor.reset(self.poster_count());
+            return true;
+        };
+        let Some((shelf, column)) = self.flat_position(flat) else {
+            return false;
+        };
+        let Some(next) = self.shelves.get(shelf + 1) else {
+            return false;
+        };
+        if next.items.is_empty() {
+            return false;
+        }
+        let target = self.shelf_offset(shelf + 1) + column.min(next.items.len() - 1);
+        self.cursor.select(target)
     }
 
+    /// 向上：到上一个货架同一列；已在首行返回 `false`（电视据此进入顶部菜单）。
     pub fn move_up(&mut self) -> bool {
-        self.cursor.move_prev()
+        let Some(flat) = self.cursor.selected() else {
+            return false;
+        };
+        let Some((shelf, column)) = self.flat_position(flat) else {
+            return false;
+        };
+        if shelf == 0 {
+            return false;
+        }
+        let Some(prev) = self.shelves.get(shelf - 1) else {
+            return false;
+        };
+        if prev.items.is_empty() {
+            return false;
+        }
+        let target = self.shelf_offset(shelf - 1) + column.min(prev.items.len() - 1);
+        self.cursor.select(target)
     }
 
-    /// 点击选中；越界返回 `false`。
+    /// 向左：同一货架上一张；货架首张不动作。
+    pub fn move_left(&mut self) -> bool {
+        let Some(flat) = self.cursor.selected() else {
+            return false;
+        };
+        let Some((shelf, column)) = self.flat_position(flat) else {
+            return false;
+        };
+        if column == 0 {
+            return false;
+        }
+        self.cursor.select(self.shelf_offset(shelf) + column - 1)
+    }
+
+    /// 向右：同一货架下一张；货架末张不动作。
+    pub fn move_right(&mut self) -> bool {
+        let Some(flat) = self.cursor.selected() else {
+            return false;
+        };
+        let Some((shelf, column)) = self.flat_position(flat) else {
+            return false;
+        };
+        let len = self.shelves.get(shelf).map_or(0, |shelf| shelf.items.len());
+        if column + 1 >= len {
+            return false;
+        }
+        self.cursor.select(self.shelf_offset(shelf) + column + 1)
+    }
+
+    /// 点击选中第 `index` 张海报（扁平下标）；越界返回 `false`。
     pub fn select(&mut self, index: usize) -> bool {
         self.cursor.select(index)
     }
 
+    /// 当前选中海报的扁平下标。
     #[must_use]
-    pub fn selected(&self) -> Option<&Site> {
-        self.cursor
-            .selected()
-            .and_then(|index| self.sites.get(index))
+    pub fn selected_poster(&self) -> Option<usize> {
+        self.cursor.selected()
     }
 
-    /// 空列表也要有明确提示，不能只渲染标题。
+    /// 当前选中海报的滚动锚点键。
+    #[must_use]
+    pub fn selection_key(&self) -> Option<String> {
+        self.cursor
+            .selected()
+            .map(|index| format!("home-poster-{index}"))
+    }
+
+    /// 扁平下标所在的（货架，列）。
+    fn flat_position(&self, flat: usize) -> Option<(usize, usize)> {
+        let mut offset = 0;
+        for (shelf, entry) in self.shelves.iter().enumerate() {
+            if flat < offset + entry.items.len() {
+                return Some((shelf, flat - offset));
+            }
+            offset += entry.items.len();
+        }
+        None
+    }
+
+    /// 第 `shelf` 个货架第一张海报的扁平下标。
+    fn shelf_offset(&self, shelf: usize) -> usize {
+        self.shelves
+            .iter()
+            .take(shelf)
+            .map(|entry| entry.items.len())
+            .sum()
+    }
+
+    /// 首页内容顺序：搜索 → 继续观看 → 推荐货架。
+    ///
+    /// 桌面/手机由侧栏或底部导航承载直播/我的，首页只呈现内容；
+    /// 电视等无实体键盘的大屏没有可点的侧栏，顶部保留一排方向键可达的入口。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
         let pal = theme.tv();
-        let help = || {
-            text(pholix_ui::t!("home.help"))
-                .key("home-help")
-                .w_full()
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted)
-                .wrap()
-        };
-        let mut rows = col().w_full().gap(16.0).child(menu_bar(theme, menu));
+        let leanback = pholix_ui::responsive::uses_leanback_nav();
+        let mut rows = col().w_full().gap(16.0);
+        if leanback {
+            rows = rows.child(menu_bar(theme, menu));
+        }
+        let has_content = !self.shelves.is_empty() || !self.history.is_empty();
+        if !leanback && !self.source_loading && (has_content || !self.sites.is_empty()) {
+            rows = rows.child(search_entry(theme));
+        }
         if !self.history.is_empty() {
             rows = rows
                 .child(pholix_ui::section_header(
@@ -179,55 +399,32 @@ impl HomeState {
                 ))
                 .child(history_strip(self, theme));
         }
-        if let Some(notice) = &self.notice {
-            rows = rows.child(
-                text(notice.clone())
-                    .key("home-notice")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
-            );
-        }
-        if self.sites.is_empty() {
-            let hint = self
-                .config_error
-                .as_deref()
-                .unwrap_or(pholix_ui::t!("home.empty_hint"));
-            rows = rows.child(pholix_ui::empty_state(
-                pholix_ui::EmptyState {
-                    key: "home-empty",
-                    icon: "∅",
-                    title: pholix_ui::t!("home.empty_title"),
-                    description: pholix_ui::t!("home.empty"),
-                    hint,
-                    danger: self.config_error.is_some(),
-                },
-                vec![
-                    pholix_ui::tap_button(
-                        pholix_ui::t!("home.empty_action_config"),
-                        "home-empty-config".to_owned(),
-                        theme,
-                        pholix_ui::Tap::OpenConfigUrl,
-                    ),
-                    pholix_ui::tap_button(
-                        pholix_ui::t!("home.empty_action_reload"),
-                        "home-empty-reload".to_owned(),
-                        theme,
-                        pholix_ui::Tap::ReloadConfig,
-                    ),
-                ],
-                theme,
-            ));
-        } else {
+        for (index, shelf) in self.shelves.iter().enumerate() {
             rows = rows
                 .child(pholix_ui::section_header(
-                    "home-sites-title",
-                    pholix_ui::t!("home.section_sites"),
+                    &format!("home-shelf-title-{index}"),
+                    &shelf.title,
                     None,
                     theme,
                 ))
-                .child(site_grid(self, theme));
+                .child(shelf_row(self, theme, index));
+        }
+        if self.source_loading {
+            rows = rows.child(loading_block(
+                theme,
+                "home-source-loading",
+                pholix_ui::t!("home.source_loading"),
+            ));
+        } else if self.feed_loading && self.shelves.is_empty() {
+            rows = rows.child(loading_block(
+                theme,
+                "home-feed-loading",
+                pholix_ui::t!("home.feed_loading"),
+            ));
+        } else if self.sites.is_empty() {
+            rows = rows.child(self.empty_view(theme, "home-empty", false));
+        } else if self.shelves.is_empty() && self.history.is_empty() {
+            rows = rows.child(self.empty_view(theme, "home-empty-feed", true));
         }
         let clock = self.clock.as_ref().map(|clock| {
             text(clock.clone())
@@ -240,10 +437,91 @@ impl HomeState {
             self.logo.as_ref(),
             pholix_ui::t!("home.title"),
             clock,
-            rows.child(help()),
+            rows,
             self.wall.as_ref(),
         )
     }
+
+    /// 内容空态：一个主操作（重试），次要入口（导入配置）。
+    fn empty_view(&self, theme: &pholix_ui::Theme, key: &str, feed_empty: bool) -> El {
+        let (title, description) = if feed_empty {
+            (
+                pholix_ui::t!("home.empty_feed_title"),
+                pholix_ui::t!("home.empty_feed"),
+            )
+        } else {
+            (
+                pholix_ui::t!("home.empty_title"),
+                pholix_ui::t!("home.empty"),
+            )
+        };
+        let mut actions = vec![pholix_ui::tap_button_primary(
+            pholix_ui::t!("app.retry"),
+            format!("{key}-retry"),
+            theme,
+            pholix_ui::Tap::ReloadConfig,
+        )];
+        actions.push(pholix_ui::tap_button(
+            pholix_ui::t!("home.empty_action_config"),
+            format!("{key}-config"),
+            theme,
+            pholix_ui::Tap::OpenConfigUrl,
+        ));
+        if !feed_empty {
+            actions.push(pholix_ui::tap_button(
+                pholix_ui::t!("home.empty_action_paste"),
+                format!("{key}-paste"),
+                theme,
+                pholix_ui::Tap::PasteConfig,
+            ));
+        }
+        pholix_ui::empty_state(
+            pholix_ui::EmptyState {
+                key,
+                icon: if feed_empty { "▤" } else { "∅" },
+                title,
+                description,
+                hint: self.config_error.as_deref().unwrap_or(""),
+                danger: self.config_error.is_some(),
+            },
+            actions,
+            theme,
+        )
+    }
+}
+
+/// 货架扁平条目总数。
+fn flat_len(shelves: &[ShelfPreview]) -> usize {
+    shelves.iter().map(|shelf| shelf.items.len()).sum()
+}
+
+/// 首页搜索入口：把「找片」放到首屏第一动作位；点击进入跨站搜索页。
+fn search_entry(theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    el().key("home-search")
+        .w_full()
+        .h(48.0)
+        .px(16.0)
+        .gap(10.0)
+        .items_center()
+        .radius(24.0)
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
+        .border(1.0, pal.stroke_soft)
+        .role("button")
+        .label(pholix_ui::t!("home.search_placeholder"))
+        .child(
+            text("⌕")
+                .font(rune::TextStyle::new(20.0, 500.0))
+                .color(pal.ink_muted),
+        )
+        .child(
+            text(pholix_ui::t!("home.search_placeholder"))
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
+                .max_lines(1),
+        )
+        .on_press(theme.press(pholix_ui::Tap::OpenSearch))
 }
 
 /// 最近观看横条（TV 首页 ``）：横向滚动，点击直接续播。
@@ -267,61 +545,83 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
     strip
 }
 
-/// 站点卡网格：首页把配置里的站点排成 TV 海报墙。
-fn site_grid(state: &HomeState, theme: &pholix_ui::Theme) -> El {
-    let compact = pholix_ui::responsive::current().uses_bottom_nav();
-    let columns = if compact { 1 } else { 3 };
-    let cards = state
-        .sites
+/// 推荐货架：横向滚动的海报行，室内焦点由扁平海报下标决定。
+fn shelf_row(state: &HomeState, theme: &pholix_ui::Theme, shelf_index: usize) -> El {
+    let mut strip = row()
+        .key(format!("home-shelf-{shelf_index}"))
+        .w_full()
+        .gap(16.0)
+        .scroll_x();
+    let base: usize = state
+        .shelves
         .iter()
-        .enumerate()
-        .map(|(index, site)| {
-            let label = if site.name.is_empty() {
-                site.key.clone()
-            } else {
-                site.name.clone()
-            };
-            let key = format!("site-{index}");
-            pholix_ui::source_card(
-                &label,
-                Some(index) == state.cursor.selected(),
-                key,
-                theme,
-                pholix_ui::Tap::Home(index),
-            )
-        })
-        .collect();
-    pholix_ui::grid_of(cards, columns, 12.0)
+        .take(shelf_index)
+        .map(|shelf| shelf.items.len())
+        .sum();
+    let Some(shelf) = state.shelves.get(shelf_index) else {
+        return strip;
+    };
+    for (item_index, poster) in shelf.items.iter().enumerate() {
+        let flat = base + item_index;
+        strip = strip.child(pholix_ui::vod_card(
+            pholix_ui::PosterCard {
+                title: &poster.name,
+                remark: Some(&poster.remark),
+                year: None,
+                site: None,
+                cover: state
+                    .shelf_covers
+                    .get(shelf_index)
+                    .and_then(|covers| covers.get(item_index))
+                    .and_then(Option::as_ref),
+            },
+            Some(flat) == state.cursor.selected(),
+            format!("home-poster-{flat}"),
+            theme,
+            pholix_ui::Tap::HomePoster(flat),
+        ));
+    }
+    strip
 }
 
-/// 首页功能快捷入口：图标 + 标签的紧凑卡片，宽屏一行五个，手机竖屏三列。
+/// 加载中占位：spinner + 一句可读状态。
+fn loading_block(theme: &pholix_ui::Theme, key: &str, message: &str) -> El {
+    let pal = theme.tv();
+    col()
+        .key(key)
+        .w_full()
+        .items_center()
+        .gap(14.0)
+        .pt(28.0)
+        .child(pholix_ui::loading_indicator(theme))
+        .child(
+            text(message.to_owned())
+                .key(format!("{key}-text"))
+                .w_full()
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
+                .align(rune::Align::Center),
+        )
+}
+
+/// 电视/大屏的唯一顶层入口条：搜索 / 直播 / 我的；方向键移动，向下回到货架。
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
-    let compact = pholix_ui::responsive::current().uses_bottom_nav();
-    let items: Vec<El> = [
-        (pholix_ui::t!("home.menu_live"), "▷"),
-        (pholix_ui::t!("home.menu_history"), "≡"),
-        (pholix_ui::t!("home.menu_search"), "?"),
-        (pholix_ui::t!("home.menu_favorites"), "★"),
-        (pholix_ui::t!("home.menu_settings"), "⚙"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (label, glyph))| {
-        pholix_ui::quick_action(
+    let labels = [
+        pholix_ui::t!("home.menu_search"),
+        pholix_ui::t!("home.menu_live"),
+        pholix_ui::t!("home.menu_me"),
+    ];
+    let mut bar = row().key("home-menu").w_full().gap(12.0);
+    for (index, label) in labels.into_iter().enumerate() {
+        bar = bar.child(pholix_ui::leanback_tab(
             label,
-            glyph,
             menu == Some(index),
             format!("home-menu-{index}"),
             theme,
             pholix_ui::Tap::HomeMenu(index),
-        )
-    })
-    .collect();
-    col().key("home-menu").w_full().child(pholix_ui::grid_of(
-        items,
-        if compact { 3 } else { 5 },
-        8.0,
-    ))
+        ));
+    }
+    bar
 }
 
 #[cfg(test)]
@@ -336,28 +636,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cursor_moves_within_sites() {
-        let mut state = HomeState::new(vec![site("a", "A"), site("b", "B")]);
-        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
-        assert!(state.move_down());
-        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("b"));
-        assert!(!state.move_down());
-        assert!(state.move_up());
-        assert_eq!(state.selected().map(|s| s.key.as_str()), Some("a"));
+    fn poster(name: &str, remark: &str) -> PosterPreview {
+        PosterPreview {
+            name: name.to_owned(),
+            remark: remark.to_owned(),
+        }
+    }
+
+    fn shelves() -> Vec<ShelfPreview> {
+        vec![
+            ShelfPreview {
+                title: "电影".to_owned(),
+                items: vec![poster("甲", "HD"), poster("乙", "")],
+            },
+            ShelfPreview {
+                title: "剧集".to_owned(),
+                items: vec![poster("丙", "全 20 集"), poster("丁", ""), poster("戊", "")],
+            },
+        ]
+    }
+
+    fn render(
+        state: &(HomeState, pholix_ui::Taps),
+        _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>,
+    ) -> El {
+        state.0.view(&pholix_ui::Theme::new(true, &state.1), None)
     }
 
     #[test]
-    fn notice_is_kept_only_when_it_has_text() {
-        let mut state = HomeState::new(vec![site("a", "A")]);
-        state.set_notice("  ");
-        assert_eq!(state.notice(), None);
-        state.set_notice("维护通知");
-        assert_eq!(state.notice(), Some("维护通知"));
-    }
-
-    #[test]
-    fn hidden_sites_stay_out_of_the_list() {
+    fn hidden_sites_stay_out_of_the_site_list() {
         let mut hidden = site("b", "隐藏");
         hidden.hide = Some(1);
         let state = HomeState::new(vec![site("a", "A"), hidden, site("c", "C")]);
@@ -369,46 +676,148 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "c"]
         );
-        assert_eq!(state.cursor().len(), 2);
     }
 
     #[test]
-    fn empty_state_has_no_selection() {
-        let state = HomeState::new(Vec::new());
-        assert!(state.selected().is_none());
-        assert!(state.cursor().is_empty());
+    fn poster_cursor_moves_within_and_across_shelves() {
+        let mut state = HomeState::new(vec![site("a", "A")]);
+        state.set_shelves(shelves());
+        assert_eq!(state.selected_poster(), Some(0));
+        assert!(state.move_right());
+        assert_eq!(state.selected_poster(), Some(1));
+        assert!(!state.move_right(), "货架末张不再向右");
+        assert!(state.move_down());
+        assert_eq!(state.selected_poster(), Some(3), "下一货架同列（第二列）");
+        assert!(state.move_right());
+        assert_eq!(state.selected_poster(), Some(4));
+        assert!(state.move_up());
+        assert_eq!(state.selected_poster(), Some(1));
+        assert!(!state.move_up(), "首行向上交给电视顶部菜单");
+        assert!(state.move_left());
+        assert_eq!(state.selected_poster(), Some(0));
+        assert!(!state.move_left());
+        assert_eq!(state.selection_key().as_deref(), Some("home-poster-0"));
     }
 
     #[test]
-    fn empty_state_offers_clickable_config_and_reload_actions() {
-        fn view(
-            state: &(HomeState, pholix_ui::Taps),
-            _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>,
-        ) -> El {
-            state.0.view(&pholix_ui::Theme::new(true, &state.1), None)
-        }
+    fn shelves_replace_resets_covers_and_clamps_cursor() {
+        let mut state = HomeState::new(vec![site("a", "A")]);
+        state.set_shelves(shelves());
+        assert!(state.select(4));
+        // 空封面槽随换批重置；焦点夹到新范围内。
+        state.set_shelves(vec![ShelfPreview {
+            title: "电影".to_owned(),
+            items: vec![poster("新片", "")],
+        }]);
+        assert_eq!(state.selected_poster(), Some(0));
+        assert_eq!(state.shelves().len(), 1);
+        assert_eq!(state.shelves()[0].items.len(), 1);
+    }
+
+    #[test]
+    fn empty_state_offers_retry_and_config_actions() {
         let mut home = HomeState::new(Vec::new());
         home.set_config_error(Some("解析失败".to_owned()));
         assert_eq!(home.config_error(), Some("解析失败"));
         let state = (home, pholix_ui::Taps::new());
-        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("home-empty").is_some());
         assert!(rt.find("home-empty-title").is_some());
+        assert!(
+            rt.find("home-search").is_none(),
+            "没有片源时搜索入口没有意义"
+        );
+        assert!(rt.find("home-empty-retry").is_some());
+        rt.click("home-empty-retry");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
         rt.click("home-empty-config");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenConfigUrl]);
-        rt.click("home-empty-reload");
+        rt.click("home-empty-paste");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::PasteConfig]);
+    }
+
+    #[test]
+    fn source_loading_shows_status_instead_of_empty_state() {
+        let mut home = HomeState::new(Vec::new());
+        home.set_source_loading(true);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-source-loading").is_some());
+        assert!(rt.find("home-empty").is_none());
+    }
+
+    #[test]
+    fn shelves_render_posters_and_emit_poster_tap() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_shelves(shelves());
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-shelf-title-0").is_some());
+        assert!(rt.find("home-shelf-0").is_some());
+        assert!(rt.find("home-poster-0").is_some());
+        assert!(rt.find("home-poster-4").is_some());
+        assert!(
+            rt.find("home-manage-sources").is_none(),
+            "首页不再出现片源管理入口"
+        );
+        rt.click("home-poster-3");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::HomePoster(3)]);
+    }
+
+    #[test]
+    fn feed_loading_shows_status_until_shelves_arrive() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_feed_loading(true);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-feed-loading").is_some());
+        assert!(rt.find("home-empty").is_none());
+        assert!(rt.find("home-empty-feed").is_none());
+    }
+
+    #[test]
+    fn configured_sources_with_no_picks_show_feed_empty_state() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_feed_loading(false);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-empty-feed").is_some());
+        assert!(rt.find("home-empty-feed-retry").is_some());
+        rt.click("home-empty-feed-retry");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
     }
 
     #[test]
+    fn search_entry_renders_and_emits_open_search() {
+        let state = (HomeState::new(vec![site("a", "A")]), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-search").is_some());
+        rt.click("home-search");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenSearch]);
+    }
+
+    #[test]
+    fn home_view_hides_engineering_copy() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_shelves(shelves());
+        home.set_skipped_sites(3);
+        home.set_skipped_breakdown(2, 1);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-skipped").is_none());
+        assert!(rt.find("home-manage-sources").is_none());
+        assert!(rt.find("home-help").is_none());
+    }
+
+    #[test]
     fn history_strip_and_clock_render() {
-        fn view(
-            state: &(HomeState, pholix_ui::Taps),
-            _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>,
-        ) -> El {
-            state.0.view(&pholix_ui::Theme::new(true, &state.1), None)
-        }
         let mut home = HomeState::new(vec![site("a", "A")]);
         home.freeze_clock();
         home.set_history(vec![HistoryPreview {
@@ -418,7 +827,7 @@ mod tests {
         assert_eq!(home.clock(), Some("09:20"));
         assert!(home.clock_frozen());
         let state = (home, pholix_ui::Taps::new());
-        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("home-clock").is_some());
         assert!(rt.find("home-history-title").is_some());
@@ -443,5 +852,20 @@ mod tests {
         let cover = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
         assert!(home.set_history_cover(0, cover));
         assert!(!home.set_history_cover(1, rune::ImageCache::new(Arc::new(|| {})).load(PNG)));
+    }
+
+    #[test]
+    fn shelf_covers_follow_slot_indexes() {
+        use std::sync::Arc;
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2,
+            0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1, 39, 24, 227,
+            102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let mut home = HomeState::new(Vec::new());
+        home.set_shelves(shelves());
+        let cover = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
+        assert!(home.set_shelf_cover(1, 2, cover));
+        assert!(!home.set_shelf_cover(2, 0, rune::ImageCache::new(Arc::new(|| {})).load(PNG)));
     }
 }

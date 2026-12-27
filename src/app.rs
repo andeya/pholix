@@ -73,9 +73,10 @@ use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
-use pholix_feature_home::{HistoryPreview, HomeState};
+use pholix_feature_home::{HistoryPreview, HomeState, PosterPreview, ShelfPreview};
 use pholix_feature_list::ListState;
 use pholix_feature_live::{LiveState, ProgramPreview};
+use pholix_feature_me::{MeEntry, MeState};
 use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
 use pholix_feature_plugins::{PluginEntry, PluginsState};
 use pholix_feature_search::{SearchAction, SearchHit, SearchState};
@@ -96,6 +97,107 @@ use crate::report;
 
 /// 内置测试片段：四个色块循环，用来判定媒体后端是否可用。
 const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
+
+/// 播放页无操作多少秒后自动隐藏顶部栏与控制坞。
+const PLAYER_CONTROLS_IDLE_SECS: f64 = 3.0;
+
+/// 剪贴板导入只接受 http(s) 远程配置地址；本地路径通过「填写配置地址」输入。
+fn is_config_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !url.chars().any(char::is_whitespace)
+}
+
+/// 配置的基准地址：远程配置才有可用于解析相对路径的基准 URL。
+fn config_base_url(config_url: &str) -> Option<String> {
+    let url = config_url.trim();
+    (url.starts_with("http://") || url.starts_with("https://")).then(|| url.to_owned())
+}
+
+/// 把配置里的 `./`、`../` 相对路径按配置地址解析为绝对 URL；其余原样返回。
+fn resolve_config_url(base: Option<&str>, value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || !(value.starts_with("./") || value.starts_with("../")) {
+        return value.to_owned();
+    }
+    let Some(base) = base else {
+        return value.to_owned();
+    };
+    url::Url::parse(base)
+        .ok()
+        .and_then(|base| base.join(value).ok())
+        .map_or_else(|| value.to_owned(), |url| url.to_string())
+}
+
+/// 解析配置里的 JAR 地址；去掉的 `;md5;...` 元数据后再按配置地址补全。
+fn resolve_config_jar(base: Option<&str>, value: &str) -> String {
+    let path = value.split(';').next().unwrap_or(value).trim();
+    resolve_config_url(base, path)
+}
+
+/// 被当前构建跳过的点播源统计；UI 用它解释为什么站点变少。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SkippedSites {
+    pub(crate) total: usize,
+    pub(crate) java: usize,
+    pub(crate) node: usize,
+}
+
+/// 过滤当前构建无法运行的点播源：去掉隐藏项与无法执行的插件源，并解析相对插件地址。
+fn filter_supported_sites(sites: Vec<Site>, base: Option<&str>) -> (Vec<Site>, SkippedSites) {
+    let mut kept = Vec::with_capacity(sites.len());
+    let mut skipped = SkippedSites::default();
+    for mut site in sites {
+        if site.hide == Some(1) {
+            continue;
+        }
+        if site.kind == Some(3) {
+            site.api = resolve_config_url(base, &site.api);
+            site.ext = resolve_config_url(base, &site.ext);
+            site.jar = resolve_config_jar(base, &site.jar);
+        }
+        if catalog::site_supported(&site) {
+            kept.push(site);
+        } else {
+            skipped.total += 1;
+            match pholix_spider::SpiderKind::detect(&site.api) {
+                Some(pholix_spider::SpiderKind::Java) => skipped.java += 1,
+                Some(pholix_spider::SpiderKind::Node) => skipped.node += 1,
+                _ => {}
+            }
+        }
+    }
+    (kept, skipped)
+}
+
+/// 把目录层的原始搜索结果转成搜索页条目（整批与流式批次共用）。
+fn feature_search_hits(hits: Vec<catalog::SearchHit>) -> Vec<SearchHit> {
+    hits.into_iter()
+        .map(|hit| SearchHit {
+            site: hit.site,
+            vod: hit.vod,
+            sources: 1,
+        })
+        .collect()
+}
+
+/// headless 搜索场景共用的示例命中。
+fn demo_search_hit(site: &str, name: &str, remark: &str, year: &str) -> SearchHit {
+    SearchHit {
+        site: Site {
+            key: site.to_owned(),
+            name: site.to_owned(),
+            ..Site::default()
+        },
+        vod: pholix_core::model::Vod {
+            vod_name: name.to_owned(),
+            vod_remarks: remark.to_owned(),
+            vod_year: year.to_owned(),
+            ..pholix_core::model::Vod::default()
+        },
+        sources: 1,
+    }
+}
 
 /// 需要调用站点 `playerContent` 解析播放地址：type 4 与 type 3（JS/Python 插件）。
 fn needs_player_content(site: &Site) -> bool {
@@ -155,6 +257,10 @@ const MAX_SUBTITLE_FONT_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     Home,
+    /// 我的：历史、收藏、内容源、设置。
+    Me,
+    /// 管理片源：启用/停用与可达状态。
+    Sources,
     Browse,
     List,
     Detail,
@@ -194,14 +300,60 @@ fn format_seconds(seconds: i64) -> String {
 #[derive(Default)]
 struct Wake(Option<Waker>);
 
+/// 最近一次异步请求的上下文；错误页可据此原样重试。
+#[derive(Debug, Clone)]
+pub(crate) enum RetryAction {
+    Home(Site),
+    Category {
+        site: Site,
+        type_id: String,
+        extend: std::collections::BTreeMap<String, String>,
+        page: String,
+        append: bool,
+    },
+    Detail {
+        site: Site,
+        id: String,
+    },
+    Player {
+        site: Site,
+        flag: String,
+        id: String,
+    },
+    Parse {
+        parse: Parse,
+        url: String,
+        header: std::collections::BTreeMap<String, String>,
+    },
+}
+
 /// 根状态：路由、各 feature 状态与自检播放器。
 #[derive(Debug)]
 pub struct AppState {
     screen: Screen,
     home: HomeState,
+    /// 我的页：入口焦点。
+    me: MeState,
+    /// 电视/大屏首页快捷导航的焦点下标；桌面与手机恒为 `None`。
     home_menu: Option<usize>,
     /// 首页时钟上一次刷新的整分钟；分钟级刷新避免每秒重绘整棵视图树。
     home_clock_min: i64,
+    /// 应用启动时刻；没有起播请求记录时首播耗时退回到这里。
+    started_at: std::time::Instant,
+    /// 第一次起播请求发出的时间；`first_play_ms` 从它算起。
+    play_started_at: Option<std::time::Instant>,
+    /// 第一次进入播放（媒体 Playing）距起播请求的毫秒数；只记一次。
+    first_play_ms: Option<u128>,
+    /// 首次启动且没有用户配置时的内置推荐源；后台拉取结果。
+    default_source: Option<Receiver<Result<DefaultSource, String>>>,
+    /// 内置源成功载入后记住来源地址：相对插件路径按它补全。
+    default_source_base: Option<String>,
+    /// 首页货架（站点 + 影片）；与 `home` 的纯视图数据一一对应。
+    home_shelves: Vec<catalog::FeedShelf>,
+    /// 首页货架流：任一站点到达即刷新。
+    home_feed: Option<Receiver<catalog::FeedEvent>>,
+    /// 从首页海报进入详情时，返回回到首页；从列表进入则回到列表。
+    detail_back: Screen,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
@@ -227,14 +379,25 @@ pub struct AppState {
     /// 递增后旧封面结果全部丢弃，避免换页后把图贴到新列表的同一下标。
     cover_epoch: u64,
     cover_queue: std::collections::VecDeque<CoverJob>,
-    cover_pending: Option<CoverPending>,
+    /// 在途封面任务：最多 [`COVER_CONCURRENCY`] 个并发，串行会把一屏海报拖成十几秒。
+    cover_pending: Vec<CoverPending>,
     live: Option<LiveState>,
+    /// 直播配置/直播源后台加载通道；`Some` 表示任务尚未完成。
+    live_pending: Option<Receiver<LiveEvent>>,
+    /// 直播页是否正在等待后台加载。
+    live_loading: bool,
+    /// 直播加载失败原因；`None` 表示没有失败。
+    live_error: Option<String>,
     /// 直播配置里的全部源；单源时长度为 1。
     live_sources: Vec<pholix_live::model::Live>,
     live_source: usize,
     current_site: Option<Site>,
     current_category: Option<Category>,
+    /// 当前配置里所有受支持的站点（含用户停用项），供「管理片源」与重新启用使用。
+    source_directory: Vec<Site>,
     pending: Option<Receiver<Loaded>>,
+    /// 最近一次在途请求的重试上下文；成功后清空，失败时保留给错误页。
+    retry_action: Option<RetryAction>,
     list_page: u32,
     list_pages: i64,
     list_append: bool,
@@ -254,8 +417,14 @@ pub struct AppState {
     /// Current poster for the web remote; empty when unknown.
     player_artwork: String,
     player_from_live: bool,
+    /// 直播流开始等待的时刻（毫秒时间戳）；0 表示尚未计时。
+    live_wait_started: i64,
     /// 播放页高级设置面板是否展开；默认只显示常用控制，避免首屏控件堆叠。
     player_more: bool,
+    /// 播放页控件是否可见：播放中 3 秒无操作后隐藏，任意按键/点击/暂停时恢复。
+    player_controls_visible: bool,
+    /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
+    player_controls_at: f64,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
     pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。
@@ -350,6 +519,8 @@ pub struct AppState {
     fallback_hits: Vec<catalog::SearchHit>,
     /// 已尝试过的 `站点键 + 影片 id`。
     fallback_failed: std::collections::BTreeSet<String>,
+    /// 所有候选都已试完：错误面板不再给「换源」。
+    fallback_exhausted: bool,
     /// 自动换源要接续的播放位置（毫秒）；换源成功起播时消费。
     fallback_resume_ms: i64,
     /// 触发搜索的片名；换片名时清空失败集合。
@@ -368,6 +539,8 @@ pub struct AppState {
     history_state: Option<HistoryState>,
     favorites_state: Option<FavoritesState>,
     search: Option<SearchState>,
+    /// 流式搜索：关键词 + 事件通道；新查询覆盖旧通道。
+    search_stream: Option<(String, Receiver<catalog::SearchEvent>)>,
     /// 搜索热词/联想词拉取线程（单通道，新查询覆盖旧结果）。
     search_words_rx: Option<Receiver<Result<Vec<String>, String>>>,
     /// 当前热词/联想词请求对应的关键词；`None` 表示尚未触发。
@@ -466,24 +639,73 @@ enum DragAxis {
 
 impl Default for AppState {
     /// 启动时同步读取配置；读不到就显示空态，不阻塞首帧。
+    ///
+    /// 没有任何用户配置时：先用上次缓存的内置推荐源，没有缓存就后台拉取内置源。
     fn default() -> Self {
         let (document, config_error) = load_config_with_error();
+        let absent = config_source_absent();
+        let mut default_source_base: Option<String> = None;
+        let document = match document {
+            ConfigDocument::Vod(config)
+                if absent && config_error.is_none() && config.sites.is_empty() =>
+            {
+                match read_cached_default_config() {
+                    Some(cached) => {
+                        default_source_base = Some(cached.url);
+                        ConfigDocument::Vod(Box::new(cached.config))
+                    }
+                    None => ConfigDocument::Vod(config),
+                }
+            }
+            other => other,
+        };
         match document {
             ConfigDocument::Vod(config) => {
                 catalog::configure(&config);
-                let mut home = HomeState::new(config.sites.clone());
-                home.set_notice(&config.notice);
-                home.set_config_error(config_error);
+                let prefs = load_settings();
+                let base = config_base_url(&prefs.config_url)
+                    .or_else(|| default_source_base.clone())
+                    .or_else(|| {
+                        std::env::var("PHOLIX_CONFIG")
+                            .ok()
+                            .and_then(|value| config_base_url(&value))
+                    });
+                let (sites, skipped) =
+                    filter_supported_sites(config.sites.clone(), base.as_deref());
+                let source_directory = sites.clone();
+                let active: Vec<Site> = sites
+                    .into_iter()
+                    .filter(|site| !prefs.disabled_sites.contains(&site.key))
+                    .collect();
+                let mut home = HomeState::new(active);
+                home.set_total_sites(source_directory.len());
+                home.set_skipped_sites(skipped.total);
+                home.set_skipped_breakdown(skipped.java, skipped.node);
+                let unsupported = (home.sites().is_empty()
+                    && source_directory.is_empty()
+                    && skipped.total > 0)
+                    .then(|| pholix_ui::tf!("home.unsupported_sites", ("count", &skipped.total)));
+                home.set_config_error(config_error.or(unsupported));
                 let mut state = Self {
                     parses: config.parses.clone(),
                     config_flags: config.flags.clone(),
                     config_danmaku: config.danmaku.clone(),
+                    source_directory,
+                    default_source_base,
                     ..Self::with_home(home)
                 };
                 state.remember_config(&config);
                 state.refresh_home_history();
                 state.queue_wall(&config.wallpaper);
                 state.queue_logo(&config.logo);
+                if state.home.sites().is_empty() && absent {
+                    // 测试不发起真实网络请求；零配置路径由后台线程与单测覆盖。
+                    if !cfg!(test) {
+                        state.start_default_source();
+                    }
+                } else {
+                    state.start_home_feed();
+                }
                 state
             }
             ConfigDocument::Depot(entries) => {
@@ -523,11 +745,25 @@ fn resolve_play_source(url: &str) -> (Option<String>, Option<String>) {
 
 /// 按地址与请求头创建视频播放器；预取与正常起播共用。
 fn new_clip(source: &str, header: &std::collections::BTreeMap<String, String>) -> Player {
+    // 无 GPU 画面的宿主（macOS 13+ Intel 的自动 CPU 路径、强制 CPU 渲染）：只取音轨，
+    // 声音与进度正常，播放页说明画面为何缺席。
+    new_clip_with_picture(source, header, video_picture_available())
+}
+
+fn new_clip_with_picture(
+    source: &str,
+    header: &std::collections::BTreeMap<String, String>,
+    picture_available: bool,
+) -> Player {
     let mut request = Player::request(source);
     for (name, value) in header {
         request = request.header(name.clone(), value.clone());
     }
-    request.video()
+    if picture_available {
+        request.video()
+    } else {
+        request.audio()
+    }
 }
 
 impl AppState {
@@ -768,8 +1004,119 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("home", |s: &mut AppState| {
+                s.home = HomeState::new(vec![
+                    Site {
+                        key: "a".to_owned(),
+                        name: "示例站点甲".to_owned(),
+                        kind: Some(3),
+                        ..Site::default()
+                    },
+                    Site {
+                        key: "b".to_owned(),
+                        name: "示例站点乙".to_owned(),
+                        kind: Some(1),
+                        ..Site::default()
+                    },
+                ]);
                 s.home.freeze_clock();
-                s.home.set_history(Vec::new());
+                s.home.set_feed_loading(false);
+                s.home.set_source_loading(false);
+                s.home.set_history(vec![
+                    HistoryPreview {
+                        name: "示例影片一".to_owned(),
+                        remark: "00:30".to_owned(),
+                    },
+                    HistoryPreview {
+                        name: "示例影片二".to_owned(),
+                        remark: "12:05".to_owned(),
+                    },
+                ]);
+                s.home.set_shelves(vec![
+                    ShelfPreview {
+                        title: "推荐".to_owned(),
+                        items: vec![
+                            PosterPreview {
+                                name: "示例影片一".to_owned(),
+                                remark: "已完结".to_owned(),
+                            },
+                            PosterPreview {
+                                name: "示例影片二".to_owned(),
+                                remark: "更新至 12 集".to_owned(),
+                            },
+                            PosterPreview {
+                                name: "示例影片三".to_owned(),
+                                remark: String::new(),
+                            },
+                            PosterPreview {
+                                name: "示例影片四".to_owned(),
+                                remark: "2026".to_owned(),
+                            },
+                            PosterPreview {
+                                name: "示例影片五".to_owned(),
+                                remark: String::new(),
+                            },
+                        ],
+                    },
+                    ShelfPreview {
+                        title: "电影".to_owned(),
+                        items: vec![
+                            PosterPreview {
+                                name: "示例电影一".to_owned(),
+                                remark: "HD".to_owned(),
+                            },
+                            PosterPreview {
+                                name: "示例电影二".to_owned(),
+                                remark: String::new(),
+                            },
+                            PosterPreview {
+                                name: "示例电影三".to_owned(),
+                                remark: "2025".to_owned(),
+                            },
+                        ],
+                    },
+                    ShelfPreview {
+                        title: "剧集".to_owned(),
+                        items: vec![
+                            PosterPreview {
+                                name: "示例剧集一".to_owned(),
+                                remark: "全 24 集".to_owned(),
+                            },
+                            PosterPreview {
+                                name: "示例剧集二".to_owned(),
+                                remark: String::new(),
+                            },
+                        ],
+                    },
+                ]);
+                let cache = rune::ImageCache::new(Arc::new(|| {}));
+                let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
+                assert!(s.home.set_shelf_cover(0, 0, cache.load(bytes)));
+                assert!(s.home.set_shelf_cover(0, 1, cache.load(bytes)));
+                assert!(s.home.set_history_cover(0, cache.load(bytes)));
+                s.reset_covers();
+                s.depot = None;
+                s.home_menu = None;
+                s.screen = Screen::Home;
+            }),
+            // 零配置空态与内置源加载态：取证/回归用。
+            ("home-empty", |s: &mut AppState| {
+                s.home = HomeState::new(Vec::new());
+                s.home.freeze_clock();
+                s.depot = None;
+                s.screen = Screen::Home;
+            }),
+            ("home-loading", |s: &mut AppState| {
+                s.home = HomeState::new(Vec::new());
+                s.home.freeze_clock();
+                s.home.set_source_loading(true);
+                s.depot = None;
+                s.screen = Screen::Home;
+            }),
+            // 远端配置先进入「选择点播配置」页（e2e.sh 用）。
+            ("home-depot", |_s: &mut AppState| {}),
+            // 「我的」顶层页。
+            ("me", |s: &mut AppState| {
+                s.open_me();
             }),
             ("error", |s: &mut AppState| {
                 s.set_error("无法读取配置：找不到本地配置文件 config.json");
@@ -805,6 +1152,11 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 });
                 let cache = rune::ImageCache::new(Arc::new(|| {}));
                 detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
+                assert!(detail.restore_resume(
+                    Some("线路A"),
+                    "https://example.com/2.m3u8",
+                    5_025_000
+                ));
                 s.detail = Some(detail);
                 s.screen = Screen::Detail;
             }),
@@ -835,59 +1187,33 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.list = Some(list);
                 s.screen = Screen::List;
             }),
-            ("home-sites", |s: &mut AppState| {
-                s.home = HomeState::new(vec![
-                    Site {
-                        key: "a".to_owned(),
-                        name: "示例站点甲".to_owned(),
-                        kind: Some(3),
-                        ..Site::default()
-                    },
-                    Site {
-                        key: "b".to_owned(),
-                        name: "示例站点乙".to_owned(),
-                        kind: Some(1),
-                        ..Site::default()
-                    },
-                    Site {
-                        key: "c".to_owned(),
-                        name: "示例站点丙".to_owned(),
-                        ..Site::default()
-                    },
-                ]);
-                s.reset_covers();
+            ("home-empty-state", |s: &mut AppState| {
+                s.home = HomeState::new(Vec::new());
+                s.home
+                    .set_config_error(Some("内置片源暂时没有可用站点。".to_owned()));
                 s.home.freeze_clock();
-                s.home.set_history(vec![
-                    HistoryPreview {
-                        name: "示例影片一".to_owned(),
-                        remark: "00:30".to_owned(),
-                    },
-                    HistoryPreview {
-                        name: "示例影片二".to_owned(),
-                        remark: "12:05".to_owned(),
-                    },
-                ]);
+                s.depot = None;
                 s.screen = Screen::Home;
             }),
             ("search", |s: &mut AppState| {
-                let hit = |site: &str, name: &str, remark: &str, year: &str| SearchHit {
-                    site: Site {
-                        key: site.to_owned(),
-                        name: site.to_owned(),
-                        ..Site::default()
-                    },
-                    vod: pholix_core::model::Vod {
-                        vod_name: name.to_owned(),
-                        vod_remarks: remark.to_owned(),
-                        vod_year: year.to_owned(),
-                        ..pholix_core::model::Vod::default()
-                    },
-                };
                 let mut search = SearchState::with_keyword("示例");
                 search.set_hits(vec![
-                    hit("站点甲", "示例影片一", "已完结", "2026"),
-                    hit("站点乙", "示例影片二", "更新至 12 集", "2025"),
+                    demo_search_hit("站点甲", "示例影片一", "已完结", "2026"),
+                    demo_search_hit("站点乙", "示例影片一", "", ""),
+                    demo_search_hit("站点乙", "示例影片二", "更新至 12 集", "2025"),
                 ]);
+                s.search = Some(search);
+                s.screen = Screen::Search;
+            }),
+            ("search-live", |s: &mut AppState| {
+                let mut search = SearchState::with_keyword("示例");
+                search.begin_search("示例");
+                search.append_hits(vec![demo_search_hit(
+                    "站点甲",
+                    "示例影片一",
+                    "已完结",
+                    "2026",
+                )]);
                 s.search = Some(search);
                 s.screen = Screen::Search;
             }),
@@ -953,6 +1279,22 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.ensure_media();
                 s.screen = Screen::Player;
             }),
+            // 播放页内错误层：全部线路与换源都失败时的重试/换源/返回。
+            ("player-error", |s: &mut AppState| {
+                s.detail = Some(DetailState::new(pholix_core::model::Vod {
+                    vod_name: "示例影片".to_owned(),
+                    vod_play_from: "线路A$$$线路B".to_owned(),
+                    vod_play_url:
+                        "第1集$https://example.com/1.m3u8$$$第1集$https://example.com/b1.m3u8"
+                            .to_owned(),
+                    ..pholix_core::model::Vod::default()
+                }));
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.screen = Screen::Player;
+                s.fallback_exhausted = true;
+                s.error = Some(pholix_ui::t!("player.no_fallback_source").to_owned());
+            }),
             // 取证：播放页「音轨翻译」面板（状态、目标语言、接线后的字幕层）。
             ("voice-subtitle", |s: &mut AppState| {
                 s.episode_url = "https://example.com/clip.m4a".to_owned();
@@ -981,9 +1323,13 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("settings", |s: &mut AppState| {
                 s.open_settings();
             }),
+            ("settings-group", |s: &mut AppState| {
+                s.open_settings();
+                s.settings.open_group(1);
+            }),
             ("config", |s: &mut AppState| {
                 s.open_settings();
-                s.settings.select(13);
+                s.settings.select(37);
                 s.settings.activate();
                 s.handle_settings_action();
             }),
@@ -993,7 +1339,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("ua", |s: &mut AppState| {
                 s.open_settings();
-                s.settings.select(26);
+                s.settings.select(40);
                 s.settings.activate();
                 s.handle_settings_action();
             }),
@@ -1036,7 +1382,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     ..Site::default()
                 }]);
                 s.open_settings();
-                s.settings.select(25);
+                s.settings.select(39);
                 s.settings.activate();
                 s.handle_settings_action();
             }),
