@@ -646,14 +646,28 @@ pub fn site_supported(site: &Site) -> bool {
     }
 }
 
+/// `api` 去掉 `node:` 前缀后的内容（没有 `node:` 前缀时为空串）。
+fn node_api(site: &Site) -> &str {
+    site.api
+        .strip_prefix("node:")
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+/// 去掉 URL 路径末端的 `.md5`，保留查询串与片段。
+fn strip_md5_suffix(url: &str) -> String {
+    let split = url.find(['?', '#']).unwrap_or(url.len());
+    let (path, rest) = url.split_at(split);
+    match path.strip_suffix(".md5") {
+        Some(stripped) => format!("{stripped}{rest}"),
+        None => url.to_owned(),
+    }
+}
+
 /// `node:` 站点 bundle 地址：优先取 `api` 去掉 `node:` 前缀后的 http(s) 地址，其次 `ext`；
 /// node 配置地址以 `index.js.md5` 结尾，这里去掉 `.md5` 指向实际 bundle。
 pub fn node_bundle_url(site: &Site) -> Result<String, pholix_spider::SpiderError> {
-    let api = site
-        .api
-        .strip_prefix("node:")
-        .map(str::trim)
-        .unwrap_or_default();
+    let api = node_api(site);
     let url = if api.starts_with("http://") || api.starts_with("https://") {
         api.to_owned()
     } else {
@@ -666,18 +680,14 @@ pub fn node_bundle_url(site: &Site) -> Result<String, pholix_spider::SpiderError
             )));
         }
     };
-    Ok(url.strip_suffix(".md5").unwrap_or(&url).to_owned())
+    Ok(strip_md5_suffix(&url))
 }
 
 /// `node:` 站点的 HTTP 路由前缀：`api = node:/spider/ffm3u8/3` → `/spider/ffm3u8/3`；
 /// `api` 本身是 bundle URL 时为空串（根路由）。
 #[must_use]
 pub fn node_route_prefix(site: &Site) -> String {
-    let api = site
-        .api
-        .strip_prefix("node:")
-        .map(str::trim)
-        .unwrap_or_default();
+    let api = node_api(site);
     if api.starts_with("http://") || api.starts_with("https://") {
         return String::new();
     }

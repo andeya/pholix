@@ -367,7 +367,7 @@ fn load(
     node: bool,
 ) -> Result<(), JsError> {
     if node {
-        return load_node(engine, source, &options.url);
+        return load_node(engine, source, options);
     }
     if !is_module(source) {
         engine.eval_json(source)?;
@@ -529,17 +529,30 @@ fn node_config_source(bundle_url: &str) -> Option<String> {
 
 /// 加载 `node:` 站点 bundle：先装运行时垫片，再按 CommonJS 脚本求值；
 /// bundle 导出 `start(config)` 时读取同目录 `index.config.js` 作为 config 并启动服务。
-fn load_node(engine: &JsEngine, source: &str, bundle_url: &str) -> Result<(), JsError> {
+fn load_node(engine: &JsEngine, source: &str, options: &JsSpiderOptions) -> Result<(), JsError> {
+    let bundle_url = options.url.as_str();
     engine.eval_script(pholix_node::runtime())?;
     let quoted = serde_json::to_string(bundle_url).unwrap_or_else(|_| "\"\"".to_owned());
     engine.eval_script(&format!("globalThis.__pholix_bundle_url = {quoted};"))?;
     engine.eval_script(NODE_PRELUDE)?;
+    let home = options
+        .local_dir
+        .as_ref()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".to_owned());
+    let quoted_home = serde_json::to_string(&home).unwrap_or_else(|_| "\"/\"".to_owned());
+    engine.eval_script(&format!("process.env.HOME = {quoted_home};"))?;
     engine.eval_script(source)?;
     if let Some(config) = node_config_source(bundle_url) {
         let quoted = serde_json::to_string(&config).unwrap_or_else(|_| "\"\"".to_owned());
         engine.eval_script(&format!("__pholix_load_config({quoted});"))?;
     }
-    engine.call_json("__pholix_start_node", "[]")?;
+    let started = engine.call_json("__pholix_start_node", "[]")?;
+    if started.trim() != "true" {
+        return Err(JsError::new(
+            "Node bundle 未导出 start(config)，无法按  契约启动".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -694,6 +707,27 @@ impl Spider for NodeSpider {
     fn live_content(&mut self, url: &str) -> Result<String, SpiderError> {
         let body = serde_json::json!({ "url": url }).to_string();
         self.route("POST", "/live", &body)
+    }
+
+    fn action(&mut self, action: &str) -> Result<String, SpiderError> {
+        let body = serde_json::json!({ "action": action }).to_string();
+        self.route("POST", "/action", &body)
+    }
+
+    fn manual_video_check(&mut self) -> Result<bool, SpiderError> {
+        let body = serde_json::json!({ "clip": "" }).to_string();
+        match self.route("POST", "/support", &body) {
+            Ok(text) => Ok(!text.is_empty()),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn is_video_format(&mut self, url: &str) -> Result<bool, SpiderError> {
+        let body = serde_json::json!({ "clip": url }).to_string();
+        match self.route("POST", "/support", &body) {
+            Ok(text) if !text.is_empty() => Ok(text.trim() == "true"),
+            _ => Ok(false),
+        }
     }
 }
 
@@ -999,30 +1033,34 @@ mod timeout_tests {
             req.on("data", (chunk) => { text += chunk.toString(); });
             req.on("end", () => callback(JSON.parse(text || "{}")));
         };
-        const server = http.createServer((req, res) => {
-            res.setHeader("content-type", "application/json");
-            if (req.url.startsWith("/home")) {
-                readBody(req, (body) => res.end(JSON.stringify({
-                    class: [{ type_id: "1", type_name: body.filter ? "电影" : "全部" }],
-                })));
-            } else if (req.url.startsWith("/category")) {
-                readBody(req, (body) => res.end(JSON.stringify({
-                    list: [{ vod_id: body.id, vod_name: body.page + ":" + body.filter + ":" + Object.keys(body.filters).join(",") }],
-                })));
-            } else if (req.url.startsWith("/search")) {
-                readBody(req, (body) => res.end(JSON.stringify({
-                    list: [{ vod_name: body.wd + ":" + body.quick + ":" + body.page }],
-                })));
-            } else if (req.url.startsWith("/detail")) {
-                readBody(req, (body) => res.end(JSON.stringify({ list: [{ vod_id: body.id }] })));
-            } else if (req.url.startsWith("/play")) {
-                readBody(req, (body) => res.end(JSON.stringify({ url: "https://media.example/" + body.id, flag: body.flag })));
-            } else {
-                res.statusCode = 404;
-                res.end("missing");
-            }
-        });
-        server.listen(8080);
+        module.exports = {
+            start() {
+                const server = http.createServer((req, res) => {
+                    res.setHeader("content-type", "application/json");
+                    if (req.url.startsWith("/home")) {
+                        readBody(req, (body) => res.end(JSON.stringify({
+                            class: [{ type_id: "1", type_name: body.filter ? "电影" : "全部" }],
+                        })));
+                    } else if (req.url.startsWith("/category")) {
+                        readBody(req, (body) => res.end(JSON.stringify({
+                            list: [{ vod_id: body.id, vod_name: body.page + ":" + body.filter + ":" + Object.keys(body.filters).join(",") }],
+                        })));
+                    } else if (req.url.startsWith("/search")) {
+                        readBody(req, (body) => res.end(JSON.stringify({
+                            list: [{ vod_name: body.wd + ":" + body.quick + ":" + body.page }],
+                        })));
+                    } else if (req.url.startsWith("/detail")) {
+                        readBody(req, (body) => res.end(JSON.stringify({ list: [{ vod_id: body.id }] })));
+                    } else if (req.url.startsWith("/play")) {
+                        readBody(req, (body) => res.end(JSON.stringify({ url: "https://media.example/" + body.id, flag: body.flag })));
+                    } else {
+                        res.statusCode = 404;
+                        res.end("missing");
+                    }
+                });
+                server.listen(8080);
+            },
+        };
     "#;
 
     #[test]
@@ -1114,6 +1152,10 @@ mod timeout_tests {
                             res.end(JSON.stringify({ class: [{ type_id: "1", type_name: config.demo.title + ":" + ext }] }));
                         } else if (req.url === "/spider/demo/3/homeVod") {
                             res.end(JSON.stringify({ list: [{ vod_id: "v" }] }));
+                        } else if (req.url === "/spider/demo/3/support") {
+                            readBody(req, (body) => res.end(body.clip === "" || body.clip === "https://v.example/a.m3u8" ? "true" : ""));
+                        } else if (req.url === "/spider/demo/3/action") {
+                            readBody(req, (body) => res.end(JSON.stringify({ action: body.action })));
                         } else {
                             res.statusCode = 404;
                             res.end("missing");
@@ -1142,13 +1184,27 @@ mod timeout_tests {
             spider.home_video_content().unwrap(),
             r#"{"list":[{"vod_id":"v"}]}"#
         );
+        assert!(spider.manual_video_check().unwrap());
+        assert!(spider.is_video_format("https://v.example/a.m3u8").unwrap());
+        assert!(!spider.is_video_format("https://v.example/a.jpg").unwrap());
+        assert_eq!(spider.action("open").unwrap(), r#"{"action":"open"}"#);
     }
 
     #[test]
     fn node_bundle_without_server_reports_dispatch_failure() {
-        let mut spider = NodeSpider::spawn("const x = 1;", JsSpiderOptions::default()).unwrap();
+        let mut spider = NodeSpider::spawn(
+            "module.exports = { start() {} };",
+            JsSpiderOptions::default(),
+        )
+        .unwrap();
         let error = spider.home_content(true).unwrap_err();
         assert!(error.to_string().contains("not listening"), "{error}");
+    }
+
+    #[test]
+    fn node_bundle_without_start_is_rejected() {
+        let error = NodeSpider::spawn("const x = 1;", JsSpiderOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("start"), "{error}");
     }
 
     #[test]
@@ -1172,9 +1228,13 @@ mod timeout_tests {
         let bundle = r#"
             const helper = require("./helper.js");
             const http = require("node:http");
-            http.createServer((req, res) => {
-                res.end(JSON.stringify({ list: [{ vod_name: helper.greet("node") }] }));
-            }).listen(0);
+            module.exports = {
+                start() {
+                    http.createServer((req, res) => {
+                        res.end(JSON.stringify({ list: [{ vod_name: helper.greet("node") }] }));
+                    }).listen(0);
+                },
+            };
         "#;
         let mut spider = NodeSpider::spawn(
             bundle,
@@ -1206,9 +1266,13 @@ mod timeout_tests {
             const text = new TextDecoder().decode(new TextEncoder().encode("中文"));
             assert.strictEqual(text, "中文");
             assert.strictEqual(util.format("%s=%d", "n", 3), "n=3");
-            require("node:http").createServer((req, res) => {
-                res.end(JSON.stringify({ list: [{ vod_name: "globals-ok" }] }));
-            }).listen(0);
+            module.exports = {
+                start() {
+                    require("node:http").createServer((req, res) => {
+                        res.end(JSON.stringify({ list: [{ vod_name: "globals-ok" }] }));
+                    }).listen(0);
+                },
+            };
         "#;
         let mut spider = NodeSpider::spawn(bundle, JsSpiderOptions::default()).unwrap();
         assert_eq!(
@@ -1306,27 +1370,31 @@ mod timeout_tests {
             const client = axios.create({{ baseURL: {base:?}, headers: {{ common: {{ "X-Token": "abc" }} }} }});
             client.interceptors.request.use((config) => {{ config.headers["X-Extra"] = "1"; return config; }});
             client.interceptors.response.use((response) => {{ response.data.seen = true; return response; }});
-            http.createServer(async (req, res) => {{
-                const results = {{}};
-                results.get = await client.get("/api", {{ params: {{ q: "kw" }} }});
-                results.post = await client.post("/api", {{ key: "v" }});
-                let failure = null;
-                try {{
-                    await client.get("/missing");
-                }} catch (error) {{
-                    failure = {{
-                        isAxiosError: axios.isAxiosError(error),
-                        status: error.response && error.response.status,
-                        code: error.code,
-                    }};
-                }}
-                results.failure = failure;
-                const text = await axios.get({base:?} + "/api?q=1", {{ responseType: "text" }});
-                results.text = typeof text;
-                results.same = axios.default === axios;
-                res.setHeader("content-type", "application/json");
-                res.end(JSON.stringify(results));
-            }}).listen(0);
+            module.exports = {{
+                start() {{
+                    http.createServer(async (req, res) => {{
+                        const results = {{}};
+                        results.get = await client.get("/api", {{ params: {{ q: "kw" }} }});
+                        results.post = await client.post("/api", {{ key: "v" }});
+                        let failure = null;
+                        try {{
+                            await client.get("/missing");
+                        }} catch (error) {{
+                            failure = {{
+                                isAxiosError: axios.isAxiosError(error),
+                                status: error.response && error.response.status,
+                                code: error.code,
+                            }};
+                        }}
+                        results.failure = failure;
+                        const text = await axios.get({base:?} + "/api?q=1", {{ responseType: "text" }});
+                        results.text = typeof text;
+                        results.same = axios.default === axios;
+                        res.setHeader("content-type", "application/json");
+                        res.end(JSON.stringify(results));
+                    }}).listen(0);
+                }},
+            }};
         "#
         );
         let mut spider = NodeSpider::spawn(&bundle, JsSpiderOptions::default()).unwrap();

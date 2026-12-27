@@ -1833,9 +1833,43 @@
   axios.default = axios;
   axios.__esModule = true;
 
+  // 进程内运行时不允许启动子进程：异步/同步调用抛出可捕获错误，spawnSync 返回失败状态。
+  const childProcessError = (name) =>
+    new Error("child_process." + name + " 在 pholix 进程内运行时不可用（不允许启动子进程）");
+  const childProcess = {
+    spawn: () => {
+      throw childProcessError("spawn");
+    },
+    exec: () => {
+      throw childProcessError("exec");
+    },
+    execFile: () => {
+      throw childProcessError("execFile");
+    },
+    fork: () => {
+      throw childProcessError("fork");
+    },
+    execSync: () => {
+      throw childProcessError("execSync");
+    },
+    execFileSync: () => {
+      throw childProcessError("execFileSync");
+    },
+    spawnSync: () => ({
+      status: null,
+      signal: null,
+      stdout: "",
+      stderr: "",
+      output: [],
+      pid: 0,
+      error: childProcessError("spawnSync"),
+    }),
+  };
+
   globalThis.__pholix_node = {
     assert,
     axios,
+    child_process: childProcess,
     stream,
     util,
     TextEncoder,

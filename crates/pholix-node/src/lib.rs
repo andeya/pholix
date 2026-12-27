@@ -167,6 +167,18 @@ const BUILTINS: &[(&str, &[&str])] = &[
         ],
     ),
     ("axios", &[]),
+    (
+        "child_process",
+        &[
+            "spawn",
+            "spawnSync",
+            "exec",
+            "execSync",
+            "execFile",
+            "execFileSync",
+            "fork",
+        ],
+    ),
     ("tty", &["isatty", "ReadStream", "WriteStream"]),
     ("dns", &["lookup", "promises", "Resolver"]),
     (
@@ -219,6 +231,11 @@ pub fn runtime() -> &'static str {
     CORE
 }
 
+/// 已垫的 `node:` 内置模块名（错误提示与诊断共用一份清单）。
+pub fn builtin_names() -> impl Iterator<Item = &'static str> {
+    BUILTINS.iter().map(|(name, _)| *name)
+}
+
 /// `node:` 模块源码；未知模块返回 `None`（解析器据此报错）。
 #[must_use]
 pub fn module(specifier: &str) -> Option<String> {
@@ -265,6 +282,9 @@ mod tests {
         assert!(axios.contains("globalThis.__pholix_node.axios"));
         assert!(axios.contains("export default __pholix_module;"));
         assert!(runtime().contains("createAxios"));
+        let child_process = module("node:child_process").unwrap();
+        assert!(child_process.contains("globalThis.__pholix_node.child_process"));
+        assert!(builtin_names().any(|name| name == "fs/promises"));
     }
 
     #[test]
@@ -274,10 +294,8 @@ mod tests {
         assert!(module("node:stream").is_some());
         assert!(module("node:assert").is_some());
         assert!(module("node:util").is_some());
-        assert!(module("node:child_process").is_none());
         assert!(module("path").is_some());
         assert!(module("node:events").is_some());
-        assert!(module("node:child_process").is_none());
         assert!(module("node:got").is_none());
     }
 }

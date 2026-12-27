@@ -219,7 +219,8 @@ impl ModuleLoader {
                     "module",
                     "name",
                     format!(
-                        "不支持的 Node 内置模块：{name}（可用：path/querystring/events/fs/zlib/buffer/crypto/http/https/url/os/process/timers/stream/assert/util/axios）"
+                        "不支持的 Node 内置模块：{name}（可用：{}）",
+                        pholix_node::builtin_names().collect::<Vec<_>>().join("/")
                     ),
                 )
             });
