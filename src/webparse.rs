@@ -60,7 +60,8 @@ pub struct WebParse {
     target_os = "android"
 ))]
 struct Inner {
-    /// 宿主通过 `El::native_view` 放置这个容器；WebView 是它的子视图。
+    /// 桌面/iOS 由 `El::native_view` 放置的容器，WebView 是它的子视图；Android 上是
+    /// 占位槽位，真正的 WebView 由 wry 的 Android 通道覆盖在窗口上。
     view: rune::NativeView,
     host: Option<Box<dyn WebViewHost>>,
     error: Option<String>,

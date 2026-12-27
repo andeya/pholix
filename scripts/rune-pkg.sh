@@ -43,11 +43,53 @@ if [ "${1:-}" = android ]; then
   fi
 fi
 
+# Android 工具链自动发现：不要求手动 export。顺序是「已导出的变量 → 标准安装位置」：
+# - SDK：ANDROID_HOME / ANDROID_SDK_ROOT → ~/Library/Android/sdk、~/Android/Sdk；
+# - NDK：NDK_HOME / ANDROID_NDK_HOME / ANDROID_NDK_ROOT → <sdk>/ndk 最新版本；
+# - JDK：JAVA_HOME → Android Studio 自带 JBR → macOS /usr/libexec/java_home。
+# kotlinc 由 rune-pkg 自己从 Android Studio 发现（KOTLIN_HOME 已设置时优先）。
+if [ "${1:-}" = android ]; then
+  if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
+    for dir in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" "$HOME/Android/sdk"; do
+      if [ -d "$dir" ]; then
+        export ANDROID_HOME="$dir"
+        break
+      fi
+    done
+  fi
+  sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  if [ -z "${NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_ROOT:-}" ] &&
+    [ -n "$sdk" ] && [ -d "$sdk/ndk" ]; then
+    latest_ndk=$(ls -1 "$sdk/ndk" 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -n "$latest_ndk" ] && [ -d "$sdk/ndk/$latest_ndk" ]; then
+      export ANDROID_NDK_HOME="$sdk/ndk/$latest_ndk"
+    fi
+  fi
+  if [ -z "${JAVA_HOME:-}" ]; then
+    for dir in "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+      "$HOME/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+      if [ -x "$dir/bin/java" ]; then
+        export JAVA_HOME="$dir"
+        break
+      fi
+    done
+  fi
+  if [ -z "${JAVA_HOME:-}" ] && [ "$(uname -s)" = Darwin ] && [ -x /usr/libexec/java_home ]; then
+    java_home=$(/usr/libexec/java_home 2>/dev/null || true)
+    if [ -n "$java_home" ]; then
+      export JAVA_HOME="$java_home"
+    fi
+  fi
+  if [ -n "${JAVA_HOME:-}" ]; then
+    export PATH="$JAVA_HOME/bin:$PATH"
+  fi
+fi
+
 # Android：上游 `rune android build` 在一次调用里串行构建多个 ABI，而 bindgen 的
 # `BINDGEN_EXTRA_CLANG_ARGS` 只能指定一个 `--target`（rquickjs-sys 每个 ABI 都要重新生成
 # 绑定，32/64 位结构体布局不同）。所以没有显式 `--abi` 时按 rune.toml 的 `[android] abis`
 # 逐个 ABI 调用，各自产出单 ABI 的 APK。
-if [ "${1:-}" = android ]; then
+if [ "${1:-}" = android ] && [ "${2:-}" != "run" ]; then
   explicit=""
   for arg in "$@"; do
     case "$arg" in --abi*) explicit=1 ;; esac
@@ -79,8 +121,44 @@ if [ "${1:-}" = android ]; then
       *) [ -n "${next_abi:-}" ] && { abi=$arg; next_abi=; } ;;
     esac
   done
-  host="$(printf '%s' "$(uname -s)" | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-  prebuilt="${NDK_HOME:-${ANDROID_NDK_HOME:-}}/toolchains/llvm/prebuilt/$host"
+  # `android run` 没有显式 `--abi` 时，若已有在线设备就按设备 ABI 推导；没有设备时留给
+  # rune-pkg 自行探测（此时 C/bindgen 环境可能不完整，建议显式传 `--abi`）。
+  if [ -z "$abi" ] && [ "${2:-}" = "run" ]; then
+    adb_bin=""
+    if command -v adb >/dev/null 2>&1; then
+      adb_bin=adb
+    elif [ -n "${sdk:-}" ] && [ -x "$sdk/platform-tools/adb" ]; then
+      adb_bin="$sdk/platform-tools/adb"
+    fi
+    if [ -n "$adb_bin" ]; then
+      device_abi=$("$adb_bin" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' || true)
+      case "$device_abi" in
+        arm64-v8a) abi=arm64-v8a ;;
+        armeabi-v7a|armeabi) abi=armeabi-v7a ;;
+        x86_64) abi=x86_64 ;;
+        x86) abi=x86 ;;
+      esac
+      if [ -n "$abi" ]; then
+        set -- "$@" "--abi=$abi"
+      fi
+    fi
+  fi
+  ndk="${NDK_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+  os="$(printf '%s' "$(uname -s)" | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+  host="$os-$arch"
+  prebuilt="$ndk/toolchains/llvm/prebuilt/$host"
+  if [ ! -d "$prebuilt" ]; then
+    # NDK 的预编译工具链在 Apple Silicon 上仍可能只有 darwin-x86_64，与 rune-pkg 对齐。
+    case "$os" in
+      darwin) prebuilt="$ndk/toolchains/llvm/prebuilt/darwin-x86_64" ;;
+      linux) prebuilt="$ndk/toolchains/llvm/prebuilt/linux-x86_64" ;;
+    esac
+  fi
+  if [ -z "$ndk" ] || [ ! -d "$prebuilt" ]; then
+    echo "rune-pkg: Android NDK not found (set ANDROID_NDK_HOME or install under <sdk>/ndk)" >&2
+    exit 1
+  fi
   # 三处命名不同，必须分开：Rust triple 决定环境变量名，clang 包装器用 armv7a 前缀，
   # sysroot 的架构头目录又是 arm-linux-androideabi。
   rust=""
@@ -105,7 +183,12 @@ if [ "${1:-}" = android ]; then
       export BINDGEN_EXTRA_CLANG_ARGS="--target=$clang$api --sysroot=$prebuilt/sysroot -I$prebuilt/sysroot/usr/include -I$prebuilt/sysroot/usr/include/$inc"
       # rquickjs-sys 的 build.rs 不声明 rerun-if-env-changed 覆盖这些参数，cargo 会复用
       # 上一次（常是宿主 triple 生成的 64 位布局）绑定，32 位 ABI 因此编译失败。构建前清掉。
-      rm -rf "target/$rust/debug/build/rquickjs-sys" "target/$rust/release/build/rquickjs-sys"
+      # 目录可能不存在（首次构建/另一 profile 未构建），先判存在再删。
+      for stale in "target/$rust/debug/build/rquickjs-sys" "target/$rust/release/build/rquickjs-sys"; do
+        if [ -e "$stale" ]; then
+          rm -rf "$stale"
+        fi
+      done
     fi
   fi
 fi

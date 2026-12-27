@@ -119,14 +119,17 @@ mod android {
     const ACTIVITY_CLASS: &str = "dev/pholix/app/PholixActivity";
     const ACTIVITY_SIG: &str = "Ldev/pholix/app/PholixActivity;";
 
-    static SETUP: OnceLock<Result<(), String>> = OnceLock::new();
+    /// 只记录成功：失败时下次挂载会重试（例如 Activity 还没就绪）。
+    static SETUP: OnceLock<()> = OnceLock::new();
 
     /// 初始化 wry 的 Android 通道（进程内只成功一次）。
     pub(super) fn ensure_setup() -> Result<(), WebViewError> {
-        match SETUP.get_or_init(setup) {
-            Ok(()) => Ok(()),
-            Err(message) => Err(WebViewError::Failed(message.clone())),
+        if SETUP.get().is_some() {
+            return Ok(());
         }
+        setup().map_err(WebViewError::Failed)?;
+        let _ = SETUP.set(());
+        Ok(())
     }
 
     fn setup() -> Result<(), String> {
@@ -142,19 +145,33 @@ mod android {
         let mut env = vm
             .attach_current_thread_permanently()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        let class = env
-            .find_class(ACTIVITY_CLASS)
-            .map_err(|error| format!("找不到 Android 宿主 Activity：{error}"))?;
-        let activity = env
+        let class = match env.find_class(ACTIVITY_CLASS) {
+            Ok(class) => class,
+            Err(error) => {
+                let _ = env.exception_clear();
+                return Err(format!("找不到 Android 宿主 Activity：{error}"));
+            }
+        };
+        let activity = match env
             .get_static_field(&class, "current", ACTIVITY_SIG)
             .and_then(|value| value.l())
-            .map_err(|error| format!("读取当前 Activity 失败：{error}"))?;
+        {
+            Ok(activity) => activity,
+            Err(error) => {
+                let _ = env.exception_clear();
+                return Err(format!("读取当前 Activity 失败：{error}"));
+            }
+        };
         if activity.is_null() {
             return Err("Android 宿主 Activity 尚未就绪".to_owned());
         }
-        let activity = env
-            .new_global_ref(&activity)
-            .map_err(|error| format!("保存 Activity 引用失败：{error}"))?;
+        let activity = match env.new_global_ref(&activity) {
+            Ok(activity) => activity,
+            Err(error) => {
+                let _ = env.exception_clear();
+                return Err(format!("保存 Activity 引用失败：{error}"));
+            }
+        };
         let looper = ThreadLooper::for_thread()
             .ok_or_else(|| "当前线程没有 Android Looper，无法初始化内嵌网页".to_owned())?;
         // SAFETY: 在 UI 线程（主 Looper）上调用，`env` 是该线程的 JNIEnv，`activity` 是当前
@@ -176,7 +193,13 @@ mod android {
                 JValue::Float(insets.right),
                 JValue::Float(insets.bottom),
             ];
-            let _ = env.call_method(webview, "setOverlayInsetsDp", "(FFFF)V", &args);
+            if env
+                .call_method(webview, "setOverlayInsetsDp", "(FFFF)V", &args)
+                .is_err()
+            {
+                // 失败会在 UI 线程留下待处理异常，必须清掉，避免影响后续 JNI 调用。
+                let _ = env.exception_clear();
+            }
         });
     }
 
@@ -187,12 +210,17 @@ mod android {
             if webview.is_null() {
                 return;
             }
-            let _ = env.call_method(
-                webview,
-                "setOverlayVisible",
-                "(Z)V",
-                &[JValue::Bool(u8::from(visible))],
-            );
+            if env
+                .call_method(
+                    webview,
+                    "setOverlayVisible",
+                    "(Z)V",
+                    &[JValue::Bool(u8::from(visible))],
+                )
+                .is_err()
+            {
+                let _ = env.exception_clear();
+            }
         });
     }
 
@@ -203,7 +231,12 @@ mod android {
             if webview.is_null() {
                 return;
             }
-            let _ = env.call_method(webview, "destroyOverlay", "()V", &[]);
+            if env
+                .call_method(webview, "destroyOverlay", "()V", &[])
+                .is_err()
+            {
+                let _ = env.exception_clear();
+            }
         });
     }
 }

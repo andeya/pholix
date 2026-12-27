@@ -56,7 +56,7 @@ class PholixActivity : RuneActivity(), WryActivity {
         }
         val previous = overlayView
         if (previous != null && previous !== webView) {
-            (previous.parent as? ViewGroup)?.removeView(previous)
+            previous.destroyOverlay()
         }
         overlayView = webView
         container.addView(
