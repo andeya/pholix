@@ -2542,6 +2542,18 @@ fn history_delete_row_removes_the_selected_record() {
         ..AppState::default()
     };
     assert!(state.open_history());
+    assert!(
+        state.apply_tap(pholix_ui::Tap::HistoryDelete),
+        "第一次只是进入确认态"
+    );
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(2),
+        "第一次点击不能直接删掉历史"
+    );
     assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
     assert_eq!(
         state
@@ -3616,20 +3628,13 @@ fn audio_effect_panel_explains_the_missing_pcm_path() {
 #[test]
 fn voice_subtitle_page_cycles_target_language_and_returns() {
     let mut state = AppState {
-        screen: Screen::Player,
-        player_more: true,
+        screen: Screen::VoiceSubtitle,
         episode_url: "https://example.test/clip.m4a".to_owned(),
         ..AppState::default()
     };
     state.ensure_media();
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    assert!(
-        rt.find("player-voice-subtitle").is_some(),
-        "播放页应有音轨翻译入口"
-    );
-    assert!(rt.state.apply_tap(pholix_ui::Tap::PlayerVoiceSubtitle));
-    rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::VoiceSubtitle);
     assert!(rt.find("voice-action").is_some(), "面板应有开始按钮");
     assert!(rt.find("voice-language").is_some(), "面板应有目标语言行");
@@ -3772,7 +3777,6 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-danmaku-toggle",
         "player-share",
         "player-audio-effect",
-        "player-voice-subtitle",
         "player-subtitle-track",
         "player-scale-toggle",
         "player-slower",
@@ -3787,13 +3791,16 @@ fn player_controls_sit_inside_the_first_viewport() {
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.state.player_more, "点击「更多设置」应展开高级控制");
+    assert!(
+        rt.find("player-voice-subtitle").is_none(),
+        "PCM 未接通前不展示音轨翻译入口，避免死按钮"
+    );
     for key in [
         "player-advanced-controls",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-subtitle-track",
         "player-audio-effect",
-        "player-voice-subtitle",
         "player-scale-toggle",
         "player-slower",
         "player-faster",
@@ -3816,6 +3823,77 @@ fn player_controls_sit_inside_the_first_viewport() {
     assert!(rt.find("player-subtitle-layer").is_some());
     assert!(rt.find("player-topbar").is_some(), "返回与标题叠在舞台顶部");
     assert!(rt.find("player-dock").is_some(), "控制坞在舞台下方独立布局");
+}
+
+#[test]
+fn deleting_a_second_selected_item_needs_a_fresh_confirmation() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    for key in ["site@@@1@@@0", "site@@@2@@@0"] {
+        database
+            .save_history(&HistoryRecord {
+                key: key.to_owned(),
+                vod_name: Some(key.to_owned()),
+                create_time: now_millis(),
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+    }
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_history());
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(1)
+    );
+    // 剩下一项：确认态已重置，要再点两次才能删。
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(1),
+        "换了一项后第一次点击只进入确认态"
+    );
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(0)
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn first_play_metric_is_appended_as_jsonl() {
+    let dir = std::env::temp_dir().join(format!(
+        "pholix-metrics-{}-{}",
+        std::process::id(),
+        now_millis()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    poll::append_play_metric(&dir, 1234).unwrap();
+    poll::append_play_metric(&dir, 5678).unwrap();
+    let content = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 2, "每次起播追加一行，不覆盖");
+    let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["first_play_ms"], 1234);
+    assert_eq!(first["platform"], std::env::consts::OS);
+    assert!(first["ts_ms"].as_u64().unwrap_or(0) > 0);
+    let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(second["first_play_ms"], 5678);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

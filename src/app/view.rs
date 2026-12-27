@@ -1854,17 +1854,20 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 pholix_ui::Tap::PlayerAudioEffect,
             ))
             .child(player_chip(
-                pholix_ui::t!("player.voice_subtitle"),
-                "player-voice-subtitle",
-                &theme,
-                pholix_ui::Tap::PlayerVoiceSubtitle,
-            ))
-            .child(player_chip(
                 pholix_ui::t!("player.share"),
                 "player-share",
                 &theme,
                 pholix_ui::Tap::PlayerShare,
             ));
+        // 音轨翻译要等自解码 PCM 接进播放页后才出声；那之前不放一个点了没反应的入口。
+        if state.audio_pcm_available() {
+            picture_controls = picture_controls.child(player_chip(
+                pholix_ui::t!("player.voice_subtitle"),
+                "player-voice-subtitle",
+                &theme,
+                pholix_ui::Tap::PlayerVoiceSubtitle,
+            ));
+        }
     }
     let subtitle_controls = row()
         .key("player-subtitle-controls")

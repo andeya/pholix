@@ -547,10 +547,41 @@ impl AppState {
         );
         self.first_play_ms = Some(ms);
         #[cfg(not(target_arch = "wasm32"))]
-        eprintln!("pholix: first_play_ms={ms}");
+        {
+            eprintln!("pholix: first_play_ms={ms}");
+            if let Some(dir) = catalog::data_dir() {
+                // 指标是旁路：写失败不影响播放。
+                let _ = append_play_metric(&dir, ms);
+            }
+        }
         self.push_log(pholix_ui::tf!("log.first_play", ("ms", &ms)));
         true
     }
+}
+
+/// 把一次首播耗时追加到数据目录的 `metrics.jsonl`（每行一条 JSON）。
+/// 平台与版本取编译期，时间取当前 epoch 毫秒；发布前的北极星数据从这里汇总。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn append_play_metric(
+    dir: &std::path::Path,
+    first_play_ms: u128,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let ms = u64::try_from(first_play_ms).unwrap_or(u64::MAX);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis());
+    std::fs::create_dir_all(dir)?;
+    let line = format!(
+        "{{\"ts_ms\":{now},\"platform\":\"{}\",\"version\":\"{}\",\"first_play_ms\":{ms}}}\n",
+        std::env::consts::OS,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("metrics.jsonl"))?;
+    file.write_all(line.as_bytes())
 }
 
 /// 播放页每帧：跳过片头片尾、预加载、历史落盘、播毕续播、失败回退。

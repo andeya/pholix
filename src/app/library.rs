@@ -12,6 +12,7 @@ impl HistoryState {
             records,
             covers,
             cursor,
+            delete_pending: None,
         }
     }
 
@@ -111,7 +112,13 @@ impl HistoryState {
             ))
             .child(row().w_full().justify_center().child(
                 pholix_ui::tap_button_danger(
-                    pholix_ui::t!("history.delete"),
+                    if self.delete_pending.as_deref()
+                        == self.selected().map(|record| record.key.as_str())
+                    {
+                        pholix_ui::t!("settings.confirm_again")
+                    } else {
+                        pholix_ui::t!("history.delete")
+                    },
                     "history-delete".to_owned(),
                     theme,
                     pholix_ui::Tap::HistoryDelete,
@@ -144,6 +151,7 @@ impl FavoritesState {
             records,
             covers,
             cursor,
+            delete_pending: None,
         }
     }
 
@@ -254,7 +262,13 @@ impl FavoritesState {
                 .w_full()
                 .justify_center()
                 .child(pholix_ui::tap_button_danger(
-                    pholix_ui::t!("history.delete"),
+                    if self.delete_pending.as_deref()
+                        == self.selected().map(|record| record.key.as_str())
+                    {
+                        pholix_ui::t!("settings.confirm_again")
+                    } else {
+                        pholix_ui::t!("history.delete")
+                    },
                     "favorites-delete".to_owned(),
                     theme,
                     pholix_ui::Tap::FavoriteDelete,

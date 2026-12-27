@@ -3476,6 +3476,7 @@ dependencies = [
 name = "pholix-feature-plugins"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "pholix-ui",
  "rune",
 ]

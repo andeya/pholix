@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 pholix-ui = { path = "../../crates/pholix-ui" }
 rune = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [lints]
 workspace = true

@@ -46,6 +46,8 @@ pub(crate) struct HistoryState {
     pub(crate) records: Vec<pholix_store::model::HistoryRecord>,
     pub(crate) covers: Vec<Option<rune::Image>>,
     pub(crate) cursor: pholix_ui::ListCursor,
+    /// 已进入「再次点击确认」状态的记录 key；换选或删除后失效。
+    pub(crate) delete_pending: Option<String>,
 }
 
 /// 收藏列表。
@@ -54,6 +56,8 @@ pub(crate) struct FavoritesState {
     pub(crate) records: Vec<pholix_store::model::KeepRecord>,
     pub(crate) covers: Vec<Option<rune::Image>>,
     pub(crate) cursor: pholix_ui::ListCursor,
+    /// 已进入「再次点击确认」状态的收藏 key。
+    pub(crate) delete_pending: Option<String>,
 }
 
 /// 直播节目单；`channel` 保留起播需要的地址/请求头，`catchup` 决定能否回看。

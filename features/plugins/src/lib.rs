@@ -49,6 +49,26 @@ pub struct PluginsState {
     note: String,
 }
 
+/// 崩溃日志首列是 Unix 秒：显示成本地 `MM-DD HH:MM`，再交给 [`soft_wrap`] 断行。
+fn humanize_crash(line: &str) -> String {
+    let Some((raw_ts, rest)) = line.split_once(' ') else {
+        return soft_wrap(line);
+    };
+    let Ok(secs) = raw_ts.parse::<i64>() else {
+        return soft_wrap(line);
+    };
+    chrono::DateTime::from_timestamp(secs, 0).map_or_else(
+        || soft_wrap(line),
+        |utc| {
+            soft_wrap(&format!(
+                "{} {}",
+                utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"),
+                rest
+            ))
+        },
+    )
+}
+
 /// 插件崩溃日志里的 URL/堆栈没有空格；每 16 个非空白字符插入零宽断行点，避免撑破面板。
 fn soft_wrap(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + line.len() / 12);
@@ -184,7 +204,7 @@ impl PluginsState {
             );
             for (row, line) in self.crashes.iter().enumerate() {
                 body = body.child(
-                    text(soft_wrap(line))
+                    text(humanize_crash(line))
                         .key(format!("plugin-crash-{row}"))
                         .w_full()
                         .wrap()
@@ -258,6 +278,21 @@ mod tests {
             entry(true, false, 300).status(),
             pholix_ui::tf!("plugins.stale", ("size", &"300 B"))
         );
+    }
+
+    #[test]
+    fn crash_lines_show_local_time_and_break_long_urls() {
+        let human = humanize_crash("1798298736 https://example.com/aaaa/bbbb");
+        assert!(
+            human
+                .replace('\u{200B}', "")
+                .contains("https://example.com/aaaa/bbbb"),
+            "原文保留，只插入断行点"
+        );
+        assert!(!human.starts_with("1798298736"), "Unix 秒不再直接展示");
+        assert!(human.contains('\u{200B}'), "长 URL 需要零宽断行点才能换行");
+        let raw = humanize_crash("not-a-timestamp https://example.com/x");
+        assert!(raw.starts_with("not-a-timestamp"));
     }
 
     #[test]

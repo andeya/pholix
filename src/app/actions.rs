@@ -3,10 +3,28 @@
 use super::*;
 
 impl AppState {
-    /// 删除历史或收藏的当前项。
+    /// 删除历史或收藏的当前项：第一次触发只进入确认态，第二次才真正删除。
     pub(crate) fn delete_selected(&mut self) -> bool {
         match self.screen {
             Screen::History => {
+                let Some(key) = self
+                    .history_state
+                    .as_ref()
+                    .and_then(HistoryState::selected)
+                    .map(|record| record.key.clone())
+                else {
+                    return false;
+                };
+                let armed = self
+                    .history_state
+                    .as_ref()
+                    .is_some_and(|state| state.delete_pending.as_deref() == Some(key.as_str()));
+                if !armed {
+                    if let Some(state) = self.history_state.as_mut() {
+                        state.delete_pending = Some(key);
+                    }
+                    return true;
+                }
                 let Some(key) = self
                     .history_state
                     .as_mut()
@@ -14,10 +32,31 @@ impl AppState {
                 else {
                     return false;
                 };
+                if let Some(state) = self.history_state.as_mut() {
+                    state.delete_pending = None;
+                }
                 self.history_db.delete_history(&key);
                 true
             }
             Screen::Favorites => {
+                let Some(key) = self
+                    .favorites_state
+                    .as_ref()
+                    .and_then(FavoritesState::selected)
+                    .map(|record| record.key.clone())
+                else {
+                    return false;
+                };
+                let armed = self
+                    .favorites_state
+                    .as_ref()
+                    .is_some_and(|state| state.delete_pending.as_deref() == Some(key.as_str()));
+                if !armed {
+                    if let Some(state) = self.favorites_state.as_mut() {
+                        state.delete_pending = Some(key);
+                    }
+                    return true;
+                }
                 let Some(key) = self
                     .favorites_state
                     .as_mut()
@@ -25,6 +64,9 @@ impl AppState {
                 else {
                     return false;
                 };
+                if let Some(state) = self.favorites_state.as_mut() {
+                    state.delete_pending = None;
+                }
                 self.history_db.delete_keep(&key);
                 true
             }
