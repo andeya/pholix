@@ -18,13 +18,25 @@
 
 | 砍掉 | 原因 | 处理 |
 | --- | --- | --- |
-| Jar `csp_*` 插件站点 | 依赖 Dalvik + 加密 `.so`，Pholix 架构不兼容 | 跳过并在源健康日志计数 |
-| 完整 Node `node:` 站点协议 | 需要外部 Node 进程，收益低于维护成本 | 明确不做，站点列表静默跳过 |
 | DRM、多音轨、Android Auto | 上游 Rune 无接口 | 写进「已知限制」 |
 | Android 后台 Service / 通知栏控制 | 需要 Java 胶水，违反 100% Rust 约束 | 降级为「退到后台即暂停」的用户可见说明 |
 | iOS 后台音频 | 宿主模板缺 `UIBackgroundModes` | 同上 |
 | 第三方应用式 Hero 主推、动效 | 糖霜，不是蛋糕 | v1.0 后再说 |
 | 网页遥控新增功能 | 已有能力默认关闭 | 只做安全审计，不加功能 |
+
+### 不砍：Node 与 Jar 走进程内 Rust 方案（R&D 轨道）
+
+用户明确要求 Node 与 Jar 都不砍、都不起外部进程。两条轨道与第 1、2 周并行，目标是「进程内运行真实社区插件」。
+
+| # | 任务 | 方案（已核对的 Rust 社区候选） | 证据 | 退出条件 |
+| --- | --- | --- | --- | --- |
+| J1 | Jar/DEX 进程内宿主 | `dexvm 0.2.1`（Apache-2.0，纯 Rust DEX VM，可嵌入，无 JVM/无子进程）：`default-features = false`，用 `Context::register_natives` 注册CatVod宿主原生表 | 原型：`target/dexvm-spike` 用 javac + d8 生成CatVod风格 DEX（`com.github.catvod.crawler.Spider` + `Demo.homeContent/categoryContent`），dexvm 在进程内调用返回预期 JSON | 真实社区 `csp_*` jar 的 `homeContent` 能在 headless 跑通 |
+| J2 | CatVod宿主 shim | 在 `pholix-jar` 注册原生表：`com.github.catvod.crawler.Spider` 基类、`OkHttp`/`OkHttpClient`/`Request`/`Response` → `pholix-net`、`org.json.JSONObject/JSONArray` → `serde_json`、`android.util.Base64`、`android.text.TextUtils`、`android.util.Log`、`java.net.URLEncoder`、`com.github.catvod.utils.Json` | 单测 + 真实站点探测 | 0821 里未加 native Guard 的 `csp_*` 站点可分类/详情/搜索/播放 |
+| N1 | Node 站点协议进程内桥 | 不引入 Node 进程：用现有 `rquickjs` 直接执行 `node:` 站点 bundle（`index.js`），在 `pholix-node` 补 `node:http`（内存内 `createServer` → 直接分派到 Rust 路由，不开端口）、`node:fs` 写操作、`node:stream`、`node:crypto`、`node:buffer`、`node:url`、`node:os`、`node:process`、`node:timers`；由 `pholix-js` 的 `NodeSpider` 适配 `/home`、`/category`、`/search`、`/play` 到 `Spider` trait | 单测 + 一份真实 `node:` 站点 bundle 的 headless 调用 | `node:` 站点在进程内完成首页/分类/详情/搜索 |
+| N2 | 备选评估 | 若 `node:` bundle 依赖无法用垫片覆盖：评估 `deno_core`（V8，MIT，进程内；体积 50 MB+、Android/iOS 交叉编译成本高，仅桌面候选） | 评估记录 | 明确选型并写入 `docs/runtimes.md` |
+
+已知边界（写进「已知限制」）：0821 的 `fan.txt` 带 Android native Guard（`ftyguard_v7/v8.so` + `.guard` + `DexNative`），
+纯 Rust 进程内无法加载 ARM `.so`，这类加密 jar 仍按能力过滤；未加密的 `csp_*` jar 走 J1/J2。
 
 ## 2. 三个阶段与退出条件
 
@@ -38,8 +50,9 @@
 | E4 | iOS 16+ | 本机宿主已是 macOS 13，先跑 16.2 模拟器复测；真机签名后再补 | 首页→详情→播放截图 | 模拟器能出画则记「模拟器通过」，真机另行补证 |
 | E5 | Windows / Linux | 各一台机器跑 debug 包首屏 + 播放 | 截图 + `first_play_ms` 行 | 首屏与起播各一条证据 |
 | E6 | Web 全链路 | Chrome/Safari：首页→搜索→播放→设置；PWA 离线策略 | 浏览器录屏 + console 无错误 | 播放出画；刷新后状态保留 |
+| E7 | Jar/Node 进程内原型 | J1 原型已在 `target/dexvm-spike` 跑通；本周把真实社区 `csp_*` jar 与一份 `node:` bundle 在 headless 跑通（J2/N1） | 测试输出 + `docs/runtimes.md` 记录 | 至少一个真实 Jar 站与一个 Node 站能出结果，否则记录阻塞点 |
 
-**退出条件**：E1–E6 每项都有产物路径写进 `docs/evidence/`；缺证据的平台写进「不发布平台」清单。
+**退出条件**：E1–E7 每项都有产物路径写进 `docs/evidence/`；缺证据的平台写进「不发布平台」清单。
 
 ### 第 2 周：发布工程（P0）
 
@@ -92,3 +105,7 @@
 - **Windows/Linux 机器不可得**：用 CI runner 跑 headless 截图 + 一条 `first_play_ms` 记录替代，达不到就算不发布该平台。
 - **iOS 模拟器仍崩（Rune 上游）**：记为上游阻塞，v1.0 不发布 iOS，不拿「代码完成」当证据。
 - **默认源失效**：R5 的 7 天观察与失败切换并行，观察不达标就换备选源并重新计时。
+- **Jar/Node 进程内方案受阻**：J1 已在本机验证 dexvm 能跑CatVod风格 DEX；风险在社区 jar 的 Android/OkHttp 依赖面。
+  若 J2 的 shim 覆盖不了某类 jar，按 jar 逐个记录缺的类，不整类回退；Node 若垫片覆盖不了 bundle，再评估 N2。
+- **dexvm 的 wasm32 编译**：`dexvm` 依赖的 `zip 8.6` 默认特性拉入 C 依赖 `zstd-sys`，wasm32 编译失败；原生端不受影响。
+  Web 端 Jar 站点先保持「当前平台不支持」提示，后续给 dexvm 提 PR 关 `zip` 默认特性或 vendor 补丁。
