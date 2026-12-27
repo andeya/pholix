@@ -370,7 +370,8 @@ pub struct AppState {
         target_os = "macos",
         target_os = "windows",
         target_os = "linux",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "android"
     ))]
     web_parse_probe: Option<(String, String)>,
     /// 配置 `flags`：这些线路的播放地址必须再走解析服务。
@@ -1141,7 +1142,8 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 target_os = "macos",
                 target_os = "windows",
                 target_os = "linux",
-                target_os = "ios"
+                target_os = "ios",
+                target_os = "android"
             ))]
             ("webparse", |s: &mut AppState| {
                 s.screen = Screen::Player;

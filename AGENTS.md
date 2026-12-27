@@ -13,6 +13,7 @@
   3. 通过 Rust 的 FFI/JNI 绑定调用系统库（`jni`、`objc2`、`windows` 等），仍由 Rust 代码持有控制流；
   4. 确认无解的缺口写入平台矩阵，给出降级路径，并在 `docs/architecture.md` 记录原因。
 - 不引入需要项目侧编写平台语言胶水的依赖；若某个 crate 要求自写 Kotlin/Swift shim，视为不可用。
+  例外（2026-12-27 用户确认）：Android 上 wry 需要的最小 Kotlin 胶水可以接受，统一放在 `packaging/android/kotlin/`（WebView 子类、IPC 桥与 Activity 覆盖层），只做视图挂载与 JNI 转发，业务逻辑仍在 Rust。
 - 脚本同样用 Rust 或 shell（`scripts/*.sh` 仅做编排），不新增 Python/Node 工具链。
 
 ## 2. Rune 优先的调研义务

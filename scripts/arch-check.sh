@@ -85,7 +85,7 @@ done
 # 系统 WebView 的平台集合只允许有一种写法：新增平台时改一处、全仓同步，
 # 否则某条路径（如 Linux）会悄悄落到「不支持」分支。
 # 只检查提到 WebView 的源文件； 其它平台集合（如 macOS+iOS 的媒体后端）与此无关。
-webview_pred='any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios")'
+webview_pred='any(target_os = "macos", target_os = "windows", target_os = "linux", target_os = "ios", target_os = "android")'
 webview_pred_flat=$(printf '%s' "$webview_pred" | tr -d ' \n')
 while IFS= read -r file; do
     flat=$(tr -d ' \n\t' < "$file")

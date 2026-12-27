@@ -5,9 +5,10 @@
 //! 两个场景都由这里封装成「创建槽位 → 进窗口后挂 wry → 轮询/读 Cookie → 关闭」，
 //! 页面只负责渲染 [`WebParse::overlay`] / [`WebLogin::overlay`] 与每帧调用 `poll`。
 //!
-//! 挂载时机：`rune::NativeView::new()` 拿到的容器在首帧呈现之前还没有窗口句柄，wry 在
-//! macOS 上要求容器已经在窗口里（`ns_view.window()` 非空）。所以 `start` 只创建槽位，
-//! 真正的 `mount` 推迟到 `poll` 里看到 `in_window()` 之后。
+//! 挂载时机：桌面与 iOS 上 `rune::NativeView::new()` 拿到的容器在首帧呈现之前还没有窗口
+//! 句柄，wry 在 macOS 上要求容器已经在窗口里（`ns_view.window()` 非空）。所以 `start`
+//! 只创建槽位，真正的 `mount` 推迟到 `poll` 里看到 `in_window()` 之后。Android 的
+//! `NativeView` 是占位槽位，WebView 由 wry 的 Android 通道覆盖在窗口上，首帧后直接挂载。
 //!
 //! 超时 20 秒（§6.7）：解析站挂住时不要让用户永远盯着空白页。
 
@@ -17,7 +18,8 @@ use std::time::{Duration, Instant};
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 ))]
 use pholix_webview::WebViewHost;
 use pholix_webview::{WebViewCookie, WebViewError};
@@ -28,7 +30,8 @@ use pholix_webview::{WebViewCookie, WebViewError};
         target_os = "macos",
         target_os = "windows",
         target_os = "linux",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "android"
     )),
     allow(dead_code, reason = "只有系统 WebView 后端会读超时；测试也断言它")
 )]
@@ -40,7 +43,8 @@ pub struct WebParse {
         target_os = "macos",
         target_os = "windows",
         target_os = "linux",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "android"
     ))]
     inner: Inner,
     deadline: Instant,
@@ -52,7 +56,8 @@ pub struct WebParse {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 ))]
 struct Inner {
     /// 宿主通过 `El::native_view` 放置这个容器；WebView 是它的子视图。
@@ -65,15 +70,43 @@ struct Inner {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
+))]
+/// 容器是否已经可以挂载 WebView：桌面/iOS 要等 `NativeView` 进入窗口，Android 随时可以。
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "android"
+))]
+fn mount_ready(view: &rune::NativeView) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let _ = view;
+        true
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        view.in_window()
+    }
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "android"
 ))]
 impl Inner {
     /// 容器进入窗口后挂载 wry 并加载页面；只尝试一次，失败原因留给调用方展示。
-    fn ensure_mounted(&mut self, page: &str) {
-        if self.host.is_some() || self.error.is_some() || !self.view.in_window() {
+    fn ensure_mounted(&mut self, page: &str, insets: pholix_platform::webview::OverlayInsets) {
+        if self.host.is_some() || self.error.is_some() || !mount_ready(&self.view) {
             return;
         }
-        match pholix_platform::webview::mount(&self.view) {
+        match pholix_platform::webview::mount(&self.view, insets) {
             Ok(mut host) => {
                 if let Err(error) = host.load(page) {
                     host.close();
@@ -112,10 +145,12 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
-            self.inner.ensure_mounted(&self.page);
+            self.inner
+                .ensure_mounted(&self.page, pholix_platform::webview::OverlayInsets::FULL);
             if let Some(host) = self.inner.host.as_mut() {
                 while let Some(message) = host.poll() {
                     if let Some(url) = pholix_webview::sniff_play_url(&message) {
@@ -133,7 +168,8 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             self.inner.error.take()
@@ -142,7 +178,8 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         )))]
         {
             None
@@ -162,7 +199,8 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             Some(
@@ -177,7 +215,8 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         )))]
         {
             None
@@ -190,7 +229,8 @@ impl WebParse {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             if let Some(mut host) = self.inner.host.take() {
@@ -206,7 +246,8 @@ pub struct WebLogin {
         target_os = "macos",
         target_os = "windows",
         target_os = "linux",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "android"
     ))]
     inner: Inner,
     /// 登录页地址；也是读回 Cookie 的作用域。
@@ -236,9 +277,11 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
-        self.inner.ensure_mounted(&self.url);
+        self.inner
+            .ensure_mounted(&self.url, pholix_platform::webview::OverlayInsets::LOGIN);
     }
 
     /// 取走挂载/加载失败的原因。
@@ -247,7 +290,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             self.inner.error.take()
@@ -256,7 +300,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         )))]
         {
             None
@@ -272,7 +317,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             if let Some(error) = self.inner.error.as_deref() {
@@ -287,7 +333,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         )))]
         {
             Err(pholix_platform::webview::unsupported())
@@ -301,7 +348,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             Some(
@@ -316,7 +364,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         )))]
         {
             None
@@ -329,7 +378,8 @@ impl WebLogin {
             target_os = "macos",
             target_os = "windows",
             target_os = "linux",
-            target_os = "ios"
+            target_os = "ios",
+            target_os = "android"
         ))]
         {
             if let Some(mut host) = self.inner.host.take() {
@@ -344,7 +394,8 @@ impl WebLogin {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 ))]
 fn start(jxs: &str, url: &str) -> Result<WebParse, WebViewError> {
     let base = pholix_js::proxy_local_base();
@@ -368,7 +419,8 @@ fn start(jxs: &str, url: &str) -> Result<WebParse, WebViewError> {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 )))]
 fn start(_: &str, _: &str) -> Result<WebParse, WebViewError> {
     Err(pholix_platform::webview::unsupported())
@@ -378,7 +430,8 @@ fn start(_: &str, _: &str) -> Result<WebParse, WebViewError> {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 ))]
 fn login_start(url: &str) -> Result<WebLogin, WebViewError> {
     Ok(WebLogin {
@@ -395,7 +448,8 @@ fn login_start(url: &str) -> Result<WebLogin, WebViewError> {
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "ios"
+    target_os = "ios",
+    target_os = "android"
 )))]
 fn login_start(_: &str) -> Result<WebLogin, WebViewError> {
     Err(pholix_platform::webview::unsupported())

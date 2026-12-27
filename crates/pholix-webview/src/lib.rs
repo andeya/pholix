@@ -8,17 +8,19 @@
 //!    读回 Cookie，写进应用的共享 Cookie 罐，插件后续请求就能带上登录态。
 //!
 //! 这里只定义与平台无关的部分，不依赖 Rune；平台后端在 `pholix-platform::webview`
-//! （桌面三平台与 iOS 用 Tauri 的 `wry` 系统 WebView 子视图）。本 crate 提供：
+//! （macOS/Windows/Linux/iOS/Android 都用 Tauri 的 `wry`：桌面与 iOS 是 `NativeView`
+//! 子视图，Android 是覆盖在 Rune 视图上的 `WebView`，最小 Kotlin 胶水在
+//! `packaging/android/kotlin/`）。本 crate 提供：
 //! - [`WebViewHost`]：各平台实现的事情（加载、执行脚本、取回消息、读 Cookie、关闭）；
 //! - [`parse_page_url`]：解析页地址（与 `pholix-server` 的 `/parse` 同一约定）；
 //! - [`sniff_play_url`]：判断一条被拦截的导航/消息是不是播放地址；
 //! - [`cookie_header`]：把 WebView Cookie 拼成请求头值。
 //!
-//! 平台能力差异（真机矩阵见 `docs/architecture.md` §6.9）：
-//! 桌面三平台与 iOS 用系统 WebView（WKWebView / WebView2 / WebKitGTK），能拿到 iframe 的
-//! 导航回调与 Cookie；浏览器里的跨域 iframe 读不到地址，Android 拦截导航需要 Java 的
-//! `WebViewClient` 子类（违反「不写平台语言胶水」），因此这两条路径返回
-//! [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开 + 手动粘贴 Cookie」。
+//! 平台能力差异（真机矩阵见 `docs/architecture.md` §6.7）：
+//! 桌面三平台、iOS 与 Android 都用系统 WebView（WKWebView / WebView2 / WebKitGTK /
+//! Android WebView），能拿到 iframe 的导航回调与 Cookie；浏览器里的跨域 iframe 读不到
+//! 地址，因此 Web 端返回 [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开
+//! + 手动粘贴 Cookie」。
 
 use std::fmt;
 

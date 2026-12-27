@@ -148,7 +148,8 @@ fn poll_web_page(state: &mut AppState) -> bool {
         target_os = "macos",
         target_os = "windows",
         target_os = "linux",
-        target_os = "ios"
+        target_os = "ios",
+        target_os = "android"
     ))]
     if let Some((jxs, url)) = state
         .web_parse_probe
