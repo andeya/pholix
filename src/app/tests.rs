@@ -3981,23 +3981,20 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-stage",
         "player-scrub",
         "player-scrub-text",
+        "player-controls-row",
         "player-controls",
         "player-prev",
         "player-toggle",
         "player-next",
-        "player-switch-controls",
+        "player-dock-actions",
         "player-mute",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
         "player-more",
     ] {
         assert!(rt.find(key).is_some(), "{key} 必须可定位");
     }
-    assert!(
-        rt.find("player-mute").is_some() && rt.find("player-more").is_some(),
-        "首屏按钮最多 5 个：上一集 / 播放暂停 / 下一集 / 静音 / 更多"
-    );
     for key in [
-        "player-subtitle-toggle",
-        "player-danmaku-toggle",
         "player-share",
         "player-audio-effect",
         "player-subtitle-track",
@@ -4005,23 +4002,34 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-slower",
         "player-faster",
     ] {
-        assert!(rt.find(key).is_none(), "首屏保持克制，{key} 收进更多设置");
+        assert!(rt.find(key).is_none(), "首屏保持克制，{key} 收进设置抽屉");
     }
-    for key in ["player-prev", "player-toggle", "player-next", "player-more"] {
+    for key in [
+        "player-prev",
+        "player-toggle",
+        "player-next",
+        "player-mute",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-more",
+    ] {
         let (_, y) = rt.find(key).unwrap();
         assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");
     }
+    // 主控在左、快捷开关在右，同一行排布。
+    let (prev_x, _) = rt.find("player-prev").unwrap();
+    let (mute_x, _) = rt.find("player-mute").unwrap();
+    assert!(prev_x < mute_x, "主控靠左、快捷区靠右");
     rt.click("player-more");
     rt.frame(0.1);
-    assert!(rt.state.player_more, "点击「更多设置」应展开高级控制");
+    assert!(rt.state.player_more, "点击「设置」应展开高级控制");
     assert!(
         rt.find("player-voice-subtitle").is_none(),
         "PCM 未接通前不展示音轨翻译入口，避免死按钮"
     );
     for key in [
+        "player-more-drawer",
         "player-advanced-controls",
-        "player-subtitle-toggle",
-        "player-danmaku-toggle",
         "player-subtitle-track",
         "player-audio-effect",
         "player-scale-toggle",
@@ -4046,6 +4054,42 @@ fn player_controls_sit_inside_the_first_viewport() {
     assert!(rt.find("player-subtitle-layer").is_some());
     assert!(rt.find("player-topbar").is_some(), "返回与标题叠在舞台顶部");
     assert!(rt.find("player-dock").is_some(), "控制坞在舞台下方独立布局");
+}
+
+#[test]
+fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "player-controls-row",
+        "player-prev",
+        "player-toggle",
+        "player-next",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-more",
+    ] {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 必须可定位"));
+        assert!(
+            x < 390.0 && y < 844.0,
+            "{key} 在手机首屏内，实际 ({x}, {y})"
+        );
+    }
+    assert!(
+        rt.find("player-mute").is_none(),
+        "手机首屏只留主控与字幕/弹幕/设置，静音收进设置面板"
+    );
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(rt.state.player_more);
+    assert!(rt.find("player-more-panel").is_some());
+    assert!(rt.find("player-mute").is_some(), "手机静音入口在设置面板里");
 }
 
 #[test]
