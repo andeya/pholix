@@ -1,0 +1,458 @@
+//! 进程内 DEX 宿主：用 `dexvm` 执行CatVod `Spider` 插件。
+//!
+//! `dexvm::Context` 不是 `Send`，因此与 `pholix-py` 一样由独立工作线程持有解释器，
+//! 主线程只投递调用；[`JarSpider`] 是线程安全句柄，实现 [`pholix_spider::Spider`]。
+
+use std::collections::BTreeMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+
+use dexvm::vm::Vm;
+use dexvm::vm::object::Native;
+use dexvm::vm::value::JValue;
+use dexvm::{Context, SandboxOptions};
+use pholix_spider::{Spider, SpiderError};
+
+use crate::host;
+
+/// CatVod JAR 插件的类包名：`csp_Demo` → `com.github.catvod.spider.Demo`。
+const SPIDER_PACKAGE: &str = "com.github.catvod.spider.";
+const CONTEXT_CLASS: &str = "Landroid/content/Context;";
+const ARRAY_LIST_CLASS: &str = "Ljava/util/ArrayList;";
+const HASH_MAP_CLASS: &str = "Ljava/util/HashMap;";
+
+/// [`JarSpider`] 启动参数。
+#[derive(Debug, Clone, Default)]
+pub struct JarSpiderOptions {
+    /// 站点 `api`（`csp_类名`），用于推断插件类名与诊断。
+    pub api: String,
+    /// 显式指定插件类全名（点号）；`None` 时按 `api` 推断。
+    pub class: Option<String>,
+    /// `init` 的 `extend` 原文；`None` 表示不调用 `init`。
+    pub init: Option<String>,
+}
+
+enum Arg {
+    Str(String),
+    Bool(bool),
+    List(Vec<String>),
+    Map(BTreeMap<String, String>),
+}
+
+enum Job {
+    Call {
+        name: &'static str,
+        sig: &'static str,
+        args: Vec<Arg>,
+        fallback: &'static str,
+        reply: Sender<Result<String, String>>,
+    },
+    Stop,
+}
+
+/// Java 爬虫：句柄线程安全，DEX 运行时留在工作线程内。
+pub struct JarSpider {
+    sender: Sender<Job>,
+    worker: Option<JoinHandle<()>>,
+    class: String,
+    api: String,
+}
+
+impl JarSpider {
+    /// 加载 JAR（zip 内 `classes*.dex` 或裸 DEX）并调用 `init`。
+    ///
+    /// # Errors
+    /// 类名无法确定、线程创建失败、DEX 解析失败或插件 `init` 抛异常。
+    pub fn spawn(jar: &[u8], options: JarSpiderOptions) -> Result<Self, SpiderError> {
+        let class = resolve_class(options.class.as_deref(), &options.api)?;
+        let (sender, jobs) = mpsc::channel();
+        let (ready, started) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("pholix-jar".to_owned())
+            .spawn({
+                let jar = jar.to_vec();
+                let class = class.clone();
+                let init = options.init.clone();
+                move || run(&jar, &class, init, jobs, ready)
+            })
+            .map_err(|error| SpiderError::new(format!("Java 工作线程启动失败：{error}")))?;
+        match started.recv() {
+            Ok(Ok(())) => Ok(Self {
+                sender,
+                worker: Some(worker),
+                class,
+                api: options.api,
+            }),
+            Ok(Err(message)) => {
+                let _ = worker.join();
+                Err(SpiderError::new(message))
+            }
+            Err(_) => {
+                let _ = worker.join();
+                Err(SpiderError::new("Java 工作线程未就绪"))
+            }
+        }
+    }
+
+    /// 站点 `api`，只用于诊断。
+    #[must_use]
+    pub fn api(&self) -> &str {
+        &self.api
+    }
+
+    /// 实际加载的插件类（点号全名）。
+    #[must_use]
+    pub fn class(&self) -> &str {
+        &self.class
+    }
+
+    fn call(
+        &self,
+        name: &'static str,
+        sig: &'static str,
+        args: Vec<Arg>,
+        fallback: &'static str,
+    ) -> Result<String, SpiderError> {
+        let (reply, answer) = mpsc::channel();
+        self.sender
+            .send(Job::Call {
+                name,
+                sig,
+                args,
+                fallback,
+                reply,
+            })
+            .map_err(|_| SpiderError::new("Java 工作线程已退出"))?;
+        answer
+            .recv()
+            .map_err(|_| SpiderError::new("Java 工作线程未返回结果"))?
+            .map_err(SpiderError::new)
+    }
+}
+
+impl std::fmt::Debug for JarSpider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JarSpider")
+            .field("api", &self.api)
+            .field("class", &self.class)
+            .finish()
+    }
+}
+
+impl Drop for JarSpider {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Job::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn resolve_class(explicit: Option<&str>, api: &str) -> Result<String, SpiderError> {
+    if let Some(class) = explicit.map(str::trim).filter(|class| !class.is_empty()) {
+        return Ok(class.to_owned());
+    }
+    let short = api
+        .strip_prefix("csp_")
+        .map(str::trim)
+        .filter(|short| !short.is_empty())
+        .ok_or_else(|| SpiderError::new(format!("无法从 api 推断 Java 插件类名：{api}")))?;
+    Ok(format!("{SPIDER_PACKAGE}{short}"))
+}
+
+fn run(
+    jar: &[u8],
+    class: &str,
+    init: Option<String>,
+    jobs: Receiver<Job>,
+    ready: mpsc::SyncSender<Result<(), String>>,
+) {
+    let mut ctx = match Context::new_with(jar, SandboxOptions::default()) {
+        Ok(ctx) => ctx,
+        Err(error) => {
+            let _ = ready.send(Err(format!("Java 插件 DEX 加载失败：{error}")));
+            return;
+        }
+    };
+    if let Err(error) = ctx.register_natives(&[host::HOST_NATIVES]) {
+        let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));
+        return;
+    }
+    let started = start_instance(&mut ctx, class, init.as_deref());
+    let instance = match started {
+        Ok(instance) => {
+            let _ = ready.send(Ok(()));
+            instance
+        }
+        Err(message) => {
+            let _ = ready.send(Err(message));
+            return;
+        }
+    };
+    for job in jobs {
+        match job {
+            Job::Call {
+                name,
+                sig,
+                args,
+                fallback,
+                reply,
+            } => {
+                let result = call_method(&mut ctx, instance, name, sig, &args, fallback);
+                let _ = reply.send(result);
+            }
+            Job::Stop => break,
+        }
+    }
+}
+
+fn start_instance(ctx: &mut Context, class: &str, init: Option<&str>) -> Result<u32, String> {
+    let descriptor = format!("L{};", class.replace('.', "/"));
+    let class_id = ctx
+        .vm()
+        .ensure_class_by_desc(&descriptor)
+        .map_err(|error| format!("Java 插件类加载失败（{class}）：{error}"))?;
+    let instance = ctx
+        .vm()
+        .alloc_instance(class_id)
+        .map_err(|error| format!("Java 插件实例创建失败：{error}"))?;
+    if has_override(ctx.vm(), class_id, "<init>", "()V") {
+        ctx.invoke_on(instance, "<init>", "()V", &[])
+            .map_err(|error| format!("Java 插件构造失败：{error}"))?;
+    }
+    let Some(extend) = init else {
+        return Ok(instance);
+    };
+    if has_override(ctx.vm(), class_id, "init", "(Ljava/lang/String;)V") {
+        let arg = ctx.vm().alloc_string(extend);
+        ctx.invoke_on(instance, "init", "(Ljava/lang/String;)V", &[arg])
+            .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+    } else if has_override(
+        ctx.vm(),
+        class_id,
+        "init",
+        "(Landroid/content/Context;Ljava/lang/String;)V",
+    ) {
+        let context_id = ctx
+            .vm()
+            .ensure_class_by_desc(CONTEXT_CLASS)
+            .map_err(|error| format!("Android Context 占位类加载失败：{error}"))?;
+        let context = ctx
+            .vm()
+            .alloc_instance(context_id)
+            .map_err(|error| format!("Android Context 占位对象创建失败：{error}"))?;
+        let arg = ctx.vm().alloc_string(extend);
+        ctx.invoke_on(
+            instance,
+            "init",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Obj(context), arg],
+        )
+        .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+    } else if has_override(ctx.vm(), class_id, "init", "()V") {
+        ctx.invoke_on(instance, "init", "()V", &[])
+            .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+    }
+    Ok(instance)
+}
+
+/// 插件类（或其 JAR 内父类）是否用字节码覆盖了该方法；只有宿主 shim 的默认实现不算。
+fn has_override(vm: &Vm, class_id: u32, name: &str, sig: &str) -> bool {
+    let mut current = Some(class_id);
+    while let Some(id) = current {
+        let Some(class) = vm.classes.get(id as usize) else {
+            break;
+        };
+        if class.methods.iter().any(|method| {
+            method.code.is_some() && vm.str_of(method.name) == name && vm.str_of(method.sig) == sig
+        }) {
+            return true;
+        }
+        current = class.superclass;
+    }
+    false
+}
+
+fn call_method(
+    ctx: &mut Context,
+    instance: u32,
+    name: &str,
+    sig: &str,
+    args: &[Arg],
+    fallback: &str,
+) -> Result<String, String> {
+    let class_id = ctx
+        .vm()
+        .object_class(JValue::Obj(instance))
+        .ok_or_else(|| "Java 插件实例无效".to_owned())?;
+    if !has_override(ctx.vm(), class_id, name, sig) {
+        return Ok(fallback.to_owned());
+    }
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        values.push(to_jvalue(ctx.vm(), arg).map_err(|error| error.to_string())?);
+    }
+    let result = ctx
+        .invoke_on(instance, name, sig, &values)
+        .map_err(|error| format!("{name} 调用失败：{error}"))?;
+    let text = ctx
+        .vm()
+        .str_of_jvalue(result)
+        .unwrap_or_else(|| fallback.to_owned());
+    ctx.gc();
+    Ok(text)
+}
+
+fn to_jvalue(vm: &mut Vm, arg: &Arg) -> Result<JValue, dexvm::vm::error::JvmError> {
+    Ok(match arg {
+        Arg::Str(text) => vm.alloc_string(text),
+        Arg::Bool(flag) => JValue::Int(i32::from(*flag)),
+        Arg::List(items) => {
+            let values = items
+                .iter()
+                .map(|item| vm.alloc_string(item))
+                .collect::<Vec<_>>();
+            vm.alloc_native(ARRAY_LIST_CLASS, Native::List(values))?
+        }
+        Arg::Map(map) => {
+            let entries = map
+                .iter()
+                .map(|(key, value)| (vm.alloc_string(key), vm.alloc_string(value)))
+                .collect::<Vec<_>>();
+            vm.alloc_native(HASH_MAP_CLASS, Native::Map(entries))?
+        }
+    })
+}
+
+impl Spider for JarSpider {
+    fn home_content(&mut self, filter: bool) -> Result<String, SpiderError> {
+        self.call(
+            "homeContent",
+            "(Z)Ljava/lang/String;",
+            vec![Arg::Bool(filter)],
+            r#"{"class":[]}"#,
+        )
+    }
+
+    fn home_video_content(&mut self) -> Result<String, SpiderError> {
+        self.call(
+            "homeVideoContent",
+            "()Ljava/lang/String;",
+            Vec::new(),
+            r#"{"list":[]}"#,
+        )
+    }
+
+    fn category_content(
+        &mut self,
+        tid: &str,
+        page: &str,
+        filter: bool,
+        extend: &BTreeMap<String, String>,
+    ) -> Result<String, SpiderError> {
+        self.call(
+            "categoryContent",
+            "(Ljava/lang/String;Ljava/lang/String;ZLjava/util/HashMap;)Ljava/lang/String;",
+            vec![
+                Arg::Str(tid.to_owned()),
+                Arg::Str(page.to_owned()),
+                Arg::Bool(filter),
+                Arg::Map(extend.clone()),
+            ],
+            r#"{"list":[]}"#,
+        )
+    }
+
+    fn detail_content(&mut self, ids: &[String]) -> Result<String, SpiderError> {
+        self.call(
+            "detailContent",
+            "(Ljava/util/List;)Ljava/lang/String;",
+            vec![Arg::List(ids.to_vec())],
+            r#"{"list":[]}"#,
+        )
+    }
+
+    fn search_content(
+        &mut self,
+        key: &str,
+        quick: bool,
+        page: &str,
+    ) -> Result<String, SpiderError> {
+        self.call(
+            "searchContent",
+            "(Ljava/lang/String;ZLjava/lang/String;)Ljava/lang/String;",
+            vec![
+                Arg::Str(key.to_owned()),
+                Arg::Bool(quick),
+                Arg::Str(page.to_owned()),
+            ],
+            r#"{"list":[]}"#,
+        )
+    }
+
+    fn player_content(
+        &mut self,
+        flag: &str,
+        id: &str,
+        vip_flags: &[String],
+    ) -> Result<String, SpiderError> {
+        self.call(
+            "playerContent",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ljava/lang/String;",
+            vec![
+                Arg::Str(flag.to_owned()),
+                Arg::Str(id.to_owned()),
+                Arg::List(vip_flags.to_vec()),
+            ],
+            "{}",
+        )
+    }
+
+    fn live_content(&mut self, url: &str) -> Result<String, SpiderError> {
+        self.call(
+            "liveContent",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            vec![Arg::Str(url.to_owned())],
+            "",
+        )
+    }
+
+    fn action(&mut self, action: &str) -> Result<String, SpiderError> {
+        self.call(
+            "action",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            vec![Arg::Str(action.to_owned())],
+            "",
+        )
+    }
+
+    fn proxy(&mut self, params: &BTreeMap<String, String>) -> Result<String, SpiderError> {
+        self.call(
+            "proxy",
+            "(Ljava/util/HashMap;)Ljava/lang/String;",
+            vec![Arg::Map(params.clone())],
+            "",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn class_name_comes_from_api_or_explicit_override() {
+        assert_eq!(
+            resolve_class(None, "csp_Demo").unwrap(),
+            "com.github.catvod.spider.Demo"
+        );
+        assert_eq!(
+            resolve_class(Some("com.example.Site"), "csp_Demo").unwrap(),
+            "com.example.Site"
+        );
+        assert!(resolve_class(None, "csp_").is_err());
+        assert!(resolve_class(None, "https://example.com/a.jar").is_err());
+    }
+}

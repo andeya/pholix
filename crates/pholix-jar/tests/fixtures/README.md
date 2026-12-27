@@ -1,0 +1,15 @@
+# 测试夹具
+
+`catvod-demo.dex` 只含一个类 `com.github.catvod.spider.Demo`（`extends com.github.catvod.crawler.Spider`），
+用于验证 `pholix-jar` 的进程内 DEX 宿主：宿主原生表提供 `Spider` 基类、`OkHttp.string`、
+`android.util.Base64`，夹具本身不含这些类。
+
+源码在 `demo.java.txt`；用 JDK 8 目标 + Android build-tools `d8` 生成（`Spider`/`OkHttp`/`Base64`
+只作编译桩放进 `--lib`，不进 DEX）：
+
+```bash
+javac -source 8 -target 8 -d classes Spider.java OkHttp.java Base64.java Demo.java
+# 把 Spider/OkHttp/Base64 的 class 打成 spider-stub.jar
+d8 --lib spider-stub.jar --output out classes/com/github/catvod/spider/Demo.class
+cp out/classes.dex catvod-demo.dex
+```

@@ -124,7 +124,7 @@
   "chatgpt.signing_out": "Signing out…",
   "chatgpt.test_skip": "Skipping sign-in in the test environment",
   "catalog.invalid_plugin_url": "Plugin address is not a valid URL: {{api}}",
-  "catalog.java_unsupported": "This source requires a Java plugin, which this build does not support.",
+  "catalog.java_unsupported": "This source has no JAR URL for its Java plugin.",
   "catalog.node_unsupported": "This source requires a Node plugin, which this build does not support.",
   "chatgpt.timeout": "Sign-in timed out, please try again",
   "config.current": "Current config",

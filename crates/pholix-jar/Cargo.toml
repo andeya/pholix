@@ -9,4 +9,11 @@ publish = false
 workspace = true
 
 [dependencies]
+pholix-spider = { path = "../pholix-spider" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+# DEX 运行时只在原生端接入：dexvm 依赖的 `zip` 默认特性会拉入 C 依赖 `zstd-sys`，wasm32 编译失败。
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = "0.22"
+dexvm = { version = "0.2.1", default-features = false, features = ["java"] }
+pholix-net = { path = "../pholix-net" }

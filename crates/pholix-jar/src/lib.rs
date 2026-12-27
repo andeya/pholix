@@ -1,12 +1,21 @@
-//! Android Jar 爬虫宿主抽象（DexClassLoader 经 JNI 注入）。
+//! Android Jar 爬虫宿主：原生端用纯 Rust DEX 运行时（`dexvm`）在进程内执行CatVod `Spider`。
 //!
-//! 运行 JAR 插件需要 JVM/Dalvik，纯 Rust 没有 dex 运行时，因此只提供类名枚举：
-//! `classes::spider_classes` 读 JAR 里的 `.class` 常量池，列出实现 CatVod `Spider`
-//! 类，等价于的类扫描结果。
+//! - [`classes`] 只读 JAR 常量池枚举实现 CatVod `Spider` 的类名（等价的类扫描）；
+//! - [`dex`] 在原生端加载 DEX、注册CatVod宿主原生表（[`host`]）并按 `Spider` trait 调用插件；
+//! - wasm32 没有 DEX 运行时，Web 端 Jar 站点保持「当前平台不支持」。
 
 pub mod classes;
 
 pub use classes::{ClassInfo, JarError, spider_classes};
 
-/// `/load` 收到 `csp_` 前缀时的固定原因。
-pub const UNSUPPORTED_REASON: &str = "DexClassLoader 需要 JVM/Dalvik，纯 Rust 无 dex 运行时";
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dex;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use dex::{JarSpider, JarSpiderOptions};
+
+/// 远程调试服务（pholix-server）的 `/load` 收到 `csp_` 前缀时的固定原因：
+/// 该服务只跑 JS/Python 调试会话，不加载 JAR 插件。
+pub const UNSUPPORTED_REASON: &str = "调试服务暂不加载 JAR 插件，请在应用内直接使用该点播源";

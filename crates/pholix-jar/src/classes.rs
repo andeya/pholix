@@ -20,6 +20,8 @@ pub enum JarError {
     Io(String),
     /// class 文件结构非法。
     Class(String),
+    /// DEX 运行时加载或执行失败。
+    Vm(String),
 }
 
 impl fmt::Display for JarError {
@@ -28,6 +30,7 @@ impl fmt::Display for JarError {
             Self::NotZip => f.write_str("不是有效的 JAR"),
             Self::Io(message) => write!(f, "读取 JAR 失败：{message}"),
             Self::Class(name) => write!(f, "类文件损坏：{name}"),
+            Self::Vm(message) => write!(f, "DEX 运行失败：{message}"),
         }
     }
 }

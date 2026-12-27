@@ -78,6 +78,7 @@ pholix-decode = { path = "crates/pholix-decode" }
 [target.'cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "android", target_os = "ios")))'.dependencies]
 pholix-js = { path = "crates/pholix-js" }
 pholix-py = { path = "crates/pholix-py" }
+pholix-jar = { path = "crates/pholix-jar" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 # 桌面宿主：`desktop-shell` 提供窗口与菜单。`headless`/`devtools`/`cpu-boot` 只在开发工具

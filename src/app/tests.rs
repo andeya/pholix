@@ -1387,6 +1387,52 @@ fn remote_config_filters_java_sites_and_resolves_plugin_paths() {
 }
 
 #[test]
+fn remote_config_keeps_java_sites_that_point_at_a_jar() {
+    let mut state = AppState {
+        settings: SettingsState::new(Settings {
+            config_url: "https://raw.example/qist/0821.json".to_owned(),
+            ..Settings::default()
+        }),
+        ..AppState::default()
+    };
+    state.adopt_config(VodConfig {
+        sites: vec![
+            Site {
+                key: "java".to_owned(),
+                name: "java".to_owned(),
+                kind: Some(3),
+                api: "csp_Demo".to_owned(),
+                jar: "./jar/demo.jar;md5;abc123".to_owned(),
+                ..Site::default()
+            },
+            Site {
+                key: "java-no-jar".to_owned(),
+                name: "java-no-jar".to_owned(),
+                kind: Some(3),
+                api: "csp_NoJar".to_owned(),
+                ..Site::default()
+            },
+        ],
+        ..VodConfig::default()
+    });
+    let keys: Vec<&str> = state
+        .home
+        .sites()
+        .iter()
+        .map(|site| site.key.as_str())
+        .collect();
+    assert_eq!(keys, ["java"]);
+    let java = state
+        .home
+        .sites()
+        .iter()
+        .find(|site| site.key == "java")
+        .unwrap();
+    assert_eq!(java.jar, "https://raw.example/qist/jar/demo.jar");
+    assert_eq!(state.home.skipped_sites(), 1);
+}
+
+#[test]
 fn live_async_loading_shows_placeholder_and_applies_channels() {
     use pholix_live::config::LiveConfig;
     use pholix_live::model::{Channel, Group, Live};

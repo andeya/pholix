@@ -1,0 +1,39 @@
+package com.github.catvod.spider;
+
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.net.OkHttp;
+import android.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+
+public class Demo extends Spider {
+    private String extend = "";
+
+    @Override
+    public void init(String extend) {
+        this.extend = extend;
+    }
+
+    @Override
+    public String homeContent(boolean filter) {
+        String encoded = Base64.encodeToString("hi".getBytes(), Base64.NO_WRAP);
+        String body = OkHttp.string(extend);
+        return "{\"class\":[],\"extend\":\"" + encoded + "|" + body + "\"}";
+    }
+
+    @Override
+    public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> ext) {
+        String token = ext == null ? "" : String.valueOf(ext.get("token"));
+        return "{\"tid\":\"" + tid + "\",\"pg\":\"" + pg + "\",\"filter\":" + filter + ",\"token\":\"" + token + "\"}";
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        return "{\"key\":\"" + key + "\",\"quick\":" + quick + ",\"pg\":\"" + pg + "\"}";
+    }
+
+    @Override
+    public String playerContent(String flag, String id, List<String> vipFlags) {
+        return "{\"flag\":\"" + flag + "\",\"id\":\"" + id + "\"}";
+    }
+}

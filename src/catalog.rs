@@ -636,10 +636,12 @@ pub fn site_supported(site: &Site) -> bool {
     if cfg!(target_arch = "wasm32") {
         return false;
     }
-    matches!(
-        pholix_spider::SpiderKind::detect(&site.api),
-        Some(pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python)
-    )
+    match pholix_spider::SpiderKind::detect(&site.api) {
+        Some(pholix_spider::SpiderKind::JavaScript | pholix_spider::SpiderKind::Python) => true,
+        // Jar 插件需要 `site.jar`；未加密的 DEX 由 `pholix-jar` 的进程内 dexvm 运行。
+        Some(pholix_spider::SpiderKind::Java) => !site.jar.trim().is_empty(),
+        _ => false,
+    }
 }
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
@@ -1200,6 +1202,7 @@ mod js_spider {
     enum SharedSpider {
         Js(JsSpider),
         Py(pholix_py::PySpider),
+        Jar(pholix_jar::JarSpider),
     }
 
     impl SharedSpider {
@@ -1207,6 +1210,7 @@ mod js_spider {
             match self {
                 Self::Js(spider) => spider,
                 Self::Py(spider) => spider,
+                Self::Jar(spider) => spider,
             }
         }
     }
@@ -1420,6 +1424,70 @@ mod js_spider {
         Ok(source)
     }
 
+    fn jars() -> &'static Mutex<BTreeMap<String, Vec<u8>>> {
+        static JARS: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
+        JARS.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    /// JAR 字节：内存缓存 → 磁盘缓存 `<data>/spider/jar/<sha256(url)>.jar` → 下载。
+    fn jar_bytes(site: &Site) -> Result<Vec<u8>, SpiderError> {
+        let url = site.jar.trim();
+        if url.is_empty() {
+            return Err(SpiderError::new(pholix_ui::t!("catalog.java_unsupported")));
+        }
+        if let Some(jar) = jars()
+            .lock()
+            .map_err(|_| SpiderError::new("JAR 缓存已损坏"))?
+            .get(url)
+        {
+            return Ok(jar.clone());
+        }
+        let disk_path =
+            plugin_root().map(|root| root.join("jar").join(format!("{}.jar", sha256_hex(url))));
+        let jar = match disk_path
+            .as_deref()
+            .and_then(|path| std::fs::read(path).ok())
+        {
+            Some(bytes) => bytes,
+            None => {
+                let fetch = super::convert_url(url);
+                if !(fetch.starts_with("http://") || fetch.starts_with("https://")) {
+                    return Err(SpiderError::new(pholix_ui::tf!(
+                        "catalog.invalid_plugin_url",
+                        ("api", &url)
+                    )));
+                }
+                let bytes = super::with_client(|client| {
+                    let response = client
+                        .execute(&pholix_net::http::Request::new(&fetch))
+                        .map_err(|error| SpiderError::new(error.to_string()))?;
+                    if !response.is_success() {
+                        return Err(SpiderError::new(format!(
+                            "JAR 下载失败：HTTP {}",
+                            response.status
+                        )));
+                    }
+                    Ok(response.body)
+                })?;
+                if bytes.is_empty() {
+                    return Err(SpiderError::new("JAR 内容为空"));
+                }
+                if let Some(path) = disk_path.as_deref()
+                    && let Some(dir) = path.parent()
+                {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = atomic_write(path, &bytes);
+                }
+                bytes
+            }
+        };
+        jars()
+            .lock()
+            .map_err(|_| SpiderError::new("JAR 缓存已损坏"))?
+            .insert(url.to_owned(), jar.clone());
+        Ok(jar)
+    }
+
     fn instance(site: &Site) -> Result<Shared, SpiderError> {
         let key = site_key(site);
         if let Some(spider) = instances()
@@ -1437,7 +1505,27 @@ mod js_spider {
         })?;
         match kind {
             pholix_spider::SpiderKind::Java => {
-                return Err(SpiderError::new(pholix_ui::t!("catalog.java_unsupported")));
+                let jar = jar_bytes(site)?;
+                let spider = pholix_jar::JarSpider::spawn(
+                    &jar,
+                    pholix_jar::JarSpiderOptions {
+                        api: site.api.clone(),
+                        class: None,
+                        init: Some(super::convert_url(&site.ext)),
+                    },
+                )
+                .map_err(|error| {
+                    if let Some(root) = plugin_root() {
+                        append_crash_log(&root, &site.api, &error.to_string());
+                    }
+                    SpiderError::new(format!("Java 插件加载失败：{error}"))
+                })?;
+                let shared = Arc::new(Mutex::new(SharedSpider::Jar(spider)));
+                instances()
+                    .lock()
+                    .map_err(|_| SpiderError::new("插件实例表已损坏"))?
+                    .insert(key, Arc::clone(&shared));
+                return Ok(shared);
             }
             pholix_spider::SpiderKind::Node => {
                 return Err(SpiderError::new(pholix_ui::t!("catalog.node_unsupported")));
@@ -1584,6 +1672,7 @@ mod js_spider {
         match &mut *guard {
             SharedSpider::Js(spider) => spider.danmaku(id),
             SharedSpider::Py(_) => Err(SpiderError::new("Python 插件不支持 spider:// 弹幕源")),
+            SharedSpider::Jar(_) => Err(SpiderError::new("Java 插件不支持 spider:// 弹幕源")),
         }
     }
 }
