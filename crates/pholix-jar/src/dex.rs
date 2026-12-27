@@ -182,12 +182,15 @@ fn run(
         host::GSON_ARRAY_NATIVES,
         host::GSON_PRIMITIVE_NATIVES,
         host::GSON_OTHER_NATIVES,
+        host::GSON_BUILDER_NATIVES,
+        host::INTERFACE_STUBS,
+        host::ANDROID_NATIVES,
     ];
     if let Err(error) = ctx.register_natives(&tables) {
         let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));
         return;
     }
-    if let Err(message) = link_gson_classes(&mut ctx) {
+    if let Err(message) = link_host_classes(&mut ctx) {
         let _ = ready.send(Err(message));
         return;
     }
@@ -319,7 +322,9 @@ fn call_method(
 /// dexvm 的宿主类默认只继承 `Object`；把 Gson 宿主类补成真实继承链
 /// `JsonObject`/`JsonArray`/`JsonPrimitive` → `JsonElement` → `Object`（`JsonArray` 还实现
 /// `Iterable`），否则 `checkcast JsonElement` 或 `(JsonObject) element` 会抛 `ClassCastException`。
-fn link_gson_classes(ctx: &mut Context) -> Result<(), String> {
+/// 同时把 [`host::INTERFACE_STUBS`] 里的 stub 类标成 interface，让插件的 `implements` 解析通过。
+fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
+    link_interface_stubs(ctx)?;
     let vm = ctx.vm();
     let element = vm
         .ensure_class_by_desc("Lcom/google/gson/JsonElement;")
@@ -342,6 +347,22 @@ fn link_gson_classes(ctx: &mut Context) -> Result<(), String> {
         if desc == "Lcom/google/gson/JsonArray;" {
             entry.interfaces.push(iterable);
         }
+    }
+    Ok(())
+}
+
+fn link_interface_stubs(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    for entry in host::INTERFACE_STUBS {
+        let class = vm
+            .ensure_class_by_desc(entry.class)
+            .map_err(|error| format!("宿主接口 stub 加载失败（{}）：{error}", entry.class))?;
+        let Some(slot) = vm.classes.get_mut(class as usize) else {
+            return Err(format!("宿主接口 stub 索引无效：{}", entry.class));
+        };
+        slot.is_interface = true;
+        slot.is_abstract = true;
+        slot.access_flags |= dexvm::vm::class::ACC_INTERFACE | dexvm::vm::class::ACC_ABSTRACT;
     }
     Ok(())
 }

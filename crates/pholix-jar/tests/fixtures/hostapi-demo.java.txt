@@ -1,0 +1,62 @@
+package com.github.catvod.spider;
+
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import com.github.catvod.crawler.Spider;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public class HostApiDemo extends Spider {
+    static class Bean {
+        String name = "n";
+        int count = 2;
+        boolean flag = true;
+    }
+
+    private boolean posted = false;
+
+    @Override
+    public String homeContent(boolean filter) {
+        Gson gson = new GsonBuilder().disableHtmlEscaping().serializeNulls().create();
+        Map<String, Object> map = new HashMap<>();
+        map.put("k", "v");
+        map.put("n", 3);
+        List<Object> list = new ArrayList<>();
+        list.add(1);
+        list.add("two");
+        map.put("items", list);
+        String mapJson = gson.toJson(map);
+        JsonObject tree = gson.toJsonTree(map).getAsJsonObject();
+        int treeN = tree.get("n").getAsInt();
+        String beanJson = gson.toJson(new Bean());
+        Uri uri = Uri.parse("https://example.com:8443/a/b?x=1&y=2#frag");
+        String encoded = Uri.encode("a b/c");
+        String decoded = Uri.decode("a%20b");
+        String built = uri.buildUpon().appendPath("c").appendQueryParameter("z", "9").build().toString();
+        Handler handler = new Handler(Looper.getMainLooper());
+        handler.post(new Runnable() {
+            public void run() {
+                posted = true;
+            }
+        });
+        JsonObject out = new JsonObject();
+        out.addProperty("map", mapJson);
+        out.addProperty("treeN", treeN);
+        out.addProperty("bean", beanJson);
+        out.addProperty("host", uri.getHost());
+        out.addProperty("port", uri.getPort());
+        out.addProperty("path", uri.getPath());
+        out.addProperty("x", uri.getQueryParameter("x"));
+        out.addProperty("encoded", encoded);
+        out.addProperty("decoded", decoded);
+        out.addProperty("built", built);
+        out.addProperty("posted", posted);
+        return out.toString();
+    }
+}

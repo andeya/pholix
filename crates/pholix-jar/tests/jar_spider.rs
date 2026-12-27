@@ -19,6 +19,7 @@ use pholix_spider::Spider;
 const DEMO_DEX: &[u8] = include_bytes!("fixtures/catvod-demo.dex");
 const OKHTTP_DEX: &[u8] = include_bytes!("fixtures/catvod-okhttp.dex");
 const GSON_DEX: &[u8] = include_bytes!("fixtures/catvod-gson.dex");
+const HOSTAPI_DEX: &[u8] = include_bytes!("fixtures/catvod-hostapi.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -227,4 +228,64 @@ fn missing_class_reports_a_load_error() {
             .contains("com.github.catvod.spider.Missing"),
         "{error}"
     );
+}
+
+#[test]
+fn gson_builder_to_json_tree_reflection_and_android_shims() {
+    let mut spider = JarSpider::spawn(
+        HOSTAPI_DEX,
+        JarSpiderOptions {
+            api: "csp_HostApiDemo".to_owned(),
+            class: None,
+            init: None,
+        },
+    )
+    .unwrap();
+    let home = spider.home_content(true).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&home).unwrap();
+    let map: serde_json::Value = serde_json::from_str(parsed["map"].as_str().unwrap()).unwrap();
+    assert_eq!(map["k"], "v");
+    assert_eq!(map["n"], 3);
+    assert_eq!(map["items"], serde_json::json!([1, "two"]));
+    assert_eq!(parsed["treeN"], 3);
+    let bean: serde_json::Value = serde_json::from_str(parsed["bean"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        bean,
+        serde_json::json!({"name": "n", "count": 2, "flag": true})
+    );
+    assert_eq!(parsed["host"], "example.com");
+    assert_eq!(parsed["port"], 8443);
+    assert_eq!(parsed["path"], "/a/b");
+    assert_eq!(parsed["x"], "1");
+    assert_eq!(parsed["encoded"], "a%20b%2Fc");
+    assert_eq!(parsed["decoded"], "a b");
+    assert_eq!(
+        parsed["built"],
+        "https://example.com:8443/a/b/c?x=1&y=2&z=9#frag"
+    );
+    assert_eq!(parsed["posted"], true);
+}
+
+/// 真实社区 jar 冒烟：`PHOLIX_TEST_JAR=<路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、
+/// 可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。
+#[test]
+#[ignore = "需要 PHOLIX_TEST_JAR 指定真实社区 jar 样本"]
+fn real_community_jar_loads_and_answers_home() {
+    let path = std::env::var("PHOLIX_TEST_JAR").unwrap();
+    let api = std::env::var("PHOLIX_TEST_JAR_API").unwrap_or_else(|_| "csp_Demo".to_owned());
+    let ext = std::env::var("PHOLIX_TEST_JAR_EXT").ok();
+    let jar = std::fs::read(&path).unwrap();
+    let mut spider = JarSpider::spawn(
+        &jar,
+        JarSpiderOptions {
+            api,
+            class: None,
+            init: ext,
+        },
+    )
+    .unwrap();
+    let home = spider.home_content(true).unwrap();
+    println!("home => {}", home.chars().take(400).collect::<String>());
+    assert!(!home.trim().is_empty(), "home_content 返回空");
+    let _ = spider.category_content("1", "1", true, &BTreeMap::new());
 }

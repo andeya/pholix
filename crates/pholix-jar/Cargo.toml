@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 pholix-spider = { path = "../pholix-spider" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # DEX 运行时只在原生端接入：dexvm 依赖的 `zip` 默认特性会拉入 C 依赖 `zstd-sys`，wasm32 编译失败。

@@ -2,9 +2,11 @@
 //!
 //! 插件 JAR 只带自己的类，`com.github.catvod.*`、`android.*` 由宿主提供。这里用
 //! dexvm 的宿主原生函数补齐最小可用面：`Spider` 基类默认实现、`SpiderDebug`、
-//! `OkHttp`（接 `pholix-net`）、`okhttp3.*` 最小同步客户端、`com.google.gson.*` 与
-//! `com.github.catvod.utils.Json`（底层 `serde_json`）、`android.util.Base64`、
-//! `android.text.TextUtils`、`android.util.Log` 与 `android.content.Context`。
+//! `OkHttp`（接 `pholix-net`）、`okhttp3.*` 最小同步客户端、`com.google.gson.*`
+//!（含 `GsonBuilder`、`toJsonTree` 与普通对象的字段反射序列化）与 `com.github.catvod.utils.Json`
+//!（底层 `serde_json`，保留键序）、`android.util.Base64`、`android.text.TextUtils`、
+//! `android.util.Log`、`android.content.Context`、`android.net.Uri`、`android.os.Handler`/`Looper`，
+//! 以及真实插件 `implements` 所需的 JDK/Android/CatVod 接口 stub。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -853,6 +855,13 @@ pub static GSON_OTHER_NATIVES: &[NativeEntry] = &[
         gson_to_string_arg,
     ),
     entry(
+        "Lcom/google/gson/Gson;",
+        "toJsonTree",
+        "(Ljava/lang/Object;)Lcom/google/gson/JsonElement;",
+        true,
+        gson_to_json_tree,
+    ),
+    entry(
         "Lcom/github/catvod/utils/Json;",
         "parse",
         "(Ljava/lang/String;)Lcom/google/gson/JsonObject;",
@@ -867,6 +876,720 @@ pub static GSON_OTHER_NATIVES: &[NativeEntry] = &[
         gson_to_string_arg,
     ),
 ];
+
+const URI_CLASS: &str = "Landroid/net/Uri;";
+const URI_BUILDER_CLASS: &str = "Landroid/net/Uri$Builder;";
+const LOOPER_CLASS: &str = "Landroid/os/Looper;";
+const HANDLER_CLASS: &str = "Landroid/os/Handler;";
+
+/// 真实插件常用的 Android 基础类：`Uri`（解析/编解码/Builder）与 `Handler`/`Looper`
+/// （`post` 在当前线程同步执行 Runnable）。
+pub static ANDROID_NATIVES: &[NativeEntry] = &[
+    entry(
+        URI_CLASS,
+        "parse",
+        "(Ljava/lang/String;)Landroid/net/Uri;",
+        false,
+        uri_parse,
+    ),
+    entry(
+        URI_CLASS,
+        "encode",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_encode,
+    ),
+    entry(
+        URI_CLASS,
+        "decode",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_decode,
+    ),
+    entry(
+        URI_CLASS,
+        "getScheme",
+        "()Ljava/lang/String;",
+        true,
+        uri_scheme,
+    ),
+    entry(URI_CLASS, "getHost", "()Ljava/lang/String;", true, uri_host),
+    entry(URI_CLASS, "getPort", "()I", true, uri_port),
+    entry(URI_CLASS, "getPath", "()Ljava/lang/String;", true, uri_path),
+    entry(
+        URI_CLASS,
+        "getQuery",
+        "()Ljava/lang/String;",
+        true,
+        uri_query,
+    ),
+    entry(
+        URI_CLASS,
+        "getFragment",
+        "()Ljava/lang/String;",
+        true,
+        uri_fragment,
+    ),
+    entry(
+        URI_CLASS,
+        "getAuthority",
+        "()Ljava/lang/String;",
+        true,
+        uri_authority,
+    ),
+    entry(
+        URI_CLASS,
+        "getUserInfo",
+        "()Ljava/lang/String;",
+        true,
+        uri_user_info,
+    ),
+    entry(
+        URI_CLASS,
+        "getLastPathSegment",
+        "()Ljava/lang/String;",
+        true,
+        uri_last_path_segment,
+    ),
+    entry(
+        URI_CLASS,
+        "getQueryParameter",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        uri_query_parameter,
+    ),
+    entry(
+        URI_CLASS,
+        "buildUpon",
+        "()Landroid/net/Uri$Builder;",
+        true,
+        uri_build_upon,
+    ),
+    entry(
+        URI_CLASS,
+        "toString",
+        "()Ljava/lang/String;",
+        true,
+        text_receiver,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "scheme",
+        "(Ljava/lang/String;)Landroid/net/Uri$Builder;",
+        true,
+        uri_builder_scheme,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "authority",
+        "(Ljava/lang/String;)Landroid/net/Uri$Builder;",
+        true,
+        uri_builder_authority,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "appendPath",
+        "(Ljava/lang/String;)Landroid/net/Uri$Builder;",
+        true,
+        uri_builder_append_path,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "appendQueryParameter",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri$Builder;",
+        true,
+        uri_builder_append_query,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "clearQuery",
+        "()Landroid/net/Uri$Builder;",
+        true,
+        uri_builder_clear_query,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "build",
+        "()Landroid/net/Uri;",
+        true,
+        uri_builder_build,
+    ),
+    entry(
+        URI_BUILDER_CLASS,
+        "toString",
+        "()Ljava/lang/String;",
+        true,
+        text_receiver,
+    ),
+    entry(
+        LOOPER_CLASS,
+        "getMainLooper",
+        "()Landroid/os/Looper;",
+        false,
+        looper_main,
+    ),
+    entry(
+        LOOPER_CLASS,
+        "myLooper",
+        "()Landroid/os/Looper;",
+        false,
+        looper_main,
+    ),
+    entry(LOOPER_CLASS, "prepare", "()V", false, null),
+    entry(LOOPER_CLASS, "loop", "()V", false, null),
+    entry(HANDLER_CLASS, "<init>", "()V", true, null),
+    entry(
+        HANDLER_CLASS,
+        "<init>",
+        "(Landroid/os/Looper;)V",
+        true,
+        null,
+    ),
+    entry(
+        HANDLER_CLASS,
+        "post",
+        "(Ljava/lang/Runnable;)Z",
+        true,
+        handler_post,
+    ),
+    entry(
+        HANDLER_CLASS,
+        "postDelayed",
+        "(Ljava/lang/Runnable;J)Z",
+        true,
+        handler_post,
+    ),
+    entry(
+        HANDLER_CLASS,
+        "removeCallbacks",
+        "(Ljava/lang/Runnable;)V",
+        true,
+        null,
+    ),
+    entry(
+        HANDLER_CLASS,
+        "sendEmptyMessage",
+        "(I)Z",
+        true,
+        handler_post,
+    ),
+];
+
+fn text_receiver(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = args
+        .first()
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .unwrap_or_default();
+    Ok(vm.alloc_string(&text))
+}
+
+fn receiver_text(vm: &Vm, args: &[JValue]) -> String {
+    args.first()
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .unwrap_or_default()
+}
+
+fn set_receiver_text(vm: &mut Vm, receiver: JValue, text: String) {
+    if let JValue::Obj(id) = receiver
+        && let Some(object) = vm.arena.objects.get_mut(id as usize)
+    {
+        object.native = Some(Native::Str(text));
+    }
+}
+
+struct ParsedUri {
+    scheme: Option<String>,
+    user_info: Option<String>,
+    host: Option<String>,
+    port: i32,
+    authority: Option<String>,
+    path: Option<String>,
+    query: Option<String>,
+    fragment: Option<String>,
+}
+
+fn parse_uri(text: &str) -> ParsedUri {
+    let (head, fragment) = match text.split_once('#') {
+        Some((head, fragment)) => (head, Some(fragment.to_owned())),
+        None => (text, None),
+    };
+    let (head, query) = match head.split_once('?') {
+        Some((head, query)) => (head, Some(query.to_owned())),
+        None => (head, None),
+    };
+    let (scheme, rest) = match head.find("://") {
+        Some(index) => (Some(head[..index].to_owned()), &head[index + 3..]),
+        None => (None, head),
+    };
+    let (authority, path) = if scheme.is_some() {
+        match rest.split_once('/') {
+            Some((authority, path)) => (Some(authority.to_owned()), Some(format!("/{path}"))),
+            None => (Some(rest.to_owned()), None),
+        }
+    } else if rest.is_empty() {
+        (None, None)
+    } else {
+        (None, Some(rest.to_owned()))
+    };
+    let (user_info, host, port) = match authority.as_deref() {
+        Some(authority) => {
+            let (user_info, host_port) = match authority.rsplit_once('@') {
+                Some((user_info, host_port)) => (Some(user_info.to_owned()), host_port),
+                None => (None, authority),
+            };
+            let (host, port) = match host_port.rsplit_once(':') {
+                Some((host, port))
+                    if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+                {
+                    (host.to_owned(), port.parse::<i32>().unwrap_or(-1))
+                }
+                _ => (host_port.to_owned(), -1),
+            };
+            (user_info, Some(host), port)
+        }
+        None => (None, None, -1),
+    };
+    ParsedUri {
+        scheme,
+        user_info,
+        host,
+        port,
+        authority,
+        path,
+        query,
+        fragment,
+    }
+}
+
+fn compose_uri(parts: &ParsedUri) -> String {
+    let mut out = String::new();
+    if let Some(scheme) = &parts.scheme {
+        out.push_str(scheme);
+        out.push_str("://");
+        if let Some(user_info) = &parts.user_info {
+            out.push_str(user_info);
+            out.push('@');
+        }
+        if let Some(authority) = &parts.authority {
+            out.push_str(authority);
+        }
+    }
+    if let Some(path) = &parts.path {
+        out.push_str(path);
+    }
+    if let Some(query) = &parts.query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = &parts.fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let high = (bytes[index + 1] as char).to_digit(16);
+            let low = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                out.push((high * 16 + low) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn uri_alloc(vm: &mut Vm, text: &str) -> Result<JValue, NatErr> {
+    vm.alloc_native(URI_CLASS, Native::Str(text.to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+fn uri_parse(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    uri_alloc(vm, &text)
+}
+
+fn uri_encode(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = percent_encode(&text_arg(vm, args, 0));
+    Ok(vm.alloc_string(&text))
+}
+
+fn uri_decode(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = percent_decode(&text_arg(vm, args, 0));
+    Ok(vm.alloc_string(&text))
+}
+
+fn uri_part_string(
+    vm: &mut Vm,
+    args: &[JValue],
+    pick: fn(&ParsedUri) -> Option<String>,
+) -> Result<JValue, NatErr> {
+    let parsed = parse_uri(&receiver_text(vm, args));
+    match pick(&parsed) {
+        Some(text) => Ok(vm.alloc_string(&text)),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn uri_scheme(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.scheme.clone())
+}
+
+fn uri_host(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.host.clone())
+}
+
+fn uri_path(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.path.clone())
+}
+
+fn uri_query(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.query.clone())
+}
+
+fn uri_fragment(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.fragment.clone())
+}
+
+fn uri_authority(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.authority.clone())
+}
+
+fn uri_user_info(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| parsed.user_info.clone())
+}
+
+fn uri_last_path_segment(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    uri_part_string(vm, args, |parsed| {
+        let path = parsed.path.as_deref()?;
+        let trimmed = path.trim_end_matches('/');
+        let segment = trimmed.rsplit('/').next()?;
+        if segment.is_empty() {
+            None
+        } else {
+            Some(segment.to_owned())
+        }
+    })
+}
+
+fn uri_port(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let parsed = parse_uri(&receiver_text(vm, args));
+    Ok(JValue::Int(parsed.port))
+}
+
+fn uri_query_parameter(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let parsed = parse_uri(&receiver_text(vm, args));
+    let name = text_arg(vm, args, 1);
+    let Some(query) = parsed.query else {
+        return Ok(JValue::Null);
+    };
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if percent_decode(key) == name {
+            let text = percent_decode(value);
+            return Ok(vm.alloc_string(&text));
+        }
+    }
+    Ok(JValue::Null)
+}
+
+fn uri_build_upon(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = receiver_text(vm, args);
+    vm.alloc_native(URI_BUILDER_CLASS, Native::Str(text))
+        .map_err(NatErr::Fatal)
+}
+
+fn mutate_uri_builder(
+    vm: &mut Vm,
+    args: &[JValue],
+    change: impl FnOnce(&mut ParsedUri),
+) -> Result<JValue, NatErr> {
+    let mut parts = parse_uri(&receiver_text(vm, args));
+    change(&mut parts);
+    let text = compose_uri(&parts);
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    set_receiver_text(vm, receiver, text);
+    Ok(receiver)
+}
+
+fn uri_builder_scheme(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let scheme = text_arg(vm, args, 1);
+    mutate_uri_builder(vm, args, move |parts| {
+        parts.scheme = Some(scheme.clone());
+    })
+}
+
+fn uri_builder_authority(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let authority = text_arg(vm, args, 1);
+    mutate_uri_builder(vm, args, move |parts| {
+        parts.authority = Some(authority.clone());
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port))
+                if port.bytes().all(|byte| byte.is_ascii_digit()) && !port.is_empty() =>
+            {
+                (host.to_owned(), port.parse::<i32>().unwrap_or(-1))
+            }
+            _ => (authority.clone(), -1),
+        };
+        parts.host = Some(host);
+        parts.port = port;
+    })
+}
+
+fn uri_builder_append_path(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let segment = percent_encode(&text_arg(vm, args, 1));
+    mutate_uri_builder(vm, args, move |parts| {
+        let base = parts.path.clone().unwrap_or_default();
+        let base = base.trim_end_matches('/');
+        parts.path = Some(format!("{base}/{segment}"));
+    })
+}
+
+fn uri_builder_append_query(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let key = percent_encode(&text_arg(vm, args, 1));
+    let value = percent_encode(&text_arg(vm, args, 2));
+    mutate_uri_builder(vm, args, move |parts| {
+        let pair = format!("{key}={value}");
+        parts.query = Some(match &parts.query {
+            Some(query) if !query.is_empty() => format!("{query}&{pair}"),
+            _ => pair,
+        });
+    })
+}
+
+fn uri_builder_clear_query(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    mutate_uri_builder(vm, args, |parts| {
+        parts.query = None;
+    })
+}
+
+fn uri_builder_build(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = receiver_text(vm, args);
+    uri_alloc(vm, &text)
+}
+
+fn looper_main(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native(LOOPER_CLASS, Native::Str("main".to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+fn handler_post(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(runnable) = args.get(1).copied()
+        && !runnable.is_null_ref()
+    {
+        vm.invoke_virtual(runnable, "run", "()V")
+            .map_err(NatErr::Fatal)?;
+    }
+    Ok(JValue::Int(1))
+}
+
+/// `GsonBuilder` 链式 API：宿主只关心配置后的 `create()`，所有 setter 返回自身。
+pub static GSON_BUILDER_NATIVES: &[NativeEntry] = &[
+    entry("Lcom/google/gson/GsonBuilder;", "<init>", "()V", true, null),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "create",
+        "()Lcom/google/gson/Gson;",
+        true,
+        gson_builder_create,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "disableHtmlEscaping",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "serializeNulls",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setPrettyPrinting",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "enableComplexMapKeySerialization",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "excludeFieldsWithoutExposeAnnotation",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setLenient",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setDateFormat",
+        "(Ljava/lang/String;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setDateFormat",
+        "(II)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setVersion",
+        "(D)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setFieldNamingPolicy",
+        "(Lcom/google/gson/FieldNamingPolicy;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "setFieldNamingStrategy",
+        "(Lcom/google/gson/FieldNamingStrategy;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "registerTypeAdapter",
+        "(Ljava/lang/reflect/Type;Ljava/lang/Object;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "registerTypeHierarchyAdapter",
+        "(Ljava/lang/Class;Ljava/lang/Object;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "registerTypeAdapterFactory",
+        "(Lcom/google/gson/TypeAdapterFactory;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "addSerializationExclusionStrategy",
+        "(Lcom/google/gson/ExclusionStrategy;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/GsonBuilder;",
+        "addDeserializationExclusionStrategy",
+        "(Lcom/google/gson/ExclusionStrategy;)Lcom/google/gson/GsonBuilder;",
+        true,
+        return_self,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "newBuilder",
+        "()Lcom/google/gson/GsonBuilder;",
+        true,
+        gson_new_builder,
+    ),
+];
+
+/// 真实插件会实现或引用的 JDK/Android/CatVod 接口：dexvm 只内置了少量核心接口，
+/// 这里登记后由 `dex.rs` 标记为 interface，让 `implements` 解析通过。
+pub static INTERFACE_STUBS: &[NativeEntry] = &[
+    entry("Ljava/lang/Runnable;", "run", "()V", true, null),
+    entry(
+        "Ljava/util/concurrent/Callable;",
+        "call",
+        "()Ljava/lang/Object;",
+        true,
+        null,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Dialog$Callback;",
+        "onAction",
+        "(Lorg/json/JSONObject;)Lorg/json/JSONObject;",
+        true,
+        null,
+    ),
+    entry(
+        "Landroid/content/DialogInterface$OnDismissListener;",
+        "onDismiss",
+        "(Landroid/content/DialogInterface;)V",
+        true,
+        null,
+    ),
+    entry(
+        "Landroid/content/DialogInterface$OnClickListener;",
+        "onClick",
+        "(Landroid/content/DialogInterface;I)V",
+        true,
+        null,
+    ),
+    entry(
+        "Landroid/view/View$OnClickListener;",
+        "onClick",
+        "(Landroid/view/View;)V",
+        true,
+        null,
+    ),
+];
+
+fn gson_builder_create(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native("Lcom/google/gson/Gson;", Native::Str(String::new()))
+        .map_err(NatErr::Fatal)
+}
+
+fn gson_new_builder(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    vm.alloc_native("Lcom/google/gson/GsonBuilder;", Native::Str(String::new()))
+        .map_err(NatErr::Fatal)
+}
 
 const fn entry(
     class: &'static str,
@@ -1506,12 +2229,148 @@ fn gson_to_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
 }
 
 fn gson_to_string_arg(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
-    let text = args
+    let value = args
         .get(1)
         .or_else(|| args.first())
-        .and_then(|value| vm.str_of_jvalue(*value))
+        .copied()
+        .unwrap_or(JValue::Null);
+    let json = jvalue_to_json(vm, value);
+    Ok(vm.alloc_string(&json.to_string()))
+}
+
+fn gson_to_json_tree(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.get(1).copied().unwrap_or(JValue::Null);
+    let json = jvalue_to_json(vm, value);
+    json_element(vm, &json)
+}
+
+/// 把 Java 值（字符串/包装类型/List/Map/数组/Gson 节点）转成 `serde_json::Value`，
+/// 供 `Gson.toJson`/`toJsonTree` 与宿主 JSON 工具复用。
+fn jvalue_to_json(vm: &Vm, value: JValue) -> serde_json::Value {
+    match value {
+        JValue::Null => serde_json::Value::Null,
+        JValue::Int(number) => serde_json::json!(number),
+        JValue::Long(number) => serde_json::json!(number),
+        JValue::Float(number) => f64_to_json(f64::from(number)),
+        JValue::Double(number) => f64_to_json(number),
+        JValue::Obj(id) => object_to_json(vm, id),
+    }
+}
+
+fn f64_to_json(value: f64) -> serde_json::Value {
+    serde_json::Number::from_f64(value).map_or(serde_json::Value::Null, serde_json::Value::Number)
+}
+
+fn object_to_json(vm: &Vm, id: u32) -> serde_json::Value {
+    let Some(object) = vm.arena.objects.get(id as usize) else {
+        return serde_json::Value::Null;
+    };
+    let descriptor = vm
+        .classes
+        .get(object.class as usize)
+        .map(|class| vm.str_of(class.descriptor))
         .unwrap_or_default();
-    Ok(vm.alloc_string(&text))
+    let Some(native) = &object.native else {
+        return reflect_object_to_json(vm, object);
+    };
+    match native {
+        Native::Str(text) => {
+            if descriptor == "Ljava/lang/String;" || descriptor == "Ljava/lang/CharSequence;" {
+                serde_json::Value::String(text.clone())
+            } else {
+                serde_json::from_str(text)
+                    .unwrap_or_else(|_| serde_json::Value::String(text.clone()))
+            }
+        }
+        Native::StringBuilder(text) => serde_json::Value::String(text.clone()),
+        Native::IntBox(number) => serde_json::json!(number),
+        Native::LongBox(number) => serde_json::json!(number),
+        Native::FloatBox(number) => f64_to_json(f64::from(*number)),
+        Native::DoubleBox(number) => f64_to_json(*number),
+        Native::BoolBox(flag) => serde_json::Value::Bool(*flag),
+        Native::CharBox(character) => serde_json::Value::String(
+            char::from_u32(u32::from(*character)).map_or_else(String::new, |ch| ch.to_string()),
+        ),
+        Native::List(items) | Native::Set(items) => {
+            serde_json::Value::Array(items.iter().map(|item| jvalue_to_json(vm, *item)).collect())
+        }
+        Native::Map(entries) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in entries {
+                let key = match jvalue_to_json(vm, *key) {
+                    serde_json::Value::String(text) => text,
+                    other => other.to_string(),
+                };
+                map.insert(key, jvalue_to_json(vm, *item));
+            }
+            serde_json::Value::Object(map)
+        }
+        Native::Array(data) => array_to_json(vm, data),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// 没有宿主 payload 的普通 Java 对象（如插件/宿主 bean）：按实例字段做 Gson 风格反射序列化，
+/// 跳过 `transient`/`synthetic` 与 `$` 开头的字段。
+fn reflect_object_to_json(vm: &Vm, object: &dexvm::vm::object::JObject) -> serde_json::Value {
+    let Some(class) = vm.classes.get(object.class as usize) else {
+        return serde_json::Value::Null;
+    };
+    let mut map = serde_json::Map::new();
+    for (index, (name, ty, access)) in class.instance_fields.iter().enumerate() {
+        if access & 0x0080 != 0 || access & 0x1000 != 0 {
+            continue;
+        }
+        let field_name = vm.str_of(*name);
+        if field_name.starts_with('$') {
+            continue;
+        }
+        let field_ty = vm.str_of(*ty);
+        let value = object
+            .fields
+            .get(index)
+            .copied()
+            .map_or(serde_json::Value::Null, |value| {
+                field_value_to_json(vm, field_ty, value)
+            });
+        map.insert(field_name.to_owned(), value);
+    }
+    serde_json::Value::Object(map)
+}
+
+/// 实例字段值转换：DEX 把 `boolean`/`char` 存在整型寄存器里，需要按字段类型还原。
+fn field_value_to_json(vm: &Vm, ty: &str, value: JValue) -> serde_json::Value {
+    match (ty, value) {
+        ("Z", JValue::Int(flag)) => serde_json::Value::Bool(flag != 0),
+        ("C", JValue::Int(code)) => serde_json::Value::String(
+            char::from_u32(u32::try_from(code).unwrap_or(0))
+                .map_or_else(String::new, |ch| ch.to_string()),
+        ),
+        _ => jvalue_to_json(vm, value),
+    }
+}
+
+fn array_to_json(vm: &Vm, data: &ArrayData) -> serde_json::Value {
+    match data {
+        ArrayData::Byte(items) => serde_json::json!(items),
+        ArrayData::Char(items) => serde_json::json!(items),
+        ArrayData::Short(items) => serde_json::json!(items),
+        ArrayData::Int(items) => serde_json::json!(items),
+        ArrayData::Long(items) => serde_json::json!(items),
+        ArrayData::Float(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| f64_to_json(f64::from(*item)))
+                .collect(),
+        ),
+        ArrayData::Double(items) => {
+            serde_json::Value::Array(items.iter().map(|item| f64_to_json(*item)).collect())
+        }
+        ArrayData::Bool(items) => serde_json::json!(items),
+        ArrayData::Obj(items) => {
+            serde_json::Value::Array(items.iter().map(|item| jvalue_to_json(vm, *item)).collect())
+        }
+    }
 }
 
 fn gson_init_null(_vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {

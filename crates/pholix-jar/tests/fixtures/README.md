@@ -24,3 +24,11 @@ cp out/classes.dex catvod-demo.dex
 `JsonPrimitive`/`Gson`）与 `com.github.catvod.utils.Json` 最小 shim：解析、`getAs*`、
 `JsonArray` 增强 for 迭代、`keySet` 迭代、`addProperty`/`add`/`remove` 与 `fromJson`/`toJson`。
 `com.google.gson.*`、`Json` 与 `Spider` 同样只作编译桩放进 `--lib`，不进 DEX。
+
+`catvod-hostapi.dex` 只含 `com.github.catvod.spider.HostApiDemo`（源码 `hostapi-demo.java.txt`），
+验证 `GsonBuilder` 链式配置、`Gson.toJsonTree`、普通对象字段反射序列化（含 boolean 字段）、
+`android.net.Uri`（解析/编解码/Builder）与 `android.os.Handler`/`Looper`（`post` 同步执行 Runnable）。
+`com.google.gson.*`、`android.net.Uri`、`android.os.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
+
+`real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：
+`PHOLIX_TEST_JAR=<jar 路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。
