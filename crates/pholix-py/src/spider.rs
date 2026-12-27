@@ -67,6 +67,7 @@ impl PySpider {
         let (ready, started) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("pholix-py".to_owned())
+            .stack_size(8 * 1024 * 1024)
             .spawn({
                 let source = source.to_owned();
                 let init = options.init.clone();
@@ -153,8 +154,14 @@ fn run(
 ) {
     // 原生模块（`_json`/`math`/`hashlib`…）与冻结的 Python 层标准库（`json`/`re`/`urllib`…）
     // 缺一不可：插件基本都 `import json`。
-    let builder = Interpreter::builder(Settings::default())
-        .add_frozen_modules(rustpython_pylib::FROZEN_STDLIB);
+    // 嵌入模式：不装信号处理器、不写 `.pyc`、不导入 `site`（省启动时间，也不碰磁盘与宿主信号）。
+    let mut settings = Settings::default();
+    settings.install_signal_handlers = false;
+    settings.write_bytecode = false;
+    settings.import_site = false;
+    settings.user_site_directory = false;
+    let builder =
+        Interpreter::builder(settings).add_frozen_modules(rustpython_pylib::FROZEN_STDLIB);
     let stdlib = rustpython_stdlib::stdlib_module_defs(&builder.ctx);
     let host = host::module_def(&builder.ctx);
     let native = native::module_def(&builder.ctx);
@@ -567,5 +574,17 @@ def action(text):
 "#
         ));
         assert_eq!(spider.action("ping").unwrap(), "\"echo!\"");
+    }
+
+    #[test]
+    fn deep_recursion_raises_recursion_error_instead_of_overflowing_the_stack() {
+        let mut spider = spider(
+            r#"
+def homeContent(filter):
+    return homeContent(filter)
+"#,
+        );
+        let error = spider.home_content(true).unwrap_err();
+        assert!(error.to_string().contains("RecursionError"), "{error}");
     }
 }

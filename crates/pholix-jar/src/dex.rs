@@ -69,6 +69,7 @@ impl JarSpider {
         let (ready, started) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("pholix-jar".to_owned())
+            .stack_size(4 * 1024 * 1024)
             .spawn({
                 let jar = jar.to_vec();
                 let class = class.clone();

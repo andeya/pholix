@@ -31,6 +31,9 @@ use sha2::Sha256;
 
 pub mod spider;
 
+/// JS 调用栈上限（字节）：留足递归余量，同时让宿主线程栈（4 MiB）有余量捕获溢出。
+const MAX_JS_STACK: usize = 512 * 1024;
+
 /// 运行期错误；消息保留 rquickjs 的原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsError(String);
@@ -580,6 +583,9 @@ impl JsEngine {
             module::ModuleLoader::new(modules.clone()),
         );
         runtime.set_memory_limit(128 * 1024 * 1024);
+        // 显式限制 JS 调用栈：深递归变成可捕获的 `RangeError`，而不是打爆宿主线程栈导致进程崩溃。
+        // rquickjs 文档要求 wasm32 必须显式设置（默认 1MB 恰好等于 wasm 影子栈，溢出检测会失效）。
+        runtime.set_max_stack_size(MAX_JS_STACK);
         let deadline = Arc::new(AtomicU64::new(0));
         let watch = Arc::clone(&deadline);
         let dialog_deadline = Arc::clone(&deadline);
