@@ -55,6 +55,7 @@ impl AppState {
             config_flags: Vec::new(),
             config_danmaku: String::new(),
             browse: BrowseState::default(),
+            browse_site_cursor: None,
             list: None,
             detail: None,
             picker: None,
@@ -717,13 +718,14 @@ impl AppState {
             None => self.home.move_right(),
         }
     }
-    /// 首页快捷导航：`0` 搜索、`1` 直播、`2` 我的。
+    /// 首页快捷导航：`0` 搜索、`1` 分类、`2` 直播、`3` 我的。
     pub(crate) fn open_home_menu(&mut self, index: usize) -> bool {
         self.home_menu = None;
         match index {
             0 => self.open_search(),
-            1 => self.open_live(),
-            2 => self.open_me(),
+            1 => self.open_browse(),
+            2 => self.open_live(),
+            3 => self.open_me(),
             _ => false,
         }
     }

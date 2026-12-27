@@ -186,28 +186,36 @@ impl BrowseState {
         self.move_value(true)
     }
 
-    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let title = if self.site_name.is_empty() {
+    /// 页面标题：单站点时带站点名；多站点由宿主在正文顶部放片源切换条，标题保持「分类」。
+    #[must_use]
+    pub fn title(&self) -> String {
+        if self.site_name.is_empty() {
             pholix_ui::t!("browse.title").to_owned()
         } else {
             pholix_ui::tf!("browse.title_site", ("site", &self.site_name))
-        };
+        }
+    }
+
+    pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let title = self.title();
+        pholix_ui::page(&title, theme, self.body(theme))
+    }
+
+    /// 页面正文：分类网格与筛选行；宿主可在其上拼接片源切换条。
+    #[must_use]
+    pub fn body(&self, theme: &pholix_ui::Theme) -> El {
         if self.categories.is_empty() {
-            return pholix_ui::page(
-                &title,
+            return pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "browse-empty",
+                    icon: "▦",
+                    title: pholix_ui::t!("browse.empty_title"),
+                    description: pholix_ui::t!("browse.empty_desc"),
+                    hint: pholix_ui::t!("browse.empty"),
+                    danger: false,
+                },
+                Vec::new(),
                 theme,
-                pholix_ui::empty_state(
-                    pholix_ui::EmptyState {
-                        key: "browse-empty",
-                        icon: "▦",
-                        title: pholix_ui::t!("browse.empty_title"),
-                        description: pholix_ui::t!("browse.empty_desc"),
-                        hint: pholix_ui::t!("browse.empty"),
-                        danger: false,
-                    },
-                    Vec::new(),
-                    theme,
-                ),
             );
         }
         let mut rows = col().w_full().gap(12.0);
@@ -254,7 +262,7 @@ impl BrowseState {
                 .collect();
             rows = rows.child(pholix_ui::grid_of(filter_chips, 3, 8.0));
         }
-        pholix_ui::page(&title, theme, rows)
+        rows
     }
 }
 

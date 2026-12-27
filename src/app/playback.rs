@@ -4,9 +4,9 @@
 
 use super::*;
 
-// 视频表面是 GPU 纹理：Apple 上 Rune 落到 CPU 渲染器时（Rune Metal 门槛是 macOS 13；
-// 13+ 的 Intel 机器在自动模式下也会留在此路径）
+// 视频表面是 GPU 纹理：Apple 上 Rune 落到 CPU 渲染器时（Metal 不可用，或 `RUNE_CPU_FIRST=only`）
 // 无法出画，挂上 `.video()` 会让整帧退化成黑屏。这时改走音轨播放器，并在播放页把原因说清楚。
+// macOS 的 `app()` 已显式请求 `CpuFirst::Gpu`，13+ Intel 核显也会交接给 Metal，默认有画面。
 // headless 用虚拟帧，不依赖宿主 GPU。
 pub(crate) fn video_picture_available() -> bool {
     // 取证/测试开关：任何宿主都能强制走「无法出画」的降级界面。
@@ -37,13 +37,17 @@ pub(crate) fn video_picture_available() -> bool {
 
 /// macOS 上视频表面只在 GPU 渲染时可用：
 /// - `RUNE_CPU_FIRST=only` 强制 CPU；`=gpu`/`prefer-gpu`/`off`/`0` 强制 GPU；
-/// - 默认 `auto` 下 Rune 在 macOS 13+ 把 Intel 机器留在 CpuPainter，
+/// - 默认（未设置）跟随 `app()` 的 `CpuFirst::Gpu`：13+ Intel 核显也会走 Metal，有画面；
+/// - 显式 `auto` 回到 Rune 的自动策略：macOS 13+ 的 Intel 机器留在 CpuPainter，
 ///   用 Rune 自己的判定 `has_auto_shared_event_device()` 对齐。
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_paints_on_gpu(cpu_first_env: Option<&str>) -> bool {
     let raw = cpu_first_env.map(str::trim);
     match raw {
         Some(value) if value.eq_ignore_ascii_case("only") => false,
+        Some(value) if value.eq_ignore_ascii_case("auto") => {
+            rune::gpu::metal::has_auto_shared_event_device()
+        }
         Some(value)
             if value == "0"
                 || value.eq_ignore_ascii_case("off")
@@ -52,7 +56,7 @@ pub(crate) fn macos_paints_on_gpu(cpu_first_env: Option<&str>) -> bool {
         {
             true
         }
-        _ => rune::gpu::metal::has_auto_shared_event_device(),
+        _ => true,
     }
 }
 

@@ -65,6 +65,9 @@ impl AppState {
                 },
             },
             Screen::Browse => {
+                if self.browse_site_cursor.is_some() {
+                    return self.activate_browse_site();
+                }
                 self.selected_category();
                 self.open_selected_category()
             }
@@ -142,6 +145,8 @@ impl AppState {
             pholix_ui::Tap::ReloadConfig => return self.reload_config(),
             pholix_ui::Tap::OpenConfigUrl => return self.open_config_url(),
             pholix_ui::Tap::OpenSearch => return self.open_search(),
+            pholix_ui::Tap::OpenBrowse => return self.open_browse(),
+            pholix_ui::Tap::BrowseSite(index) => return self.browse_site(index),
             pholix_ui::Tap::LiveRetry => {
                 self.live_error = None;
                 return self.start_live_load();

@@ -379,6 +379,8 @@ pub struct AppState {
     /// 配置 `danmaku`：弹幕库搜索地址模板，设置页填写优先。
     config_danmaku: String,
     browse: BrowseState,
+    /// 分类页顶部的片源切换焦点；`Some` 表示焦点在片源条上，`None` 在分类/筛选里。
+    browse_site_cursor: Option<usize>,
     list: Option<ListState>,
     detail: Option<DetailState>,
     picker: Option<PickerKind>,
@@ -1204,6 +1206,80 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.list = Some(list);
                 s.screen = Screen::List;
             }),
+            // 分类页：多片源切换条 + 当前片源的分类网格与筛选行。
+            ("browse", |s: &mut AppState| {
+                use pholix_core::model::{Category, Filter, FilterValue};
+                let sites = vec![
+                    Site {
+                        key: "a".to_owned(),
+                        name: "示例站点甲".to_owned(),
+                        kind: Some(3),
+                        ..Site::default()
+                    },
+                    Site {
+                        key: "b".to_owned(),
+                        name: "示例站点乙".to_owned(),
+                        kind: Some(1),
+                        ..Site::default()
+                    },
+                ];
+                s.home.set_sites(sites.clone());
+                s.current_site = Some(sites[0].clone());
+                let filter = |name: &str, values: &[&str]| Filter {
+                    key: name.to_owned(),
+                    name: name.to_owned(),
+                    init: String::new(),
+                    value: std::iter::once(FilterValue {
+                        n: "全部".to_owned(),
+                        v: String::new(),
+                    })
+                    .chain(values.iter().map(|value| FilterValue {
+                        n: (*value).to_owned(),
+                        v: (*value).to_owned(),
+                    }))
+                    .collect(),
+                };
+                s.browse = BrowseState::with_categories(
+                    "示例站点甲".to_owned(),
+                    vec![
+                        Category {
+                            type_id: "1".to_owned(),
+                            type_name: "电影".to_owned(),
+                            filters: vec![
+                                filter("地区", &["大陆", "香港", "美国"]),
+                                filter("类型", &["动作", "喜剧", "科幻"]),
+                            ],
+                            ..Category::default()
+                        },
+                        Category {
+                            type_id: "2".to_owned(),
+                            type_name: "剧集".to_owned(),
+                            ..Category::default()
+                        },
+                        Category {
+                            type_id: "3".to_owned(),
+                            type_name: "综艺".to_owned(),
+                            ..Category::default()
+                        },
+                        Category {
+                            type_id: "4".to_owned(),
+                            type_name: "动漫".to_owned(),
+                            ..Category::default()
+                        },
+                        Category {
+                            type_id: "5".to_owned(),
+                            type_name: "纪录片".to_owned(),
+                            ..Category::default()
+                        },
+                        Category {
+                            type_id: "6".to_owned(),
+                            type_name: "短剧".to_owned(),
+                            ..Category::default()
+                        },
+                    ],
+                );
+                s.screen = Screen::Browse;
+            }),
             ("home-empty-state", |s: &mut AppState| {
                 s.home = HomeState::new(Vec::new());
                 s.home
@@ -1524,9 +1600,15 @@ fn initial_state() -> AppState {
 
 /// 构造应用；桌面 `run`、wasm `try_run` 与 iOS `view_app` 共用。
 pub fn app() -> App<AppState> {
-    App::new(spec(initial_state))
+    let app = App::new(spec(initial_state))
         .on_open_url(on_open_url)
-        .on_share(on_share)
+        .on_share(on_share);
+    // macOS 13+ 的 Intel 核显在 Rune 默认 CpuFirst::Auto 下留在 CpuPainter，画不出视频表面
+    // （`cargo run` 默认带 cpu-boot，正好走这条路径）。这是播放器，画面优先：显式请求 GPU，
+    // 窗口仍先以 CpuPainter 秒开，再在后台交接给 Metal；`RUNE_CPU_FIRST=only` 仍可强制纯 CPU。
+    #[cfg(target_os = "macos")]
+    let app = app.cpu_first(rune::CpuFirst::Gpu);
+    app
 }
 
 /// 启动桌面/移动端事件循环。

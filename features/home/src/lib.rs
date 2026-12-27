@@ -6,8 +6,8 @@ use pholix_core::model::Site;
 use pholix_ui::ListCursor;
 use rune::{El, col, el, row, text};
 
-/// 电视顶部菜单项数：搜索 / 直播 / 我的。
-pub const HOME_MENU_ITEMS: usize = 3;
+/// 电视顶部菜单项数：搜索 / 分类 / 直播 / 我的。
+pub const HOME_MENU_ITEMS: usize = 4;
 
 /// 首页最近观看条目的显示数据；记录读取由宿主完成。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,33 +505,63 @@ fn flat_len(shelves: &[ShelfPreview]) -> usize {
     shelves.iter().map(|shelf| shelf.items.len()).sum()
 }
 
-/// 首页搜索入口：把「找片」放到首屏第一动作位；点击进入跨站搜索页。
+/// 首页第一动作行：搜索（找片名）+ 分类（按目录逛）。
+///
+/// 搜索是宽入口，分类是紧挨着的独立按钮：两条找片路径都在首屏，不用把分类藏进设置。
 fn search_entry(theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
-    el().key("home-search")
+    let categories = pholix_ui::t!("home.categories");
+    row()
+        .key("home-search-row")
         .w_full()
-        .h(48.0)
-        .px(16.0)
         .gap(10.0)
         .items_center()
-        .radius(24.0)
-        .fill(pal.fill_normal)
-        .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
-        .role("button")
-        .label(pholix_ui::t!("home.search_placeholder"))
         .child(
-            text("⌕")
-                .font(rune::TextStyle::new(20.0, 500.0))
-                .color(pal.ink_muted),
+            el().key("home-search")
+                .grow(1.0)
+                .min_w(0.0)
+                .h(48.0)
+                .px(16.0)
+                .gap(10.0)
+                .items_center()
+                .radius(24.0)
+                .fill(pal.fill_normal)
+                .hover(pal.fill_hover)
+                .border(1.0, pal.stroke_soft)
+                .role("button")
+                .label(pholix_ui::t!("home.search_placeholder"))
+                .child(
+                    text("⌕")
+                        .font(rune::TextStyle::new(20.0, 500.0))
+                        .color(pal.ink_muted),
+                )
+                .child(
+                    text(pholix_ui::t!("home.search_placeholder"))
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted)
+                        .max_lines(1),
+                )
+                .on_press(theme.press(pholix_ui::Tap::OpenSearch)),
         )
         .child(
-            text(pholix_ui::t!("home.search_placeholder"))
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink_muted)
-                .max_lines(1),
+            el().key("home-categories")
+                .h(48.0)
+                .px(20.0)
+                .radius(24.0)
+                .fill(pal.fill_normal)
+                .hover(pal.fill_hover)
+                .border(1.0, pal.stroke_soft)
+                .center()
+                .role("button")
+                .label(categories.to_owned())
+                .child(
+                    text(categories.to_owned())
+                        .font(rune::TextStyle::new(15.0, 600.0))
+                        .color(pal.ink)
+                        .max_lines(1),
+                )
+                .on_press(theme.press(pholix_ui::Tap::OpenBrowse)),
         )
-        .on_press(theme.press(pholix_ui::Tap::OpenSearch))
 }
 
 /// 最近观看横条（TV 首页 ``）：横向滚动，点击直接续播。
@@ -623,6 +653,7 @@ fn loading_block(theme: &pholix_ui::Theme, key: &str, message: &str) -> El {
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     let labels = [
         pholix_ui::t!("home.menu_search"),
+        pholix_ui::t!("home.categories"),
         pholix_ui::t!("home.menu_live"),
         pholix_ui::t!("home.menu_me"),
     ];
@@ -817,6 +848,9 @@ mod tests {
         assert!(rt.find("home-search").is_some());
         rt.click("home-search");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenSearch]);
+        assert!(rt.find("home-categories").is_some(), "搜索旁边应有分类入口");
+        rt.click("home-categories");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenBrowse]);
     }
 
     #[test]

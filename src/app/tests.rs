@@ -2195,14 +2195,14 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     // 桌面（实体键盘）首行向上不进入快捷导航；入口只在电视/大屏出现。
     assert!(!state.home_up(), "桌面首行向上不移动");
     assert_eq!(state.home_menu, None);
-    // 大屏方向键进入的快捷导航：三项（搜索 / 直播 / 我的）。
+    // 大屏方向键进入的快捷导航：四项（搜索 / 分类 / 直播 / 我的）。
     state.home_menu = Some(0);
     assert!(state.home_down());
     assert_eq!(state.home_menu, Some(1));
     assert!(state.home_up());
     assert_eq!(state.home_menu, Some(0));
     assert!(!state.home_up(), "菜单首项向上不移动");
-    state.home_menu = Some(2);
+    state.home_menu = Some(3);
     assert!(state.home_down(), "最后一项向下回到海报");
     assert_eq!(state.home_menu, None);
     state.home_menu = Some(0);
@@ -2210,8 +2210,8 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     assert_eq!(state.screen, Screen::Search);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
-    state.home_menu = Some(2);
-    assert!(state.open_home_menu(2));
+    state.home_menu = Some(3);
+    assert!(state.open_home_menu(3));
     assert_eq!(state.screen, Screen::Me);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
@@ -4355,6 +4355,12 @@ fn cpu_first_env_decides_whether_macos_paints_on_gpu() {
     assert!(macos_paints_on_gpu(Some("prefer-gpu")));
     assert!(macos_paints_on_gpu(Some("off")));
     assert!(macos_paints_on_gpu(Some("0")));
+    // 默认跟随 app() 的 CpuFirst::Gpu：Intel 13+ 也有画面。
+    assert!(macos_paints_on_gpu(None));
+    assert_eq!(
+        macos_paints_on_gpu(Some("auto")),
+        rune::gpu::metal::has_auto_shared_event_device()
+    );
 }
 
 #[test]
@@ -8213,4 +8219,71 @@ fn node_config_urls_are_detected_and_expanded_through_the_bundle() {
         catalog::node_route_prefix(&config.sites[0]),
         "/spider/demo/3"
     );
+}
+
+#[test]
+fn browse_page_lists_sources_and_categories_with_site_switching() {
+    use pholix_core::model::Category;
+    let first = site("a", "站点甲");
+    let second = site("b", "站点乙");
+    let mut state = AppState {
+        screen: Screen::Browse,
+        current_site: Some(first.clone()),
+        ..AppState::default()
+    };
+    state.home.set_sites(vec![first, second]);
+    state.browse = BrowseState::with_categories(
+        "站点甲".to_owned(),
+        vec![
+            Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            },
+            Category {
+                type_id: "2".to_owned(),
+                type_name: "剧集".to_owned(),
+                ..Category::default()
+            },
+        ],
+    );
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("browse-sources").is_some(),
+        "多片源时显示片源切换条"
+    );
+    assert!(rt.find("browse-site-0").is_some());
+    assert!(rt.find("browse-site-1").is_some());
+    assert!(rt.find("category-0").is_some());
+    rt.click("browse-site-1");
+    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::BrowseSite(1)]);
+
+    let mut state = std::mem::take(&mut rt.state);
+    state.screen = Screen::Browse;
+    // 向上进入片源条，左右移动，Enter 切到第二个片源。
+    assert!(state.enter_browse_sites());
+    assert_eq!(state.browse_site_cursor, Some(0));
+    assert!(state.move_browse_site(true));
+    assert_eq!(state.browse_site_cursor, Some(1));
+    assert!(state.activate_browse_site());
+    assert_eq!(
+        state.current_site.as_ref().map(|site| site.key.as_str()),
+        Some("b")
+    );
+    assert_eq!(state.browse_site_cursor, None);
+}
+
+#[test]
+fn browse_without_sources_offers_manage_sources() {
+    let mut state = AppState {
+        screen: Screen::Browse,
+        ..AppState::default()
+    };
+    state.home.set_sites(Vec::new());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("browse-no-sites").is_some());
+    rt.click("browse-no-sites-sources");
+    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::OpenSources]);
 }

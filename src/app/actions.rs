@@ -92,11 +92,92 @@ impl AppState {
         }
         self.current_site = Some(site.clone());
         self.browse = BrowseState::default();
+        self.browse_site_cursor = None;
         self.home_menu = None;
         self.error = None;
         self.screen = Screen::Browse;
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+    }
+    /// 首页/电视入口条「分类」：默认打开第一个启用片源，取它的分类目录。
+    pub(crate) fn open_browse(&mut self) -> bool {
+        self.cancel_request();
+        self.error = None;
+        self.home_menu = None;
+        self.browse = BrowseState::default();
+        self.browse_site_cursor = None;
+        self.screen = Screen::Browse;
+        let Some(site) = self.home.sites().first().cloned() else {
+            self.current_site = None;
+            return true;
+        };
+        self.open_browse_site(site)
+    }
+    /// 请求某个片源的分类页；在途期间由分类页显示加载态。
+    fn open_browse_site(&mut self, site: Site) -> bool {
+        self.cancel_request();
+        self.error = None;
+        self.current_site = Some(site.clone());
+        self.browse = BrowseState::default();
+        let retry = RetryAction::Home(site.clone());
+        self.set_request(catalog::home(site, self.wake.0.clone()), retry);
+        true
+    }
+    /// 分类页顶部切换片源：重新取该片源的分类；已是当前片源则不动。
+    pub(crate) fn browse_site(&mut self, index: usize) -> bool {
+        let Some(site) = self.home.sites().get(index).cloned() else {
+            return false;
+        };
+        if self
+            .current_site
+            .as_ref()
+            .is_some_and(|current| current.key == site.key)
+        {
+            return false;
+        }
+        self.browse_site_cursor = None;
+        self.open_browse_site(site)
+    }
+    /// 分类页向上进入片源切换条：只在有多个启用片源时生效。
+    pub(crate) fn enter_browse_sites(&mut self) -> bool {
+        let sites = self.home.sites();
+        if sites.len() <= 1 {
+            return false;
+        }
+        let index = self
+            .current_site
+            .as_ref()
+            .and_then(|current| sites.iter().position(|site| site.key == current.key))
+            .unwrap_or(0);
+        self.browse_site_cursor = Some(index);
+        true
+    }
+    /// 片源切换条内左右移动（循环）。
+    pub(crate) fn move_browse_site(&mut self, forward: bool) -> bool {
+        let Some(index) = self.browse_site_cursor else {
+            return false;
+        };
+        let len = self.home.sites().len();
+        if len == 0 {
+            return false;
+        }
+        let next = if forward {
+            (index + 1) % len
+        } else {
+            (index + len - 1) % len
+        };
+        if next == index {
+            return false;
+        }
+        self.browse_site_cursor = Some(next);
+        true
+    }
+    /// 激活片源切换条：切到光标所在片源并收起切换条。
+    pub(crate) fn activate_browse_site(&mut self) -> bool {
+        let Some(index) = self.browse_site_cursor.take() else {
+            return false;
+        };
+        self.browse_site(index)
     }
     pub(crate) fn toggle_source(&mut self, index: usize) -> bool {
         let Some(site) = self.source_directory.get(index).cloned() else {

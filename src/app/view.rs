@@ -565,6 +565,99 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     root
 }
+/// 分类页：顶部片源切换条（多片源时）+ 当前片源的分类网格与筛选行。
+///
+/// 分类按片源各自维护；加载在途时保留片源条并显示加载态，切换片源不会丢失当前位置感。
+fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let sites = state.home.sites();
+    if sites.is_empty() {
+        return pholix_ui::page(
+            pholix_ui::t!("browse.title"),
+            theme,
+            pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "browse-no-sites",
+                    icon: "▦",
+                    title: pholix_ui::t!("browse.no_sites_title"),
+                    description: pholix_ui::t!("browse.no_sites_desc"),
+                    hint: "",
+                    danger: false,
+                },
+                vec![pholix_ui::tap_button_primary(
+                    pholix_ui::t!("home.empty_action_sources"),
+                    "browse-no-sites-sources".to_owned(),
+                    theme,
+                    pholix_ui::Tap::OpenSources,
+                )],
+                theme,
+            ),
+        );
+    }
+    let mut body = col().key("browse").w_full().gap(14.0);
+    let title = if sites.len() > 1 {
+        let mut chips = row().key("browse-sources").w_full().flex_wrap().gap(8.0);
+        for (index, site) in sites.iter().enumerate() {
+            let name = if site.name.trim().is_empty() {
+                site.key.as_str()
+            } else {
+                site.name.as_str()
+            };
+            let active = state
+                .current_site
+                .as_ref()
+                .is_some_and(|current| current.key == site.key);
+            let selected = state
+                .browse_site_cursor
+                .map_or(active, |cursor| cursor == index);
+            chips = chips.child(pholix_ui::tap_chip(
+                name,
+                selected,
+                format!("browse-site-{index}"),
+                theme,
+                pholix_ui::Tap::BrowseSite(index),
+            ));
+        }
+        body = body.child(
+            col()
+                .key("browse-sources-bar")
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(pholix_ui::t!("browse.sources"))
+                        .key("browse-sources-label")
+                        .font(type_::LABEL)
+                        .color(pal.ink_faint),
+                )
+                .child(chips),
+        );
+        pholix_ui::t!("browse.title").to_owned()
+    } else {
+        state.browse.title()
+    };
+    if state.pending.is_some() {
+        body = body.child(
+            col()
+                .key("browse-loading")
+                .w_full()
+                .items_center()
+                .gap(14.0)
+                .pt(28.0)
+                .child(pholix_ui::loading_indicator(theme))
+                .child(
+                    text(pholix_ui::t!("browse.loading"))
+                        .key("browse-loading-text")
+                        .w_full()
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted)
+                        .align(Align::Center),
+                ),
+        );
+        return pholix_ui::page(&title, theme, body);
+    }
+    body = body.child(state.browse.body(theme));
+    pholix_ui::page(&title, theme, body)
+}
 /// 目录浏览链：首页、分类、列表、详情、直播、节目单。
 fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     match state.screen {
@@ -573,8 +666,7 @@ fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             None => state.home.view(theme, state.home_menu),
         },
         Screen::Sources => sources_view(state, theme),
-        Screen::Browse if state.pending.is_some() => loading(theme, pholix_ui::t!("browse.title")),
-        Screen::Browse => state.browse.view(theme),
+        Screen::Browse => browse_view(state, theme),
         Screen::List => state.list.as_ref().map_or_else(
             || loading(theme, pholix_ui::t!("list.title")),
             |list| list.view(theme),
@@ -2221,30 +2313,18 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     } else {
         pholix_ui::tv::PAGE_PAD
     };
-    let mut dock = col()
-        .key("player-dock")
-        .w_full()
-        .max_w(1100.0)
-        .gap(8.0)
-        .px(pad)
-        .py(12.0)
-        .fill(Color::BLACK.alpha(0.78))
-        .child(player_scrub(state, clip, &t))
-        .child(controls)
-        .child(switch_controls);
-    if state.player_more && !state.player_from_live {
-        if let Some(picker_controls) = player_picker_controls(state, &theme) {
-            dock = dock.child(picker_controls);
-        }
-        // 高级项按组放进可滚动面板：内容多时在面板内滚动，不溢出视口。
-        let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
-        dock = dock.child(
+    // 桌面（非手机底部导航、非电视遥控）展开「更多设置」时，用整屏上滑抽屉承载三组设置，
+    // 600pt 高度也能一次看全，不再把第三组「播放与跳过」截在滚动面板里。
+    let more_drawer = state.player_more
+        && !state.player_from_live
+        && !compact
+        && !pholix_ui::responsive::uses_leanback_nav();
+    let mut more_groups = if state.player_more && !state.player_from_live {
+        Some(
             col()
-                .key("player-more-panel")
+                .key("player-more-groups")
                 .w_full()
-                .gap(10.0)
-                .max_h(more_max_h)
-                .scroll(rune::ScrollSpec::default())
+                .gap(14.0)
                 .child(more_group(
                     "player-group-subtitle",
                     pholix_ui::t!("player.group_subtitle"),
@@ -2263,7 +2343,38 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                     vec![skip_controls, frame_controls],
                     &t,
                 )),
-        );
+        )
+    } else {
+        None
+    };
+    let mut dock = col()
+        .key("player-dock")
+        .w_full()
+        .max_w(1100.0)
+        .gap(8.0)
+        .px(pad)
+        .py(12.0)
+        .fill(Color::BLACK.alpha(0.78))
+        .child(player_scrub(state, clip, &t))
+        .child(controls)
+        .child(switch_controls);
+    if state.player_more && !state.player_from_live && !more_drawer {
+        if let Some(picker_controls) = player_picker_controls(state, &theme) {
+            dock = dock.child(picker_controls);
+        }
+        // 手机/电视：高级项按组放进可滚动面板，内容多时在面板内滚动，不溢出视口。
+        if let Some(groups) = more_groups.take() {
+            let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
+            dock = dock.child(
+                col()
+                    .key("player-more-panel")
+                    .w_full()
+                    .gap(10.0)
+                    .max_h(more_max_h)
+                    .scroll(rune::ScrollSpec::default())
+                    .child(groups),
+            );
+        }
         if pholix_ui::responsive::show_shortcuts() {
             dock = dock.child(
                 text(pholix_ui::t!("player.help"))
@@ -2284,5 +2395,69 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     if state.player_controls_visible && state.error.is_none() {
         page = page.child(row().w_full().justify_center().child(dock));
     }
+    if more_drawer && let Some(groups) = more_groups.take() {
+        page = page.child(player_more_drawer(state, &theme, &t, &title, groups));
+    }
     page
+}
+
+/// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
+fn player_more_drawer(
+    state: &AppState,
+    theme: &pholix_ui::Theme,
+    t: &tok::Theme,
+    title: &str,
+    groups: El,
+) -> El {
+    let pad = pholix_ui::tv::PAGE_PAD;
+    let mut sheet = col()
+        .key("player-more-drawer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .px(pad)
+        .pt(16.0)
+        .pb(20.0)
+        .gap(14.0)
+        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("player-more-header")
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(stage_button(
+                    &format!("← {}", pholix_ui::t!("player.less")),
+                    "player-more-close",
+                    theme,
+                    pholix_ui::Tap::PlayerMore,
+                    StageTone::Glass,
+                ))
+                .child(
+                    text(title.to_owned())
+                        .key("player-more-title")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_lines(1)
+                        .font(rune::TextStyle::new(18.0, 600.0))
+                        .color(t.text),
+                ),
+        );
+    if let Some(picker_controls) = player_picker_controls(state, theme) {
+        sheet = sheet.child(picker_controls);
+    }
+    sheet.child(
+        col()
+            .key("player-more-body")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(rune::ScrollSpec::default())
+            .child(groups),
+    )
 }

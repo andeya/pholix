@@ -69,7 +69,10 @@ fn selection_key_pages(state: &AppState) -> Option<String> {
             None => state.home.selection_key(),
         },
         Screen::Me => state.me.selection_key(),
-        Screen::Browse => state.browse.selection_key(),
+        Screen::Browse => state
+            .browse_site_cursor
+            .map(|index| format!("browse-site-{index}"))
+            .or_else(|| state.browse.selection_key()),
         Screen::List => state.list.as_ref().and_then(ListState::selection_key),
         Screen::Detail => state.detail.as_ref().and_then(DetailState::selection_key),
         Screen::Live => state.live.as_ref().and_then(LiveState::selection_key),
@@ -162,7 +165,12 @@ fn key_down_pages(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me => state.me.move_down(),
         Screen::Home => state.home_down(),
-        Screen::Browse => state.browse.move_down(),
+        Screen::Browse => {
+            if state.browse_site_cursor.take().is_some() {
+                return true;
+            }
+            state.browse.move_down()
+        }
         Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
         Screen::Detail => state
             .detail
@@ -250,7 +258,12 @@ fn key_up_pages(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me => state.me.move_up(),
         Screen::Home => state.home_up(),
-        Screen::Browse => state.browse.move_up(),
+        Screen::Browse => {
+            if state.browse_site_cursor.is_some() {
+                return false;
+            }
+            state.browse.move_up() || state.enter_browse_sites()
+        }
         Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
         Screen::Detail => state
             .detail
@@ -369,8 +382,11 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
         _ => false,
     }
 }
-/// 分类页只有左键有作用：在筛选取值之间移动。
+/// 分类页：片源条里左右切换片源；分类里左键在筛选取值之间移动。
 fn key_horizontal_browse(state: &mut AppState, dir: Dir) -> bool {
+    if state.browse_site_cursor.is_some() {
+        return state.move_browse_site(dir.is_next());
+    }
     if dir.is_next() {
         return false;
     }
