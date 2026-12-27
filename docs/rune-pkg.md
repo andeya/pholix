@@ -61,6 +61,25 @@ Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成 `--target=…
 `[rune-pkg.verify] scenes/size/golden`、`[rune-pkg.dev] avd/inspect_port`、
 `[rune-pkg.icons] source`。`[bundle]`/`[android]` 仍归官方 Rune CLI。
 
+## Android 构建：工具链自动发现与 Kotlin 胶水
+
+`bash scripts/rune-pkg.sh android [--debug] [--abi ABI]` 与 `android run` 不需要手动 export
+Android 相关环境变量，脚本按「已导出的变量 → 标准安装位置」自动发现并导出：
+
+| 工具 | 发现顺序 |
+| --- | --- |
+| SDK | `ANDROID_HOME` / `ANDROID_SDK_ROOT` → `~/Library/Android/sdk`、`~/Android/Sdk`、`~/Android/sdk` |
+| NDK | `NDK_HOME` / `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` → `<sdk>/ndk` 下最新版本 |
+| JDK | `JAVA_HOME` → Android Studio 自带 JBR → macOS `/usr/libexec/java_home` |
+| kotlinc | `KOTLIN_HOME` → Android Studio 自带 kotlinc（rune-pkg 自动建 shim） |
+| libclang / bindgen | rune-pkg 的 `bindgen.rs` 推导（`LIBCLANG_PATH`、`BINDGEN_EXTRA_CLANG_ARGS`）；脚本只补 `CC/CXX/AR_<target>` 并清理 `rquickjs-sys` 的过期绑定 |
+
+- 多 ABI：未显式 `--abi` 时 `android build` 按 `rune.toml` 的 `[android] abis` 逐个 ABI 调用（每个 ABI 的 bindgen 目标不同）。
+- `android run` 未显式 `--abi` 时，若有在线设备脚本按 `ro.product.cpu.abi` 推导并追加 `--abi`；没有设备时由 rune-pkg 启动模拟器后自行探测（此时建议显式传 `--abi`，C/bindgen 环境才会按该 ABI 注入）。
+- `[rune-pkg.android] sources = ["packaging/android/kotlin"]` 会把 wry 的最小 Kotlin 胶水与 Rune 宿主一起编译（`rune android build --source`）。
+- **不提交 Kotlin 编译产物**：`rune android build` 的 `--source` 只收 `.kt`/`.java` 源码，kotlinc 类路径只有 `android.jar`，没有预编译 jar/classes 入口；Rune 宿主本身也是 Kotlin，每次构建都必须调用 kotlinc。因此这里用自动发现工具链来消除环境变量依赖，而不是提交产物复用。
+- 缺失目录保护：清理 `rquickjs-sys` 缓存前先判断目录存在，避免首次构建或另一 profile 未构建时失败。
+
 ## 已核对的本地结果
 
 - `headless --list`：`home`、`live`、`media`、`player`、`settings`、`cast`、`web`。
@@ -69,6 +88,7 @@ Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成 `--target=…
 - `verify`：`cargo test --workspace` + `home` 场景 `960x600` 截图，与
   `packaging/golden/home.png` 逐字节比较；重跑通过（12s，测试已缓存）。golden
   受字体与 UI 文案影响，改界面后用 `verify --bless` 刷新并随改动提交。
+- Android 无环境变量构建：`env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u NDK_HOME -u ANDROID_NDK_ROOT -u JAVA_HOME -u KOTLIN_HOME bash scripts/rune-pkg.sh android --debug --abi x86_64` 成功产出 `dist/android/pholix-app-x86_64.apk`（自动发现 SDK/NDK/JDK/kotlinc，25 个 `.kt` 与 1 个 `.java` 一起编译）。
 - `app::tests::home_renders_sites_and_opens_browse` 用 `Runtime::click("site-0")`
   驱动真实的 `on_press` 处理器，`poll` 消费点击后 `screen == Browse`；这是点击
   链路在无模拟器环境下的固定回归。
