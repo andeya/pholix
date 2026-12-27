@@ -18,6 +18,7 @@ use pholix_spider::Spider;
 
 const DEMO_DEX: &[u8] = include_bytes!("fixtures/catvod-demo.dex");
 const OKHTTP_DEX: &[u8] = include_bytes!("fixtures/catvod-okhttp.dex");
+const GSON_DEX: &[u8] = include_bytes!("fixtures/catvod-gson.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -176,6 +177,37 @@ fn okhttp3_requests_go_through_pholix_net() {
     let search = spider.search_content("kw", false, "1").unwrap();
     assert_eq!(search, r#"POST||{"key":"kw"}"#);
     server.join().unwrap();
+}
+
+#[test]
+fn gson_and_catvod_json_parse_build_and_iterate_through_host_shims() {
+    let mut spider = JarSpider::spawn(
+        GSON_DEX,
+        JarSpiderOptions {
+            api: "csp_GsonDemo".to_owned(),
+            class: None,
+            init: None,
+        },
+    )
+    .unwrap();
+    let home = spider.home_content(true).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&home).unwrap();
+    assert_eq!(parsed["total"], 2);
+    assert_eq!(parsed["names"], "a:1,b:2");
+    assert_eq!(parsed["first"], serde_json::json!({"name": "a", "id": 1}));
+    assert_eq!(parsed["tags"], serde_json::json!(["x", "y", 3]));
+    assert_eq!(parsed["k"], "v");
+    assert_eq!(parsed["wrapped"], 42);
+    assert_eq!(parsed["flag"], true);
+    assert_eq!(parsed["long"], 200);
+    assert_eq!(parsed["double"], 200.0);
+    assert_eq!(parsed["has"], true);
+    assert_eq!(parsed["shape"], true);
+    let text: serde_json::Value = serde_json::from_str(parsed["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["names"], "a:1,b:2");
+    assert_eq!(text["tags"], serde_json::json!(["x", "y", 3]));
+    let search = spider.search_content("kw", false, "3").unwrap();
+    assert_eq!(search, "3|true|2|false");
 }
 
 #[test]

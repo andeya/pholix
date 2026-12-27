@@ -2,8 +2,9 @@
 //!
 //! 插件 JAR 只带自己的类，`com.github.catvod.*`、`android.*` 由宿主提供。这里用
 //! dexvm 的宿主原生函数补齐最小可用面：`Spider` 基类默认实现、`SpiderDebug`、
-//! `OkHttp`（接 `pholix-net`）、`android.util.Base64`、`android.text.TextUtils`、
-//! `android.util.Log` 与 `android.content.Context`。
+//! `OkHttp`（接 `pholix-net`）、`okhttp3.*` 最小同步客户端、`com.google.gson.*` 与
+//! `com.github.catvod.utils.Json`（底层 `serde_json`）、`android.util.Base64`、
+//! `android.text.TextUtils`、`android.util.Log` 与 `android.content.Context`。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -516,6 +517,355 @@ pub static HOST_NATIVES: &[NativeEntry] = &[
         okhttp_body_bytes,
     ),
     entry("Lokhttp3/ResponseBody;", "close", "()V", true, null),
+    // com.google.gson.* 与 com.github.catvod.utils.Json 的方法表在 HOST_NATIVES 之后
+    // 按类单独登记（dexvm 宿主类没有继承链，JsonElement 的方法要逐类重复）。
+];
+
+/// `JsonElement` 及其子类的公共方法：dexvm 的宿主类只继承 `Object`，
+/// 所以 `JsonObject`/`JsonArray`/`JsonPrimitive` 需要各自再登记一份。
+macro_rules! gson_element_entries {
+    ($class:literal $(, $extra:expr)* $(,)?) => {
+        &[
+            entry($class, "getAsString", "()Ljava/lang/String;", true, gson_element_string),
+            entry($class, "getAsInt", "()I", true, gson_element_int),
+            entry($class, "getAsLong", "()J", true, gson_element_long),
+            entry($class, "getAsDouble", "()D", true, gson_element_double),
+            entry($class, "getAsBoolean", "()Z", true, gson_element_boolean),
+            entry(
+                $class,
+                "getAsJsonObject",
+                "()Lcom/google/gson/JsonObject;",
+                true,
+                gson_element_object,
+            ),
+            entry(
+                $class,
+                "getAsJsonArray",
+                "()Lcom/google/gson/JsonArray;",
+                true,
+                gson_element_array,
+            ),
+            entry(
+                $class,
+                "getAsJsonPrimitive",
+                "()Lcom/google/gson/JsonPrimitive;",
+                true,
+                gson_element_primitive,
+            ),
+            entry($class, "isJsonObject", "()Z", true, gson_element_is_object),
+            entry($class, "isJsonArray", "()Z", true, gson_element_is_array),
+            entry($class, "isJsonNull", "()Z", true, gson_element_is_null),
+            entry($class, "isJsonPrimitive", "()Z", true, gson_element_is_primitive),
+            entry($class, "toString", "()Ljava/lang/String;", true, gson_to_string),
+            $($extra,)*
+        ]
+    };
+}
+
+pub static GSON_ELEMENT_NATIVES: &[NativeEntry] =
+    gson_element_entries!("Lcom/google/gson/JsonElement;");
+
+pub static GSON_OBJECT_NATIVES: &[NativeEntry] = gson_element_entries!(
+    "Lcom/google/gson/JsonObject;",
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "<init>",
+        "()V",
+        true,
+        gson_init_object,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "get",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonElement;",
+        true,
+        gson_object_get,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "getAsJsonObject",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonObject;",
+        true,
+        gson_object_get_object,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "getAsJsonArray",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonArray;",
+        true,
+        gson_object_get_array,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "has",
+        "(Ljava/lang/String;)Z",
+        true,
+        gson_object_has,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "size",
+        "()I",
+        true,
+        gson_size
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/String;)Lcom/google/gson/JsonObject;",
+        true,
+        gson_object_add_string,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        true,
+        gson_object_add_string,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/Number;)Lcom/google/gson/JsonObject;",
+        true,
+        gson_object_add_value,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/Number;)V",
+        true,
+        gson_object_add_value,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/Boolean;)Lcom/google/gson/JsonObject;",
+        true,
+        gson_object_add_value,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "addProperty",
+        "(Ljava/lang/String;Ljava/lang/Boolean;)V",
+        true,
+        gson_object_add_value,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "add",
+        "(Ljava/lang/String;Lcom/google/gson/JsonElement;)Lcom/google/gson/JsonObject;",
+        true,
+        gson_object_add_element,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "add",
+        "(Ljava/lang/String;Lcom/google/gson/JsonElement;)V",
+        true,
+        gson_object_add_element,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "remove",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonElement;",
+        true,
+        gson_object_remove,
+    ),
+    entry(
+        "Lcom/google/gson/JsonObject;",
+        "keySet",
+        "()Ljava/util/Set;",
+        true,
+        gson_object_key_set,
+    ),
+);
+
+pub static GSON_ARRAY_NATIVES: &[NativeEntry] = gson_element_entries!(
+    "Lcom/google/gson/JsonArray;",
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "<init>",
+        "()V",
+        true,
+        gson_init_array,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "size",
+        "()I",
+        true,
+        gson_size
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "get",
+        "(I)Lcom/google/gson/JsonElement;",
+        true,
+        gson_array_get,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "getAsJsonObject",
+        "(I)Lcom/google/gson/JsonObject;",
+        true,
+        gson_array_get_object,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "getAsJsonArray",
+        "(I)Lcom/google/gson/JsonArray;",
+        true,
+        gson_array_get_array,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Lcom/google/gson/JsonElement;)Lcom/google/gson/JsonArray;",
+        true,
+        gson_array_add,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Lcom/google/gson/JsonElement;)V",
+        true,
+        gson_array_add,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonArray;",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/String;)V",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/Number;)Lcom/google/gson/JsonArray;",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/Number;)V",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/Boolean;)Lcom/google/gson/JsonArray;",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "add",
+        "(Ljava/lang/Boolean;)V",
+        true,
+        gson_array_add_scalar,
+    ),
+    entry(
+        "Lcom/google/gson/JsonArray;",
+        "iterator",
+        "()Ljava/util/Iterator;",
+        true,
+        gson_array_iterator,
+    ),
+);
+
+pub static GSON_PRIMITIVE_NATIVES: &[NativeEntry] = gson_element_entries!(
+    "Lcom/google/gson/JsonPrimitive;",
+    entry(
+        "Lcom/google/gson/JsonPrimitive;",
+        "<init>",
+        "(Ljava/lang/String;)V",
+        true,
+        gson_init_primitive_string,
+    ),
+    entry(
+        "Lcom/google/gson/JsonPrimitive;",
+        "<init>",
+        "(Ljava/lang/Number;)V",
+        true,
+        gson_init_primitive_number,
+    ),
+    entry(
+        "Lcom/google/gson/JsonPrimitive;",
+        "<init>",
+        "(Ljava/lang/Boolean;)V",
+        true,
+        gson_init_primitive_boolean,
+    ),
+);
+
+pub static GSON_OTHER_NATIVES: &[NativeEntry] = &[
+    entry(
+        "Lcom/google/gson/JsonParser;",
+        "parseString",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonElement;",
+        false,
+        gson_parse_string,
+    ),
+    entry(
+        "Lcom/google/gson/JsonElement;",
+        "<init>",
+        "()V",
+        true,
+        gson_init_null,
+    ),
+    entry("Lcom/google/gson/Gson;", "<init>", "()V", true, null),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "fromJson",
+        "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
+        true,
+        gson_from_json_class,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "fromJson",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonElement;",
+        true,
+        gson_parse_string,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "toJson",
+        "(Lcom/google/gson/JsonElement;)Ljava/lang/String;",
+        true,
+        gson_to_string_arg,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "toJson",
+        "(Ljava/lang/Object;)Ljava/lang/String;",
+        true,
+        gson_to_string_arg,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "parse",
+        "(Ljava/lang/String;)Lcom/google/gson/JsonObject;",
+        false,
+        gson_parse_object,
+    ),
+    entry(
+        "Lcom/github/catvod/utils/Json;",
+        "toJson",
+        "(Ljava/lang/Object;)Ljava/lang/String;",
+        false,
+        gson_to_string_arg,
+    ),
 ];
 
 const fn entry(
@@ -1088,6 +1438,547 @@ fn okhttp_body_bytes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
         .and_then(|value| vm.str_of_jvalue(value))
         .unwrap_or_default();
     byte_array(vm, text.as_bytes())
+}
+
+// ---- com.google.gson 最小宿主 shim ----
+//
+// 节点对象以 `Native::Str(自身 JSON 文本)` 存储，所有方法用 serde_json 按需解析，
+// 覆盖 `JsonParser.parseString(...).getAsJsonObject()`、`getAsJsonArray`、增强 for 遍历、
+// `addProperty`/`add` 与 `Gson.fromJson(text, JsonObject.class)`。
+
+fn json_alloc(vm: &mut Vm, class: &str, value: &serde_json::Value) -> Result<JValue, NatErr> {
+    vm.alloc_native(class, Native::Str(value.to_string()))
+        .map_err(NatErr::Fatal)
+}
+
+fn json_of(vm: &Vm, value: JValue) -> Option<serde_json::Value> {
+    let text = vm.str_of_jvalue(value)?;
+    serde_json::from_str(&text).ok()
+}
+
+fn json_element(vm: &mut Vm, value: &serde_json::Value) -> Result<JValue, NatErr> {
+    let class = match value {
+        serde_json::Value::Object(_) => "Lcom/google/gson/JsonObject;",
+        serde_json::Value::Array(_) => "Lcom/google/gson/JsonArray;",
+        _ => "Lcom/google/gson/JsonElement;",
+    };
+    json_alloc(vm, class, value)
+}
+
+fn json_parse(vm: &mut Vm, text: &str) -> Result<serde_json::Value, NatErr> {
+    serde_json::from_str(text)
+        .map_err(|error| NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, error.to_string())))
+}
+
+fn json_put_payload(vm: &mut Vm, receiver: JValue, value: &serde_json::Value) {
+    if let JValue::Obj(id) = receiver
+        && let Some(object) = vm.arena.objects.get_mut(id as usize)
+    {
+        object.native = Some(Native::Str(value.to_string()));
+    }
+}
+
+fn gson_parse_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let value = json_parse(vm, &text)?;
+    json_element(vm, &value)
+}
+
+fn gson_parse_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let value = json_parse(vm, &text)?;
+    match value {
+        value @ serde_json::Value::Object(_) => {
+            json_alloc(vm, "Lcom/google/gson/JsonObject;", &value)
+        }
+        _ => Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "JSON 根不是对象"),
+        )),
+    }
+}
+
+fn gson_to_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = args
+        .first()
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .unwrap_or_default();
+    Ok(vm.alloc_string(&text))
+}
+
+fn gson_to_string_arg(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = args
+        .get(1)
+        .or_else(|| args.first())
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .unwrap_or_default();
+    Ok(vm.alloc_string(&text))
+}
+
+fn gson_init_null(_vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    Ok(JValue::Null)
+}
+
+fn gson_init_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        json_put_payload(
+            vm,
+            receiver,
+            &serde_json::Value::Object(serde_json::Map::new()),
+        );
+    }
+    Ok(JValue::Null)
+}
+
+fn gson_init_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        json_put_payload(vm, receiver, &serde_json::Value::Array(Vec::new()));
+    }
+    Ok(JValue::Null)
+}
+
+fn gson_init_primitive_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        let text = text_arg(vm, args, 1);
+        json_put_payload(vm, receiver, &serde_json::Value::String(text));
+    }
+    Ok(JValue::Null)
+}
+
+fn gson_init_primitive_value(vm: &mut Vm, args: &[JValue]) {
+    if let Some(&receiver) = args.first() {
+        let value = args
+            .get(1)
+            .map_or(serde_json::Value::Null, |item| json_from_jvalue(vm, *item));
+        json_put_payload(vm, receiver, &value);
+    }
+}
+
+fn gson_init_primitive_number(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    gson_init_primitive_value(vm, args);
+    Ok(JValue::Null)
+}
+
+fn gson_init_primitive_boolean(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    gson_init_primitive_value(vm, args);
+    Ok(JValue::Null)
+}
+
+fn gson_element_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(vm.alloc_string(""));
+    };
+    let text = match json_of(vm, receiver) {
+        Some(serde_json::Value::String(text)) => text,
+        Some(serde_json::Value::Null) => "null".to_owned(),
+        Some(value) => value.to_string(),
+        None => vm.str_of_jvalue(receiver).unwrap_or_default(),
+    };
+    Ok(vm.alloc_string(&text))
+}
+
+fn gson_number(vm: &Vm, receiver: JValue) -> f64 {
+    match json_of(vm, receiver) {
+        Some(serde_json::Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(serde_json::Value::String(text)) => text.trim().parse().unwrap_or(0.0),
+        Some(serde_json::Value::Bool(flag)) => f64::from(i32::from(flag)),
+        _ => 0.0,
+    }
+}
+
+fn gson_element_int(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    #[expect(clippy::cast_possible_truncation, reason = "Java int 语义即截断")]
+    let number = gson_number(vm, value) as i32;
+    Ok(JValue::Int(number))
+}
+
+fn gson_element_long(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    #[expect(clippy::cast_possible_truncation, reason = "Java long 语义即截断")]
+    let number = gson_number(vm, value) as i64;
+    Ok(JValue::Long(number))
+}
+
+fn gson_element_double(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    Ok(JValue::Double(gson_number(vm, value)))
+}
+
+fn gson_element_boolean(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let flag = match json_of(vm, value) {
+        Some(serde_json::Value::Bool(flag)) => flag,
+        Some(serde_json::Value::Number(number)) => number.as_f64().unwrap_or(0.0) != 0.0,
+        Some(serde_json::Value::String(text)) => text.eq_ignore_ascii_case("true"),
+        _ => false,
+    };
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn gson_element_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    match json_of(vm, receiver) {
+        Some(value @ serde_json::Value::Object(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonObject;", &value)
+        }
+        _ => Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "不是 JSON 对象"),
+        )),
+    }
+}
+
+fn gson_element_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    match json_of(vm, receiver) {
+        Some(value @ serde_json::Value::Array(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonArray;", &value)
+        }
+        _ => Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "不是 JSON 数组"),
+        )),
+    }
+}
+
+fn gson_element_primitive(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let value = json_of(vm, receiver).unwrap_or(serde_json::Value::Null);
+    json_alloc(vm, "Lcom/google/gson/JsonPrimitive;", &value)
+}
+
+fn gson_element_is_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let flag = matches!(json_of(vm, value), Some(serde_json::Value::Object(_)));
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn gson_element_is_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let flag = matches!(json_of(vm, value), Some(serde_json::Value::Array(_)));
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn gson_element_is_null(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let flag = matches!(json_of(vm, value), Some(serde_json::Value::Null));
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn gson_element_is_primitive(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let flag = matches!(
+        json_of(vm, value),
+        Some(
+            serde_json::Value::String(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Bool(_)
+        )
+    );
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn gson_object_member(vm: &Vm, receiver: JValue, key: &str) -> Option<serde_json::Value> {
+    match json_of(vm, receiver)? {
+        serde_json::Value::Object(map) => map.get(key).cloned(),
+        _ => None,
+    }
+}
+
+fn gson_object_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    match gson_object_member(vm, receiver, &key) {
+        Some(value) => json_element(vm, &value),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn gson_object_get_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    match gson_object_member(vm, receiver, &key) {
+        Some(value @ serde_json::Value::Object(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonObject;", &value)
+        }
+        _ => Err(NatErr::Throw(vm.throwable_of(
+            ILLEGAL_ARGUMENT,
+            format!("字段 {key} 不是 JSON 对象"),
+        ))),
+    }
+}
+
+fn gson_object_get_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    match gson_object_member(vm, receiver, &key) {
+        Some(value @ serde_json::Value::Array(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonArray;", &value)
+        }
+        _ => Err(NatErr::Throw(vm.throwable_of(
+            ILLEGAL_ARGUMENT,
+            format!("字段 {key} 不是 JSON 数组"),
+        ))),
+    }
+}
+
+fn gson_object_has(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Int(0));
+    };
+    let key = text_arg(vm, args, 1);
+    Ok(JValue::Int(i32::from(
+        gson_object_member(vm, receiver, &key).is_some(),
+    )))
+}
+
+fn gson_size(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let value = args.first().copied().unwrap_or(JValue::Null);
+    let size = match json_of(vm, value) {
+        Some(serde_json::Value::Object(map)) => map.len(),
+        Some(serde_json::Value::Array(items)) => items.len(),
+        _ => 0,
+    };
+    Ok(JValue::Int(i32::try_from(size).unwrap_or(i32::MAX)))
+}
+
+fn gson_object_add_string(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    let value = text_arg(vm, args, 2);
+    gson_object_insert(vm, receiver, &key, serde_json::Value::String(value))
+}
+
+fn json_from_jvalue(vm: &Vm, value: JValue) -> serde_json::Value {
+    match value {
+        JValue::Int(number) => serde_json::Value::from(number),
+        JValue::Long(number) => serde_json::Value::from(number),
+        JValue::Float(number) => serde_json::Value::from(number),
+        JValue::Double(number) => serde_json::Value::from(number),
+        JValue::Null => serde_json::Value::Null,
+        JValue::Obj(_) => match vm.payload_of(value) {
+            Some(Native::IntBox(number)) => serde_json::Value::from(number),
+            Some(Native::LongBox(number)) => serde_json::Value::from(number),
+            Some(Native::FloatBox(number)) => serde_json::Value::from(number),
+            Some(Native::DoubleBox(number)) => serde_json::Value::from(number),
+            Some(Native::BoolBox(flag)) => serde_json::Value::from(flag),
+            Some(Native::Str(text)) => {
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+            }
+            _ => serde_json::Value::Null,
+        },
+    }
+}
+
+fn gson_object_add_value(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    let value = args
+        .get(2)
+        .map_or(serde_json::Value::Null, |item| json_from_jvalue(vm, *item));
+    gson_object_insert(vm, receiver, &key, value)
+}
+
+fn gson_object_add_element(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    let value = args
+        .get(2)
+        .and_then(|item| json_of(vm, *item))
+        .unwrap_or(serde_json::Value::Null);
+    gson_object_insert(vm, receiver, &key, value)
+}
+
+fn gson_object_insert(
+    vm: &mut Vm,
+    receiver: JValue,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<JValue, NatErr> {
+    let mut object = match json_of(vm, receiver) {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    object.insert(key.to_owned(), value);
+    json_put_payload(vm, receiver, &serde_json::Value::Object(object));
+    Ok(receiver)
+}
+
+fn gson_object_remove(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let key = text_arg(vm, args, 1);
+    let mut object = match json_of(vm, receiver) {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let removed = object.remove(&key);
+    json_put_payload(vm, receiver, &serde_json::Value::Object(object));
+    match removed {
+        Some(value) => json_element(vm, &value),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn gson_object_key_set(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let keys: Vec<JValue> = match json_of(vm, receiver) {
+        Some(serde_json::Value::Object(map)) => map
+            .keys()
+            .map(|key| vm.alloc_string(key))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    vm.alloc_native("Ljava/util/HashSet;", Native::Set(keys))
+        .map_err(NatErr::Fatal)
+}
+
+fn gson_array_items(vm: &Vm, receiver: JValue) -> Vec<serde_json::Value> {
+    match json_of(vm, receiver) {
+        Some(serde_json::Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn gson_array_index(args: &[JValue]) -> Option<usize> {
+    match args.get(1) {
+        Some(JValue::Int(index)) if *index >= 0 => Some(*index as usize),
+        _ => None,
+    }
+}
+
+fn gson_array_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let items = gson_array_items(vm, receiver);
+    match gson_array_index(args).and_then(|index| items.get(index)) {
+        Some(value) => json_element(vm, value),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn gson_array_get_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let items = gson_array_items(vm, receiver);
+    match gson_array_index(args).and_then(|index| items.get(index)) {
+        Some(value @ serde_json::Value::Object(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonObject;", value)
+        }
+        _ => Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "数组元素不是 JSON 对象"),
+        )),
+    }
+}
+
+fn gson_array_get_array(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let items = gson_array_items(vm, receiver);
+    match gson_array_index(args).and_then(|index| items.get(index)) {
+        Some(value @ serde_json::Value::Array(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonArray;", value)
+        }
+        _ => Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "数组元素不是 JSON 数组"),
+        )),
+    }
+}
+
+fn gson_array_add(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let item = args
+        .get(1)
+        .and_then(|value| json_of(vm, *value))
+        .unwrap_or(serde_json::Value::Null);
+    let mut items = gson_array_items(vm, receiver);
+    items.push(item);
+    json_put_payload(vm, receiver, &serde_json::Value::Array(items));
+    Ok(receiver)
+}
+
+fn gson_array_add_scalar(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let item = args.get(1).map_or(serde_json::Value::Null, |value| {
+        json_from_jvalue(vm, *value)
+    });
+    let mut items = gson_array_items(vm, receiver);
+    items.push(item);
+    json_put_payload(vm, receiver, &serde_json::Value::Array(items));
+    Ok(receiver)
+}
+
+fn gson_array_iterator(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let items = gson_array_items(vm, receiver);
+    let mut elements = Vec::with_capacity(items.len());
+    for item in &items {
+        elements.push(json_element(vm, item)?);
+    }
+    let list = vm
+        .alloc_native("Ljava/util/ArrayList;", Native::List(elements))
+        .map_err(NatErr::Fatal)?;
+    let JValue::Obj(list_id) = list else {
+        return Ok(JValue::Null);
+    };
+    vm.alloc_native(
+        "Ljava/util/Iterator;",
+        Native::Iter(dexvm::vm::object::IterKind::List {
+            list: list_id,
+            idx: 0,
+        }),
+    )
+    .map_err(NatErr::Fatal)
+}
+
+fn gson_from_json_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 1);
+    let value = json_parse(vm, &text)?;
+    let class_desc = args.get(2).and_then(|class| match vm.payload_of(*class) {
+        Some(Native::ClassObj(dexvm::vm::object::ClassOrPrim::Class(id))) => vm
+            .classes
+            .get(id as usize)
+            .map(|class| vm.str_of(class.descriptor).to_owned()),
+        _ => None,
+    });
+    match (class_desc.as_deref(), &value) {
+        (Some("Lcom/google/gson/JsonObject;"), value @ serde_json::Value::Object(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonObject;", value)
+        }
+        (Some("Lcom/google/gson/JsonArray;"), value @ serde_json::Value::Array(_)) => {
+            json_alloc(vm, "Lcom/google/gson/JsonArray;", value)
+        }
+        (Some("Ljava/lang/String;"), serde_json::Value::String(text)) => Ok(vm.alloc_string(text)),
+        _ => json_element(vm, &value),
+    }
 }
 
 #[cfg(test)]

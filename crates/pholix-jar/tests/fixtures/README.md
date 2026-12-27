@@ -18,3 +18,9 @@ cp out/classes.dex catvod-demo.dex
 验证宿主提供的 `okhttp3.*` 最小同步客户端（`OkHttpClient`/`Request$Builder`/`RequestBody`/
 `MediaType`/`Call`/`Response`/`ResponseBody`）经 `pholix-net` 发出真实 HTTP 请求。
 `okhttp3/*` 与 `Spider` 同样只作编译桩放进 `--lib`，不进 DEX。
+
+`catvod-gson.dex` 只含 `com.github.catvod.spider.GsonDemo`（源码 `gson-demo.java.txt`），
+验证宿主提供的 `com.google.gson.*`（`JsonParser`/`JsonElement`/`JsonObject`/`JsonArray`/
+`JsonPrimitive`/`Gson`）与 `com.github.catvod.utils.Json` 最小 shim：解析、`getAs*`、
+`JsonArray` 增强 for 迭代、`keySet` 迭代、`addProperty`/`add`/`remove` 与 `fromJson`/`toJson`。
+`com.google.gson.*`、`Json` 与 `Spider` 同样只作编译桩放进 `--lib`，不进 DEX。

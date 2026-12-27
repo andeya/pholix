@@ -1,0 +1,56 @@
+package com.github.catvod.spider;
+
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.utils.Json;
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+
+public class GsonDemo extends Spider {
+    @Override
+    public String homeContent(boolean filter) {
+        String body = "{\"code\":200,\"ok\":true,\"list\":[{\"name\":\"a\",\"id\":1},{\"name\":\"b\",\"id\":2}]}";
+        JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+        JsonArray list = root.getAsJsonArray("list");
+        StringBuilder names = new StringBuilder();
+        for (JsonElement element : list) {
+            JsonObject item = element.getAsJsonObject();
+            if (names.length() > 0) names.append(",");
+            names.append(item.get("name").getAsString()).append(":").append(item.get("id").getAsInt());
+        }
+        JsonObject built = new JsonObject();
+        built.addProperty("total", list.size());
+        built.addProperty("names", names.toString());
+        built.add("first", list.get(0));
+        JsonArray tags = new JsonArray();
+        tags.add(new JsonPrimitive("x"));
+        tags.add("y");
+        tags.add(Integer.valueOf(3));
+        built.add("tags", tags);
+        JsonObject parsed = new Gson().fromJson("{\"k\":\"v\"}", JsonObject.class);
+        built.addProperty("k", parsed.get("k").getAsString());
+        JsonObject helper = Json.parse("{\"wrapped\":42}");
+        built.addProperty("wrapped", helper.get("wrapped").getAsInt());
+        built.addProperty("flag", root.get("ok").getAsBoolean());
+        built.addProperty("long", root.get("code").getAsLong());
+        built.addProperty("double", root.get("code").getAsDouble());
+        built.addProperty("has", root.has("list") && !root.has("missing"));
+        built.addProperty("shape", list.isJsonArray() && !list.isJsonPrimitive());
+        built.addProperty("text", Json.toJson(built));
+        return built.toString();
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        JsonObject object = Json.parse("{\"key\":\"" + key + "\",\"pg\":" + pg + ",\"extra\":true}");
+        int matched = 0;
+        for (String name : object.keySet()) {
+            if (name.equals("key") || name.equals("pg") || name.equals("extra")) matched++;
+        }
+        JsonElement removed = object.remove("extra");
+        return matched + "|" + removed.getAsBoolean() + "|" + object.size() + "|" + object.has("extra");
+    }
+}

@@ -175,8 +175,20 @@ fn run(
             return;
         }
     };
-    if let Err(error) = ctx.register_natives(&[host::HOST_NATIVES]) {
+    let tables = [
+        host::HOST_NATIVES,
+        host::GSON_ELEMENT_NATIVES,
+        host::GSON_OBJECT_NATIVES,
+        host::GSON_ARRAY_NATIVES,
+        host::GSON_PRIMITIVE_NATIVES,
+        host::GSON_OTHER_NATIVES,
+    ];
+    if let Err(error) = ctx.register_natives(&tables) {
         let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));
+        return;
+    }
+    if let Err(message) = link_gson_classes(&mut ctx) {
+        let _ = ready.send(Err(message));
         return;
     }
     let started = start_instance(&mut ctx, class, init.as_deref());
@@ -219,7 +231,7 @@ fn start_instance(ctx: &mut Context, class: &str, init: Option<&str>) -> Result<
         .map_err(|error| format!("Java 插件实例创建失败：{error}"))?;
     if has_override(ctx.vm(), class_id, "<init>", "()V") {
         ctx.invoke_on(instance, "<init>", "()V", &[])
-            .map_err(|error| format!("Java 插件构造失败：{error}"))?;
+            .map_err(|error| format!("Java 插件构造失败：{}", describe_error(ctx, &error)))?;
     }
     let Some(extend) = init else {
         return Ok(instance);
@@ -227,7 +239,7 @@ fn start_instance(ctx: &mut Context, class: &str, init: Option<&str>) -> Result<
     if has_override(ctx.vm(), class_id, "init", "(Ljava/lang/String;)V") {
         let arg = ctx.vm().alloc_string(extend);
         ctx.invoke_on(instance, "init", "(Ljava/lang/String;)V", &[arg])
-            .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+            .map_err(|error| format!("Java 插件 init 失败：{}", describe_error(ctx, &error)))?;
     } else if has_override(
         ctx.vm(),
         class_id,
@@ -249,10 +261,10 @@ fn start_instance(ctx: &mut Context, class: &str, init: Option<&str>) -> Result<
             "(Landroid/content/Context;Ljava/lang/String;)V",
             &[JValue::Obj(context), arg],
         )
-        .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+        .map_err(|error| format!("Java 插件 init 失败：{}", describe_error(ctx, &error)))?;
     } else if has_override(ctx.vm(), class_id, "init", "()V") {
         ctx.invoke_on(instance, "init", "()V", &[])
-            .map_err(|error| format!("Java 插件 init 失败：{error}"))?;
+            .map_err(|error| format!("Java 插件 init 失败：{}", describe_error(ctx, &error)))?;
     }
     Ok(instance)
 }
@@ -295,13 +307,71 @@ fn call_method(
     }
     let result = ctx
         .invoke_on(instance, name, sig, &values)
-        .map_err(|error| format!("{name} 调用失败：{error}"))?;
+        .map_err(|error| format!("{name} 调用失败：{}", describe_error(ctx, &error)))?;
     let text = ctx
         .vm()
         .str_of_jvalue(result)
         .unwrap_or_else(|| fallback.to_owned());
     ctx.gc();
     Ok(text)
+}
+
+/// dexvm 的宿主类默认只继承 `Object`；把 Gson 宿主类补成真实继承链
+/// `JsonObject`/`JsonArray`/`JsonPrimitive` → `JsonElement` → `Object`（`JsonArray` 还实现
+/// `Iterable`），否则 `checkcast JsonElement` 或 `(JsonObject) element` 会抛 `ClassCastException`。
+fn link_gson_classes(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    let element = vm
+        .ensure_class_by_desc("Lcom/google/gson/JsonElement;")
+        .map_err(|error| format!("Gson 宿主类加载失败：{error}"))?;
+    let iterable = vm
+        .ensure_class_by_desc("Ljava/lang/Iterable;")
+        .map_err(|error| format!("Iterable 宿主类加载失败：{error}"))?;
+    for desc in [
+        "Lcom/google/gson/JsonObject;",
+        "Lcom/google/gson/JsonArray;",
+        "Lcom/google/gson/JsonPrimitive;",
+    ] {
+        let class = vm
+            .ensure_class_by_desc(desc)
+            .map_err(|error| format!("Gson 宿主类加载失败：{error}"))?;
+        let Some(entry) = vm.classes.get_mut(class as usize) else {
+            return Err(format!("Gson 宿主类索引无效：{desc}"));
+        };
+        entry.superclass = Some(element);
+        if desc == "Lcom/google/gson/JsonArray;" {
+            entry.interfaces.push(iterable);
+        }
+    }
+    Ok(())
+}
+
+/// 把 dexvm 的未捕获异常还原成 `类名: 消息`，而不是笼统的 `uncaught java exception`。
+fn describe_error(ctx: &mut Context, error: &dexvm::vm::error::JvmError) -> String {
+    let dexvm::vm::error::JvmError::Uncaught(id) = error else {
+        return error.to_string();
+    };
+    let vm = ctx.vm();
+    let object = vm.arena.objects.get(*id as usize);
+    let class_name = object
+        .and_then(|object| vm.classes.get(object.class as usize))
+        .map(|class| java_class_name(vm.str_of(class.descriptor)))
+        .unwrap_or_else(|| "java.lang.Throwable".to_owned());
+    let message = object.and_then(|object| match &object.native {
+        Some(Native::Throwable { message, .. }) => message.clone(),
+        _ => None,
+    });
+    match message {
+        Some(message) if !message.is_empty() => format!("{class_name}: {message}"),
+        _ => format!("未捕获异常 {class_name}"),
+    }
+}
+
+fn java_class_name(descriptor: &str) -> String {
+    descriptor
+        .trim_start_matches('L')
+        .trim_end_matches(';')
+        .replace('/', ".")
 }
 
 fn to_jvalue(vm: &mut Vm, arg: &Arg) -> Result<JValue, dexvm::vm::error::JvmError> {
