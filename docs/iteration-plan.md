@@ -30,10 +30,10 @@
 
 | # | 任务 | 方案（已核对的 Rust 社区候选） | 证据 | 退出条件 |
 | --- | --- | --- | --- | --- |
-| J1 | Jar/DEX 进程内宿主 | `dexvm 0.2.1`（Apache-2.0，纯 Rust DEX VM，可嵌入，无 JVM/无子进程）：`default-features = false`，用 `Context::register_natives` 注册CatVod宿主原生表 | 原型：`target/dexvm-spike` 用 javac + d8 生成CatVod风格 DEX（`com.github.catvod.crawler.Spider` + `Demo.homeContent/categoryContent`），dexvm 在进程内调用返回预期 JSON | 真实社区 `csp_*` jar 的 `homeContent` 能在 headless 跑通 |
+| J1 | Jar/DEX 进程内宿主 | `dexvm 0.2.1`（Apache-2.0，纯 Rust DEX VM，可嵌入，无 JVM/无子进程；对比过 `ristretto_vm`/`rusty-jvm`/`jvm`，见 §2.6）：`default-features = false`，用 `Context::register_natives` 注册CatVod宿主原生表 | 原型：`target/dexvm-spike` 用 javac + d8 生成CatVod风格 DEX（`com.github.catvod.crawler.Spider` + `Demo.homeContent/categoryContent`），dexvm 在进程内调用返回预期 JSON | 真实社区 `csp_*` jar 的 `homeContent` 能在 headless 跑通 |
 | J2 | CatVod宿主 shim | 在 `pholix-jar` 注册原生表：`com.github.catvod.crawler.Spider` 基类、`OkHttp`/`OkHttpClient`/`Request`/`Response` → `pholix-net`、`org.json.JSONObject/JSONArray` → `serde_json`、`android.util.Base64`、`android.text.TextUtils`、`android.util.Log`、`java.net.URLEncoder`、`com.github.catvod.utils.Json` | 单测 + 真实站点探测 | 0821 里未加 native Guard 的 `csp_*` 站点可分类/详情/搜索/播放 |
 | N1 | Node 站点协议进程内桥 | 不引入 Node 进程：用现有 `rquickjs` 直接执行 `node:` 站点 bundle（`index.js`），在 `pholix-node` 补 `node:http`（内存内 `createServer` → 直接分派到 Rust 路由，不开端口）、`node:fs` 写操作、`node:stream`、`node:crypto`、`node:buffer`、`node:url`、`node:os`、`node:process`、`node:timers`；由 `pholix-js` 的 `NodeSpider` 适配 `/home`、`/category`、`/search`、`/play` 到 `Spider` trait | 单测 + 一份真实 `node:` 站点 bundle 的 headless 调用 | `node:` 站点在进程内完成首页/分类/详情/搜索 |
-| N2 | 备选评估 | 若 `node:` bundle 依赖无法用垫片覆盖：评估 `deno_core`（V8，MIT，进程内；体积 50 MB+、Android/iOS 交叉编译成本高，仅桌面候选） | 评估记录 | 明确选型并写入 `docs/runtimes.md` |
+| N2 | 兜底评估（已完成选型） | 若 `node:` bundle 被 QuickJS 垫片挡住：`deno_core 0.415` + `deno_node 0.200`（MIT，V8 进程内，接近完整 `node:`）作桌面/Android 兜底；rusty_v8 不支持 iOS，wasm 无。Bun 1.4/1.5 已是 Rust 但为单二进制、无嵌入 API、无 iOS/wasm、JSC LGPL 静态链接，不选 | 选型表见 `docs/runtimes.md` §2.6 | 需要时再启用兜底并记录体积/构建代价 |
 
 已知边界（写进「已知限制」）：0821 的 `fan.txt` 带 Android native Guard（`ftyguard_v7/v8.so` + `.guard` + `DexNative`），
 纯 Rust 进程内无法加载 ARM `.so`，这类加密 jar 仍按能力过滤；未加密的 `csp_*` jar 走 J1/J2。
