@@ -279,6 +279,10 @@ fn gson_builder_to_json_tree_reflection_and_android_shims() {
     assert_eq!(parsed["link"], r#"[a=cr:{"id":"d1"}/]導演[/a]"#);
     assert_eq!(parsed["safe"], "d1|true|true");
     assert_eq!(parsed["emptySize"], 0);
+    assert_eq!(parsed["typed"], "2:b:2");
+    assert_eq!(parsed["typedMap"], "m:3");
+    assert_eq!(parsed["fromElement"], "t:7");
+    assert_eq!(parsed["holder"], "1:h:9");
 }
 
 #[test]

@@ -9,6 +9,9 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.reflect.TypeToken;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -24,6 +27,10 @@ public class HostApiDemo extends Spider {
         String name = "n";
         int count = 2;
         boolean flag = true;
+    }
+
+    static class Holder {
+        List<Bean> items;
     }
 
     private boolean posted = false;
@@ -67,6 +74,12 @@ public class HostApiDemo extends Spider {
         String link = Json.link("導演", linkTarget);
         String safe = Json.safeString(linkTarget, "id") + "|" + Json.isObj("{\"a\":1}") + "|" + Json.isEmpty(linkTarget, "missing");
         int emptySize = Collections.EMPTY_LIST.size();
+        Type listType = TypeToken.getParameterized(List.class, Bean.class).getType();
+        List<Bean> typed = gson.fromJson("[{\"renamed\":\"a\",\"count\":1},{\"renamed\":\"b\",\"count\":2}]", listType);
+        Type mapType = TypeToken.getParameterized(Map.class, String.class, Bean.class).getType();
+        Map<String, Bean> typedMap = gson.fromJson("{\"k\":{\"renamed\":\"m\",\"count\":3}}", mapType);
+        Bean fromElement = gson.fromJson(JsonParser.parseString("{\"renamed\":\"t\",\"count\":7}"), Bean.class);
+        Holder holder = gson.fromJson("{\"items\":[{\"renamed\":\"h\",\"count\":9}]}", Holder.class);
         JsonObject out = new JsonObject();
         out.addProperty("map", mapJson);
         out.addProperty("treeN", treeN);
@@ -88,6 +101,10 @@ public class HostApiDemo extends Spider {
         out.addProperty("link", link);
         out.addProperty("safe", safe);
         out.addProperty("emptySize", emptySize);
+        out.addProperty("typed", typed.size() + ":" + typed.get(1).name + ":" + typed.get(1).count);
+        out.addProperty("typedMap", typedMap.get("k").name + ":" + typedMap.get("k").count);
+        out.addProperty("fromElement", fromElement.name + ":" + fromElement.count);
+        out.addProperty("holder", holder.items.size() + ":" + holder.items.get(0).name + ":" + holder.items.get(0).count);
         return out.toString();
     }
 }

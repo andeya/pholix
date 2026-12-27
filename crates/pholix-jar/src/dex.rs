@@ -168,8 +168,8 @@ fn run(
     jobs: Receiver<Job>,
     ready: mpsc::SyncSender<Result<(), String>>,
 ) {
-    // dexvm 不解析 DEX 注解：先在宿主侧扫出 `@SerializedName`，供 Gson 反射使用。
-    host::set_serialized_names(crate::annotations::serialized_names(jar));
+    // dexvm 不解析 DEX 注解：先在宿主侧扫出 `@SerializedName` 与字段泛型签名，供 Gson 反射使用。
+    host::set_class_annotations(crate::annotations::class_annotations(jar));
     let mut ctx = match Context::new_with(jar, SandboxOptions::default()) {
         Ok(ctx) => ctx,
         Err(error) => {
@@ -353,7 +353,27 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
             entry.interfaces.push(iterable);
         }
     }
+    link_type_token(ctx)?;
     link_collections_fields(ctx)
+}
+
+/// Gson `TypeToken` 实例同时充当 `java.lang.reflect.Type`（`getType()` 直接返回自身），
+/// 这样插件把它存进 `Type` 变量或做 `checkcast Type` 时都能通过。
+fn link_type_token(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    let reflect_type = vm
+        .ensure_class_by_desc("Ljava/lang/reflect/Type;")
+        .map_err(|error| format!("Type 宿主接口加载失败：{error}"))?;
+    let type_token = vm
+        .ensure_class_by_desc("Lcom/google/gson/reflect/TypeToken;")
+        .map_err(|error| format!("TypeToken 宿主类加载失败：{error}"))?;
+    let Some(entry) = vm.classes.get_mut(type_token as usize) else {
+        return Err("TypeToken 宿主类索引无效".to_owned());
+    };
+    if !entry.interfaces.contains(&reflect_type) {
+        entry.interfaces.push(reflect_type);
+    }
+    Ok(())
 }
 
 /// dexvm 的 `java.util.Collections` 只有 `emptyList()` 等方法、没有 `EMPTY_LIST` 等静态字段；

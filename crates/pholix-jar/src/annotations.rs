@@ -1,7 +1,7 @@
-//! 只读 DEX 注解扫描：提取 Gson `@SerializedName` 字段映射。
+//! 只读 DEX 注解扫描：提取 Gson `@SerializedName` 字段映射与字段泛型签名。
 //!
 //! dexvm 不暴露 DEX 注解，这里直接读 `classes*.dex` 的 `annotations_directory_item`，
-//! 得到「类描述符 → 字段名 → 序列化名」，供宿主 Gson 反射序列化/反序列化使用。
+//! 得到「类描述符 → 字段名 → 序列化名 / 泛型签名」，供宿主 Gson 反射序列化/反序列化使用。
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -9,15 +9,27 @@ use std::io::Read;
 /// 类描述符 → 字段名 → `@SerializedName` 的 `value`。
 pub type SerializedNames = HashMap<String, HashMap<String, String>>;
 
-const SERIALIZED_NAME: &str = "Lcom/google/gson/annotations/SerializedName;";
+/// 类描述符 → 字段名 → 字段泛型签名（`Ldalvik/annotation/Signature;`，如
+/// `Ljava/util/List<Lcom/foo/Bar;>;`）。
+pub type FieldSignatures = HashMap<String, HashMap<String, String>>;
 
-/// 扫描 JAR（或裸 DEX）中的 `@SerializedName` 字段注解；格式异常时返回已读到的部分。
+/// 一个 JAR（或裸 DEX）里宿主 Gson 需要的类注解。
+#[derive(Debug, Default)]
+pub struct ClassAnnotations {
+    pub serialized_names: SerializedNames,
+    pub field_signatures: FieldSignatures,
+}
+
+const SERIALIZED_NAME: &str = "Lcom/google/gson/annotations/SerializedName;";
+const FIELD_SIGNATURE: &str = "Ldalvik/annotation/Signature;";
+
+/// 扫描 JAR（或裸 DEX）中的字段注解；格式异常时返回已读到的部分。
 #[must_use]
-pub fn serialized_names(data: &[u8]) -> SerializedNames {
-    let mut names = SerializedNames::new();
+pub fn class_annotations(data: &[u8]) -> ClassAnnotations {
+    let mut annotations = ClassAnnotations::default();
     if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
         let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(data)) else {
-            return names;
+            return annotations;
         };
         let mut entries: Vec<String> = (0..archive.len())
             .filter_map(|index| {
@@ -33,16 +45,16 @@ pub fn serialized_names(data: &[u8]) -> SerializedNames {
             };
             let mut bytes = Vec::new();
             if entry.read_to_end(&mut bytes).is_ok() {
-                scan_dex(&bytes, &mut names);
+                scan_dex(&bytes, &mut annotations);
             }
         }
     } else {
-        scan_dex(data, &mut names);
+        scan_dex(data, &mut annotations);
     }
-    names
+    annotations
 }
 
-fn scan_dex(data: &[u8], names: &mut SerializedNames) {
+fn scan_dex(data: &[u8], annotations: &mut ClassAnnotations) {
     let Some(dex) = Dex::parse(data) else {
         return;
     };
@@ -96,11 +108,20 @@ fn scan_dex(data: &[u8], names: &mut SerializedNames) {
             let Some(field_name) = dex.field_name(field_idx) else {
                 continue;
             };
-            if let Some(serialized) = dex.serialized_name(set_off) {
-                names
+            let (serialized, signature) = dex.field_annotations(set_off);
+            if let Some(serialized) = serialized {
+                annotations
+                    .serialized_names
                     .entry(class_desc.clone())
                     .or_default()
-                    .insert(field_name, serialized);
+                    .insert(field_name.clone(), serialized);
+            }
+            if let Some(signature) = signature {
+                annotations
+                    .field_signatures
+                    .entry(class_desc.clone())
+                    .or_default()
+                    .insert(field_name, signature);
             }
         }
     }
@@ -190,40 +211,101 @@ impl<'a> Dex<'a> {
         self.string(u32_at(self.data, entry.checked_add(4)?)?)
     }
 
-    fn serialized_name(&self, set_off: usize) -> Option<String> {
-        let size = usize::try_from(u32_at(self.data, set_off)?).ok()?;
+    /// 读一个字段的注解集合：返回 `@SerializedName.value` 与 `Signature.value`（字符串数组拼接）。
+    fn field_annotations(&self, set_off: usize) -> (Option<String>, Option<String>) {
+        let mut serialized = None;
+        let mut signature = None;
+        let Some(size) = u32_at(self.data, set_off).and_then(|size| usize::try_from(size).ok())
+        else {
+            return (None, None);
+        };
         for index in 0..size {
-            let entry = index
+            let Some(item) = index
                 .checked_mul(4)
-                .and_then(|offset| set_off.checked_add(4)?.checked_add(offset))?;
-            let item = usize::try_from(u32_at(self.data, entry)?).ok()?;
-            // annotation_item: visibility(1) + encoded_annotation
-            let mut cursor = item.checked_add(1)?;
-            let (type_idx, next) = self.uleb128(cursor)?;
-            cursor = next;
-            if self.type_desc(type_idx).as_deref() != Some(SERIALIZED_NAME) {
+                .and_then(|offset| set_off.checked_add(4)?.checked_add(offset))
+                .and_then(|entry| u32_at(self.data, entry))
+                .and_then(|value| usize::try_from(value).ok())
+            else {
                 continue;
-            }
-            let (elements, next) = self.uleb128(cursor)?;
+            };
+            // annotation_item: visibility(1) + encoded_annotation
+            let Some(mut cursor) = item.checked_add(1) else {
+                continue;
+            };
+            let Some((type_idx, next)) = self.uleb128(cursor) else {
+                continue;
+            };
             cursor = next;
-            let mut value = None;
+            let Some(annotation_type) = self.type_desc(type_idx) else {
+                continue;
+            };
+            let wanted = annotation_type == SERIALIZED_NAME || annotation_type == FIELD_SIGNATURE;
+            let Some((elements, next)) = self.uleb128(cursor) else {
+                continue;
+            };
+            cursor = next;
             for _ in 0..elements {
-                let (name_idx, next) = self.uleb128(cursor)?;
+                let Some((name_idx, next)) = self.uleb128(cursor) else {
+                    break;
+                };
                 cursor = next;
                 let name = self.string(name_idx);
-                let (parsed, next) = self.encoded_value(cursor)?;
-                cursor = next;
-                if name.as_deref() == Some("value")
-                    && let Some(text) = parsed
-                {
-                    value = Some(text);
+                if !wanted {
+                    let Some((_, next)) = self.encoded_value(cursor) else {
+                        break;
+                    };
+                    cursor = next;
+                    continue;
+                }
+                if annotation_type == SERIALIZED_NAME {
+                    let Some((parsed, next)) = self.encoded_value(cursor) else {
+                        break;
+                    };
+                    cursor = next;
+                    if name.as_deref() == Some("value")
+                        && let Some(text) = parsed
+                    {
+                        serialized = Some(text);
+                    }
+                } else {
+                    let Some((parts, next)) = self.encoded_strings(cursor) else {
+                        break;
+                    };
+                    cursor = next;
+                    if name.as_deref() == Some("value") && !parts.is_empty() {
+                        signature = Some(parts.concat());
+                    }
                 }
             }
-            if value.is_some() {
-                return value;
-            }
         }
-        None
+        (serialized, signature)
+    }
+
+    /// 解析字符串或字符串数组形式的 `encoded_value`。
+    fn encoded_strings(&self, offset: usize) -> Option<(Vec<String>, usize)> {
+        let header = *self.data.get(offset)?;
+        match header & 0x1f {
+            0x17 => {
+                let (value, next) = self.encoded_value(offset)?;
+                Some((value.into_iter().collect(), next))
+            }
+            0x1c => {
+                let (size, next) = self.uleb128(offset.checked_add(1)?)?;
+                let mut cursor = next;
+                let mut parts = Vec::new();
+                for _ in 0..size {
+                    let (value, next) = self.encoded_value(cursor)?;
+                    cursor = next;
+                    if let Some(text) = value {
+                        parts.push(text);
+                    }
+                }
+                Some((parts, cursor))
+            }
+            _ => self
+                .encoded_value(offset)
+                .map(|(_, next)| (Vec::new(), next)),
+        }
     }
 
     /// 解析一个 `encoded_value`，返回其中的字符串值（若有）与下一个字节偏移。
@@ -296,15 +378,37 @@ mod tests {
 
     #[test]
     fn malformed_input_is_ignored() {
-        assert!(serialized_names(b"not a jar").is_empty());
-        assert!(serialized_names(b"PK\x03\x04garbage").is_empty());
+        assert!(class_annotations(b"not a jar").serialized_names.is_empty());
+        assert!(
+            class_annotations(b"PK\x03\x04garbage")
+                .serialized_names
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn reads_field_signatures_from_fixture_dex() {
+        let dex = include_bytes!("../tests/fixtures/catvod-hostapi.dex");
+        let annotations = class_annotations(dex);
+        let holder = annotations
+            .field_signatures
+            .iter()
+            .find(|(class, _)| class.contains("HostApiDemo$Holder"))
+            .map(|(_, fields)| fields);
+        assert_eq!(
+            holder
+                .and_then(|fields| fields.get("items"))
+                .map(String::as_str),
+            Some("Ljava/util/List<Lcom/github/catvod/spider/HostApiDemo$Bean;>;")
+        );
     }
 
     #[test]
     fn reads_serialized_name_from_fixture_dex() {
         let dex = include_bytes!("../tests/fixtures/catvod-hostapi.dex");
-        let names = serialized_names(dex);
-        let bean = names
+        let annotations = class_annotations(dex);
+        let bean = annotations
+            .serialized_names
             .iter()
             .find(|(class, _)| class.contains("HostApiDemo$Bean"))
             .map(|(_, fields)| fields)

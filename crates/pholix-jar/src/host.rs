@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::annotations::SerializedNames;
+use crate::annotations::{ClassAnnotations, FieldSignatures, SerializedNames};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -31,15 +31,27 @@ const ILLEGAL_ARGUMENT: &str = "Ljava/lang/IllegalArgumentException;";
 thread_local! {
     /// 当前工作线程加载的 JAR 的 `@SerializedName` 映射（`dex.rs` 在启动插件前写入）。
     static SERIALIZED_NAMES: RefCell<SerializedNames> = RefCell::new(HashMap::new());
+    /// 当前工作线程加载的 JAR 的字段泛型签名（`Ldalvik/annotation/Signature;`）。
+    static FIELD_SIGNATURES: RefCell<FieldSignatures> = RefCell::new(HashMap::new());
 }
 
-/// 写入当前工作线程的 `@SerializedName` 映射。
-pub(crate) fn set_serialized_names(names: SerializedNames) {
-    SERIALIZED_NAMES.with(|cell| *cell.borrow_mut() = names);
+/// 写入当前工作线程的类注解（`@SerializedName` 与字段泛型签名）。
+pub(crate) fn set_class_annotations(annotations: ClassAnnotations) {
+    SERIALIZED_NAMES.with(|cell| *cell.borrow_mut() = annotations.serialized_names);
+    FIELD_SIGNATURES.with(|cell| *cell.borrow_mut() = annotations.field_signatures);
 }
 
 fn serialized_name(class: &str, field: &str) -> Option<String> {
     SERIALIZED_NAMES.with(|cell| {
+        cell.borrow()
+            .get(class)
+            .and_then(|fields| fields.get(field))
+            .cloned()
+    })
+}
+
+fn field_signature(class: &str, field: &str) -> Option<String> {
+    FIELD_SIGNATURES.with(|cell| {
         cell.borrow()
             .get(class)
             .and_then(|fields| fields.get(field))
@@ -857,6 +869,55 @@ pub static GSON_OTHER_NATIVES: &[NativeEntry] = &[
         "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
         true,
         gson_from_json_class,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "fromJson",
+        "(Ljava/lang/String;Ljava/lang/reflect/Type;)Ljava/lang/Object;",
+        true,
+        gson_from_json_type,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "fromJson",
+        "(Lcom/google/gson/JsonElement;Ljava/lang/Class;)Ljava/lang/Object;",
+        true,
+        gson_from_json_element_class,
+    ),
+    entry(
+        "Lcom/google/gson/Gson;",
+        "fromJson",
+        "(Lcom/google/gson/JsonElement;Ljava/lang/reflect/Type;)Ljava/lang/Object;",
+        true,
+        gson_from_json_element_type,
+    ),
+    entry(
+        "Lcom/google/gson/reflect/TypeToken;",
+        "<init>",
+        "()V",
+        true,
+        type_token_init,
+    ),
+    entry(
+        "Lcom/google/gson/reflect/TypeToken;",
+        "getParameterized",
+        "(Ljava/lang/reflect/Type;[Ljava/lang/reflect/Type;)Lcom/google/gson/reflect/TypeToken;",
+        false,
+        type_token_parameterized,
+    ),
+    entry(
+        "Lcom/google/gson/reflect/TypeToken;",
+        "get",
+        "(Ljava/lang/reflect/Type;)Lcom/google/gson/reflect/TypeToken;",
+        false,
+        type_token_get,
+    ),
+    entry(
+        "Lcom/google/gson/reflect/TypeToken;",
+        "getType",
+        "()Ljava/lang/reflect/Type;",
+        true,
+        return_self,
     ),
     entry(
         "Lcom/google/gson/Gson;",
@@ -3299,7 +3360,25 @@ fn fill_bean(
             continue;
         };
         let field_ty = vm.str_of(*ty).to_owned();
-        let converted = json_to_jvalue(vm, &field_ty, json_value)?;
+        let converted = match field_signature(desc, &field_name)
+            .and_then(|signature| parse_full_type_spec(&signature))
+        {
+            Some(spec)
+                if matches!(
+                    field_ty.as_str(),
+                    "Ljava/util/List;"
+                        | "Ljava/util/ArrayList;"
+                        | "Ljava/util/Collection;"
+                        | "Ljava/util/Map;"
+                        | "Ljava/util/HashMap;"
+                        | "Ljava/util/Set;"
+                        | "Ljava/util/HashSet;"
+                ) =>
+            {
+                json_to_type(vm, &spec, json_value).map_err(nat_to_jvm)?
+            }
+            _ => json_to_jvalue(vm, &field_ty, json_value)?,
+        };
         if let Some(object) = vm.arena.objects.get_mut(instance as usize)
             && let Some(slot) = object.fields.get_mut(index)
         {
@@ -3339,6 +3418,47 @@ fn json_to_jvalue(
         "J" => Ok(JValue::Long(value.as_i64().unwrap_or(0))),
         "F" => Ok(JValue::Float(value.as_f64().unwrap_or(0.0) as f32)),
         "D" => Ok(JValue::Double(value.as_f64().unwrap_or(0.0))),
+        "Ljava/util/List;" | "Ljava/util/ArrayList;" | "Ljava/util/Collection;" => match value {
+            serde_json::Value::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(json_element(vm, item).map_err(nat_to_jvm)?);
+                }
+                Ok(vm
+                    .alloc_native("Ljava/util/ArrayList;", Native::List(out))
+                    .map_err(NatErr::Fatal)
+                    .map_err(nat_to_jvm)?)
+            }
+            _ => Ok(JValue::Null),
+        },
+        "Ljava/util/Map;" | "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" => match value {
+            serde_json::Value::Object(object) => {
+                let mut out = Vec::with_capacity(object.len());
+                for (name, item) in object {
+                    let key = vm.alloc_string(name);
+                    let item = json_element(vm, item).map_err(nat_to_jvm)?;
+                    out.push((key, item));
+                }
+                Ok(vm
+                    .alloc_native("Ljava/util/HashMap;", Native::Map(out))
+                    .map_err(NatErr::Fatal)
+                    .map_err(nat_to_jvm)?)
+            }
+            _ => Ok(JValue::Null),
+        },
+        "Ljava/util/Set;" | "Ljava/util/HashSet;" => match value {
+            serde_json::Value::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    out.push(json_element(vm, item).map_err(nat_to_jvm)?);
+                }
+                Ok(vm
+                    .alloc_native("Ljava/util/HashSet;", Native::Set(out))
+                    .map_err(NatErr::Fatal)
+                    .map_err(nat_to_jvm)?)
+            }
+            _ => Ok(JValue::Null),
+        },
         _ if ty.starts_with("Lcom/google/gson/") => match value {
             serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
                 json_element(vm, value).map_err(nat_to_jvm)
@@ -3834,7 +3954,15 @@ fn gson_from_json_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> 
             .map(|class| vm.str_of(class.descriptor).to_owned()),
         _ => None,
     });
-    match (class_desc.as_deref(), &value) {
+    gson_convert(vm, class_desc.as_deref(), &value)
+}
+
+fn gson_convert(
+    vm: &mut Vm,
+    class_desc: Option<&str>,
+    value: &serde_json::Value,
+) -> Result<JValue, NatErr> {
+    match (class_desc, value) {
         (Some("Lcom/google/gson/JsonObject;"), value @ serde_json::Value::Object(_)) => {
             json_alloc(vm, "Lcom/google/gson/JsonObject;", value)
         }
@@ -3848,7 +3976,296 @@ fn gson_from_json_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> 
                 Err(_) => json_element(vm, value),
             }
         }
-        _ => json_element(vm, &value),
+        _ => json_element(vm, value),
+    }
+}
+
+fn gson_from_json_type(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 1);
+    let value = json_parse(vm, &text)?;
+    match args.get(2).and_then(|value| type_spec_of(vm, *value)) {
+        Some(spec) => json_to_type(vm, &spec, &value),
+        None => json_element(vm, &value),
+    }
+}
+
+fn gson_from_json_element_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(value) = args.get(1).and_then(|value| json_of(vm, *value)) else {
+        return Ok(JValue::Null);
+    };
+    let class_desc = args.get(2).and_then(|class| match vm.payload_of(*class) {
+        Some(Native::ClassObj(dexvm::vm::object::ClassOrPrim::Class(id))) => vm
+            .classes
+            .get(id as usize)
+            .map(|class| vm.str_of(class.descriptor).to_owned()),
+        _ => None,
+    });
+    gson_convert(vm, class_desc.as_deref(), &value)
+}
+
+fn gson_from_json_element_type(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(value) = args.get(1).and_then(|value| json_of(vm, *value)) else {
+        return Ok(JValue::Null);
+    };
+    match args.get(2).and_then(|value| type_spec_of(vm, *value)) {
+        Some(spec) => json_to_type(vm, &spec, &value),
+        None => json_element(vm, &value),
+    }
+}
+
+// ---- Gson `TypeToken` / `java.lang.reflect.Type` ----
+//
+// TypeToken 实例以 `Native::Str` 承载 JSON 化的类型描述：`{"raw":"Ljava/util/List;","args":[...]}`；
+// `getType()` 返回实例本身（`TypeToken` 在 `dex.rs::link_host_classes` 里标记为 implements
+// `java.lang.reflect.Type`）。匿名子类 `new TypeToken<List<X>>() {}` 的泛型参数从类的
+// `dalvik/annotation/Signature` 读（dexvm 的 `generic_signature`）。
+
+const TYPE_TOKEN_CLASS: &str = "Lcom/google/gson/reflect/TypeToken;";
+
+#[derive(Clone)]
+struct TypeSpec {
+    raw: String,
+    args: Vec<TypeSpec>,
+}
+
+fn object_type_spec() -> TypeSpec {
+    TypeSpec {
+        raw: "Ljava/lang/Object;".to_owned(),
+        args: Vec::new(),
+    }
+}
+
+fn string_type_spec() -> TypeSpec {
+    TypeSpec {
+        raw: "Ljava/lang/String;".to_owned(),
+        args: Vec::new(),
+    }
+}
+
+/// 解析 JVM 泛型签名里的一个类型（`L...;`、`[...`、原始类型、`T...;`、`*`），返回剩余输入。
+fn parse_type_spec(input: &str) -> Option<(TypeSpec, &str)> {
+    let bytes = input.as_bytes();
+    match *bytes.first()? {
+        b'L' => {
+            let mut depth = 0_usize;
+            let mut arguments_start = None;
+            let mut arguments_end = None;
+            let mut index = 1;
+            while index < bytes.len() {
+                match bytes[index] {
+                    b'<' => {
+                        if depth == 0 && arguments_start.is_none() {
+                            arguments_start = Some(index);
+                        }
+                        depth += 1;
+                    }
+                    b'>' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && arguments_start.is_some() && arguments_end.is_none() {
+                            arguments_end = Some(index);
+                        }
+                    }
+                    b';' if depth == 0 => {
+                        let name = &input[1..arguments_start.unwrap_or(index)];
+                        let mut args = Vec::new();
+                        if let Some(start) = arguments_start {
+                            let end = arguments_end?;
+                            let mut cursor = &input[start + 1..end];
+                            while !cursor.is_empty() {
+                                let (argument, rest) = parse_type_spec(cursor)?;
+                                args.push(argument);
+                                cursor = rest;
+                            }
+                        }
+                        return Some((
+                            TypeSpec {
+                                raw: format!("L{name};"),
+                                args,
+                            },
+                            &input[index + 1..],
+                        ));
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            None
+        }
+        b'[' => {
+            let (inner, rest) = parse_type_spec(&input[1..])?;
+            Some((
+                TypeSpec {
+                    raw: format!("[{}", inner.raw),
+                    args: Vec::new(),
+                },
+                rest,
+            ))
+        }
+        b'T' => {
+            let end = input.find(';')?;
+            Some((object_type_spec(), &input[end + 1..]))
+        }
+        b'*' => Some((object_type_spec(), &input[1..])),
+        b'+' | b'-' => parse_type_spec(&input[1..]),
+        other => {
+            let ch = char::from(other);
+            if "ZBCSIJFD".contains(ch) {
+                Some((
+                    TypeSpec {
+                        raw: ch.to_string(),
+                        args: Vec::new(),
+                    },
+                    &input[1..],
+                ))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn parse_full_type_spec(input: &str) -> Option<TypeSpec> {
+    parse_type_spec(input.trim()).map(|(spec, _)| spec)
+}
+
+fn type_spec_json(spec: &TypeSpec) -> String {
+    let args: Vec<serde_json::Value> = spec
+        .args
+        .iter()
+        .map(|argument| serde_json::Value::String(type_spec_json(argument)))
+        .collect();
+    serde_json::json!({ "raw": spec.raw, "args": args }).to_string()
+}
+
+fn type_spec_from_json(text: &str) -> Option<TypeSpec> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let raw = value.get("raw")?.as_str()?.to_owned();
+    let args = value
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(|argument| type_spec_from_json(argument.as_str()?))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(TypeSpec { raw, args })
+}
+
+fn type_spec_of(vm: &Vm, value: JValue) -> Option<TypeSpec> {
+    match vm.payload_of(value)? {
+        Native::ClassObj(dexvm::vm::object::ClassOrPrim::Class(id)) => {
+            vm.classes.get(id as usize).map(|class| TypeSpec {
+                raw: vm.str_of(class.descriptor).to_owned(),
+                args: Vec::new(),
+            })
+        }
+        Native::ClassObj(dexvm::vm::object::ClassOrPrim::Primitive(code)) => Some(TypeSpec {
+            raw: char::from(code).to_string(),
+            args: Vec::new(),
+        }),
+        Native::Str(text) => type_spec_from_json(&text),
+        _ => None,
+    }
+}
+
+fn type_token_alloc(vm: &mut Vm, spec: &TypeSpec) -> Result<JValue, NatErr> {
+    vm.alloc_native(TYPE_TOKEN_CLASS, Native::Str(type_spec_json(spec)))
+        .map_err(NatErr::Fatal)
+}
+
+fn type_token_init(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let Some(&receiver) = args.first() else {
+        return Ok(JValue::Null);
+    };
+    let spec = vm
+        .object_class(receiver)
+        .and_then(|class| vm.generic_signature(class))
+        .and_then(|signature| {
+            let start = signature.find('<')? + 1;
+            let end = signature.rfind('>')?;
+            (end > start).then(|| parse_full_type_spec(&signature[start..end]))?
+        })
+        .unwrap_or_else(object_type_spec);
+    set_payload(vm, receiver, Native::Str(type_spec_json(&spec)));
+    Ok(JValue::Null)
+}
+
+fn type_token_parameterized(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let raw = args
+        .first()
+        .and_then(|value| type_spec_of(vm, *value))
+        .unwrap_or_else(object_type_spec);
+    let mut type_args = Vec::new();
+    if let Some(&arguments) = args.get(1)
+        && let Some(Native::Array(ArrayData::Obj(items))) = vm.payload_of(arguments)
+    {
+        for item in items {
+            if let Some(spec) = type_spec_of(vm, item) {
+                type_args.push(spec);
+            }
+        }
+    }
+    type_token_alloc(
+        vm,
+        &TypeSpec {
+            raw: raw.raw,
+            args: type_args,
+        },
+    )
+}
+
+fn type_token_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let spec = args
+        .first()
+        .and_then(|value| type_spec_of(vm, *value))
+        .unwrap_or_else(object_type_spec);
+    type_token_alloc(vm, &spec)
+}
+
+fn json_to_type(vm: &mut Vm, spec: &TypeSpec, value: &serde_json::Value) -> Result<JValue, NatErr> {
+    match spec.raw.as_str() {
+        "Ljava/util/List;" | "Ljava/util/ArrayList;" | "Ljava/util/Collection;" => {
+            let Some(items) = value.as_array() else {
+                return Ok(JValue::Null);
+            };
+            let element = spec.args.first().cloned().unwrap_or_else(object_type_spec);
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_type(vm, &element, item)?);
+            }
+            vm.alloc_native("Ljava/util/ArrayList;", Native::List(out))
+                .map_err(NatErr::Fatal)
+        }
+        "Ljava/util/Map;" | "Ljava/util/HashMap;" | "Ljava/util/LinkedHashMap;" => {
+            let Some(object) = value.as_object() else {
+                return Ok(JValue::Null);
+            };
+            let key = spec.args.first().cloned().unwrap_or_else(string_type_spec);
+            let item = spec.args.get(1).cloned().unwrap_or_else(object_type_spec);
+            let mut out = Vec::with_capacity(object.len());
+            for (name, entry) in object {
+                let key_value = json_to_type(vm, &key, &serde_json::Value::String(name.clone()))?;
+                let item_value = json_to_type(vm, &item, entry)?;
+                out.push((key_value, item_value));
+            }
+            vm.alloc_native("Ljava/util/HashMap;", Native::Map(out))
+                .map_err(NatErr::Fatal)
+        }
+        "Ljava/util/Set;" | "Ljava/util/HashSet;" | "Ljava/util/LinkedHashSet;" => {
+            let Some(items) = value.as_array() else {
+                return Ok(JValue::Null);
+            };
+            let element = spec.args.first().cloned().unwrap_or_else(object_type_spec);
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_type(vm, &element, item)?);
+            }
+            vm.alloc_native("Ljava/util/HashSet;", Native::Set(out))
+                .map_err(NatErr::Fatal)
+        }
+        "Ljava/lang/Object;" => json_element(vm, value),
+        other => json_to_jvalue(vm, other, value).map_err(NatErr::Fatal),
     }
 }
 
@@ -5102,6 +5519,26 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    #[test]
+    fn type_spec_parses_generics_wildcards_and_arrays() {
+        let list = parse_full_type_spec("Ljava/util/List<Lcom/foo/Bean;>;").unwrap();
+        assert_eq!(list.raw, "Ljava/util/List;");
+        assert_eq!(list.args.len(), 1);
+        assert_eq!(list.args[0].raw, "Lcom/foo/Bean;");
+        let nested = parse_full_type_spec(
+            "Ljava/util/Map<Ljava/lang/String;Ljava/util/List<Lcom/foo/Bean;>;>;",
+        )
+        .unwrap();
+        assert_eq!(nested.raw, "Ljava/util/Map;");
+        assert_eq!(nested.args[0].raw, "Ljava/lang/String;");
+        assert_eq!(nested.args[1].raw, "Ljava/util/List;");
+        assert_eq!(nested.args[1].args[0].raw, "Lcom/foo/Bean;");
+        let wildcard = parse_full_type_spec("Ljava/util/List<+Lcom/foo/Bean;>;").unwrap();
+        assert_eq!(wildcard.args[0].raw, "Lcom/foo/Bean;");
+        let array = parse_full_type_spec("[Ljava/lang/String;").unwrap();
+        assert_eq!(array.raw, "[Ljava/lang/String;");
+    }
 
     #[test]
     fn base64_flags_match_android_semantics() {
