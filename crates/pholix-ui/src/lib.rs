@@ -1136,6 +1136,8 @@ pub enum Tap {
     DialogButton(usize),
     /// 网页登录页的「在外部浏览器打开」。
     WebExternal,
+    /// 网页登录页的「完成登录」：读回 Cookie 并保存。
+    WebComplete,
     /// 网页登录页的「返回」。
     WebClose,
     /// 更新页的「更新 / 安装 / 重试」按钮。

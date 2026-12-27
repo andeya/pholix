@@ -378,10 +378,14 @@ pub(crate) enum CastMsg {
     Status(String),
 }
 
-/// 插件 `openWeb` 打开的登录页；当前平台没有内嵌 WebView，只提供外部浏览器入口。
-#[derive(Debug, Clone)]
+/// 插件 `openWeb` 打开的登录页：支持系统 WebView 的平台内嵌登录页，其余平台只提供外部浏览器入口。
+#[derive(Debug)]
 pub(crate) struct WebState {
     pub(crate) url: String,
+    /// 内嵌登录页会话；平台不支持或挂载失败后为 `None`（回退到外部浏览器提示页）。
+    pub(crate) session: Option<crate::webparse::WebLogin>,
+    /// 登录页上的状态提示（保存结果、挂载失败原因等）。
+    pub(crate) note: String,
 }
 
 /// 正在运行的 DLNA 接收端及其命令观察状态。

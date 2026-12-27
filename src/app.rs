@@ -1489,6 +1489,8 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("web", |s: &mut AppState| {
                 s.web = Some(WebState {
                     url: "https://example.com/login".to_owned(),
+                    session: None,
+                    note: String::new(),
                 });
                 s.web_back = Screen::Home;
                 s.screen = Screen::Web;

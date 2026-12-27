@@ -1,19 +1,24 @@
-//! 跨平台 WebView 抽象：接口、错误与「网页解析」协议。
+//! 跨平台 WebView 抽象：接口、错误、「网页解析」协议与登录 Cookie 回传。
 //!
-//! 网页解析（`Parse` type 0/2/3/4、`JX`）本质是：把 jxs 解析站拼成
-//! `<base>/parse?jxs=..&url=..` 的页面塞进 WebView，等页面里某个 iframe 跳到
-//! 播放地址（`shouldOverrideUrlLoading`），再把这个地址交给播放器。
+//! 两个需要内嵌网页的场景：
+//! 1. **网页解析**（`Parse` type 0/2/3/4、`JX`）：把 jxs 解析站拼成
+//!    `<base>/parse?jxs=..&url=..` 的页面塞进 WebView，等页面里某个 iframe 跳到
+//!    播放地址（导航拦截），再把这个地址交给播放器。
+//! 2. **网页登录**（插件 `openWeb`）：打开登录页，用户登录后从 WebView 的 Cookie 罐里
+//!    读回 Cookie，写进应用的共享 Cookie 罐，插件后续请求就能带上登录态。
 //!
-//! 这里只定义与平台无关的部分，不依赖 Rune：
-//! - [`WebViewHost`]：各平台实现的四件事（打开、执行脚本、取回消息、关闭）；
+//! 这里只定义与平台无关的部分，不依赖 Rune；平台后端在 `pholix-platform::webview`
+//! （桌面三平台与 iOS 用 Tauri 的 `wry` 系统 WebView 子视图）。本 crate 提供：
+//! - [`WebViewHost`]：各平台实现的事情（加载、执行脚本、取回消息、读 Cookie、关闭）；
 //! - [`parse_page_url`]：解析页地址（与 `pholix-server` 的 `/parse` 同一约定）；
-//! - [`sniff_play_url`]：判断一条被拦截的导航/消息是不是播放地址。
+//! - [`sniff_play_url`]：判断一条被拦截的导航/消息是不是播放地址；
+//! - [`cookie_header`]：把 WebView Cookie 拼成请求头值。
 //!
 //! 平台能力差异（真机矩阵见 `docs/architecture.md` §6.9）：
 //! 桌面三平台与 iOS 用系统 WebView（WKWebView / WebView2 / WebKitGTK），能拿到 iframe 的
-//! 导航回调；浏览器里的跨域 iframe 读不到地址，Android 拦截导航需要 Java 的
+//! 导航回调与 Cookie；浏览器里的跨域 iframe 读不到地址，Android 拦截导航需要 Java 的
 //! `WebViewClient` 子类（违反「不写平台语言胶水」），因此这两条路径返回
-//! [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开 + 手动回填 Cookie」。
+//! [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开 + 手动粘贴 Cookie」。
 
 use std::fmt;
 
@@ -46,7 +51,25 @@ pub struct ViewRect {
     pub height: i32,
 }
 
-/// 各平台 WebView 需要实现的四件事。
+/// 一条 WebView 里读到的 Cookie（只保留回填请求头需要的字段）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebViewCookie {
+    pub name: String,
+    pub value: String,
+}
+
+/// 把 Cookie 列表拼成 `Cookie` 请求头值：`a=1; b=2`。
+#[must_use]
+pub fn cookie_header(cookies: &[WebViewCookie]) -> String {
+    cookies
+        .iter()
+        .filter(|cookie| !cookie.name.is_empty())
+        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// 各平台 WebView 需要实现的事情。
 pub trait WebViewHost {
     /// 加载页面（`parse_page_url` 的结果）。
     ///
@@ -62,6 +85,12 @@ pub trait WebViewHost {
 
     /// 取回一条待处理消息（被拦截的导航或页面脚本回传），没有则 `None`。
     fn poll(&mut self) -> Option<String>;
+
+    /// 读取该 URL 会带上的 Cookie（登录页回填用）。
+    ///
+    /// # Errors
+    /// 后端不可用或 Cookie 存储读取失败。
+    fn cookies_for_url(&self, url: &str) -> Result<Vec<WebViewCookie>, WebViewError>;
 
     /// 关闭视图并释放后端。
     fn close(&mut self);
@@ -175,6 +204,26 @@ mod tests {
         assert!(!is_media_url("about:blank"));
         assert!(!is_media_url("https://parse.example/watch?u=x"));
         assert!(!is_media_url("data:video/mp4;base64,AAAA"));
+    }
+
+    #[test]
+    fn cookie_header_joins_pairs_and_skips_empty_names() {
+        let cookies = vec![
+            WebViewCookie {
+                name: "sid".to_owned(),
+                value: "abc".to_owned(),
+            },
+            WebViewCookie {
+                name: String::new(),
+                value: "ignored".to_owned(),
+            },
+            WebViewCookie {
+                name: "token".to_owned(),
+                value: String::new(),
+            },
+        ];
+        assert_eq!(cookie_header(&cookies), "sid=abc; token=");
+        assert_eq!(cookie_header(&[]), "");
     }
 
     #[test]

@@ -9,6 +9,87 @@ use rune::Align;
 fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
     let dark = theme.is_dark();
     let t = tok::theme(dark);
+    // 有系统 WebView：内嵌登录页铺满内容区，工具栏只留「完成登录 / 外部浏览器 / 返回」。
+    if let Some(session) = web.session.as_ref()
+        && let Some(overlay) = session.overlay()
+    {
+        let note = if web.note.is_empty() {
+            pholix_ui::t!("app.web_embed_hint").to_owned()
+        } else {
+            web.note.clone()
+        };
+        let height = rune::memo::window_size().map_or(480.0, |(_, h)| (h - 150.0).max(240.0));
+        let page = col()
+            .key("web-embed")
+            .w_full()
+            .h_full()
+            .fill(t.bg)
+            .gap(10.0)
+            .px(16.0)
+            .py(16.0)
+            .child(
+                row()
+                    .key("web-embed-bar")
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        text(pholix_ui::t!("app.web_title").to_owned())
+                            .key("web-title")
+                            .grow(1.0)
+                            .max_lines(1)
+                            .font(type_::BODY)
+                            .color(t.text),
+                    )
+                    .child(pholix_ui::tap_button(
+                        pholix_ui::t!("app.web_complete"),
+                        "web-complete".to_owned(),
+                        theme,
+                        pholix_ui::Tap::WebComplete,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        pholix_ui::t!("app.web_external"),
+                        "web-external".to_owned(),
+                        theme,
+                        pholix_ui::Tap::WebExternal,
+                    ))
+                    .child(pholix_ui::tap_button(
+                        pholix_ui::t!("app.back"),
+                        "web-close".to_owned(),
+                        theme,
+                        pholix_ui::Tap::WebClose,
+                    )),
+            )
+            .child(
+                text(web.url.clone())
+                    .key("web-url")
+                    .w_full()
+                    .max_lines(1)
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            )
+            .child(
+                text(note)
+                    .key("web-hint")
+                    .w_full()
+                    .wrap()
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            )
+            .child(
+                el().key("web-login-host")
+                    .w_full()
+                    .h(height)
+                    .radius(12.0)
+                    .child(overlay),
+            );
+        return page;
+    }
+    let hint = if web.note.is_empty() {
+        pholix_ui::t!("app.web_hint").to_owned()
+    } else {
+        web.note.clone()
+    };
     let body = col()
         .key("web")
         .w_full()
@@ -20,8 +101,10 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
                 .color(t.text),
         )
         .child(
-            text(pholix_ui::t!("app.web_hint"))
+            text(hint)
                 .key("web-hint")
+                .w_full()
+                .wrap()
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         )

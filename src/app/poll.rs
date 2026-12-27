@@ -158,6 +158,7 @@ fn poll_web_page(state: &mut AppState) -> bool {
         state.start_web_parse(&jxs, &url, &VodResult::default());
         dirty = true;
     }
+    dirty |= state.poll_web_session();
     dirty |= state.poll_web_parse();
     if state.screen != Screen::Player && state.web_parse.is_some() {
         state.close_web_parse();

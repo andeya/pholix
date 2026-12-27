@@ -630,6 +630,7 @@ impl AppState {
     pub(crate) fn tap_web(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
             pholix_ui::Tap::WebClose => self.close_web(),
+            pholix_ui::Tap::WebComplete => self.complete_web_login(),
             _ => false,
         }
     }

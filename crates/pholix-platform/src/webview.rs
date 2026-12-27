@@ -1,14 +1,18 @@
-//! 网页解析用的系统 WebView：把系统的 WebView 挂到 Rune 的 `NativeView` 上。
+//! 内嵌网页用的系统 WebView：把系统的 WebView 挂到 Rune 的 `NativeView` 上。
 //!
-//! macOS / Windows / Linux / iOS 共用 `wry` 的子视图模式（`build_as_child`）：
+//! 后端直接用 Tauri 的 WebView 库 `wry`（与 Tauri 自身同一实现，`build_as_child` 子视图模式）：
 //! - **macOS / Windows / Linux**：`NSView` / `HWND` / WebKitGTK 原生子视图。
 //! - **iOS**：`rune::NativeView` 通过 `HasWindowHandle`（`UiKitWindowHandle`）暴露容器
 //!   `UIView`，wry 走 `wkwebview::new_as_child` 的 UiKit 分支，导航拦截由
 //!   `WKNavigationDelegate` 提供。
 //!
+//! 调用方必须先确认 `NativeView::in_window()` 为真再调用 [`mount`]：wry 在 macOS 上要求
+//! 容器已经挂进窗口（`ns_view.window()` 非空），首帧之前挂载会 panic；Rune 文档也把
+//! `in_window()` 标为构造 WKWebView / wry 子视图的前置条件。
+//!
 //! 不支持的两条路径返回 [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开
-//! 解析页 + 手动回填地址」，差异记在 `docs/architecture.md` §6.9 与平台矩阵：
-//! - **Android**：拦截 iframe 导航要 `WebViewClient` 子类，必须写 Java（违反 §1），
+//! 页面 + 手动回填 Cookie」，差异记在 `docs/architecture.md` §6.9 与平台矩阵：
+//! - **Android**：wry 的 Android 后端需要 Kotlin 胶水与 `WebViewClient` 子类（违反 §1），
 //!   轮询 `getUrl()` 也读不到跨域 iframe 的最终地址；
 //! - **Web**：浏览器里跨域 iframe 的地址不可读（同源策略）。
 
@@ -67,7 +71,7 @@ pub fn unsupported() -> WebViewError {
 mod system {
     use std::sync::mpsc::{Receiver, channel};
 
-    use pholix_webview::{WebViewError, WebViewHost};
+    use pholix_webview::{WebViewCookie, WebViewError, WebViewHost};
 
     /// `wry` 的 WebView 挂在 Rune 的 `NativeView` 容器里：容器的尺寸由 Rune 布局决定，
     /// 子视图自动铺满，所以这里不需要自己算矩形。
@@ -116,8 +120,22 @@ mod system {
             self.inbox.try_recv().ok()
         }
 
+        fn cookies_for_url(&self, url: &str) -> Result<Vec<WebViewCookie>, WebViewError> {
+            let cookies = self
+                .webview
+                .cookies_for_url(url)
+                .map_err(|error| WebViewError::Failed(format!("读取网页登录信息失败：{error}")))?;
+            Ok(cookies
+                .into_iter()
+                .map(|cookie| WebViewCookie {
+                    name: cookie.name().to_owned(),
+                    value: cookie.value().to_owned(),
+                })
+                .collect())
+        }
+
         fn close(&mut self) {
-            // 容器由 Rune 持有；把 WebView 从视图树里摘下来即释放后端。
+            // 容器由 Rune 持有；先隐藏，随后宿主丢弃 `SystemWebView` 时 wry 释放 WebView。
             let _ = self.webview.set_visible(false);
         }
     }

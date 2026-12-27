@@ -266,7 +266,7 @@ fn install_session_cookie(
     let set_cookie_client = client;
     let session_open = Function::new(ctx.clone(), move || -> u64 {
         let Ok(client) =
-            pholix_net::http::HttpClient::new(&pholix_net::http::ClientConfig::default())
+            pholix_net::http::HttpClient::new_isolated(&pholix_net::http::ClientConfig::default())
         else {
             return 0;
         };

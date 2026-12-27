@@ -10,11 +10,66 @@ impl AppState {
             if self.screen != Screen::Web {
                 self.web_back = self.screen;
             }
-            self.web = Some(WebState { url });
+            if let Some(mut previous) = self.web.take()
+                && let Some(session) = previous.session.as_mut()
+            {
+                session.close();
+            }
+            // 有系统 WebView 后端的平台内嵌登录页；不支持的平台退回外部浏览器提示页。
+            let session = crate::webparse::WebLogin::start(&url).ok();
+            self.web = Some(WebState {
+                url,
+                session,
+                note: String::new(),
+            });
             self.screen = Screen::Web;
             dirty = true;
         }
         dirty
+    }
+
+    /// 每帧推进内嵌登录页：首帧后挂载 WebView；挂载失败时退回外部浏览器提示页并写明原因。
+    pub(crate) fn poll_web_session(&mut self) -> bool {
+        let Some(web) = self.web.as_mut() else {
+            return false;
+        };
+        let Some(session) = web.session.as_mut() else {
+            return false;
+        };
+        session.poll();
+        if let Some(error) = session.take_error() {
+            session.close();
+            web.session = None;
+            web.note = error;
+            return true;
+        }
+        false
+    }
+
+    /// 登录页「完成登录」：读回 WebView 的 Cookie 写进共享 Cookie 罐；没读到就留在页面提示。
+    pub(crate) fn complete_web_login(&mut self) -> bool {
+        let Some(web) = self.web.as_mut() else {
+            return false;
+        };
+        let Some(session) = web.session.as_ref() else {
+            return false;
+        };
+        match session.cookies() {
+            Ok(cookies) => {
+                let saved = store_login_cookies(&web.url, &cookies);
+                if saved == 0 {
+                    web.note = pholix_ui::t!("app.web_no_cookies").to_owned();
+                    return true;
+                }
+                self.push_log(pholix_ui::tf!("app.web_saved", ("count", &saved)));
+                self.close_web();
+                true
+            }
+            Err(error) => {
+                web.note = pholix_ui::tf!("app.web_save_failed", ("error", &error.to_string()));
+                true
+            }
+        }
     }
     /// 收下 `/spider-api /play` 的播放地址并起播。
     pub(crate) fn poll_spider_play(&mut self) -> bool {
@@ -54,7 +109,11 @@ impl AppState {
         if self.screen != Screen::Web {
             return false;
         }
-        self.web = None;
+        if let Some(mut web) = self.web.take()
+            && let Some(session) = web.session.as_mut()
+        {
+            session.close();
+        }
         self.screen = self.web_back;
         true
     }
@@ -98,6 +157,14 @@ impl AppState {
             self.start_player(&url, &header, false);
             return true;
         }
+        if let Some(error) = job.take_error() {
+            self.close_web_parse();
+            self.set_error(pholix_ui::tf!(
+                "player.parse_unavailable",
+                ("reason", &error)
+            ));
+            return true;
+        }
         if job.expired() {
             self.close_web_parse();
             self.set_error(pholix_ui::t!("player.parse_timeout"));
@@ -111,5 +178,55 @@ impl AppState {
             job.close();
         }
         self.web_parse_header.clear();
+    }
+}
+
+/// 把 WebView 读到的 Cookie 写进进程级共享 Cookie 罐，返回写入的条数。
+///
+/// 逐条写：`CookieJar::add_cookie_str` 解析的是单条 `Set-Cookie`，把 `a=1; b=2` 整串塞进去
+/// 只会记住第一条。
+pub(crate) fn store_login_cookies(url: &str, cookies: &[pholix_webview::WebViewCookie]) -> usize {
+    cookies
+        .iter()
+        .filter(|cookie| !cookie.name.is_empty())
+        .filter(|cookie| {
+            pholix_net::http::add_shared_cookie(url, &format!("{}={}", cookie.name, cookie.value))
+        })
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    #[test]
+    fn login_cookies_are_saved_into_the_shared_jar() {
+        let url = "https://login-cookie-test.example/";
+        let cookies = vec![
+            pholix_webview::WebViewCookie {
+                name: "sid".to_owned(),
+                value: "abc".to_owned(),
+            },
+            pholix_webview::WebViewCookie {
+                name: "token".to_owned(),
+                value: "t1".to_owned(),
+            },
+            pholix_webview::WebViewCookie {
+                name: String::new(),
+                value: "ignored".to_owned(),
+            },
+        ];
+        assert_eq!(store_login_cookies(url, &cookies), 2);
+        let header = pholix_net::http::shared_cookies(url);
+        assert!(header.contains("sid=abc"), "{header}");
+        assert!(header.contains("token=t1"), "{header}");
+        assert_eq!(store_login_cookies(url, &[]), 0);
+        assert_eq!(
+            store_login_cookies(url, &[cookies[2].clone()]),
+            0,
+            "空名 Cookie 不计入保存条数"
+        );
     }
 }

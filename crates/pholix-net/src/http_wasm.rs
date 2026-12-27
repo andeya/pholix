@@ -148,6 +148,17 @@ pub struct HttpClient {
     headers: Vec<HeaderRule>,
 }
 
+/// 与原生端同签名：浏览器没有共享 Cookie 罐可写。
+pub fn add_shared_cookie(_url: &str, _cookie: &str) -> bool {
+    false
+}
+
+/// 与原生端同签名：浏览器读不到脚本注入的 Cookie。
+#[must_use]
+pub fn shared_cookies(_url: &str) -> String {
+    String::new()
+}
+
 impl HttpClient {
     /// 浏览器没有可预先校验的 DNS/代理配置，因此不会失败。
     ///
@@ -168,6 +179,14 @@ impl HttpClient {
     /// 浏览器不允许脚本注入跨站 Cookie。
     pub fn add_cookie(&self, _url: &str, _cookie: &str) -> bool {
         false
+    }
+
+    /// 与原生端同签名：浏览器没有可写的共享 Cookie 罐。
+    ///
+    /// # Errors
+    /// 当前实现不会返回错误。
+    pub fn new_isolated(config: &ClientConfig) -> Result<Self, NetError> {
+        Self::new(config)
     }
 
     /// 执行请求并读完全部正文。

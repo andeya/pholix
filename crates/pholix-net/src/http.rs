@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, ClientBuilder, RequestBuilder};
@@ -231,14 +231,61 @@ struct ProxyClients {
     no_redirect: Client,
 }
 
+/// 进程级共享 Cookie 罐：WebView 登录后写进来，catalog / JS / Python / Jar 插件默认共用，
+/// 这样登录一次，后续插件请求和 `getCookie` 都能带上登录态。
+fn shared_cookie_jar() -> &'static Arc<reqwest::cookie::Jar> {
+    static JAR: OnceLock<Arc<reqwest::cookie::Jar>> = OnceLock::new();
+    JAR.get_or_init(|| Arc::new(reqwest::cookie::Jar::default()))
+}
+
+/// 把一条 `name=value; ...` Cookie 写进共享罐（`url` 决定作用域）。
+pub fn add_shared_cookie(url: &str, cookie: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let cookie = cookie.trim();
+    if cookie.is_empty() {
+        return false;
+    }
+    shared_cookie_jar().add_cookie_str(cookie, &url);
+    true
+}
+
+/// 读取某个 URL 在共享罐里的 Cookie 请求头值（没有则为空串）。
+#[must_use]
+pub fn shared_cookies(url: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return String::new();
+    };
+    shared_cookie_jar()
+        .cookies(&url)
+        .and_then(|value| value.to_str().ok().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 impl HttpClient {
+    /// 普通客户端：默认共享进程级 Cookie 罐（登录态跨插件生效）。
+    ///
     /// # Errors
     /// DNS/IP、TLS 或头配置非法时返回错误。
     pub fn new(config: &ClientConfig) -> Result<Self, NetError> {
+        Self::with_jar(config, shared_cookie_jar().clone())
+    }
+
+    /// 独立 Cookie 罐的客户端：插件 `session()` 等需要隔离登录态的会话使用。
+    ///
+    /// # Errors
+    /// DNS/IP、TLS 或头配置非法时返回错误。
+    pub fn new_isolated(config: &ClientConfig) -> Result<Self, NetError> {
+        Self::with_jar(config, Arc::new(reqwest::cookie::Jar::default()))
+    }
+
+    fn with_jar(
+        config: &ClientConfig,
+        shared: Arc<reqwest::cookie::Jar>,
+    ) -> Result<Self, NetError> {
         validate_hosts(config)?;
-        let jar = config
-            .cookie_store
-            .then(|| Arc::new(reqwest::cookie::Jar::default()));
+        let jar = config.cookie_store.then_some(shared);
         let redirect = builder(config, true, jar.clone(), None)?
             .build()
             .map_err(NetError::request)?;
@@ -540,6 +587,21 @@ mod tests {
         assert!(!client.add_cookie("https://a.example/", " "));
         let clone = client.clone();
         assert_eq!(clone.cookies("https://a.example/"), "sid=1");
+    }
+
+    #[test]
+    fn default_clients_share_the_cookie_jar_but_isolated_clients_do_not() {
+        let url = "https://shared.example/";
+        assert!(add_shared_cookie(url, "sid=shared; Path=/"));
+        let a = HttpClient::new(&ClientConfig::default()).unwrap();
+        let b = HttpClient::new(&ClientConfig::default()).unwrap();
+        assert_eq!(a.cookies(url), "sid=shared");
+        assert_eq!(b.cookies(url), "sid=shared");
+        assert_eq!(shared_cookies(url), "sid=shared");
+        let isolated = HttpClient::new_isolated(&ClientConfig::default()).unwrap();
+        assert_eq!(isolated.cookies(url), "");
+        assert!(!add_shared_cookie("not a url", "sid=1"));
+        assert!(!add_shared_cookie(url, "  "));
     }
 
     #[test]
