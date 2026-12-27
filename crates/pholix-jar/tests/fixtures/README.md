@@ -34,5 +34,13 @@ cp out/classes.dex catvod-demo.dex
 `com.github.catvod.utils.Json` 的 `link`/`safeString`/`isObj`/`isEmpty`。`@SerializedName` 注解类只作编译桩放进 `--lib`。
 `com.google.gson.*`、`android.net.Uri`、`android.os.*`、`com.github.catvod.utils.Json` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
 
+`catvod-net.dex` 只含 `com.github.catvod.spider.CatvodNetDemo`（源码 `net-demo.java.txt`），
+端到端验证 CatVod 宿主工具：`com.github.catvod.utils.Crypto`（`md5`/`sha256`/`randomUrlSafe`/`aes` GCM 与 CBC/
+`decryptAesCbc`/`newDigest`）、`com.github.catvod.utils.Local`（set/get/delete 内存存储）、
+`com.github.catvod.utils.UriUtil`（`resolve`/`scheme`/`host`/`path`/`stripQueryAndFragment`/`getName`）与
+`com.github.catvod.net.Net`（`get`/`get(url, headers)`/`post`/`req`/`json`/`session`/`cached`/`peek`/
+`invalidateCache`/`setCookie`/`getCookie`/`close`，请求打到测试内的本地 HTTP 服务）。
+`Crypto`/`Local`/`UriUtil`/`Net`、`android.util.Base64`、`com.google.gson.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
+
 `real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：
 `PHOLIX_TEST_JAR=<jar 路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。
