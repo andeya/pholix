@@ -74,6 +74,9 @@ impl AppState {
     pub(crate) fn activate_playback(&mut self) -> bool {
         match self.screen {
             Screen::Player => {
+                if self.player_remote_menu.is_some() {
+                    return self.activate_player_remote_menu();
+                }
                 let Some(clip) = self.media.as_ref() else {
                     return false;
                 };

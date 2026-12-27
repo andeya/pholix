@@ -289,6 +289,8 @@ fn loading(theme: &pholix_ui::Theme, title: &str) -> El {
 /// 应用根：在完整画布上铺页面背景，再按宿主的安全区（刘海/状态栏/底部横条）内缩内容，
 /// 这样每个页面都不用各自处理 iOS 状态栏与 Web 端的环境变量。
 pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    // 桌面/Web：鼠标悬在任何可点元素上都变小手；触屏与电视没有指针，不受影响。
+    cx.press_cursor(rune::Cursor::Pointer);
     let dark = theme_dark(state.settings.theme(), cx.system_dark());
     let [top, right, bottom, left] = cx.safe_area();
     let background = pholix_ui::theme::page_background(dark);
@@ -370,7 +372,11 @@ fn app_shell(state: &AppState, theme: &pholix_ui::Theme, content: El) -> El {
         .h_full()
         .child(content);
     let mut shell = row().key("app-shell").w_full().h_full().items_start();
-    shell = shell.child(pholix_ui::nav_rail(active, theme));
+    shell = shell.child(pholix_ui::nav_rail(
+        active,
+        theme,
+        state.brand_icon.as_ref(),
+    ));
     shell = shell.child(body);
     shell
 }
@@ -1475,6 +1481,84 @@ fn player_error_panel(state: &AppState, message: &str, theme: &pholix_ui::Theme)
     panel.child(actions)
 }
 
+/// 电视遥控播放页菜单：浮在舞台右侧的纵向按键列表，聚焦项描边高亮。
+fn player_remote_menu_layer(
+    state: &AppState,
+    cursor: usize,
+    theme: &pholix_ui::Theme,
+    stage_height: f32,
+) -> El {
+    let pal = theme.tv();
+    let items = super::player_remote::player_remote_items(state);
+    let list_max_h = (stage_height - 96.0).max(120.0);
+    let mut list = col()
+        .key("player-remote-list")
+        .w_full()
+        .gap(8.0)
+        .max_h(list_max_h)
+        .scroll(rune::ScrollSpec::default());
+    for (index, (label, tap)) in items.iter().enumerate() {
+        let selected = index == cursor;
+        list = list.child(
+            row()
+                .key(format!("player-remote-{index}"))
+                .w_full()
+                .h(48.0)
+                .px(14.0)
+                .items_center()
+                .radius(pholix_ui::tv::RADIUS_CARD)
+                .fill(if selected {
+                    pal.fill_focus
+                } else {
+                    pal.fill_normal
+                })
+                .border(
+                    if selected {
+                        pholix_ui::tv::Palette::focus_width(true)
+                    } else {
+                        0.0
+                    },
+                    pal.stroke_focus,
+                )
+                .child(
+                    text(label.clone())
+                        .font(pholix_ui::tv::label_style())
+                        .color(if selected { pal.ink } else { pal.ink_muted })
+                        .max_lines(1),
+                )
+                .on_press(theme.press(*tap)),
+        );
+    }
+    row()
+        .key("player-remote-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .justify_end()
+        .items_center()
+        .pr(16.0)
+        .child(
+            col()
+                .key("player-remote-panel")
+                .w(300.0)
+                .gap(10.0)
+                .px(12.0)
+                .py(12.0)
+                .radius(pholix_ui::tv::RADIUS_SHEET)
+                .fill(Color::BLACK.alpha(0.72))
+                .border(1.0, Color::WHITE.alpha(0.18))
+                .child(list)
+                .child(
+                    text(pholix_ui::t!("player.remote_hint"))
+                        .key("player-remote-hint")
+                        .w_full()
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(Color::WHITE.alpha(0.56)),
+                ),
+        )
+}
+
 fn player_no_picture_notice(buffering: bool, theme: &pholix_ui::Theme) -> El {
     let mut column = col()
         .items_center()
@@ -1638,6 +1722,9 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     let picture = video_picture_available();
     surface = if picture {
         surface.video(clip, fit)
+    } else if state.error.is_some() {
+        // 错误层已经说明了问题；底下的「无法显示画面」提示不再叠出来制造两层字。
+        surface
     } else {
         surface.child(player_no_picture_notice(buffering, &theme))
     };
@@ -1701,6 +1788,15 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 .center()
                 .child(player_error_panel(state, message, &theme)),
         );
+    }
+    // 电视遥控菜单浮在最上层：出错时也能用方向键重试/换源/返回。
+    if let Some(cursor) = state.player_remote_menu {
+        stage = stage.child(player_remote_menu_layer(
+            state,
+            cursor,
+            &theme,
+            stage_height,
+        ));
     }
     if state.player_controls_visible {
         stage = stage

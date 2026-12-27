@@ -74,7 +74,7 @@ impl AppState {
             self.player_controls_at = -1.0;
             return changed;
         }
-        if !playing || self.player_more {
+        if !playing || self.player_more || self.player_remote_menu.is_some() {
             let changed = !self.player_controls_visible;
             self.player_controls_visible = true;
             self.player_controls_at = now;

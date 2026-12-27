@@ -72,13 +72,6 @@ impl AppState {
             &std::collections::BTreeMap::new(),
         );
     }
-    /// 首页标志：与壁纸共用图片队列。
-    pub(crate) fn queue_logo(&mut self, logo: &str) {
-        if logo.trim().is_empty() {
-            return;
-        }
-        self.enqueue_cover(CoverSlot::Logo, logo, &std::collections::BTreeMap::new());
-    }
     /// 当前直播分组的台标入队；换组时先 `reset_covers` 丢弃旧结果。
     pub(crate) fn queue_live_covers(&mut self) {
         let Some(live) = self.live.as_ref() else {
@@ -130,7 +123,7 @@ impl AppState {
             CoverSlot::History(_) => self.screen == Screen::History,
             CoverSlot::Favorite(_) => self.screen == Screen::Favorites,
             CoverSlot::HomeHistory(_) | CoverSlot::HomeShelf(_) => self.screen == Screen::Home,
-            CoverSlot::Wall | CoverSlot::Logo => true,
+            CoverSlot::Wall => true,
         }
     }
     /// 解码好的封面写进对应槽位。
@@ -163,10 +156,6 @@ impl AppState {
             CoverSlot::HomeShelf(flat) => self.store_home_shelf_cover(flat, image),
             CoverSlot::Wall => {
                 self.home.set_wall(image);
-                true
-            }
-            CoverSlot::Logo => {
-                self.home.set_logo(image);
                 true
             }
         }

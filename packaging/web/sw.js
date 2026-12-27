@@ -1,6 +1,6 @@
 // Pholix 离线缓存：同源 GET 先回缓存，再在后台更新；其余请求直接放行。
 const CACHE = "pholix-v1";
-const CORE = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
+const CORE = ["./", "./index.html", "./manifest.webmanifest", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -12,6 +12,11 @@ pub(crate) fn setup(state: &mut AppState, waker: Waker) {
         install_web_handler(state.web_tx.clone(), waker.clone());
         install_toast_handler();
     }
+    // 品牌图标：侧栏品牌块与首页页头共用同一张，全应用只此一个 logo。
+    let brand =
+        rune::ImageCache::new(waker.clone()).load(&include_bytes!("../../assets/icon-256.png")[..]);
+    state.home.set_logo(brand.clone());
+    state.brand_icon = Some(brand);
     state.wake = Wake(Some(waker));
 }
 

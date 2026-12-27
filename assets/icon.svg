@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 1024 1024">
+  <!-- macOS 图标网格：824×824 圆角方形（半径 185.4）居中，四周留 100 透明。
+       不符合这个形状，macOS Dock 会给图标套一层白底圆角板。 -->
   <defs>
     <linearGradient id="field" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#312e81"/>
@@ -15,10 +17,10 @@
       <stop offset=".7" stop-color="#0a1220" stop-opacity="0"/>
     </radialGradient>
     <clipPath id="tile">
-      <rect width="1024" height="1024" rx="224"/>
+      <rect width="1024" height="1024" rx="185.4"/>
     </clipPath>
   </defs>
-  <g clip-path="url(#tile)">
+  <g transform="translate(100 100) scale(0.8046875)" clip-path="url(#tile)">
     <rect width="1024" height="1024" fill="url(#field)"/>
     <rect width="1024" height="1024" fill="url(#light)"/>
     <rect width="1024" height="1024" fill="url(#shade)"/>

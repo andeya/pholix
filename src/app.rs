@@ -29,6 +29,7 @@ mod live;
 mod open_url;
 mod playback;
 mod player;
+mod player_remote;
 mod poll;
 mod services;
 mod setup;
@@ -402,6 +403,8 @@ pub struct AppState {
     list_pages: i64,
     list_append: bool,
     taps: pholix_ui::Taps,
+    /// 侧栏品牌图标：启动时解码一次，取代原先的字母占位块。
+    brand_icon: Option<rune::Image>,
     error: Option<String>,
     /// 供网页遥控 `/log/info` 查看的最近日志；越旧越靠前，最多 [`LOG_CAPACITY`] 条。
     logs: std::collections::VecDeque<String>,
@@ -421,6 +424,8 @@ pub struct AppState {
     live_wait_started: i64,
     /// 播放页高级设置面板是否展开；默认只显示常用控制，避免首屏控件堆叠。
     player_more: bool,
+    /// 电视遥控菜单的光标；`None` 表示菜单收起。
+    player_remote_menu: Option<usize>,
     /// 播放页控件是否可见：播放中 3 秒无操作后隐藏，任意按键/点击/暂停时恢复。
     player_controls_visible: bool,
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
@@ -699,7 +704,6 @@ impl Default for AppState {
                 state.remember_config(&config);
                 state.refresh_home_history();
                 state.queue_wall(&config.wallpaper);
-                state.queue_logo(&config.logo);
                 if state.home.sites().is_empty() && absent {
                     // 测试不发起真实网络请求；零配置路径由后台线程与单测覆盖。
                     if !cfg!(test) {
@@ -1305,6 +1309,26 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.screen = Screen::Player;
                 s.fallback_exhausted = true;
                 s.error = Some(pholix_ui::t!("player.no_fallback_source").to_owned());
+            }),
+            // 电视遥控播放页菜单：方向键上下选择、Enter 执行、Esc 收起。
+            ("player-remote", |s: &mut AppState| {
+                s.detail = Some(DetailState::new(pholix_core::model::Vod {
+                    vod_name: "示例影片".to_owned(),
+                    vod_play_from: "线路A$$$线路B".to_owned(),
+                    vod_play_url:
+                        "第1集$https://example.com/1.m3u8$$$第1集$https://example.com/b1.m3u8"
+                            .to_owned(),
+                    ..pholix_core::model::Vod::default()
+                }));
+                s.detail_back = Screen::Detail;
+                s.player_back = Screen::Detail;
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.subtitle_on = true;
+                s.danmaku_on = true;
+                s.player_remote_menu = Some(2);
             }),
             // 取证：播放页「音轨翻译」面板（状态、目标语言、接线后的字幕层）。
             ("voice-subtitle", |s: &mut AppState| {

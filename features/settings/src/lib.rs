@@ -610,23 +610,19 @@ const ROW_LANGUAGE: usize = 42;
 const ROW_AUTO_UPDATE: usize = 43;
 const ROW_CHECK_UPDATE: usize = 44;
 const ROW_SOURCES: usize = 45;
-/// 内容源组里的「高级设置」入口：直播/弹幕/字体/翻译语言/UA 收进独立子页。
-const ROW_ADVANCED: usize = 46;
 
-/// 设置一级分组：一级只有这四行，原 45 个设置项按组进入子页。
+/// 设置一级分组：一级只有这四行，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
     #[default]
     Main,
-    /// 播放与字幕：弹幕、字幕、倍速、画面比例与字号位置。
+    /// 播放与字幕：播放行为、画面/字幕/弹幕样式、字体、翻译语言与弹幕匹配。
     Playback,
-    /// 内容源：片源管理、配置地址、字幕/弹幕源与翻译服务（≤10 行）。
+    /// 内容源：片源管理、配置地址、直播、字幕/弹幕源与翻译服务。
     Sources,
-    /// 高级设置：直播、弹幕加载策略、字体、翻译语言与 User-Agent。
-    Advanced,
-    /// 数据与同步：备份恢复、清空、无痕、投屏与遥控。
+    /// 数据与同步：备份恢复、清空记录与无痕。
     Data,
-    /// 关于：主题、语言、更新、插件。
+    /// 通用：主题、语言、投屏与遥控、更新、插件与 User-Agent。
     About,
 }
 
@@ -638,8 +634,8 @@ const MAIN_PAGES: [SettingsPage; 4] = [
     SettingsPage::About,
 ];
 
-/// 播放与字幕组（顺序即组页内顺序）。
-const PAGE_PLAYBACK: [usize; 13] = [
+/// 播放与字幕组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式 → 字体与翻译 → 弹幕匹配。
+const PAGE_PLAYBACK: [usize; 21] = [
     ROW_DANMAKU,
     ROW_SUBTITLE,
     ROW_SPEED,
@@ -653,56 +649,51 @@ const PAGE_PLAYBACK: [usize; 13] = [
     ROW_DANMAKU_SCROLL,
     ROW_DANMAKU_TOP,
     ROW_DANMAKU_BOTTOM,
-];
-
-/// 内容源组：一级只放用户会改的东西（配置地址收进高级）。
-const PAGE_SOURCES: [usize; 7] = [
-    ROW_SOURCES,
-    ROW_RELOAD_CONFIG,
-    ROW_SUBTITLE_SITES,
-    ROW_SUBTITLE_KEYS,
-    ROW_TRANSLATION_SERVICES,
-    ROW_DANMAKU_API,
-    ROW_ADVANCED,
-];
-
-/// 高级设置组：直播、弹幕加载、字体、翻译语言、User-Agent、配置地址。
-const PAGE_ADVANCED: [usize; 14] = [
-    ROW_CONFIG_URL,
-    ROW_LIVE_ACROSS,
-    ROW_LIVE_CHANGE,
-    ROW_LIVE_INVERT,
-    ROW_BOOT_LIVE,
-    ROW_DANMAKU_LOAD,
-    ROW_DANMAKU_AUTO,
-    ROW_DANMAKU_SPIDER_FIRST,
     ROW_SUBTITLE_FONT,
     ROW_SUBTITLE_FONT_RESET,
     ROW_DANMAKU_FONT,
     ROW_DANMAKU_FONT_RESET,
     ROW_TRANSLATE_LANG,
-    ROW_USER_AGENT,
+    ROW_DANMAKU_LOAD,
+    ROW_DANMAKU_AUTO,
+    ROW_DANMAKU_SPIDER_FIRST,
 ];
 
-/// 数据与同步组。
-const PAGE_DATA: [usize; 8] = [
+/// 内容源组：片源与配置 → 直播 → 字幕/弹幕源与翻译服务。
+const PAGE_SOURCES: [usize; 11] = [
+    ROW_SOURCES,
+    ROW_RELOAD_CONFIG,
+    ROW_CONFIG_URL,
+    ROW_LIVE_ACROSS,
+    ROW_LIVE_CHANGE,
+    ROW_LIVE_INVERT,
+    ROW_BOOT_LIVE,
+    ROW_SUBTITLE_SITES,
+    ROW_SUBTITLE_KEYS,
+    ROW_TRANSLATION_SERVICES,
+    ROW_DANMAKU_API,
+];
+
+/// 数据与同步组：只有数据本身（备份、清空、无痕）。
+const PAGE_DATA: [usize; 5] = [
     ROW_EXPORT_BACKUP,
     ROW_IMPORT_BACKUP,
     ROW_CLEAR_HISTORY,
     ROW_CLEAR_FAVORITES,
     ROW_INCOGNITO,
+];
+
+/// 通用组：外观与语言、投屏与遥控、更新、插件、User-Agent。
+const PAGE_ABOUT: [usize; 9] = [
+    ROW_THEME,
+    ROW_LANGUAGE,
     ROW_CAST,
     ROW_CAST_RECEIVE,
     ROW_REMOTE,
-];
-
-/// 关于组。
-const PAGE_ABOUT: [usize; 5] = [
-    ROW_THEME,
-    ROW_LANGUAGE,
     ROW_AUTO_UPDATE,
     ROW_CHECK_UPDATE,
     ROW_PLUGINS,
+    ROW_USER_AGENT,
 ];
 
 /// 组页包含的行号。
@@ -711,7 +702,6 @@ fn rows_of(page: SettingsPage) -> &'static [usize] {
         SettingsPage::Main => &[],
         SettingsPage::Playback => &PAGE_PLAYBACK,
         SettingsPage::Sources => &PAGE_SOURCES,
-        SettingsPage::Advanced => &PAGE_ADVANCED,
         SettingsPage::Data => &PAGE_DATA,
         SettingsPage::About => &PAGE_ABOUT,
     }
@@ -731,7 +721,6 @@ fn page_of_row(row: usize) -> Option<SettingsPage> {
     [
         SettingsPage::Playback,
         SettingsPage::Sources,
-        SettingsPage::Advanced,
         SettingsPage::Data,
         SettingsPage::About,
     ]
@@ -745,7 +734,6 @@ fn page_label(page: SettingsPage) -> &'static str {
         SettingsPage::Main => pholix_ui::t!("settings.title"),
         SettingsPage::Playback => pholix_ui::t!("settings.group_playback"),
         SettingsPage::Sources => pholix_ui::t!("settings.group_sources"),
-        SettingsPage::Advanced => pholix_ui::t!("settings.advanced"),
         SettingsPage::Data => pholix_ui::t!("settings.group_data"),
         SettingsPage::About => pholix_ui::t!("settings.group_about"),
     }
@@ -810,17 +798,12 @@ impl SettingsState {
         true
     }
 
-    /// 返回上一层：高级 → 内容源 → 一级；一级再返回交给外壳回「我的」。
+    /// 返回上一层：组页 → 一级；一级再返回交给外壳回「我的」。
     pub fn back_page(&mut self) -> bool {
         if self.page == SettingsPage::Main {
             return false;
         }
-        let parent = if self.page == SettingsPage::Advanced {
-            SettingsPage::Sources
-        } else {
-            SettingsPage::Main
-        };
-        self.open_subpage(parent)
+        self.open_subpage(SettingsPage::Main)
     }
 
     /// 当前设置项的元素键：一级是分组行，组页是 `setting-<行号>`。
@@ -1202,9 +1185,6 @@ impl SettingsState {
         let Some(row) = self.cursor_row() else {
             return false;
         };
-        if row == ROW_ADVANCED {
-            return self.open_subpage(SettingsPage::Advanced);
-        }
         if is_destructive(row) && self.armed != Some(row) {
             self.armed = Some(row);
             self.action = None;
@@ -3601,45 +3581,107 @@ mod tests {
     }
 
     #[test]
-    fn sources_page_stays_short_and_opens_advanced() {
+    fn every_row_lands_in_exactly_one_group_without_nested_pages() {
         let mut state = SettingsState::new(Settings::default());
-        assert!(state.open_group(1));
-        assert_eq!(state.page(), SettingsPage::Sources);
-        assert!(
-            rows_of(state.page()).len() <= 10,
-            "内容源子页首屏 ≤10 行，实际 {}",
-            rows_of(state.page()).len()
-        );
-        assert!(rows_of(state.page()).contains(&ROW_ADVANCED));
-        assert!(
-            !rows_of(state.page()).contains(&ROW_CONFIG_URL),
-            "配置地址属于高级设置，不出现在内容源首屏"
-        );
-        assert!(
-            rows_of(SettingsPage::Advanced).contains(&ROW_CONFIG_URL),
-            "配置地址收进高级设置"
-        );
-        // 走到「高级设置」行并 Enter：进入高级子页。
-        while state.cursor_row() != Some(ROW_ADVANCED) {
-            assert!(state.move_down());
+        // 四组两层：不再有「高级」子页；返回一次就回到一级。
+        for (group, page) in MAIN_PAGES.into_iter().enumerate() {
+            assert!(state.open_group(group));
+            assert_eq!(state.page(), page);
+            assert!(state.back_page());
+            assert_eq!(state.page(), SettingsPage::Main);
+            for row in rows_of(page) {
+                assert_eq!(page_of_row(*row), Some(page), "行 {row} 归属唯一组页");
+            }
         }
-        assert!(state.activate());
-        assert_eq!(state.page(), SettingsPage::Advanced);
-        for row in [ROW_USER_AGENT, ROW_LIVE_ACROSS, ROW_SUBTITLE_FONT] {
-            assert!(rows_of(state.page()).contains(&row), "高级子页应包含 {row}");
-        }
-        // 返回层级：高级 → 内容源 → 一级。
-        assert!(state.back_page());
+        assert!(!state.back_page(), "一级再返回交给外壳");
+        // 按行号选择总是切到包含它的组页。
+        assert!(state.select(ROW_CONFIG_URL));
         assert_eq!(state.page(), SettingsPage::Sources);
-        assert!(state.back_page());
-        assert_eq!(state.page(), SettingsPage::Main);
-        assert!(!state.back_page());
-        // 每行仍只有一个归属组页：直接按行号选择会切到对应页。
+        assert_eq!(state.cursor_row(), Some(ROW_CONFIG_URL));
         assert!(state.select(ROW_USER_AGENT));
-        assert_eq!(state.page(), SettingsPage::Advanced);
-        assert_eq!(state.cursor_row(), Some(ROW_USER_AGENT));
-        assert!(state.select(ROW_THEME));
         assert_eq!(state.page(), SettingsPage::About);
+        assert!(state.select(ROW_SUBTITLE_FONT));
+        assert_eq!(state.page(), SettingsPage::Playback);
+        assert!(state.select(ROW_CAST));
+        assert_eq!(state.page(), SettingsPage::About);
+        assert!(state.select(ROW_INCOGNITO));
+        assert_eq!(state.page(), SettingsPage::Data);
+    }
+
+    #[test]
+    fn groups_follow_the_same_mental_model_as_their_labels() {
+        // 播放与字幕：只放播放/画面/字幕/弹幕/字体/翻译语言与弹幕匹配。
+        for row in [
+            ROW_DANMAKU,
+            ROW_SUBTITLE,
+            ROW_SPEED,
+            ROW_PRELOAD,
+            ROW_SCALE,
+            ROW_SUBTITLE_SIZE,
+            ROW_SUBTITLE_BOTTOM,
+            ROW_DANMAKU_SIZE,
+            ROW_DANMAKU_ALPHA,
+            ROW_DANMAKU_SECONDS,
+            ROW_DANMAKU_SCROLL,
+            ROW_DANMAKU_TOP,
+            ROW_DANMAKU_BOTTOM,
+            ROW_SUBTITLE_FONT,
+            ROW_DANMAKU_FONT,
+            ROW_TRANSLATE_LANG,
+            ROW_DANMAKU_LOAD,
+            ROW_DANMAKU_AUTO,
+            ROW_DANMAKU_SPIDER_FIRST,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::Playback), "row {row}");
+        }
+        // 内容源：片源与配置、直播、字幕/弹幕源与翻译服务。
+        for row in [
+            ROW_SOURCES,
+            ROW_RELOAD_CONFIG,
+            ROW_CONFIG_URL,
+            ROW_LIVE_ACROSS,
+            ROW_LIVE_CHANGE,
+            ROW_LIVE_INVERT,
+            ROW_BOOT_LIVE,
+            ROW_SUBTITLE_SITES,
+            ROW_SUBTITLE_KEYS,
+            ROW_TRANSLATION_SERVICES,
+            ROW_DANMAKU_API,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::Sources), "row {row}");
+        }
+        // 数据与同步：只有数据。
+        for row in [
+            ROW_EXPORT_BACKUP,
+            ROW_IMPORT_BACKUP,
+            ROW_CLEAR_HISTORY,
+            ROW_CLEAR_FAVORITES,
+            ROW_INCOGNITO,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::Data), "row {row}");
+        }
+        // 通用：外观语言、投屏遥控、更新、插件、UA。
+        for row in [
+            ROW_THEME,
+            ROW_LANGUAGE,
+            ROW_CAST,
+            ROW_CAST_RECEIVE,
+            ROW_REMOTE,
+            ROW_AUTO_UPDATE,
+            ROW_CHECK_UPDATE,
+            ROW_PLUGINS,
+            ROW_USER_AGENT,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
+        }
+        // 45 个设置项都有归属，没有遗漏也没有重复。
+        let mut seen = std::collections::BTreeSet::new();
+        for page in MAIN_PAGES {
+            for row in rows_of(page) {
+                assert!(seen.insert(*row), "row {row} 重复出现");
+            }
+        }
+        assert_eq!(seen.len(), 46, "应覆盖 0..=45 共 46 行");
     }
 
     #[test]

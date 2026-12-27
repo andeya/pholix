@@ -73,6 +73,7 @@ impl AppState {
             list_pages: 0,
             list_append: false,
             taps: pholix_ui::Taps::new(),
+            brand_icon: None,
             error: None,
             logs: std::collections::VecDeque::new(),
             player_title: String::new(),
@@ -82,6 +83,7 @@ impl AppState {
             player_from_live: false,
             live_wait_started: 0,
             player_more: false,
+            player_remote_menu: None,
             player_controls_visible: true,
             player_controls_at: -1.0,
             pending_external_play: None,
@@ -432,7 +434,7 @@ impl AppState {
         self.refresh_home_history();
         self.home_menu = None;
         self.queue_wall(&config.wallpaper);
-        self.queue_logo(&config.logo);
+        // 页头 logo 用 Pholix 自己的品牌图标（在 setup 里灌入）；不展示第三方配置里的站点头像。
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
@@ -815,6 +817,10 @@ impl AppState {
         self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
     }
     pub(crate) fn back(&mut self) -> bool {
+        // 播放页遥控菜单是播放页内的一层：返回先收起它，再谈退出播放或错误层。
+        if self.screen == Screen::Player && self.close_player_remote_menu() {
+            return true;
+        }
         if self.error.take().is_some() {
             self.cancel_request();
             if self.screen == Screen::Player {

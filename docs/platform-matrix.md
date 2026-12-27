@@ -34,7 +34,7 @@
 |---|---|---|
 | Android | 模拟器实跑通过（SwiftShader Vulkan）；2026-12-27 真实 HLS 起播 `first_play_ms=12265` 并连续出帧 | 软件渲染很慢；需 `RUNE_GPU_BACKEND`/模拟器 GPU 模式为 swiftshader |
 | iOS | **模拟器不可用**：macOS 12.6 上的 iOS 16.2 模拟器启动即崩（`MTLSimSharedEvent` 无 `waitUntilSignaledValue:`，栈顶 `rune_gpu::metal::submit::pace::device::Shared`）；真机待验 | `rune::ios::view_app` 是 CAMetalLayer 宿主，`CpuFirst::Only` / `RUNE_CPU_FIRST=only` 不生效（上游限制）；多音轨/DRM 受上表限制 |
-| macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。13+ 非 Intel（或 `RUNE_CPU_FIRST=gpu`）走原生 Metal，视频正常；13+ Intel 在 Rune 自动模式下留在 CpuPainter：`video_picture_available()` 判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常 | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13 |
+| macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。2026-12-27 在 macOS 13.7.8 / Intel Iris Plus 真机启动通过：零配置拉取内置源、首页与封面正常显示（`docs/evidence/product-mac13-home-2026-12-27.png`）；13+ 非 Intel（或 `RUNE_CPU_FIRST=gpu`）走原生 Metal，视频正常；13+ Intel 在 Rune 自动模式下留在 CpuPainter：`video_picture_available()` 判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常。社区源起播在 AVFoundation 报 `no playable audio track`（自动换源已触发） | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13 |
 | Web | 构建通过，首屏在 Chrome 验证；`cargo check`/`clippy --target wasm32-unknown-unknown` 全绿 | — |
 | Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `scripts/rune-pkg.sh` |
 
@@ -44,7 +44,7 @@
 |---|---|---|
 | Android | `dist/android/*.apk`（arm64-v8a / armeabi-v7a / x86_64） | 模拟器安装 + 启动 + 首屏 |
 | iOS | `dist/ios/Pholix-ios.zip`、`Pholix.xcframework` | 模拟器安装 + 首屏 |
-| macOS | `dist/mac/Pholix.app`（`LSMinimumSystemVersion=13.0`） | 打包产物检查 plist 与二进制 `minos` 均为 13.0 |
+| macOS | `dist/mac/Pholix.app`（`LSMinimumSystemVersion=13.0`，adhoc 签名、x86_64 thin） | 打包产物检查 plist 与二进制 `minos` 均为 13.0；macOS 13.7.8 真机启动 + 零配置首页 |
 | Web | `dist/web/index.html` + `manifest.json` | Chrome 首屏 |
 | Windows / Linux | 无 | 见上 |
 

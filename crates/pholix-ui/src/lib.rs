@@ -812,11 +812,32 @@ fn nav_key(target: NavTarget) -> &'static str {
     }
 }
 
-/// 桌面/宽屏侧栏：品牌区 + 六个主导航入口；当前页高亮。
+/// 桌面/宽屏侧栏：品牌区 + 主导航入口；当前页高亮。
+///
+/// `icon` 是应用品牌图标（圆角方形）；缺失时退回字母占位块（单测/尚未解码）。
 #[must_use]
-pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
+pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Image>) -> El {
     let pal = theme.tv();
     let sidebar_width = responsive::current().sidebar_width();
+    let brand_tile = match icon {
+        Some(image) => el()
+            .key("nav-brand-icon")
+            .w(38.0)
+            .h(38.0)
+            .radius(8.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => el()
+            .w(38.0)
+            .h(38.0)
+            .radius(12.0)
+            .fill(pal.fill_focus)
+            .center()
+            .child(
+                text("P".to_owned())
+                    .font(rune::TextStyle::new(22.0, 800.0))
+                    .color(pal.ink),
+            ),
+    };
     let brand = row()
         .key("nav-brand")
         .w_full()
@@ -824,18 +845,7 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme) -> El {
         .gap(10.0)
         .px(6.0)
         .py(6.0)
-        .child(
-            el().w(38.0)
-                .h(38.0)
-                .radius(12.0)
-                .fill(pal.fill_focus)
-                .center()
-                .child(
-                    text("P".to_owned())
-                        .font(rune::TextStyle::new(22.0, 800.0))
-                        .color(pal.ink),
-                ),
-        )
+        .child(brand_tile)
         .child(
             col()
                 .gap(1.0)

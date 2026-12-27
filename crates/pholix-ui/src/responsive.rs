@@ -111,8 +111,16 @@ pub fn needs_soft_keyboard() -> bool {
 
 /// Android 大屏端（电视、横屏平板）没有可点击的侧栏与实体键盘，
 /// 首页需要一排方向键可达的顶层入口，顶层页需要可返回的返回键。
+///
+/// 桌面/无头取证可用 `PHOLIX_LEANBACK=1` 强制走电视布局，验证遥控交互。
 #[must_use]
 pub fn uses_leanback_nav() -> bool {
+    if std::env::var("PHOLIX_LEANBACK").is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0"
+    }) {
+        return true;
+    }
     leanback_nav(current(), cfg!(target_os = "android"))
 }
 

@@ -109,6 +109,9 @@ fn selection_key_services(state: &AppState) -> Option<String> {
 }
 fn selection_key_overlay(state: &AppState) -> Option<String> {
     match state.screen {
+        Screen::Player => state
+            .player_remote_menu
+            .map(|index| format!("player-remote-{index}")),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
             (Some(PickerKind::Flag), Some(detail)) => detail
                 .selected_flag_index()
@@ -219,7 +222,7 @@ fn key_down_rest(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(TranslationServicesState::move_down),
         Screen::Cast => state.cast.move_down(),
-        Screen::Player => state.adjust_player_volume(-0.1),
+        Screen::Player => key_vertical_player(state, true),
         _ => false,
     }
 }
@@ -307,7 +310,7 @@ fn key_up_rest(state: &mut AppState) -> bool {
             .as_mut()
             .is_some_and(TranslationServicesState::move_up),
         Screen::Cast => state.cast.move_up(),
-        Screen::Player => state.adjust_player_volume(0.1),
+        Screen::Player => key_vertical_player(state, false),
         _ => false,
     }
 }
@@ -431,6 +434,17 @@ fn key_horizontal_settings(state: &mut AppState, dir: Dir) -> bool {
             .as_mut()
             .is_some_and(|dialog| dialog.cycle_focused(dir.offset())),
     }
+}
+/// 播放页上下键：遥控菜单已打开时移动光标；电视遥控未打开时打开菜单；
+/// 桌面按音量 +/-。
+fn key_vertical_player(state: &mut AppState, down: bool) -> bool {
+    if state.player_remote_menu.is_some() {
+        return state.move_player_remote_menu(down);
+    }
+    if pholix_ui::responsive::uses_leanback_nav() {
+        return state.open_player_remote_menu();
+    }
+    state.adjust_player_volume(if down { -0.1 } else { 0.1 })
 }
 /// 暂停时逐帧步进，播放时前后跳一分钟。
 fn key_horizontal_player(state: &mut AppState, dir: Dir) -> bool {

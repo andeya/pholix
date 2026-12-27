@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
+use super::player_remote::player_remote_items;
 use super::*;
 use pholix_core::model::Vod;
 use rune::{Env, Runtime};
@@ -3826,6 +3827,65 @@ fn player_controls_sit_inside_the_first_viewport() {
 }
 
 #[test]
+fn tv_remote_menu_renders_every_action_and_keeps_the_first_item_in_view() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        detail: Some(DetailState::new(Vod {
+            vod_name: "示例影片".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8$$$第1集$https://example.com/b1.m3u8"
+                .to_owned(),
+            ..Vod::default()
+        })),
+        player_back: Screen::Detail,
+        detail_back: Screen::Detail,
+        subtitle_on: true,
+        danmaku_on: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.open_player_remote_menu(), "播放页应能打开遥控菜单");
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-remote-layer").is_some(), "遥控菜单应渲染");
+    assert!(rt.find("player-remote-panel").is_some());
+    assert!(rt.find("player-remote-hint").is_some());
+    let items = player_remote_items(&rt.state);
+    assert!(items.len() >= 10, "遥控菜单应覆盖主要播放动作");
+    for index in 0..items.len() {
+        assert!(
+            rt.find(&format!("player-remote-{index}")).is_some(),
+            "player-remote-{index} 必须可定位"
+        );
+    }
+    let (_, y) = rt.find("player-remote-0").unwrap();
+    assert!(y < 600.0, "第一项在首屏内可见，实际 y={y}");
+    // 上下移动光标后，聚焦项高亮由 view 的 cursor 决定：不出错且可再次渲染。
+    rt.state.player_remote_menu = Some(3);
+    rt.frame(0.1);
+    assert!(rt.find("player-remote-3").is_some());
+}
+
+#[test]
+fn hovering_a_pressable_control_shows_the_pointing_hand() {
+    let state = AppState {
+        screen: Screen::Home,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let (x, y) = rt.find("nav-live").expect("侧栏有直播入口");
+    rt.pointer_move(x + 8.0, y + 8.0);
+    assert_eq!(
+        rt.cursor(),
+        rune::Cursor::Pointer,
+        "鼠标悬在可点按钮上应变成小手"
+    );
+    rt.pointer_move(600.0, 20.0);
+    assert_ne!(rt.cursor(), rune::Cursor::Pointer, "离开按钮后恢复默认指针");
+}
+
+#[test]
 fn deleting_a_second_selected_item_needs_a_fresh_confirmation() {
     use pholix_store::model::HistoryRecord;
     let database = pholix_store::Database::open_in_memory().unwrap();
@@ -7169,7 +7229,7 @@ fn fixture_site_ui_click_matrix() {
         assert_eq!(rt.state.screen, Screen::Me);
     }
 
-    // 设置页：我的 → 设置 → 内容源组 → 高级设置 → 配置地址行，返回后仍可回首页。
+    // 设置页：我的 → 设置 → 内容源组 → 配置地址行，返回后仍可回首页。
     rt.click("me-settings");
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Settings);
@@ -7182,12 +7242,6 @@ fn fixture_site_ui_click_matrix() {
     assert_eq!(
         rt.state.settings.page(),
         pholix_feature_settings::SettingsPage::Sources
-    );
-    rt.click("setting-46");
-    rt.frame(0.1);
-    assert_eq!(
-        rt.state.settings.page(),
-        pholix_feature_settings::SettingsPage::Advanced
     );
     rt.click("setting-37");
     rt.frame(0.2);

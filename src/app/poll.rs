@@ -712,7 +712,9 @@ fn poll_playback_failure(state: &mut AppState) -> bool {
         return false;
     };
     state.playback_failed = true;
-    state.error = Some(pholix_ui::tf!("player.failed", ("message", &message)));
+    // 引擎错误是英文且带实现细节（AVFoundation/解码器），只进日志；界面给一句人话。
+    state.push_log(format!("playback failed: {message}"));
+    state.error = Some(pholix_ui::t!("player.err_unplayable").to_owned());
     if state.player_from_live {
         if state.settings.settings().live_change && state.next_live_line() {
             state.error = None;

@@ -143,8 +143,6 @@ pub(crate) enum CoverSlot {
     HomeShelf(usize),
     /// 首页壁纸，不随页面切换丢弃。
     Wall,
-    /// 首页配置标志，不随页面切换丢弃。
-    Logo,
 }
 
 #[derive(Debug)]
