@@ -649,6 +649,7 @@ pub(crate) fn cast_transport_command(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn soap_call(
     client: &pholix_net::http::HttpClient,
     control: &str,

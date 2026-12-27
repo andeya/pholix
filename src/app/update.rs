@@ -2,8 +2,6 @@
 //!
 //! 从 `app.rs` 拆出；对 `app` 内其它子模块经 `app.rs` 再导出可见。
 
-use super::*;
-
 /// 默认更新仓库（GitHub `owner/name`）；可用 `PHOLIX_UPDATE_REPO` 覆盖。
 pub(crate) const DEFAULT_UPDATE_REPO: &str = "andeya/pholix";
 
@@ -62,7 +60,7 @@ pub(crate) fn android_abi() -> &'static str {
 /// 更新包缓存目录。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_dir() -> std::path::PathBuf {
-    catalog::data_dir()
+    crate::catalog::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("updates")
 }
