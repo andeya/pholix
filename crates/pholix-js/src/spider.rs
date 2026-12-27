@@ -995,6 +995,135 @@ mod timeout_tests {
         );
     }
 
+    /// 回显本地 HTTP 服务：把方法、目标、`X-Token` 与正文编成 JSON 返回；路径含 `missing` 时返回 404。
+    fn serve_echo_json(count: usize) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut handled = 0;
+            while handled < count && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_nonblocking(false);
+                        let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        let mut raw = Vec::new();
+                        let mut buffer = [0_u8; 1024];
+                        loop {
+                            let read = socket.read(&mut buffer).unwrap_or(0);
+                            if read == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buffer[..read]);
+                            if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&raw).into_owned();
+                        let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                        let mut lines = head.split("\r\n");
+                        let mut request = lines.next().unwrap_or_default().split(' ');
+                        let method = request.next().unwrap_or_default().to_owned();
+                        let target = request.next().unwrap_or_default().to_owned();
+                        let mut token = String::new();
+                        let mut length = 0_usize;
+                        for line in lines {
+                            if let Some((name, value)) = line.split_once(':') {
+                                if name.eq_ignore_ascii_case("x-token") {
+                                    token = value.trim().to_owned();
+                                }
+                                if name.eq_ignore_ascii_case("content-length") {
+                                    length = value.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        let mut body = rest.to_owned();
+                        while body.len() < length {
+                            let read = socket.read(&mut buffer).unwrap_or(0);
+                            if read == 0 {
+                                break;
+                            }
+                            body.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                        }
+                        let payload = serde_json::json!({
+                            "method": method,
+                            "target": target,
+                            "token": token,
+                            "body": body,
+                        })
+                        .to_string();
+                        let status = if target.contains("missing") { 404 } else { 200 };
+                        let response = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes());
+                        let _ = socket.flush();
+                        handled += 1;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[test]
+    fn node_bundle_uses_axios_shim_over_host_http() {
+        let (base, server) = serve_echo_json(4);
+        let bundle = format!(
+            r#"
+            const axios = require("axios");
+            const http = require("node:http");
+            const client = axios.create({{ baseURL: {base:?}, headers: {{ common: {{ "X-Token": "abc" }} }} }});
+            client.interceptors.request.use((config) => {{ config.headers["X-Extra"] = "1"; return config; }});
+            client.interceptors.response.use((response) => {{ response.data.seen = true; return response; }});
+            http.createServer(async (req, res) => {{
+                const results = {{}};
+                results.get = await client.get("/api", {{ params: {{ q: "kw" }} }});
+                results.post = await client.post("/api", {{ key: "v" }});
+                let failure = null;
+                try {{
+                    await client.get("/missing");
+                }} catch (error) {{
+                    failure = {{
+                        isAxiosError: axios.isAxiosError(error),
+                        status: error.response && error.response.status,
+                        code: error.code,
+                    }};
+                }}
+                results.failure = failure;
+                const text = await axios.get({base:?} + "/api?q=1", {{ responseType: "text" }});
+                results.text = typeof text;
+                results.same = axios.default === axios;
+                res.setHeader("content-type", "application/json");
+                res.end(JSON.stringify(results));
+            }}).listen(0);
+        "#
+        );
+        let mut spider = NodeSpider::spawn(&bundle, JsSpiderOptions::default()).unwrap();
+        let home = spider.home_content(true).unwrap();
+        server.join().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&home).unwrap();
+        assert_eq!(parsed["get"]["method"], "GET");
+        assert_eq!(parsed["get"]["target"], "/api?q=kw");
+        assert_eq!(parsed["get"]["token"], "abc");
+        assert_eq!(parsed["get"]["seen"], true);
+        assert_eq!(parsed["post"]["method"], "POST");
+        assert_eq!(parsed["post"]["body"], r#"{"key":"v"}"#);
+        assert_eq!(parsed["failure"]["isAxiosError"], true);
+        assert_eq!(parsed["failure"]["status"], 404);
+        assert_eq!(parsed["failure"]["code"], "ERR_BAD_REQUEST");
+        assert_eq!(parsed["text"], "string");
+        assert_eq!(parsed["same"], true);
+    }
+
     #[test]
     fn deep_recursion_fails_as_a_catchable_error() {
         let mut spider = JsSpider::spawn(

@@ -141,6 +141,7 @@ const BUILTINS: &[(&str, &[&str])] = &[
             "TextDecoder",
         ],
     ),
+    ("axios", &[]),
 ];
 
 /// 共享运行时源码（经典脚本，挂载 `globalThis.__pholix_node`）；`node:` 站点 bundle 先求值它。
@@ -191,6 +192,10 @@ mod tests {
         assert!(timers.contains("export const setTimeout = __pholix_module.setTimeout;"));
         assert!(module("node:stream").unwrap().contains("PassThrough"));
         assert!(module("node:util").unwrap().contains("TextDecoder"));
+        let axios = module("node:axios").unwrap();
+        assert!(axios.contains("globalThis.__pholix_node.axios"));
+        assert!(axios.contains("export default __pholix_module;"));
+        assert!(runtime().contains("createAxios"));
     }
 
     #[test]
@@ -203,6 +208,7 @@ mod tests {
         assert!(module("node:child_process").is_none());
         assert!(module("path").is_some());
         assert!(module("node:events").is_some());
-        assert!(module("axios").is_none());
+        assert!(module("node:child_process").is_none());
+        assert!(module("node:got").is_none());
     }
 }

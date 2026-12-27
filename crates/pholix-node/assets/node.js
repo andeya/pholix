@@ -2,8 +2,9 @@
 //
 // 覆盖的 Node 插件与 `node:` 站点 bundle 用到的子集，并且刻意保持同步/简单：
 // `path`、`querystring`、`events`、`buffer`、`crypto`、`http`、`https`、`url`、`os`、`process`、
-// `fs`、`zlib`、`timers`。`http.createServer` 不监听端口，请求由宿主直接分派到已注册的
-// handler（`__pholix_http_dispatch`）；`stream`/`child_process` 仍不提供。
+// `fs`、`zlib`、`timers`、`stream`、`assert`、`util`，以及基于宿主 HTTP 的 `axios` 最小垫片。
+// `http.createServer` 不监听端口，请求由宿主直接分派到已注册的
+// handler（`__pholix_http_dispatch`）；`child_process` 仍不提供。
 (() => {
   if (globalThis.__pholix_node) return;
 
@@ -969,8 +970,287 @@
   globalThis.TextEncoder = TextEncoder;
   globalThis.TextDecoder = TextDecoder;
 
+  // ---- axios 最小垫片：基于宿主同步 HTTP，支持实例、拦截器、params、超时与 JSON 自动解析 ----
+  const axiosMethods = ["get", "post", "put", "patch", "delete", "head", "options"];
+  const axiosHeaderMaps = ["common"].concat(axiosMethods);
+
+  const axiosCloneValue = (value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.assign({}, value)
+      : value;
+
+  const axiosMergeHeaders = (left, right) => {
+    const out = {};
+    const put = (source) => {
+      if (!source || typeof source !== "object") return;
+      for (const key of Object.keys(source)) {
+        const value = source[key];
+        if (value === undefined || value === null) continue;
+        for (const existing of Object.keys(out)) {
+          if (existing.toLowerCase() === key.toLowerCase()) delete out[existing];
+        }
+        const previous = out[key];
+        if (
+          previous &&
+          typeof previous === "object" &&
+          value &&
+          typeof value === "object" &&
+          !Array.isArray(value)
+        ) {
+          out[key] = Object.assign({}, previous, value);
+        } else {
+          out[key] = axiosCloneValue(value);
+        }
+      }
+    };
+    put(left);
+    put(right);
+    return out;
+  };
+
+  const axiosFlattenHeaders = (headers, method) => {
+    const out = {};
+    const put = (source) => {
+      if (!source || typeof source !== "object") return;
+      for (const key of Object.keys(source)) {
+        const value = source[key];
+        if (value === undefined || value === null) continue;
+        for (const existing of Object.keys(out)) {
+          if (existing.toLowerCase() === key.toLowerCase()) delete out[existing];
+        }
+        out[key] = value;
+      }
+    };
+    if (!headers || typeof headers !== "object") return out;
+    put(headers.common);
+    put(headers[method]);
+    for (const key of Object.keys(headers)) {
+      if (axiosHeaderMaps.includes(key.toLowerCase())) continue;
+      put({ [key]: headers[key] });
+    }
+    return out;
+  };
+
+  const axiosHasHeader = (headers, name) =>
+    Object.keys(headers).some((key) => key.toLowerCase() === name);
+
+  const axiosEncodeParams = (params) => {
+    if (!params) return "";
+    if (typeof params === "string") return params.replace(/^\?/, "");
+    const SearchParams = globalThis.URLSearchParams;
+    if (SearchParams && params instanceof SearchParams) return params.toString();
+    const parts = [];
+    for (const key of Object.keys(params)) {
+      const value = params[key];
+      if (value === undefined || value === null) continue;
+      const items = Array.isArray(value) ? value : [value];
+      for (const item of items) {
+        if (item === undefined || item === null) continue;
+        const text = typeof item === "object" ? JSON.stringify(item) : String(item);
+        parts.push(encodeURIComponent(key) + "=" + encodeURIComponent(text));
+      }
+    }
+    return parts.join("&");
+  };
+
+  const axiosSerialize = (data, headers) => {
+    if (data === undefined || data === null) return "";
+    if (typeof data === "string") return data;
+    if (data instanceof ArrayBuffer) return utf8String(new Uint8Array(data));
+    if (ArrayBuffer.isView(data)) return utf8String(data);
+    const SearchParams = globalThis.URLSearchParams;
+    if (SearchParams && data instanceof SearchParams) {
+      if (!axiosHasHeader(headers, "content-type"))
+        headers["Content-Type"] = "application/x-www-form-urlencoded;charset=utf-8";
+      return data.toString();
+    }
+    if (typeof data === "object") {
+      if (!axiosHasHeader(headers, "content-type"))
+        headers["Content-Type"] = "application/json;charset=utf-8";
+      return JSON.stringify(data);
+    }
+    return String(data);
+  };
+
+  const axiosText = (content) => {
+    if (typeof content === "string") return content;
+    if (content instanceof ArrayBuffer) return utf8String(new Uint8Array(content));
+    if (ArrayBuffer.isView(content)) return utf8String(content);
+    return content == null ? "" : String(content);
+  };
+
+  const axiosParse = (content, config) => {
+    const type = String(config.responseType || "json").toLowerCase();
+    if (type === "arraybuffer") {
+      if (content instanceof ArrayBuffer) return content;
+      if (ArrayBuffer.isView(content))
+        return content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
+      return utf8Bytes(axiosText(content)).buffer;
+    }
+    const text = axiosText(content);
+    if (type !== "json" || text === "") return text;
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      return text;
+    }
+  };
+
+  const axiosDefaults = () => ({
+    headers: {
+      common: {},
+      get: {},
+      post: {},
+      put: {},
+      patch: {},
+      delete: {},
+      head: {},
+      options: {},
+    },
+    timeout: 0,
+    baseURL: "",
+    responseType: "json",
+    validateStatus: (status) => status >= 200 && status < 300,
+  });
+
+  const axiosMergeConfig = (base, extra) => {
+    const left = base || {};
+    const right = extra || {};
+    const method = String(right.method || left.method || "get").toLowerCase();
+    return Object.assign({}, left, right, {
+      method,
+      headers: axiosMergeHeaders(left.headers, right.headers),
+    });
+  };
+
+  const axiosInterceptors = () => ({ request: [], response: [] });
+
+  const axiosManager = (list) => ({
+    use(fulfilled, rejected) {
+      list.push({ fulfilled, rejected });
+      return list.length - 1;
+    },
+    eject(id) {
+      list[id] = null;
+    },
+    clear() {
+      list.length = 0;
+    },
+  });
+
+  const axiosRun = (list, seed) => {
+    let promise = Promise.resolve(seed);
+    for (const item of list || []) {
+      if (!item) continue;
+      const onFulfilled = typeof item.fulfilled === "function" ? item.fulfilled : (value) => value;
+      const onRejected =
+        typeof item.rejected === "function"
+          ? item.rejected
+          : (error) => {
+              throw error;
+            };
+      promise = promise.then(onFulfilled, onRejected);
+    }
+    return promise;
+  };
+
+  const axiosSend = (config, interceptors, defaults) => {
+    const seed = axiosMergeConfig(axiosMergeConfig(axiosDefaults(), defaults), config);
+    const pending = axiosRun(interceptors.request, seed).then((value) => {
+      const current = axiosMergeConfig(axiosDefaults(), value);
+      const method = String(current.method || "get").toLowerCase();
+      let url = String(current.url || "");
+      if (current.baseURL && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+        url = String(current.baseURL).replace(/\/+$/, "") + "/" + url.replace(/^\/+/, "");
+      }
+      const query = axiosEncodeParams(current.params);
+      if (query) url += (url.includes("?") ? "&" : "?") + query;
+      const headers = axiosFlattenHeaders(current.headers, method);
+      const options = {
+        headers,
+        method: method.toUpperCase(),
+        body: method === "get" || method === "head" ? "" : axiosSerialize(current.data, headers),
+      };
+      if (Number(current.timeout) > 0) options.timeout = Number(current.timeout);
+      if (current.maxRedirects === 0) options.redirect = 0;
+      const responseType = String(current.responseType || "json").toLowerCase();
+      if (responseType === "arraybuffer") options.buffer = 1;
+      const result = globalThis.__pholix_host.req(url, options);
+      const failure = result && result.error ? String(result.error) : "";
+      const status = Number(result && result.code) || 0;
+      const response = {
+        data: axiosParse(result && result.content, current),
+        status,
+        statusText: http.STATUS_CODES[status] || "",
+        headers: (result && result.headers) || {},
+        config: current,
+        request: null,
+      };
+      if (failure || status === 0) {
+        const error = new Error(failure || "Network Error");
+        error.isAxiosError = true;
+        error.code = "ERR_NETWORK";
+        error.config = current;
+        throw error;
+      }
+      const validate =
+        typeof current.validateStatus === "function"
+          ? current.validateStatus
+          : (code) => code >= 200 && code < 300;
+      if (!validate(status)) {
+        const error = new Error("Request failed with status code " + status);
+        error.isAxiosError = true;
+        error.code = status >= 500 ? "ERR_BAD_RESPONSE" : "ERR_BAD_REQUEST";
+        error.config = current;
+        error.status = status;
+        error.response = response;
+        throw error;
+      }
+      return response;
+    });
+    return axiosRun(interceptors.response, pending);
+  };
+
+  const createAxios = (instanceDefaults) => {
+    const defaults = axiosMergeConfig(axiosDefaults(), instanceDefaults);
+    const interceptors = axiosInterceptors();
+    const send = (config) => axiosSend(config, interceptors, defaults);
+    const callable = (configOrUrl, config) => {
+      const merged =
+        typeof configOrUrl === "string"
+          ? Object.assign({}, config, { url: configOrUrl })
+          : configOrUrl || {};
+      return send(merged).then((response) => response.data);
+    };
+    callable.defaults = defaults;
+    callable.interceptors = {
+      request: axiosManager(interceptors.request),
+      response: axiosManager(interceptors.response),
+    };
+    callable.request = send;
+    for (const method of axiosMethods) {
+      if (method === "get" || method === "delete" || method === "head" || method === "options") {
+        callable[method] = (url, config) =>
+          callable(Object.assign({}, config, { url, method }));
+      } else {
+        callable[method] = (url, data, config) =>
+          callable(Object.assign({}, config, { url, method, data }));
+      }
+    }
+    callable.create = (extra) => createAxios(axiosMergeConfig(defaults, extra));
+    return callable;
+  };
+
+  const axios = createAxios();
+  axios.isAxiosError = (payload) => !!(payload && payload.isAxiosError);
+  axios.all = (promises) => Promise.all(promises);
+  axios.spread = (callback) => (values) => callback.apply(null, values);
+  axios.default = axios;
+  axios.__esModule = true;
+
   globalThis.__pholix_node = {
     assert,
+    axios,
     stream,
     util,
     TextEncoder,
