@@ -123,6 +123,7 @@ impl JsSpider {
         let source = source.to_owned();
         let worker = std::thread::Builder::new()
             .name("pholix-js-spider".to_owned())
+            .stack_size(4 * 1024 * 1024)
             .spawn(move || run(source, options, node, jobs, ready_tx))
             .map_err(|error| JsError::new(format!("启动 JS 工作线程失败：{error}")))?;
         match ready_rx.recv() {
@@ -363,7 +364,7 @@ fn load(
     node: bool,
 ) -> Result<(), JsError> {
     if node {
-        return load_node(engine, source);
+        return load_node(engine, source, &options.url);
     }
     if !is_module(source) {
         engine.eval_json(source)?;
@@ -398,14 +399,51 @@ const NODE_PRELUDE: &str = r#"
   globalThis.process = node.process;
   globalThis.Buffer = node.Buffer;
   globalThis.global = globalThis;
+  globalThis.URL = node.url.URL;
+  globalThis.URLSearchParams = node.url.URLSearchParams;
+  globalThis.TextEncoder = node.TextEncoder;
+  globalThis.TextDecoder = node.TextDecoder;
+  globalThis.setTimeout = node.timers.setTimeout;
+  globalThis.clearTimeout = node.timers.clearTimeout;
+  globalThis.setInterval = node.timers.setInterval;
+  globalThis.clearInterval = node.timers.clearInterval;
+  globalThis.setImmediate = node.timers.setImmediate;
+  globalThis.clearImmediate = node.timers.clearImmediate;
+  globalThis.queueMicrotask = (callback) => Promise.resolve().then(callback);
   globalThis.module = { exports: {} };
   globalThis.exports = globalThis.module.exports;
-  globalThis.require = (name) => {
-    const key = String(name).replace(/^node:/, "");
-    if (key.startsWith(".") || key.startsWith("/")) {
-      throw new Error("node bundle 不支持相对 require：" + key);
+  const cache = Object.create(null);
+  const load = (key, factory) => {
+    if (cache[key]) return cache[key].exports;
+    const module = { exports: {} };
+    cache[key] = module;
+    try {
+      factory(module, module.exports);
+    } catch (error) {
+      delete cache[key];
+      throw error;
     }
-    if (Object.prototype.hasOwnProperty.call(node, key)) return node[key];
+    return module.exports;
+  };
+  const requireRelative = (key) => {
+    const base = globalThis.__pholix_bundle_url;
+    if (!base) throw new Error("node bundle 不支持相对 require：" + key);
+    const resolved = new URL(key, base).href;
+    return load(resolved, (module, exports) => {
+      const result = globalThis.__pholix_host.req(resolved, { headers: {}, method: "GET", body: "" });
+      if (result.error || !(result.code >= 200 && result.code < 300)) {
+        throw new Error("加载相对模块失败：" + resolved + (result.error ? " (" + result.error + ")" : ""));
+      }
+      const source = typeof result.content === "string" ? result.content : node.utf8String(result.content);
+      const fn = new Function("exports", "require", "module", "__filename", "__dirname", source + "\n//# sourceURL=" + resolved);
+      fn(exports, globalThis.require, module, resolved, resolved.replace(/\/[^/]*$/, ""));
+    });
+  };
+  globalThis.require = (name) => {
+    const key = String(name);
+    if (key.startsWith(".") || key.startsWith("/")) return requireRelative(key);
+    const builtin = key.replace(/^node:/, "");
+    if (Object.prototype.hasOwnProperty.call(node, builtin)) return node[builtin];
     throw new Error("不支持的 Node 内置模块：" + key);
   };
   globalThis.fetch = async (url, options) => {
@@ -429,8 +467,10 @@ const NODE_PRELUDE: &str = r#"
 "#;
 
 /// 加载 `node:` 站点 bundle：先装运行时垫片，再按 CommonJS 脚本求值。
-fn load_node(engine: &JsEngine, source: &str) -> Result<(), JsError> {
+fn load_node(engine: &JsEngine, source: &str, bundle_url: &str) -> Result<(), JsError> {
     engine.eval_script(pholix_node::runtime())?;
+    let quoted = serde_json::to_string(bundle_url).unwrap_or_else(|_| "\"\"".to_owned());
+    engine.eval_script(&format!("globalThis.__pholix_bundle_url = {quoted};"))?;
     engine.eval_script(NODE_PRELUDE)?;
     engine.eval_script(source)
 }
@@ -887,6 +927,87 @@ mod timeout_tests {
         let mut spider = NodeSpider::spawn("const x = 1;", JsSpiderOptions::default()).unwrap();
         let error = spider.home_content(true).unwrap_err();
         assert!(error.to_string().contains("not listening"), "{error}");
+    }
+
+    #[test]
+    fn node_bundle_requires_relative_modules_over_http() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut socket, _)) = listener.accept() {
+                let mut buffer = [0_u8; 2048];
+                let _ = socket.read(&mut buffer);
+                let body = r#"module.exports = { greet: (name) => "hi " + name };"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes());
+            }
+        });
+        let bundle = r#"
+            const helper = require("./helper.js");
+            const http = require("node:http");
+            http.createServer((req, res) => {
+                res.end(JSON.stringify({ list: [{ vod_name: helper.greet("node") }] }));
+            }).listen(0);
+        "#;
+        let mut spider = NodeSpider::spawn(
+            bundle,
+            JsSpiderOptions {
+                url: format!("http://{address}/bundle/index.js"),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        let home = spider.home_content(true).unwrap();
+        server.join().unwrap();
+        assert_eq!(home, r#"{"list":[{"vod_name":"hi node"}]}"#);
+    }
+
+    #[test]
+    fn node_bundle_gets_web_globals_and_extra_modules() {
+        let bundle = r#"
+            const { PassThrough } = require("node:stream");
+            const assert = require("node:assert");
+            const util = require("node:util");
+            const url = new URL("/a?x=1", "https://example.com/base/");
+            const stream = new PassThrough();
+            let seen = "";
+            stream.on("data", (chunk) => { seen += chunk.toString(); });
+            stream.end("ok");
+            assert.strictEqual(seen, "ok");
+            assert.strictEqual(url.pathname, "/a");
+            assert.strictEqual(url.searchParams.get("x"), "1");
+            const text = new TextDecoder().decode(new TextEncoder().encode("中文"));
+            assert.strictEqual(text, "中文");
+            assert.strictEqual(util.format("%s=%d", "n", 3), "n=3");
+            require("node:http").createServer((req, res) => {
+                res.end(JSON.stringify({ list: [{ vod_name: "globals-ok" }] }));
+            }).listen(0);
+        "#;
+        let mut spider = NodeSpider::spawn(bundle, JsSpiderOptions::default()).unwrap();
+        assert_eq!(
+            spider.home_content(true).unwrap(),
+            r#"{"list":[{"vod_name":"globals-ok"}]}"#
+        );
+    }
+
+    #[test]
+    fn deep_recursion_fails_as_a_catchable_error() {
+        let mut spider = JsSpider::spawn(
+            "function homeContent() { return homeContent(); }",
+            JsSpiderOptions::default(),
+        )
+        .unwrap();
+        let error = spider.home_content(true).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("stack") || message.contains("recursion"),
+            "{message}"
+        );
     }
 
     #[test]

@@ -791,7 +791,190 @@
     clearImmediate: (id) => timerState.cancelled.add(id),
   };
 
+  // `stream`：同步流的最小实现（Readable/Writable/PassThrough），够管道与 `Readable.from` 用。
+  class Stream extends EventEmitter {}
+  class Readable extends Stream {
+    constructor() {
+      super();
+      this._ended = false;
+      this._pending = [];
+    }
+    push(chunk) {
+      if (chunk === null || chunk === undefined) {
+        this._ended = true;
+        this.emit("end");
+        return false;
+      }
+      const bytes = Buffer.from(chunk);
+      const listeners = this.__events.get("data") ?? [];
+      if (listeners.length === 0) this._pending.push(bytes);
+      else this.emit("data", bytes);
+      return true;
+    }
+    on(name, listener) {
+      super.on(name, listener);
+      if (name === "data") {
+        for (const chunk of this._pending.splice(0)) listener(chunk);
+        if (this._ended) Promise.resolve().then(() => listener === listener && this.emit("end"));
+      }
+      return this;
+    }
+    pipe(dest) {
+      this.on("data", (chunk) => dest.write(chunk));
+      this.on("end", () => dest.end());
+      return dest;
+    }
+    static from(items) {
+      const readable = new Readable();
+      Promise.resolve().then(() => {
+        if (items != null && typeof items !== "string") {
+          for (const item of items) readable.push(item);
+        }
+        readable.push(null);
+      });
+      return readable;
+    }
+  }
+  class Writable extends Stream {
+    constructor(options) {
+      super();
+      this._write = options && typeof options.write === "function" ? options.write : null;
+    }
+    write(chunk, encoding, callback) {
+      const done = typeof encoding === "function" ? encoding : callback;
+      const bytes = Buffer.from(chunk);
+      if (this._write) this._write(bytes, "buffer", done || (() => {}));
+      else this.emit("data", bytes);
+      if (typeof done === "function" && !this._write) done();
+      return true;
+    }
+    end(chunk, encoding, callback) {
+      const done = typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : callback;
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") this.write(chunk);
+      this.emit("finish");
+      if (typeof done === "function") done();
+      return this;
+    }
+  }
+  class PassThrough extends Stream {
+    constructor() {
+      super();
+      this._ended = false;
+    }
+    write(chunk) {
+      this.emit("data", Buffer.from(chunk));
+      return true;
+    }
+    end(chunk) {
+      if (chunk !== undefined && chunk !== null) this.write(chunk);
+      if (!this._ended) {
+        this._ended = true;
+        this.emit("end");
+        this.emit("finish");
+      }
+      return this;
+    }
+    pipe(dest) {
+      this.on("data", (chunk) => dest.write(chunk));
+      this.on("end", () => dest.end());
+      return dest;
+    }
+  }
+  const pipeline = (...streams) => {
+    const callback = typeof streams[streams.length - 1] === "function" ? streams.pop() : null;
+    for (let index = 0; index + 1 < streams.length; index += 1) streams[index].pipe(streams[index + 1]);
+    if (callback) Promise.resolve().then(() => callback(null));
+    return streams[streams.length - 1];
+  };
+  const stream = { Stream, Readable, Writable, PassThrough, pipeline };
+
+  const assert = (value, message) => {
+    if (!value) throw new Error(message ?? "Assertion failed");
+  };
+  assert.ok = assert;
+  assert.equal = (actual, expected, message) => {
+    if (actual != expected) throw new Error(message ?? "Expected " + String(actual) + " == " + String(expected));
+  };
+  assert.notEqual = (actual, expected, message) => {
+    if (actual == expected) throw new Error(message ?? "Expected " + String(actual) + " != " + String(expected));
+  };
+  assert.strictEqual = (actual, expected, message) => {
+    if (actual !== expected) throw new Error(message ?? "Expected " + String(actual) + " === " + String(expected));
+  };
+  assert.notStrictEqual = (actual, expected, message) => {
+    if (actual === expected) throw new Error(message ?? "Expected " + String(actual) + " !== " + String(expected));
+  };
+  assert.deepStrictEqual = (actual, expected, message) => {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+      throw new Error(message ?? "Expected deep equality");
+  };
+  assert.throws = (callback, _expected, message) => {
+    try {
+      callback();
+    } catch (error) {
+      return error;
+    }
+    throw new Error(message ?? "Expected function to throw");
+  };
+
+  const utilFormat = (format, ...args) => {
+    if (typeof format !== "string") return [format, ...args].map((item) => utilInspect(item)).join(" ");
+    let index = 0;
+    const text = format.replace(/%([sdjifoO%])/g, (match, kind) => {
+      if (kind === "%") return "%";
+      if (index >= args.length) return match;
+      const value = args[index++];
+      if (kind === "d" || kind === "i") return String(Number(value));
+      if (kind === "j") return JSON.stringify(value);
+      if (kind === "o" || kind === "O") return utilInspect(value);
+      if (kind === "f") return String(Number(value));
+      return String(value);
+    });
+    const rest = args.slice(index).map((item) => utilInspect(item));
+    return rest.length === 0 ? text : text + " " + rest.join(" ");
+  };
+  const utilInspect = (value) => {
+    if (typeof value === "string") return value;
+    try {
+      const text = JSON.stringify(value);
+      return text === undefined ? String(value) : text;
+    } catch (error) {
+      return String(value);
+    }
+  };
+  const util = {
+    format: utilFormat,
+    inspect: utilInspect,
+    promisify: (fn) => (...args) =>
+      new Promise((resolve, reject) => {
+        fn(...args, (error, value) => (error ? reject(error) : resolve(value)));
+      }),
+  };
+
+  class TextEncoder {
+    encode(text) {
+      return utf8Bytes(String(text));
+    }
+  }
+  class TextDecoder {
+    decode(input) {
+      if (input === null || input === undefined) return "";
+      if (input instanceof ArrayBuffer) return utf8String(new Uint8Array(input));
+      if (ArrayBuffer.isView(input)) return utf8String(input);
+      return String(input);
+    }
+  }
+  util.TextEncoder = TextEncoder;
+  util.TextDecoder = TextDecoder;
+  globalThis.TextEncoder = TextEncoder;
+  globalThis.TextDecoder = TextDecoder;
+
   globalThis.__pholix_node = {
+    assert,
+    stream,
+    util,
+    TextEncoder,
+    TextDecoder,
     buffer: { Buffer, base64Decode, base64Encode, hexDecode, hexEncode },
     Buffer,
     EventEmitter,

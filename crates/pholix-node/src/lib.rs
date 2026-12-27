@@ -115,6 +115,32 @@ const BUILTINS: &[(&str, &[&str])] = &[
             "env", "argv", "platform", "version", "versions", "nextTick", "cwd", "on",
         ],
     ),
+    (
+        "stream",
+        &["Stream", "Readable", "Writable", "PassThrough", "pipeline"],
+    ),
+    (
+        "assert",
+        &[
+            "ok",
+            "equal",
+            "notEqual",
+            "strictEqual",
+            "notStrictEqual",
+            "deepStrictEqual",
+            "throws",
+        ],
+    ),
+    (
+        "util",
+        &[
+            "format",
+            "inspect",
+            "promisify",
+            "TextEncoder",
+            "TextDecoder",
+        ],
+    ),
 ];
 
 /// 共享运行时源码（经典脚本，挂载 `globalThis.__pholix_node`）；`node:` 站点 bundle 先求值它。
@@ -163,13 +189,18 @@ mod tests {
         assert!(runtime().contains("createServer"));
         let timers = module("node:timers").unwrap();
         assert!(timers.contains("export const setTimeout = __pholix_module.setTimeout;"));
+        assert!(module("node:stream").unwrap().contains("PassThrough"));
+        assert!(module("node:util").unwrap().contains("TextDecoder"));
     }
 
     #[test]
     fn unknown_modules_are_rejected() {
         assert!(module("node:fs").is_some());
         assert!(module("node:zlib").is_some());
-        assert!(module("node:stream").is_none());
+        assert!(module("node:stream").is_some());
+        assert!(module("node:assert").is_some());
+        assert!(module("node:util").is_some());
+        assert!(module("node:child_process").is_none());
         assert!(module("path").is_some());
         assert!(module("node:events").is_some());
         assert!(module("axios").is_none());
