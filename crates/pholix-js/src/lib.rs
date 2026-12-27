@@ -656,9 +656,10 @@ impl JsEngine {
                 install_drpy(ctx.clone())?;
                 install_misc(ctx.clone(), Rc::clone(&local))?;
                 ctx.eval::<(), _>(
-                    r#"globalThis.console = {
-                        log: (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" ")),
-                    };
+                    r#"globalThis.console = (() => {
+                        const write = (...args) => __pholix_log(args.map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" "));
+                        return { log: write, debug: write, info: write, warn: write, error: write, trace: write };
+                    })();
                     const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
                     globalThis.__pholix_bytes = (data) => {
                         const text = String(data).replace(/[\s=]/g, "");
@@ -1556,6 +1557,13 @@ fn pump_sockets(ctx: &rquickjs::Ctx<'_>) {
     }
 }
 
+/// 驱动 `pholix-node` 的到期定时器（仅在 Node 运行时加载后存在）。
+fn pump_timers(ctx: &rquickjs::Ctx<'_>) {
+    if let Ok(pump) = ctx.globals().get::<_, Function>("__pholix_timers_fire") {
+        let _ = pump.call::<_, ()>(());
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1574,6 +1582,7 @@ fn settle<'js>(ctx: &rquickjs::Ctx<'js>, value: Value<'js>) -> Result<Value<'js>
             match promise.state() {
                 rquickjs::promise::PromiseState::Pending => {
                     pump_sockets(ctx);
+                    pump_timers(ctx);
                     ctx.drain_jobs().map_err(|error| {
                         rquickjs::Error::new_from_js_message("promise", "job", format!("{error:?}"))
                     })?;

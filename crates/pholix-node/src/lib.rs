@@ -52,6 +52,8 @@ const BUILTINS: &[(&str, &[&str])] = &[
             "existsSync",
             "readdirSync",
             "statSync",
+            "writeSync",
+            "write",
             "promises",
             "constants",
         ],
@@ -67,6 +69,7 @@ const BUILTINS: &[(&str, &[&str])] = &[
             "gunzip",
             "deflate",
             "inflate",
+            "constants",
         ],
     ),
     (
@@ -77,6 +80,7 @@ const BUILTINS: &[(&str, &[&str])] = &[
             "base64Decode",
             "hexEncode",
             "hexDecode",
+            "constants",
         ],
     ),
     ("crypto", &["createHash", "randomBytes"]),
@@ -101,7 +105,15 @@ const BUILTINS: &[(&str, &[&str])] = &[
     ),
     (
         "url",
-        &["parse", "format", "resolve", "URL", "URLSearchParams"],
+        &[
+            "parse",
+            "format",
+            "resolve",
+            "pathToFileURL",
+            "fileURLToPath",
+            "URL",
+            "URLSearchParams",
+        ],
     ),
     (
         "os",
@@ -117,7 +129,15 @@ const BUILTINS: &[(&str, &[&str])] = &[
     ),
     (
         "stream",
-        &["Stream", "Readable", "Writable", "PassThrough", "pipeline"],
+        &[
+            "Stream",
+            "Readable",
+            "Writable",
+            "Duplex",
+            "Transform",
+            "PassThrough",
+            "pipeline",
+        ],
     ),
     (
         "assert",
@@ -136,12 +156,61 @@ const BUILTINS: &[(&str, &[&str])] = &[
         &[
             "format",
             "inspect",
+            "inherits",
+            "deprecate",
+            "isArray",
+            "isDeepStrictEqual",
+            "types",
             "promisify",
             "TextEncoder",
             "TextDecoder",
         ],
     ),
     ("axios", &[]),
+    ("tty", &["isatty", "ReadStream", "WriteStream"]),
+    ("dns", &["lookup", "promises", "Resolver"]),
+    (
+        "worker_threads",
+        &[
+            "isMainThread",
+            "workerData",
+            "parentPort",
+            "threadId",
+            "Worker",
+        ],
+    ),
+    ("module", &["createRequire", "Module", "builtinModules"]),
+    (
+        "async_hooks",
+        &["AsyncResource", "AsyncLocalStorage", "createHook"],
+    ),
+    (
+        "net",
+        &["isIP", "isIPv4", "isIPv6", "connect", "Socket", "Server"],
+    ),
+    (
+        "fs/promises",
+        &[
+            "readFile",
+            "writeFile",
+            "appendFile",
+            "mkdir",
+            "unlink",
+            "rm",
+            "readdir",
+            "stat",
+            "access",
+        ],
+    ),
+    (
+        "tls",
+        &[
+            "connect",
+            "createServer",
+            "TLSSocket",
+            "DEFAULT_MIN_VERSION",
+        ],
+    ),
 ];
 
 /// 共享运行时源码（经典脚本，挂载 `globalThis.__pholix_node`）；`node:` 站点 bundle 先求值它。

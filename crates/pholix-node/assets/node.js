@@ -8,6 +8,15 @@
 (() => {
   if (globalThis.__pholix_node) return;
 
+  // QuickJS 没有 V8 的 `Error.captureStackTrace`；依赖它的库（如 avvio/fastify）只需不报错。
+  if (typeof Error.captureStackTrace !== "function") {
+    Error.captureStackTrace = (target) => {
+      if (target && typeof target === "object" && target.stack === undefined) {
+        target.stack = new Error().stack;
+      }
+    };
+  }
+
   const utf8Bytes = (input) => {
     const bytes = [];
     for (const char of String(input)) {
@@ -113,6 +122,28 @@
       const bytes = new Buffer(new Uint8Array(Math.max(0, Number(size) || 0)));
       if (fill !== undefined && bytes.length > 0) bytes.fill(typeof fill === "number" ? fill : Number(fill) || 0);
       return bytes;
+    }
+
+    static allocUnsafe(size) {
+      return Buffer.alloc(size);
+    }
+
+    static allocUnsafeSlow(size) {
+      return Buffer.alloc(size);
+    }
+
+    static isEncoding(encoding) {
+      return /^(utf-?8|ascii|latin1|binary|base64|hex|ucs-?2|utf-?16le)$/i.test(String(encoding));
+    }
+
+    static compare(left, right) {
+      const a = Buffer.from(left);
+      const b = Buffer.from(right);
+      const length = Math.min(a.length, b.length);
+      for (let index = 0; index < length; index += 1) {
+        if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1;
+      }
+      return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
     }
 
     static concat(items) {
@@ -290,6 +321,13 @@
     unescape: (value) => decodeURIComponent(value),
   };
 
+  // Node 的 EventEmitter 允许 `Object.create(EventEmitter.prototype)` 这类不跑构造器的用法，
+  // 所以事件表按需创建，而不是假设构造函数已经执行。
+  const eventMap = (target) => {
+    if (!(target.__events instanceof Map)) target.__events = new Map();
+    return target.__events;
+  };
+
   class EventEmitter {
     constructor() {
       this.__events = new Map();
@@ -297,9 +335,10 @@
     }
 
     on(name, listener) {
-      const list = this.__events.get(name) ?? [];
+      const map = eventMap(this);
+      const list = map.get(name) ?? [];
       list.push(listener);
-      this.__events.set(name, list);
+      map.set(name, list);
       return this;
     }
 
@@ -308,9 +347,10 @@
     }
 
     prependListener(name, listener) {
-      const list = this.__events.get(name) ?? [];
+      const map = eventMap(this);
+      const list = map.get(name) ?? [];
       list.unshift(listener);
-      this.__events.set(name, list);
+      map.set(name, list);
       return this;
     }
 
@@ -323,31 +363,50 @@
       return this.on(name, wrapper);
     }
 
+    prependOnceListener(name, listener) {
+      const wrapper = (...args) => {
+        this.removeListener(name, wrapper);
+        return listener(...args);
+      };
+      wrapper.listener = listener;
+      return this.prependListener(name, wrapper);
+    }
+
     off(name, listener) {
       return this.removeListener(name, listener);
     }
 
     removeListener(name, listener) {
-      const list = this.__events.get(name);
+      const map = eventMap(this);
+      const list = map.get(name);
       if (!list) return this;
       const index = list.findIndex((item) => item === listener || item.listener === listener);
       if (index >= 0) list.splice(index, 1);
-      if (list.length === 0) this.__events.delete(name);
+      if (list.length === 0) map.delete(name);
       return this;
     }
 
     removeAllListeners(name) {
-      if (name === undefined) this.__events.clear();
-      else this.__events.delete(name);
+      const map = eventMap(this);
+      if (name === undefined) map.clear();
+      else map.delete(name);
       return this;
     }
 
     listeners(name) {
-      return (this.__events.get(name) ?? []).map((item) => item.listener ?? item);
+      return (eventMap(this).get(name) ?? []).map((item) => item.listener ?? item);
+    }
+
+    rawListeners(name) {
+      return [...(eventMap(this).get(name) ?? [])];
+    }
+
+    eventNames() {
+      return [...eventMap(this).keys()];
     }
 
     listenerCount(name) {
-      return (this.__events.get(name) ?? []).length;
+      return (eventMap(this).get(name) ?? []).length;
     }
 
     setMaxListeners(size) {
@@ -356,11 +415,11 @@
     }
 
     getMaxListeners() {
-      return this.__maxListeners;
+      return this.__maxListeners ?? 10;
     }
 
     emit(name, ...args) {
-      const list = this.__events.get(name);
+      const list = eventMap(this).get(name);
       if (!list || list.length === 0) return false;
       for (const listener of Array.from(list)) listener.apply(this, args);
       return true;
@@ -448,6 +507,38 @@
         else emitter.once(event, callback);
         return this;
       },
+      addListener(event, callback) {
+        return this.on(event, callback);
+      },
+      prependListener(event, callback) {
+        emitter.prependListener(event, callback);
+        return this;
+      },
+      prependOnceListener(event, callback) {
+        emitter.prependOnceListener(event, callback);
+        return this;
+      },
+      removeListener(event, callback) {
+        emitter.removeListener(event, callback);
+        return this;
+      },
+      off(event, callback) {
+        emitter.removeListener(event, callback);
+        return this;
+      },
+      removeAllListeners(event) {
+        emitter.removeAllListeners(event);
+        return this;
+      },
+      listeners(event) {
+        return emitter.listeners(event);
+      },
+      listenerCount(event) {
+        return emitter.listenerCount(event);
+      },
+      emit(event, ...args) {
+        return emitter.emit(event, ...args);
+      },
       listen(...args) {
         const callback = args.find((arg) => typeof arg === "function");
         this.listening = true;
@@ -498,8 +589,27 @@
         getHeader(name) {
           return this.__headers[String(name).toLowerCase()];
         },
+        getHeaders() {
+          return Object.assign({}, this.__headers);
+        },
+        getHeaderNames() {
+          return Object.keys(this.__headers);
+        },
+        hasHeader(name) {
+          return Object.prototype.hasOwnProperty.call(this.__headers, String(name).toLowerCase());
+        },
+        appendHeader(name, value) {
+          const key = String(name).toLowerCase();
+          const previous = this.__headers[key];
+          this.__headers[key] = previous === undefined ? value : [].concat(previous, value).join(", ");
+          return this;
+        },
         removeHeader(name) {
           delete this.__headers[String(name).toLowerCase()];
+        },
+        flushHeaders() {},
+        setTimeout() {
+          return this;
         },
         writeHead(status, reason, extra) {
           this.statusCode = Number(status) || 200;
@@ -520,6 +630,7 @@
             ended = true;
             this.headersSent = true;
             resolve({ status: this.statusCode, headers: this.__headers, body: utf8String(Buffer.concat(chunks)) });
+            this.emit("finish");
           }
           if (typeof callback === "function") callback();
           return this;
@@ -643,6 +754,16 @@
       }
     },
   };
+  url.pathToFileURL = (input) => {
+    const text = String(input ?? "");
+    const normalized = text.replace(/\\/g, "/");
+    const href = "file://" + (normalized.startsWith("/") ? "" : "/") + encodeURI(normalized);
+    return new url.URL(href);
+  };
+  url.fileURLToPath = (input) => {
+    const text = typeof input === "string" ? input : input && input.href ? String(input.href) : String(input);
+    return decodeURIComponent(text.replace(/^file:\/\//, ""));
+  };
   url.URL = class URL {
     constructor(input, base) {
       const parsed = url.parse(base ? url.resolve(base, input) : input);
@@ -661,15 +782,266 @@
     }
   };
 
+  const stdStream = (label) => {
+    const stream = new EventEmitter();
+    stream.isTTY = false;
+    stream.columns = 80;
+    stream.write = (chunk) => {
+      const text = typeof chunk === "string" ? chunk : utf8String(chunk);
+      if (label === "stdout" && text.trim()) console.log(text.replace(/\n$/, ""));
+      return true;
+    };
+    stream.end = () => stream;
+    stream.on = EventEmitter.prototype.on.bind(stream);
+    return stream;
+  };
+
   const process = {
     env: {},
     argv: [],
     platform: "linux",
+    arch: "x64",
+    pid: 1,
     version: "v18.0.0-pholix",
     versions: { node: "18.0.0-pholix" },
+    stdout: stdStream("stdout"),
+    stderr: stdStream("stderr"),
     nextTick: (callback, ...args) => Promise.resolve().then(() => callback(...args)),
     cwd: () => "/",
+    umask: () => 0,
+    emitWarning: (warning) => console.log("Warning: " + (warning && warning.message ? warning.message : warning)),
+    hrtime: Object.assign((previous) => {
+      const now = Date.now() * 1e6;
+      const value = [Math.floor(now / 1e9), Math.floor(now % 1e9)];
+      if (!previous) return value;
+      return [value[0] - previous[0], value[1] - previous[1]];
+    }, { bigint: () => BigInt(Date.now()) * 1000000n }),
+    memoryUsage: () => ({ rss: 0, heapTotal: 0, heapUsed: 0, external: 0 }),
     on: () => process,
+    once: () => process,
+    off: () => process,
+    removeListener: () => process,
+    emit: () => false,
+  };
+
+  const tty = {
+    isatty: () => false,
+    ReadStream: class ReadStream {},
+    WriteStream: class WriteStream {},
+  };
+
+  // 内存 http 服务不真监听端口，`dns.lookup` 只需把主机名原样交回回调。
+  const dnsLookup = (hostname, options, callback) => {
+    let settings = options;
+    let done = callback;
+    if (typeof settings === "function") {
+      done = settings;
+      settings = {};
+    }
+    const host = String(hostname || "localhost");
+    const address = /^\d+(\.\d+){3}$/.test(host) || host === "localhost" ? host : host;
+    Promise.resolve().then(() => {
+      if (typeof done !== "function") return;
+      if (settings && settings.all) done(null, [{ address, family: 4 }]);
+      else done(null, address, 4);
+    });
+  };
+  // 单线程宿主：`worker_threads` 只提供主线程标识，`Worker` 明确不可用。
+  const workerThreads = {
+    isMainThread: true,
+    workerData: null,
+    parentPort: null,
+    threadId: 0,
+    Worker: class Worker {
+      constructor() {
+        throw new Error("worker_threads 在 pholix 中不可用");
+      }
+    },
+    MessageChannel: class MessageChannel {
+      constructor() {
+        this.port1 = { postMessage() {}, on() {}, close() {} };
+        this.port2 = { postMessage() {}, on() {}, close() {} };
+      }
+    },
+    MessagePort: class MessagePort {},
+  };
+
+  class AsyncResource {
+    constructor(type, options) {
+      this.type = String(type ?? "");
+      this.options = options ?? {};
+    }
+
+    runInAsyncScope(callback, thisArg, ...args) {
+      return callback.apply(thisArg, args);
+    }
+
+    bind(callback) {
+      const self = this;
+      return function bound(...args) {
+        return self.runInAsyncScope(callback, this, ...args);
+      };
+    }
+
+    emitDestroy() {
+      return this;
+    }
+
+    asyncId() {
+      return 0;
+    }
+
+    triggerAsyncId() {
+      return 0;
+    }
+  }
+
+  const asyncHooks = {
+    AsyncResource,
+    AsyncLocalStorage: class AsyncLocalStorage {
+      constructor() {
+        this.store = undefined;
+      }
+
+      getStore() {
+        return this.store;
+      }
+
+      run(store, callback, ...args) {
+        const previous = this.store;
+        this.store = store;
+        try {
+          return callback(...args);
+        } finally {
+          this.store = previous;
+        }
+      }
+
+      enterWith(store) {
+        this.store = store;
+      }
+
+      exit(callback, ...args) {
+        const previous = this.store;
+        this.store = undefined;
+        try {
+          return callback(...args);
+        } finally {
+          this.store = previous;
+        }
+      }
+
+      disable() {}
+    },
+    executionAsyncId: () => 0,
+    triggerAsyncId: () => 0,
+    createHook: () => ({
+      enable() {
+        return this;
+      },
+      disable() {
+        return this;
+      },
+    }),
+  };
+
+  // `module`：只提供 `createRequire`（转发到 bundle 的全局 require）与最小 `Module`。
+  const nodeModule = {
+    builtinModules: [
+      "path",
+      "querystring",
+      "events",
+      "fs",
+      "zlib",
+      "buffer",
+      "crypto",
+      "http",
+      "https",
+      "timers",
+      "url",
+      "os",
+      "process",
+      "stream",
+      "assert",
+      "util",
+      "tty",
+      "dns",
+      "module",
+      "worker_threads",
+    ],
+    createRequire(filename) {
+      const base = filename ? String(filename) : "";
+      return (specifier) => {
+        const key = String(specifier);
+        if ((key.startsWith(".") || key.startsWith("/")) && base) {
+          const resolved = new URL(key, /^[a-z][a-z0-9+.-]*:\/\//i.test(base) ? base : "file://" + base).href;
+          return globalThis.require(resolved);
+        }
+        return globalThis.require(key);
+      };
+    },
+    Module: class Module {
+      constructor(id) {
+        this.id = id;
+        this.exports = {};
+      }
+    },
+    _cache: {},
+    _extensions: {},
+  };
+
+  // 宿主 HTTP 走 pholix-net，不暴露原始 TCP/TLS 套接字；模块存在但建连明确报错。
+  const net = {
+    isIP: (value) => {
+      const text = String(value ?? "");
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(text)) return 4;
+      if (text.includes(":")) return 6;
+      return 0;
+    },
+    isIPv4: (value) => net.isIP(value) === 4,
+    isIPv6: (value) => net.isIP(value) === 6,
+    connect() {
+      throw new Error("net.connect 在 pholix 中不可用");
+    },
+    createConnection() {
+      throw new Error("net.createConnection 在 pholix 中不可用");
+    },
+    createServer() {
+      throw new Error("net.createServer 在 pholix 中不可用");
+    },
+    Socket: class Socket extends EventEmitter {},
+    Server: class Server extends EventEmitter {},
+    BlockList: class BlockList {},
+    SocketAddress: class SocketAddress {
+      constructor(options) {
+        Object.assign(this, options || {});
+      }
+    },
+  };
+  const tls = {
+    connect() {
+      throw new Error("tls.connect 在 pholix 中不可用");
+    },
+    createServer() {
+      throw new Error("tls.createServer 在 pholix 中不可用");
+    },
+    createSecureContext: (options) => options || {},
+    TLSSocket: class TLSSocket extends EventEmitter {},
+    DEFAULT_MIN_VERSION: "TLSv1.2",
+    DEFAULT_MAX_VERSION: "TLSv1.3",
+    rootCertificates: [],
+  };
+
+  const dns = {
+    lookup: dnsLookup,
+    promises: {
+      lookup: (hostname) => Promise.resolve({ address: String(hostname || "localhost"), family: 4 }),
+    },
+    Resolver: class Resolver {
+      resolve(hostname, callback) {
+        if (typeof callback === "function") Promise.resolve().then(() => callback(null, [String(hostname)]));
+      }
+    },
   };
 
   const os = {
@@ -723,6 +1095,21 @@
       const result = fsCall("stat", { path: String(path) });
       return { isFile: () => result.file, isDirectory: () => result.dir, size: result.size };
     },
+    // 只支持控制台 fd（1/2）：pino/sonic-boom 等日志库直接向 fd 写。
+    writeSync: (fd, data) => {
+      const bytes = Buffer.from(data);
+      if (fd === 1 || fd === 2) console.log(bytes.toString().replace(/\n$/, ""));
+      return bytes.length;
+    },
+    write: (fd, data, ...rest) => {
+      const done = rest.find((item) => typeof item === "function");
+      try {
+        const written = fs.writeSync(fd, data);
+        if (done) Promise.resolve().then(() => done(null, written));
+      } catch (error) {
+        if (done) Promise.resolve().then(() => done(error));
+      }
+    },
     promises: {},
   };
   const bufferLike = (value) =>
@@ -738,6 +1125,9 @@
   fs.promises.readdir = (path) => Promise.resolve(fs.readdirSync(path));
   fs.promises.access = (path) =>
     fs.existsSync(path) ? Promise.resolve() : Promise.reject(new Error("ENOENT: " + String(path)));
+  fs.promises.rm = (path) => Promise.resolve(fs.unlinkSync(path));
+  fs.promises.rmdir = (path) => Promise.resolve(fs.unlinkSync(path));
+  fs.promises.exists = (path) => Promise.resolve(fs.existsSync(path));
   fs.constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 };
 
   const zlibCall = (operation, input) => {
@@ -752,6 +1142,41 @@
     gunzipSync: (input) => zlibCall("gunzip", input),
     deflateSync: (input) => zlibCall("deflate", input),
     inflateSync: (input) => zlibCall("inflate", input),
+    constants: {
+      Z_NO_FLUSH: 0,
+      Z_PARTIAL_FLUSH: 1,
+      Z_SYNC_FLUSH: 2,
+      Z_FULL_FLUSH: 3,
+      Z_FINISH: 4,
+      Z_BLOCK: 5,
+      Z_OK: 0,
+      Z_STREAM_END: 1,
+      Z_NEED_DICT: 2,
+      Z_ERRNO: -1,
+      Z_STREAM_ERROR: -2,
+      Z_DATA_ERROR: -3,
+      Z_MEM_ERROR: -4,
+      Z_BUF_ERROR: -5,
+      Z_VERSION_ERROR: -6,
+      Z_NO_COMPRESSION: 0,
+      Z_BEST_SPEED: 1,
+      Z_BEST_COMPRESSION: 9,
+      Z_DEFAULT_COMPRESSION: -1,
+      Z_FILTERED: 1,
+      Z_HUFFMAN_ONLY: 2,
+      Z_RLE: 3,
+      Z_FIXED: 4,
+      Z_DEFAULT_STRATEGY: 0,
+      Z_DEFAULT_WINDOWBITS: 15,
+      Z_MIN_WINDOWBITS: 8,
+      Z_MAX_WINDOWBITS: 15,
+      Z_DEFAULT_CHUNK: 16384,
+      Z_DEFAULT_MEMLEVEL: 8,
+      Z_MAX_MEMLEVEL: 9,
+      Z_DEFAULT_LEVEL: 6,
+      Z_MIN_LEVEL: -1,
+      Z_MAX_LEVEL: 9,
+    },
   };
   // Node 的异步形式在本同步运行时等价于「立即完成」：先算结果再回调一次。
   for (const [name, sync] of [
@@ -773,23 +1198,79 @@
     };
   }
 
-  // 定时器：同步运行时里回调走微任务（`Promise`），`setInterval` 只触发一次以免卡死事件循环。
-  const timerState = { next: 0, cancelled: new Set() };
-  const scheduleTimer = (callback, args) => {
+  // 定时器：按到期时间排队，由宿主在等待 Promise 时调用 `__pholix_timers_fire()` 触发；
+  // 这样 `setTimeout(fn, 10000)` 之类的超时护栏不会在微任务里立刻误触发（fastify 等框架依赖）。
+  const timerState = { next: 0, pending: new Map() };
+  const makeTimer = (callback, delay, args, repeat) => {
     const id = ++timerState.next;
-    Promise.resolve().then(() => {
-      if (timerState.cancelled.delete(id)) return;
-      if (typeof callback === "function") callback(...args);
-    });
-    return id;
+    const wait = Math.max(0, Number(delay) || 0);
+    const timer = {
+      id,
+      due: Date.now() + wait,
+      callback,
+      args,
+      interval: repeat ? Math.max(1, wait) : 0,
+      unref() {
+        return timer;
+      },
+      ref() {
+        return timer;
+      },
+      hasRef() {
+        return false;
+      },
+      refresh() {
+        timer.due = Date.now() + wait;
+        timerState.pending.set(id, timer);
+        return timer;
+      },
+      close() {
+        timerState.pending.delete(id);
+        return timer;
+      },
+      [Symbol.toPrimitive]() {
+        return id;
+      },
+    };
+    timerState.pending.set(id, timer);
+    return timer;
   };
+  const cancelTimer = (handle) => {
+    if (handle === undefined || handle === null) return;
+    const id = typeof handle === "object" ? handle.id : Number(handle);
+    timerState.pending.delete(id);
+  };
+  const fireTimers = () => {
+    const now = Date.now();
+    const due = [];
+    for (const timer of timerState.pending.values()) {
+      if (timer.due <= now) due.push(timer);
+    }
+    due.sort((left, right) => left.due - right.due || left.id - right.id);
+    let fired = 0;
+    for (const timer of due) {
+      if (!timerState.pending.has(timer.id)) continue;
+      if (timer.interval > 0) timer.due = Date.now() + timer.interval;
+      else timerState.pending.delete(timer.id);
+      fired += 1;
+      if (typeof timer.callback === "function") {
+        try {
+          timer.callback(...timer.args);
+        } catch (error) {
+          console.log("timer error: " + (error && error.stack ? error.stack : String(error)));
+        }
+      }
+    }
+    return fired;
+  };
+  globalThis.__pholix_timers_fire = fireTimers;
   const timers = {
-    setTimeout: (callback, _delay, ...args) => scheduleTimer(callback, args),
-    setInterval: (callback, _delay, ...args) => scheduleTimer(callback, args),
-    setImmediate: (callback, ...args) => scheduleTimer(callback, args),
-    clearTimeout: (id) => timerState.cancelled.add(id),
-    clearInterval: (id) => timerState.cancelled.add(id),
-    clearImmediate: (id) => timerState.cancelled.add(id),
+    setTimeout: (callback, delay, ...args) => makeTimer(callback, delay, args, false),
+    setInterval: (callback, delay, ...args) => makeTimer(callback, delay, args, true),
+    setImmediate: (callback, ...args) => makeTimer(callback, 0, args, false),
+    clearTimeout: cancelTimer,
+    clearInterval: cancelTimer,
+    clearImmediate: cancelTimer,
   };
 
   // `stream`：同步流的最小实现（Readable/Writable/PassThrough），够管道与 `Readable.from` 用。
@@ -807,7 +1288,7 @@
         return false;
       }
       const bytes = Buffer.from(chunk);
-      const listeners = this.__events.get("data") ?? [];
+      const listeners = eventMap(this).get("data") ?? [];
       if (listeners.length === 0) this._pending.push(bytes);
       else this.emit("data", bytes);
       return true;
@@ -881,13 +1362,80 @@
       return dest;
     }
   }
+  class Duplex extends Stream {
+    constructor(options) {
+      super();
+      this._readable = new Readable();
+      this._writable = new Writable(options);
+      this._readable.on("data", (chunk) => this.emit("data", chunk));
+      this._readable.on("end", () => this.emit("end"));
+      this._writable.on("finish", () => this.emit("finish"));
+    }
+
+    push(chunk) {
+      return this._readable.push(chunk);
+    }
+
+    pipe(dest) {
+      this._readable.pipe(dest);
+      return dest;
+    }
+
+    write(chunk, encoding, callback) {
+      return this._writable.write(chunk, encoding, callback);
+    }
+
+    end(chunk, encoding, callback) {
+      return this._writable.end(chunk, encoding, callback);
+    }
+  }
+  class Transform extends Duplex {
+    constructor(options) {
+      super(options);
+      this._transform = options && typeof options.transform === "function" ? options.transform : null;
+      this._flush = options && typeof options.flush === "function" ? options.flush : null;
+    }
+
+    write(chunk, encoding, callback) {
+      const done = typeof encoding === "function" ? encoding : callback;
+      if (!this._transform) {
+        this.push(chunk);
+        if (typeof done === "function") done();
+        return true;
+      }
+      this._transform(Buffer.from(chunk), "buffer", (error, data) => {
+        if (error) this.emit("error", error);
+        else if (data !== undefined && data !== null) this.push(data);
+        if (typeof done === "function") done(error);
+      });
+      return true;
+    }
+
+    end(chunk, encoding, callback) {
+      const done =
+        typeof chunk === "function" ? chunk : typeof encoding === "function" ? encoding : callback;
+      if (chunk !== undefined && chunk !== null && typeof chunk !== "function") this.write(chunk);
+      const finish = (error, data) => {
+        if (error) this.emit("error", error);
+        else {
+          if (data !== undefined && data !== null) this.push(data);
+          this.push(null);
+        }
+        this.emit("finish");
+        if (typeof done === "function") done(error);
+      };
+      if (this._flush) this._flush(finish);
+      else finish();
+      return this;
+    }
+  }
   const pipeline = (...streams) => {
     const callback = typeof streams[streams.length - 1] === "function" ? streams.pop() : null;
     for (let index = 0; index + 1 < streams.length; index += 1) streams[index].pipe(streams[index + 1]);
     if (callback) Promise.resolve().then(() => callback(null));
     return streams[streams.length - 1];
   };
-  const stream = { Stream, Readable, Writable, PassThrough, pipeline };
+  const stream = { Stream, Readable, Writable, Duplex, Transform, PassThrough, pipeline };
 
   const assert = (value, message) => {
     if (!value) throw new Error(message ?? "Assertion failed");
@@ -943,14 +1491,51 @@
       return String(value);
     }
   };
+  const utilInherits = (ctor, superCtor) => {
+    if (typeof ctor !== "function" || typeof superCtor !== "function")
+      throw new TypeError("The constructor to inherit must be a function");
+    ctor.super_ = superCtor;
+    Object.setPrototypeOf(ctor.prototype, superCtor.prototype);
+  };
+  const utilDeprecate = (fn, message) => {
+    let warned = false;
+    return function deprecated(...args) {
+      if (!warned) {
+        warned = true;
+        console.log("DeprecationWarning: " + message);
+      }
+      return fn.apply(this, args);
+    };
+  };
+  const utilIsDeepStrictEqual = (left, right) => {
+    try {
+      assert.deepStrictEqual(left, right);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  };
   const util = {
     format: utilFormat,
     inspect: utilInspect,
+    inherits: utilInherits,
+    deprecate: utilDeprecate,
+    isArray: Array.isArray,
+    isDeepStrictEqual: utilIsDeepStrictEqual,
+    types: {
+      isDate: (value) => value instanceof Date,
+      isRegExp: (value) => value instanceof RegExp,
+      isNativeError: (value) => value instanceof Error,
+      isPromise: (value) => !!value && typeof value.then === "function",
+      isUint8Array: (value) => value instanceof Uint8Array,
+    },
     promisify: (fn) => (...args) =>
       new Promise((resolve, reject) => {
         fn(...args, (error, value) => (error ? reject(error) : resolve(value)));
       }),
   };
+  utilInspect.custom = Symbol.for("nodejs.util.inspect.custom");
+  util.inspect.custom = utilInspect.custom;
 
   class TextEncoder {
     encode(text) {
@@ -1255,13 +1840,20 @@
     util,
     TextEncoder,
     TextDecoder,
-    buffer: { Buffer, base64Decode, base64Encode, hexDecode, hexEncode },
+    buffer: {
+      Buffer,
+      base64Decode,
+      base64Encode,
+      hexDecode,
+      hexEncode,
+      constants: { MAX_STRING_LENGTH: 0x1fffffe8, MAX_LENGTH: 0x1fffffe8 },
+    },
     Buffer,
     EventEmitter,
     base64Decode,
     base64Encode,
     crypto,
-    events: { EventEmitter },
+    events: Object.assign(EventEmitter, { EventEmitter }),
     hexDecode,
     hexEncode,
     http,
@@ -1271,10 +1863,18 @@
     process,
     querystring,
     timers,
+    tty,
+    dns,
+    net,
+    tls,
+    async_hooks: asyncHooks,
+    module: nodeModule,
+    worker_threads: workerThreads,
     url,
     utf8Bytes,
     utf8String,
     zlib,
     fs,
+    "fs/promises": fs.promises,
   };
 })();
