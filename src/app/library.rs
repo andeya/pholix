@@ -79,7 +79,23 @@ impl HistoryState {
             );
         }
         let pal = theme.tv();
-        let mut body = col().key("history").gap(16.0);
+        // 删除按钮放在海报墙上方：海报墙一长，底部按钮就滚出首屏、找不到。
+        let delete = row()
+            .w_full()
+            .justify_center()
+            .child(pholix_ui::tap_button_danger(
+                if self.delete_pending.as_deref()
+                    == self.selected().map(|record| record.key.as_str())
+                {
+                    pholix_ui::t!("settings.confirm_again")
+                } else {
+                    pholix_ui::t!("history.delete")
+                },
+                "history-delete".to_owned(),
+                theme,
+                pholix_ui::Tap::HistoryDelete,
+            ));
+        let mut body = col().key("history").gap(16.0).child(delete);
         let cards = self
             .records
             .iter()
@@ -105,25 +121,10 @@ impl HistoryState {
                 )
             })
             .collect();
-        body =
-            body.child(pholix_ui::poster_grid(
-                cards,
-                pholix_ui::responsive::current_columns(),
-            ))
-            .child(row().w_full().justify_center().child(
-                pholix_ui::tap_button_danger(
-                    if self.delete_pending.as_deref()
-                        == self.selected().map(|record| record.key.as_str())
-                    {
-                        pholix_ui::t!("settings.confirm_again")
-                    } else {
-                        pholix_ui::t!("history.delete")
-                    },
-                    "history-delete".to_owned(),
-                    theme,
-                    pholix_ui::Tap::HistoryDelete,
-                ),
-            ));
+        body = body.child(pholix_ui::poster_grid(
+            cards,
+            pholix_ui::responsive::current_columns(),
+        ));
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("history.help"))
@@ -212,7 +213,23 @@ impl FavoritesState {
             );
         }
         let pal = theme.tv();
-        let mut body = col().key("favorites").gap(16.0);
+        // 删除按钮放在海报墙上方：收藏一多，底部按钮就滚出首屏、找不到。
+        let delete = row()
+            .w_full()
+            .justify_center()
+            .child(pholix_ui::tap_button_danger(
+                if self.delete_pending.as_deref()
+                    == self.selected().map(|record| record.key.as_str())
+                {
+                    pholix_ui::t!("settings.confirm_again")
+                } else {
+                    pholix_ui::t!("history.delete")
+                },
+                "favorites-delete".to_owned(),
+                theme,
+                pholix_ui::Tap::FavoriteDelete,
+            ));
+        let mut body = col().key("favorites").gap(16.0).child(delete);
         let mut section = None;
         let mut section_cards = Vec::new();
         let columns = pholix_ui::responsive::current_columns();
@@ -257,23 +274,6 @@ impl FavoritesState {
             ));
         }
         body = flush(&mut section_cards, body, columns);
-        body = body.child(
-            row()
-                .w_full()
-                .justify_center()
-                .child(pholix_ui::tap_button_danger(
-                    if self.delete_pending.as_deref()
-                        == self.selected().map(|record| record.key.as_str())
-                    {
-                        pholix_ui::t!("settings.confirm_again")
-                    } else {
-                        pholix_ui::t!("history.delete")
-                    },
-                    "favorites-delete".to_owned(),
-                    theme,
-                    pholix_ui::Tap::FavoriteDelete,
-                )),
-        );
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("favorites.help"))

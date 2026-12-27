@@ -1261,6 +1261,9 @@ impl AppState {
                 self.open_sources();
             }
             SettingsAction::Plugins => self.open_plugins(),
+            SettingsAction::License => {
+                self.screen = Screen::License;
+            }
             SettingsAction::Cast => {
                 self.screen = Screen::Cast;
                 self.cast.searching = true;

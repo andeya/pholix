@@ -472,14 +472,6 @@ impl HomeState {
             theme,
             pholix_ui::Tap::OpenConfigUrl,
         ));
-        if !feed_empty {
-            actions.push(pholix_ui::tap_button(
-                pholix_ui::t!("home.empty_action_paste"),
-                format!("{key}-paste"),
-                theme,
-                pholix_ui::Tap::PasteConfig,
-            ));
-        }
         pholix_ui::empty_state(
             pholix_ui::EmptyState {
                 key,
@@ -738,8 +730,10 @@ mod tests {
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
         rt.click("home-empty-config");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenConfigUrl]);
-        rt.click("home-empty-paste");
-        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::PasteConfig]);
+        assert!(
+            rt.find("home-empty-paste").is_none(),
+            "空态只留一个主操作和一个次要入口，剪贴板导入在配置地址页"
+        );
     }
 
     #[test]

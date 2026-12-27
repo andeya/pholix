@@ -558,6 +558,8 @@ pub enum SettingsAction {
     TranslationServices,
     /// 手动检查软件更新。
     CheckUpdate,
+    /// 查看开源许可与版本信息。
+    License,
 }
 
 const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
@@ -610,6 +612,7 @@ const ROW_LANGUAGE: usize = 42;
 const ROW_AUTO_UPDATE: usize = 43;
 const ROW_CHECK_UPDATE: usize = 44;
 const ROW_SOURCES: usize = 45;
+const ROW_LICENSE: usize = 46;
 
 /// 设置一级分组：一级只有这四行，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -684,7 +687,7 @@ const PAGE_DATA: [usize; 5] = [
 ];
 
 /// 通用组：外观与语言、投屏与遥控、更新、插件、User-Agent。
-const PAGE_ABOUT: [usize; 9] = [
+const PAGE_ABOUT: [usize; 10] = [
     ROW_THEME,
     ROW_LANGUAGE,
     ROW_CAST,
@@ -694,6 +697,7 @@ const PAGE_ABOUT: [usize; 9] = [
     ROW_CHECK_UPDATE,
     ROW_PLUGINS,
     ROW_USER_AGENT,
+    ROW_LICENSE,
 ];
 
 /// 组页包含的行号。
@@ -1338,6 +1342,10 @@ impl SettingsState {
                 self.action = Some(SettingsAction::Plugins);
                 true
             }
+            ROW_LICENSE => {
+                self.action = Some(SettingsAction::License);
+                true
+            }
             ROW_USER_AGENT => {
                 self.action = Some(SettingsAction::UserAgent);
                 true
@@ -1680,6 +1688,7 @@ impl SettingsState {
             (pholix_ui::t!("settings.check_update"), String::new()),
             (pholix_ui::t!("settings.manage_sources"), String::new()),
             (pholix_ui::t!("settings.advanced"), String::new()),
+            (pholix_ui::t!("settings.license"), String::new()),
         ];
         let selected = self.cursor_row();
         let mut body = col().w_full().gap(2.0);
@@ -3189,12 +3198,24 @@ impl TextSettingState {
                     }),
                 theme,
             ))
-            .child(pholix_ui::tap_button(
-                pholix_ui::t!("settings.save"),
-                format!("{key}-save"),
-                theme,
-                pholix_ui::Tap::SaveEdit,
-            ));
+            .child({
+                let mut actions = row().w_full().gap(8.0).child(pholix_ui::tap_button(
+                    pholix_ui::t!("settings.save"),
+                    format!("{key}-save"),
+                    theme,
+                    pholix_ui::Tap::SaveEdit,
+                ));
+                // 剪贴板导入只对配置地址有意义；首页空态不再堆第三个按钮。
+                if self.kind == TextSettingKind::ConfigUrl {
+                    actions = actions.child(pholix_ui::tap_button(
+                        pholix_ui::t!("home.empty_action_paste"),
+                        "config-paste".to_owned(),
+                        theme,
+                        pholix_ui::Tap::PasteConfig,
+                    ));
+                }
+                actions
+            });
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(footer)
@@ -3671,6 +3692,7 @@ mod tests {
             ROW_CHECK_UPDATE,
             ROW_PLUGINS,
             ROW_USER_AGENT,
+            ROW_LICENSE,
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
         }
@@ -3681,7 +3703,7 @@ mod tests {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 46, "应覆盖 0..=45 共 46 行");
+        assert_eq!(seen.len(), 47, "应覆盖 0..=46 共 47 行");
     }
 
     #[test]

@@ -744,5 +744,11 @@
   "update.retry": "Retry",
   "update.thread_exited": "Update worker exited",
   "update.title": "Software update",
-  "update.up_to_date": "You are up to date"
+  "update.up_to_date": "You are up to date",
+  "settings.license": "Open-source license",
+  "license.version": "Version {{version}}",
+  "license.summary": "Pholix is released under GPL-3.0-or-later: you may use, modify and redistribute it freely, and derivative works must be released under the same license with source available.",
+  "license.license_url": "License text: {{url}}",
+  "license.source": "Source code: {{url}}",
+  "license.third_party": "Third-party components (Rune and others) keep their own licenses; the full list ships with each release."
 }

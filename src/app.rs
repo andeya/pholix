@@ -290,6 +290,8 @@ pub(crate) enum Screen {
     DanmakuSearch,
     /// 软件更新页。
     Update,
+    /// 开源许可与版本信息。
+    License,
 }
 
 fn format_seconds(seconds: i64) -> String {
@@ -1387,6 +1389,9 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("keys", |s: &mut AppState| {
                 s.keys = Some(SubtitleKeysState::new(&s.settings.settings()));
                 s.screen = Screen::Keys;
+            }),
+            ("license", |s: &mut AppState| {
+                s.screen = Screen::License;
             }),
             ("ua", |s: &mut AppState| {
                 s.open_settings();

@@ -744,5 +744,11 @@
   "update.retry": "重試",
   "update.thread_exited": "更新執行緒已結束",
   "update.title": "軟體更新",
-  "update.up_to_date": "已是最新版本"
+  "update.up_to_date": "已是最新版本",
+  "settings.license": "開源授權",
+  "license.version": "版本 {{version}}",
+  "license.summary": "Pholix 以 GPL-3.0-or-later 授權發布：你可以自由使用、修改與再分發，分發衍生作品時須以同一授權開放原始碼。",
+  "license.license_url": "授權全文：{{url}}",
+  "license.source": "原始碼：{{url}}",
+  "license.third_party": "第三方元件（Rune 等）保留各自的授權，完整清單隨發布包提供。"
 }

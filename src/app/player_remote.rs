@@ -49,6 +49,22 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
             pholix_ui::Tap::PlayerSubtitleTrack,
         ));
         items.push((
+            pholix_ui::t!("player.subtitle_earlier").to_owned(),
+            pholix_ui::Tap::PlayerSubtitleEarlier,
+        ));
+        items.push((
+            pholix_ui::t!("player.subtitle_later").to_owned(),
+            pholix_ui::Tap::PlayerSubtitleLater,
+        ));
+        items.push((
+            pholix_ui::t!("player.local_subtitle").to_owned(),
+            pholix_ui::Tap::PlayerLocalSubtitle,
+        ));
+        items.push((
+            pholix_ui::t!("player.translate_subtitle").to_owned(),
+            pholix_ui::Tap::PlayerSubtitleTranslate,
+        ));
+        items.push((
             if state.danmaku_on {
                 pholix_ui::t!("player.danmaku_on").to_owned()
             } else {
@@ -56,6 +72,9 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
             },
             pholix_ui::Tap::PlayerDanmaku,
         ));
+        if let Some(label) = state.danmaku_track_label() {
+            items.push((label, pholix_ui::Tap::PlayerDanmakuTrack));
+        }
         items.push((
             pholix_ui::t!("danmaku_search.title").to_owned(),
             pholix_ui::Tap::PlayerDanmakuSearch,
@@ -75,6 +94,43 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
         items.push((
             pholix_ui::t!("player.audio_effect").to_owned(),
             pholix_ui::Tap::PlayerAudioEffect,
+        ));
+        // 音轨翻译与「更多设置」面板同一口径：PCM 出声能力可用时才给入口。
+        if state.audio_pcm_available() {
+            items.push((
+                pholix_ui::t!("player.voice_subtitle").to_owned(),
+                pholix_ui::Tap::PlayerVoiceSubtitle,
+            ));
+        }
+        items.push((
+            pholix_ui::t!("player.share").to_owned(),
+            pholix_ui::Tap::PlayerShare,
+        ));
+        if state
+            .media
+            .as_ref()
+            .is_some_and(|clip| clip.can_enter_picture_in_picture() || clip.is_picture_in_picture())
+        {
+            items.push((
+                if state
+                    .media
+                    .as_ref()
+                    .is_some_and(rune::Player::is_picture_in_picture)
+                {
+                    pholix_ui::t!("player.exit_pip").to_owned()
+                } else {
+                    pholix_ui::t!("player.pip").to_owned()
+                },
+                pholix_ui::Tap::PlayerPip,
+            ));
+        }
+        items.push((
+            pholix_ui::t!("player.opening").to_owned(),
+            pholix_ui::Tap::PlayerOpening,
+        ));
+        items.push((
+            pholix_ui::t!("player.ending").to_owned(),
+            pholix_ui::Tap::PlayerEnding,
         ));
         if state.detail.is_some() {
             items.push((
@@ -190,9 +246,21 @@ mod tests {
             pholix_ui::Tap::PlayerLines,
             pholix_ui::Tap::PlayerSubtitle,
             pholix_ui::Tap::PlayerSubtitleTrack,
+            pholix_ui::Tap::PlayerSubtitleEarlier,
+            pholix_ui::Tap::PlayerSubtitleLater,
+            pholix_ui::Tap::PlayerLocalSubtitle,
+            pholix_ui::Tap::PlayerSubtitleTranslate,
             pholix_ui::Tap::PlayerDanmaku,
             pholix_ui::Tap::PlayerDanmakuSearch,
+            pholix_ui::Tap::PlayerSlower,
+            pholix_ui::Tap::PlayerFaster,
+            pholix_ui::Tap::PlayerScale,
             pholix_ui::Tap::PlayerAudioEffect,
+            pholix_ui::Tap::PlayerShare,
+            pholix_ui::Tap::PlayerOpening,
+            pholix_ui::Tap::PlayerEnding,
+            pholix_ui::Tap::PlayerPrev,
+            pholix_ui::Tap::PlayerNext,
             pholix_ui::Tap::PlayerMute,
             pholix_ui::Tap::Back,
         ] {

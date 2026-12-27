@@ -889,7 +889,7 @@ impl AppState {
             Screen::Browse => Screen::Home,
             Screen::List => Screen::Browse,
             Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::List),
-            Screen::Cast => Screen::Settings,
+            Screen::Cast | Screen::License => Screen::Settings,
             Screen::Epg => Screen::Live,
             Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
             _ => Screen::Home,

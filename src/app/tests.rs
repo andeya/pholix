@@ -3266,7 +3266,13 @@ fn home_empty_paste_imports_config_url_from_clipboard() {
     rt.poll = Some(poll);
     clipboard.set_text("https://example.com/config.json");
     rt.frame(0.0);
-    rt.click("home-empty-paste");
+    rt.click("home-empty-config");
+    rt.frame(0.1);
+    assert!(
+        rt.find("config-paste").is_some(),
+        "配置地址页提供剪贴板导入"
+    );
+    rt.click("config-paste");
     for _ in 0..5 {
         rt.frame(0.1);
     }
@@ -8008,4 +8014,22 @@ fn fixture_site_end_to_end() {
         "QuickJS 站起播不应报错: {:?}",
         rt.state.error
     );
+}
+
+#[test]
+fn license_page_is_reachable_from_settings_and_shows_gpl_notice() {
+    let mut state = AppState::default();
+    state.open_settings();
+    assert!(state.settings.select(46), "开源许可行应可选中");
+    assert!(state.settings.activate());
+    assert!(state.handle_settings_action());
+    assert_eq!(state.screen, Screen::License);
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("license-version").is_some());
+    assert!(rt.find("license-summary").is_some());
+    assert!(rt.find("license-license-url").is_some());
+    assert!(rt.find("license-source").is_some());
+    assert!(rt.state.back());
+    assert_eq!(rt.state.screen, Screen::Settings);
 }

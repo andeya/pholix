@@ -44,6 +44,53 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
         );
     pholix_ui::page(pholix_ui::t!("app.web_title"), theme, body)
 }
+/// 开源许可与版本信息：发布门禁要求 GPL 声明与源码获取方式随应用可查。
+fn license_view(theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let version = env!("CARGO_PKG_VERSION");
+    let line = |key: &str, body: String| {
+        text(body)
+            .key(key.to_owned())
+            .w_full()
+            .wrap()
+            .font(pholix_ui::tv::label_style())
+            .color(pal.ink_muted)
+    };
+    let body = col()
+        .key("license-body")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text(pholix_ui::tf!("license.version", ("version", &version)))
+                .key("license-version")
+                .font(rune::TextStyle::new(18.0, 600.0))
+                .color(pal.ink),
+        )
+        .child(line(
+            "license-summary",
+            pholix_ui::t!("license.summary").to_owned(),
+        ))
+        .child(line(
+            "license-license-url",
+            pholix_ui::tf!(
+                "license.license_url",
+                ("url", &"https://www.gnu.org/licenses/gpl-3.0.html")
+            ),
+        ))
+        .child(line(
+            "license-source",
+            pholix_ui::tf!(
+                "license.source",
+                ("url", &"https://github.com/andeya/pholix")
+            ),
+        ))
+        .child(line(
+            "license-third-party",
+            pholix_ui::t!("license.third_party").to_owned(),
+        ));
+    pholix_ui::page(pholix_ui::t!("settings.license"), theme, body)
+}
+
 pub(super) fn status_page(theme: &pholix_ui::Theme, title: &str, message: &str, key: &str) -> El {
     let title_text = if message.trim().is_empty() {
         pholix_ui::t!("app.empty_title")
@@ -327,6 +374,7 @@ fn nav_active(screen: Screen) -> Option<pholix_ui::NavTarget> {
         | Screen::TranslationServices
         | Screen::TranslationServiceEdit
         | Screen::ChatGptAccount
+        | Screen::License
         | Screen::Cast => NavTarget::Me,
         _ => return None,
     })
@@ -410,7 +458,8 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         | Screen::SubtitleServices
         | Screen::TranslationServices
         | Screen::TranslationServiceEdit
-        | Screen::ChatGptAccount => settings_view(state, &theme),
+        | Screen::ChatGptAccount
+        | Screen::License => settings_view(state, &theme),
         Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
         _ => return special_view(state, dark, &theme),
     };
@@ -509,6 +558,7 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         }
         Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
         Screen::VoiceSubtitle => voice_view(state, theme),
+        Screen::License => license_view(theme),
         Screen::Keys => state.keys.as_ref().map_or_else(
             || {
                 status_page(
