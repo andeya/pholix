@@ -8,8 +8,11 @@
 //! `android.util.Log`、`android.content.Context`、`android.net.Uri`、`android.os.Handler`/`Looper`，
 //! 以及真实插件 `implements` 所需的 JDK/Android/CatVod 接口 stub。
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
+
+use crate::annotations::SerializedNames;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -21,6 +24,25 @@ use pholix_net::options::RequestOptions;
 
 const IO_EXCEPTION: &str = "Ljava/io/IOException;";
 const ILLEGAL_ARGUMENT: &str = "Ljava/lang/IllegalArgumentException;";
+
+thread_local! {
+    /// 当前工作线程加载的 JAR 的 `@SerializedName` 映射（`dex.rs` 在启动插件前写入）。
+    static SERIALIZED_NAMES: RefCell<SerializedNames> = RefCell::new(HashMap::new());
+}
+
+/// 写入当前工作线程的 `@SerializedName` 映射。
+pub(crate) fn set_serialized_names(names: SerializedNames) {
+    SERIALIZED_NAMES.with(|cell| *cell.borrow_mut() = names);
+}
+
+fn serialized_name(class: &str, field: &str) -> Option<String> {
+    SERIALIZED_NAMES.with(|cell| {
+        cell.borrow()
+            .get(class)
+            .and_then(|fields| fields.get(field))
+            .cloned()
+    })
+}
 
 /// `Spider` 基类与宿主类的方法表；`Context` 用 dexvm 的默认 shim 构造。
 pub static HOST_NATIVES: &[NativeEntry] = &[
@@ -1071,7 +1093,7 @@ pub static ANDROID_NATIVES: &[NativeEntry] = &[
         "sendEmptyMessage",
         "(I)Z",
         true,
-        handler_post,
+        handler_send_message,
     ),
 ];
 
@@ -1400,12 +1422,14 @@ fn looper_main(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
 }
 
 fn handler_post(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
-    if let Some(runnable) = args.get(1).copied()
-        && !runnable.is_null_ref()
-    {
+    if let Some(runnable @ JValue::Obj(_)) = args.get(1).copied() {
         vm.invoke_virtual(runnable, "run", "()V")
             .map_err(NatErr::Fatal)?;
     }
+    Ok(JValue::Int(1))
+}
+
+fn handler_send_message(_vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
     Ok(JValue::Int(1))
 }
 
@@ -2244,16 +2268,26 @@ fn gson_to_json_tree(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
     json_element(vm, &json)
 }
 
-/// 把 Java 值（字符串/包装类型/List/Map/数组/Gson 节点）转成 `serde_json::Value`，
+/// 反射序列化/反序列化时嵌套对象的最大深度，防止循环引用把宿主栈打爆。
+const MAX_JSON_DEPTH: usize = 64;
+
+/// 把 Java 值（字符串/包装类型/List/Map/数组/Gson 节点/普通对象）转成 `serde_json::Value`，
 /// 供 `Gson.toJson`/`toJsonTree` 与宿主 JSON 工具复用。
 fn jvalue_to_json(vm: &Vm, value: JValue) -> serde_json::Value {
+    jvalue_to_json_at(vm, value, 0)
+}
+
+fn jvalue_to_json_at(vm: &Vm, value: JValue, depth: usize) -> serde_json::Value {
+    if depth >= MAX_JSON_DEPTH {
+        return serde_json::Value::Null;
+    }
     match value {
         JValue::Null => serde_json::Value::Null,
         JValue::Int(number) => serde_json::json!(number),
         JValue::Long(number) => serde_json::json!(number),
         JValue::Float(number) => f64_to_json(f64::from(number)),
         JValue::Double(number) => f64_to_json(number),
-        JValue::Obj(id) => object_to_json(vm, id),
+        JValue::Obj(id) => object_to_json_at(vm, id, depth),
     }
 }
 
@@ -2261,7 +2295,7 @@ fn f64_to_json(value: f64) -> serde_json::Value {
     serde_json::Number::from_f64(value).map_or(serde_json::Value::Null, serde_json::Value::Number)
 }
 
-fn object_to_json(vm: &Vm, id: u32) -> serde_json::Value {
+fn object_to_json_at(vm: &Vm, id: u32, depth: usize) -> serde_json::Value {
     let Some(object) = vm.arena.objects.get(id as usize) else {
         return serde_json::Value::Null;
     };
@@ -2271,7 +2305,7 @@ fn object_to_json(vm: &Vm, id: u32) -> serde_json::Value {
         .map(|class| vm.str_of(class.descriptor))
         .unwrap_or_default();
     let Some(native) = &object.native else {
-        return reflect_object_to_json(vm, object);
+        return reflect_object_to_json(vm, object, depth);
     };
     match native {
         Native::Str(text) => {
@@ -2291,31 +2325,39 @@ fn object_to_json(vm: &Vm, id: u32) -> serde_json::Value {
         Native::CharBox(character) => serde_json::Value::String(
             char::from_u32(u32::from(*character)).map_or_else(String::new, |ch| ch.to_string()),
         ),
-        Native::List(items) | Native::Set(items) => {
-            serde_json::Value::Array(items.iter().map(|item| jvalue_to_json(vm, *item)).collect())
-        }
+        Native::List(items) | Native::Set(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| jvalue_to_json_at(vm, *item, depth + 1))
+                .collect(),
+        ),
         Native::Map(entries) => {
             let mut map = serde_json::Map::new();
             for (key, item) in entries {
-                let key = match jvalue_to_json(vm, *key) {
+                let key = match jvalue_to_json_at(vm, *key, depth + 1) {
                     serde_json::Value::String(text) => text,
                     other => other.to_string(),
                 };
-                map.insert(key, jvalue_to_json(vm, *item));
+                map.insert(key, jvalue_to_json_at(vm, *item, depth + 1));
             }
             serde_json::Value::Object(map)
         }
-        Native::Array(data) => array_to_json(vm, data),
+        Native::Array(data) => array_to_json(vm, data, depth),
         _ => serde_json::Value::Null,
     }
 }
 
 /// 没有宿主 payload 的普通 Java 对象（如插件/宿主 bean）：按实例字段做 Gson 风格反射序列化，
-/// 跳过 `transient`/`synthetic` 与 `$` 开头的字段。
-fn reflect_object_to_json(vm: &Vm, object: &dexvm::vm::object::JObject) -> serde_json::Value {
+/// 字段名优先取 `@SerializedName`，跳过 `transient`/`synthetic` 与 `$` 开头的字段。
+fn reflect_object_to_json(
+    vm: &Vm,
+    object: &dexvm::vm::object::JObject,
+    depth: usize,
+) -> serde_json::Value {
     let Some(class) = vm.classes.get(object.class as usize) else {
         return serde_json::Value::Null;
     };
+    let class_desc = vm.str_of(class.descriptor);
     let mut map = serde_json::Map::new();
     for (index, (name, ty, access)) in class.instance_fields.iter().enumerate() {
         if access & 0x0080 != 0 || access & 0x1000 != 0 {
@@ -2325,32 +2367,133 @@ fn reflect_object_to_json(vm: &Vm, object: &dexvm::vm::object::JObject) -> serde
         if field_name.starts_with('$') {
             continue;
         }
+        let key = serialized_name(class_desc, field_name).unwrap_or_else(|| field_name.to_owned());
         let field_ty = vm.str_of(*ty);
         let value = object
             .fields
             .get(index)
             .copied()
             .map_or(serde_json::Value::Null, |value| {
-                field_value_to_json(vm, field_ty, value)
+                field_value_to_json(vm, field_ty, value, depth + 1)
             });
-        map.insert(field_name.to_owned(), value);
+        map.insert(key, value);
     }
     serde_json::Value::Object(map)
 }
 
-/// 实例字段值转换：DEX 把 `boolean`/`char` 存在整型寄存器里，需要按字段类型还原。
-fn field_value_to_json(vm: &Vm, ty: &str, value: JValue) -> serde_json::Value {
+/// 实例字段值转换：DEX 把 `boolean`/`char` 与空引用都存在整型寄存器里，
+/// 需要按字段类型描述符还原。
+fn field_value_to_json(vm: &Vm, ty: &str, value: JValue, depth: usize) -> serde_json::Value {
+    if (ty.starts_with('L') || ty.starts_with('[')) && value.is_null_ref() {
+        return serde_json::Value::Null;
+    }
     match (ty, value) {
         ("Z", JValue::Int(flag)) => serde_json::Value::Bool(flag != 0),
         ("C", JValue::Int(code)) => serde_json::Value::String(
             char::from_u32(u32::try_from(code).unwrap_or(0))
                 .map_or_else(String::new, |ch| ch.to_string()),
         ),
-        _ => jvalue_to_json(vm, value),
+        _ => jvalue_to_json_at(vm, value, depth),
     }
 }
 
-fn array_to_json(vm: &Vm, data: &ArrayData) -> serde_json::Value {
+/// 按 Gson 反射把 JSON 对象填进 Java bean（字段名优先匹配 `@SerializedName`）。
+fn json_to_bean(
+    vm: &mut Vm,
+    desc: &str,
+    value: &serde_json::Value,
+) -> Result<JValue, dexvm::vm::error::JvmError> {
+    let class_id = vm.ensure_class_by_desc(desc)?;
+    let instance = vm.alloc_instance(class_id)?;
+    fill_bean(vm, instance, class_id, desc, value)?;
+    Ok(JValue::Obj(instance))
+}
+
+fn fill_bean(
+    vm: &mut Vm,
+    instance: u32,
+    class_id: u32,
+    desc: &str,
+    value: &serde_json::Value,
+) -> Result<(), dexvm::vm::error::JvmError> {
+    let Some(map) = value.as_object() else {
+        return Ok(());
+    };
+    let Some(fields) = vm
+        .classes
+        .get(class_id as usize)
+        .map(|class| class.instance_fields.clone())
+    else {
+        return Ok(());
+    };
+    for (index, (name, ty, access)) in fields.iter().enumerate() {
+        if access & 0x0080 != 0 || access & 0x1000 != 0 {
+            continue;
+        }
+        let field_name = vm.str_of(*name).to_owned();
+        if field_name.starts_with('$') {
+            continue;
+        }
+        let key = serialized_name(desc, &field_name).unwrap_or_else(|| field_name.clone());
+        let Some(json_value) = map.get(&key).or_else(|| map.get(&field_name)) else {
+            continue;
+        };
+        let field_ty = vm.str_of(*ty).to_owned();
+        let converted = json_to_jvalue(vm, &field_ty, json_value)?;
+        if let Some(object) = vm.arena.objects.get_mut(instance as usize)
+            && let Some(slot) = object.fields.get_mut(index)
+        {
+            *slot = converted;
+        }
+    }
+    Ok(())
+}
+
+fn nat_to_jvm(error: NatErr) -> dexvm::vm::error::JvmError {
+    match error {
+        NatErr::Fatal(error) => error,
+        NatErr::Throw(_) => dexvm::vm::error::JvmError::Fatal("JSON 值转换失败".into()),
+    }
+}
+
+fn json_to_jvalue(
+    vm: &mut Vm,
+    ty: &str,
+    value: &serde_json::Value,
+) -> Result<JValue, dexvm::vm::error::JvmError> {
+    if value.is_null() {
+        return Ok(JValue::Null);
+    }
+    match ty {
+        "Ljava/lang/String;" | "Ljava/lang/CharSequence;" => Ok(match value {
+            serde_json::Value::String(text) => vm.alloc_string(text),
+            other => vm.alloc_string(&other.to_string()),
+        }),
+        "Z" => Ok(JValue::Int(i32::from(value.as_bool().unwrap_or(false)))),
+        "I" | "S" | "B" => Ok(JValue::Int(
+            value
+                .as_i64()
+                .and_then(|number| i32::try_from(number).ok())
+                .unwrap_or(0),
+        )),
+        "J" => Ok(JValue::Long(value.as_i64().unwrap_or(0))),
+        "F" => Ok(JValue::Float(value.as_f64().unwrap_or(0.0) as f32)),
+        "D" => Ok(JValue::Double(value.as_f64().unwrap_or(0.0))),
+        _ if ty.starts_with("Lcom/google/gson/") => match value {
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                json_element(vm, value).map_err(nat_to_jvm)
+            }
+            _ => json_alloc(vm, "Lcom/google/gson/JsonPrimitive;", value).map_err(nat_to_jvm),
+        },
+        _ if ty.starts_with('L') => match json_to_bean(vm, ty, value) {
+            Ok(bean) => Ok(bean),
+            Err(_) => Ok(JValue::Null),
+        },
+        _ => Ok(JValue::Null),
+    }
+}
+
+fn array_to_json(vm: &Vm, data: &ArrayData, depth: usize) -> serde_json::Value {
     match data {
         ArrayData::Byte(items) => serde_json::json!(items),
         ArrayData::Char(items) => serde_json::json!(items),
@@ -2367,9 +2510,12 @@ fn array_to_json(vm: &Vm, data: &ArrayData) -> serde_json::Value {
             serde_json::Value::Array(items.iter().map(|item| f64_to_json(*item)).collect())
         }
         ArrayData::Bool(items) => serde_json::json!(items),
-        ArrayData::Obj(items) => {
-            serde_json::Value::Array(items.iter().map(|item| jvalue_to_json(vm, *item)).collect())
-        }
+        ArrayData::Obj(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| jvalue_to_json_at(vm, *item, depth + 1))
+                .collect(),
+        ),
     }
 }
 
@@ -2836,6 +2982,12 @@ fn gson_from_json_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> 
             json_alloc(vm, "Lcom/google/gson/JsonArray;", value)
         }
         (Some("Ljava/lang/String;"), serde_json::Value::String(text)) => Ok(vm.alloc_string(text)),
+        (Some(desc), value) if desc.starts_with('L') && !desc.starts_with("Lcom/google/gson/") => {
+            match json_to_bean(vm, desc, value) {
+                Ok(bean) => Ok(bean),
+                Err(_) => json_element(vm, value),
+            }
+        }
         _ => json_element(vm, &value),
     }
 }

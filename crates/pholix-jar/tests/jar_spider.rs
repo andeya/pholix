@@ -251,7 +251,13 @@ fn gson_builder_to_json_tree_reflection_and_android_shims() {
     let bean: serde_json::Value = serde_json::from_str(parsed["bean"].as_str().unwrap()).unwrap();
     assert_eq!(
         bean,
-        serde_json::json!({"name": "n", "count": 2, "flag": true})
+        serde_json::json!({"renamed": "n", "count": 2, "flag": true})
+    );
+    let restored: serde_json::Value =
+        serde_json::from_str(parsed["restored"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        restored,
+        serde_json::json!({"renamed": "z", "count": 5, "flag": false})
     );
     assert_eq!(parsed["host"], "example.com");
     assert_eq!(parsed["port"], 8443);

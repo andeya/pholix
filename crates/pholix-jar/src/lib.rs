@@ -9,6 +9,8 @@ pub mod classes;
 pub use classes::{ClassInfo, JarError, spider_classes};
 
 #[cfg(not(target_arch = "wasm32"))]
+mod annotations;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod dex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;

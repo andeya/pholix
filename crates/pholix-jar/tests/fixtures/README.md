@@ -26,8 +26,9 @@ cp out/classes.dex catvod-demo.dex
 `com.google.gson.*`、`Json` 与 `Spider` 同样只作编译桩放进 `--lib`，不进 DEX。
 
 `catvod-hostapi.dex` 只含 `com.github.catvod.spider.HostApiDemo`（源码 `hostapi-demo.java.txt`），
-验证 `GsonBuilder` 链式配置、`Gson.toJsonTree`、普通对象字段反射序列化（含 boolean 字段）、
-`android.net.Uri`（解析/编解码/Builder）与 `android.os.Handler`/`Looper`（`post` 同步执行 Runnable）。
+验证 `GsonBuilder` 链式配置、`Gson.toJsonTree`、普通对象字段反射序列化（含 boolean 字段与
+`@SerializedName`）、`Gson.fromJson(json, Bean.class)` 反射反序列化、`android.net.Uri`（解析/编解码/Builder）
+与 `android.os.Handler`/`Looper`（`post` 同步执行 Runnable）。`@SerializedName` 注解类只作编译桩放进 `--lib`。
 `com.google.gson.*`、`android.net.Uri`、`android.os.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
 
 `real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：

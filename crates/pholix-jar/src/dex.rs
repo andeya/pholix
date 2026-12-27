@@ -168,6 +168,8 @@ fn run(
     jobs: Receiver<Job>,
     ready: mpsc::SyncSender<Result<(), String>>,
 ) {
+    // dexvm 不解析 DEX 注解：先在宿主侧扫出 `@SerializedName`，供 Gson 反射使用。
+    host::set_serialized_names(crate::annotations::serialized_names(jar));
     let mut ctx = match Context::new_with(jar, SandboxOptions::default()) {
         Ok(ctx) => ctx,
         Err(error) => {
