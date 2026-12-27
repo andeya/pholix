@@ -19,3 +19,4 @@ base64 = "0.22"
 dexvm = { version = "0.2.1", default-features = false, features = ["java"] }
 pholix-net = { path = "../pholix-net" }
 regex = "1"
+url = "2"

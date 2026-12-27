@@ -189,6 +189,7 @@ fn run(
         host::ANDROID_NATIVES,
         host::STRING_NATIVES,
         host::FUNCTIONAL_NATIVES,
+        host::CATVOD_NET_NATIVES,
     ];
     if let Err(error) = ctx.register_natives(&tables) {
         let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));

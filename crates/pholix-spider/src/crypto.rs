@@ -1,7 +1,8 @@
-//! CatVod `aes`/`des`/`rsa`/`randomX` 宿主实现。
+//! CatVod `Crypto` 宿主实现（JS 宿主桥与 JAR 宿主 `com.github.catvod.utils.Crypto` 共用）。
 //!
 //! 契约对齐：密钥/IV 不足块长时补零、输入可 Base64、
-//! 输出可 Base64；任何不支持的模式或非法输入返回空串。
+//! 输出可 Base64；任何不支持的模式或非法输入返回空串。摘要（`md5`/`sha256`）输出小写十六进制，
+//! `decrypt_aes_cbc` 按 `AES/CBC/PKCS5Padding` 解密原始字节。
 
 use aes::{Aes128, Aes192, Aes256};
 use aes_gcm::aead::{Aead, KeyInit as AeadKeyInit, Payload};
@@ -11,12 +12,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cipher::block_padding::Pkcs7;
 use cipher::{BlockDecryptMut, BlockEncryptMut, KeyInit, KeyIvInit};
 use des::TdesEde3;
+use md5::{Digest as _, Md5};
 use rand::RngCore;
 use rsa::BigUint;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{Oaep, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
+use sha2::Sha256;
 
 /// `aes(mode, encrypt, input, inputBase64, key, iv, outputBase64)`。
 #[must_use]
@@ -67,6 +70,32 @@ pub fn rsa(
     rsa_impl(mode, public_key, encrypt, input, input_base64, key)
         .map(|bytes| encode(&bytes, output_base64))
         .unwrap_or_default()
+}
+
+/// `Crypto.md5(String)`：UTF-8 输入的 MD5 小写十六进制。
+#[must_use]
+pub fn md5(value: &str) -> String {
+    hex(&Md5::digest(value.as_bytes()))
+}
+
+/// `Crypto.sha256(String)`：UTF-8 输入的 SHA-256 小写十六进制。
+#[must_use]
+pub fn sha256(value: &str) -> String {
+    hex(&Sha256::digest(value.as_bytes()))
+}
+
+/// `Crypto.decryptAesCbc(data, key, iv)`：`AES/CBC/PKCS5Padding` 解密，密钥长度须为 16/24/32。
+#[must_use]
+pub fn decrypt_aes_cbc(data: &[u8], key: &[u8], iv: &[u8]) -> Option<Vec<u8>> {
+    if iv.len() != 16 {
+        return None;
+    }
+    match key.len() {
+        16 => run_aes::<Aes128>(key, Some(iv), true, false, data),
+        24 => run_aes::<Aes192>(key, Some(iv), true, false, data),
+        32 => run_aes::<Aes256>(key, Some(iv), true, false, data),
+        _ => None,
+    }
 }
 
 /// `randomX(size)`：`size` 字节的 URL-safe Base64（无 padding）。
@@ -155,7 +184,7 @@ fn aes_gcm_string(
         return BASE64.encode(bytes);
     }
     if encrypt {
-        crate::hex(&bytes)
+        hex(&bytes)
     } else {
         String::from_utf8_lossy(&bytes).into_owned()
     }
@@ -387,6 +416,16 @@ fn pem_body(key: &str) -> Option<Vec<u8>> {
     BASE64.decode(body.trim()).ok()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
 fn decode(input: &str, base64: bool) -> Option<Vec<u8>> {
     if !base64 {
         return Some(input.as_bytes().to_vec());
@@ -603,6 +642,30 @@ mod tests {
             true,
         );
         assert!(BASE64.decode(verified).unwrap().ends_with(b"secret"));
+    }
+
+    #[test]
+    fn digests_and_decrypt_aes_cbc_match_the_java_contract() {
+        assert_eq!(md5("abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            sha256("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let cipher = aes(
+            "AES/CBC/PKCS5Padding",
+            true,
+            "hello pholix",
+            false,
+            "0123456789abcdef",
+            "abcdef0123456789",
+            true,
+        );
+        let bytes = BASE64.decode(cipher).unwrap();
+        assert_eq!(
+            decrypt_aes_cbc(&bytes, b"0123456789abcdef", b"abcdef0123456789").unwrap(),
+            b"hello pholix"
+        );
+        assert!(decrypt_aes_cbc(&bytes, b"short", b"abcdef0123456789").is_none());
     }
 
     #[test]

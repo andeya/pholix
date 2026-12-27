@@ -20,6 +20,7 @@ const DEMO_DEX: &[u8] = include_bytes!("fixtures/catvod-demo.dex");
 const OKHTTP_DEX: &[u8] = include_bytes!("fixtures/catvod-okhttp.dex");
 const GSON_DEX: &[u8] = include_bytes!("fixtures/catvod-gson.dex");
 const HOSTAPI_DEX: &[u8] = include_bytes!("fixtures/catvod-hostapi.dex");
+const NET_DEX: &[u8] = include_bytes!("fixtures/catvod-net.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -278,6 +279,68 @@ fn gson_builder_to_json_tree_reflection_and_android_shims() {
     assert_eq!(parsed["link"], r#"[a=cr:{"id":"d1"}/]導演[/a]"#);
     assert_eq!(parsed["safe"], "d1|true|true");
     assert_eq!(parsed["emptySize"], 0);
+}
+
+#[test]
+fn catvod_crypto_net_local_and_uriutil_shims() {
+    let (echo_url, echo) = serve_echo(4);
+    let echo_base = echo_url.strip_suffix("/echo").unwrap().to_owned();
+    let (json_url, json_server) = serve_text(r#"{"ok":true}"#);
+    let mut spider = JarSpider::spawn(
+        NET_DEX,
+        JarSpiderOptions {
+            api: "csp_CatvodNetDemo".to_owned(),
+            class: None,
+            init: Some(format!("{echo_base}|{json_url}")),
+        },
+    )
+    .unwrap();
+    let raw_home = spider.home_content(true).unwrap();
+    let home: serde_json::Value = serde_json::from_str(&raw_home).unwrap();
+    assert_eq!(
+        home["sha256"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(home["md5"], "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(home["random"], true);
+    assert_eq!(home["gcm"], "AAAAAAAAAAAAAAAAAAAAAA==");
+    assert_eq!(home["cbc"], "hello pholix");
+    assert_eq!(home["decrypted"], "hello pholix");
+    assert_eq!(
+        home["digest"],
+        "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="
+    );
+    assert_eq!(home["resolve"], "https://a.example/z?q=1");
+    assert_eq!(home["host"], "a.example");
+    assert_eq!(home["path"], "y");
+    assert_eq!(home["strip"], "https://a.example/x");
+    assert_eq!(home["name"], "file.m3u8");
+    assert_eq!(home["local"], r#"{"a":1}"#);
+    assert_eq!(home["deleted"], true);
+
+    let category = spider
+        .category_content("demo", "1", true, &BTreeMap::new())
+        .unwrap();
+    let category: serde_json::Value = serde_json::from_str(&category).unwrap();
+    assert_eq!(category["get"], "GET||");
+    assert_eq!(category["getHeaders"], "GET|net|");
+    assert_eq!(category["post"], r#"POST||{"k":1}"#);
+    let req: serde_json::Value = serde_json::from_str(category["req"].as_str().unwrap()).unwrap();
+    assert_eq!(req["code"], 200);
+    assert_eq!(req["content"], "POST|req|raw");
+    assert_eq!(category["json"], r#"{"ok":true}"#);
+    assert_eq!(category["session"], true);
+
+    let search = spider.search_content("kw", false, "1").unwrap();
+    let search: serde_json::Value = serde_json::from_str(&search).unwrap();
+    assert_eq!(search["cached"], r#"{"value":1}"#);
+    assert_eq!(search["peek"], r#"{"value":1}"#);
+    assert_eq!(search["invalidated"], true);
+    assert_eq!(search["peekAfter"], true);
+    assert_eq!(search["cookie"], "sid=42");
+    assert_eq!(search["closed"], true);
+    echo.join().unwrap();
+    json_server.join().unwrap();
 }
 
 /// 真实社区 jar 冒烟：`PHOLIX_TEST_JAR=<路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、

@@ -3,6 +3,8 @@
 //! 边界与一致：方法只交换 JSON 字符串，
 //! 字段名不在这里改写。具体运行时（JS/Python/Node/Jar）在 M4 接入。
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod crypto;
 pub mod plain;
 
 use std::collections::BTreeMap;

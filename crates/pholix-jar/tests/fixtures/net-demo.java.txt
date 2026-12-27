@@ -1,0 +1,100 @@
+package com.github.catvod.spider;
+
+import android.util.Base64;
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.net.Net;
+import com.github.catvod.utils.Crypto;
+import com.github.catvod.utils.Local;
+import com.github.catvod.utils.UriUtil;
+import com.google.gson.JsonObject;
+import java.security.MessageDigest;
+import java.util.HashMap;
+
+public class CatvodNetDemo extends Spider {
+    private String base = "";
+    private String jsonUrl = "";
+
+    @Override
+    public void init(String extend) {
+        String[] parts = extend.split("\\|");
+        this.base = parts[0];
+        this.jsonUrl = parts.length > 1 ? parts[1] : parts[0];
+    }
+
+    @Override
+    public String homeContent(boolean filter) {
+        JsonObject out = new JsonObject();
+        out.addProperty("sha256", Crypto.sha256("abc"));
+        out.addProperty("md5", Crypto.md5("abc"));
+        out.addProperty("random", !Crypto.randomUrlSafe(16).isEmpty());
+        String plain = Crypto.aes("GCM", false, "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", false, "00000000000000000000000000000000", "000000000000000000000000", true);
+        out.addProperty("gcm", plain);
+        String cbc = Crypto.aes("AES/CBC/PKCS5Padding", true, "hello pholix", false, "0123456789abcdef", "abcdef0123456789", true);
+        out.addProperty("cbc", Crypto.aes("AES/CBC/PKCS5Padding", false, cbc, true, "0123456789abcdef", "abcdef0123456789", false));
+        try {
+            byte[] raw = Base64.decode(cbc, 0);
+            byte[] decrypted = Crypto.decryptAesCbc(raw, "0123456789abcdef".getBytes(), "abcdef0123456789".getBytes());
+            out.addProperty("decrypted", new String(decrypted));
+        } catch (Exception error) {
+            out.addProperty("decrypted", "error:" + error.getMessage());
+        }
+        try {
+            MessageDigest digest = Crypto.newDigest("SHA-256");
+            out.addProperty("digest", Base64.encodeToString(digest.digest("abc".getBytes()), 2));
+        } catch (Exception error) {
+            out.addProperty("digest", "error:" + error.getMessage());
+        }
+        out.addProperty("resolve", UriUtil.resolve("https://a.example/x/y", "../z?q=1"));
+        out.addProperty("host", UriUtil.host("https://A.EXAMPLE/p?q=1"));
+        out.addProperty("path", UriUtil.path("https://a.example/x/y?q=1"));
+        out.addProperty("strip", UriUtil.stripQueryAndFragment("https://a.example/x?q=1#f"));
+        out.addProperty("name", UriUtil.getName("https://a.example/x/file.m3u8"));
+        Local local = new Local("demo");
+        local.set("k", "{\"a\":1}");
+        out.addProperty("local", local.get("k"));
+        local.delete("k");
+        out.addProperty("deleted", local.get("k") == null);
+        return out.toString();
+    }
+
+    @Override
+    public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) {
+        Net net = new Net();
+        JsonObject out = new JsonObject();
+        out.addProperty("get", net.get(base + "/get"));
+        HashMap<String, String> headers = new HashMap<>();
+        headers.put("X-Test", "net");
+        out.addProperty("getHeaders", net.get(base + "/get", headers));
+        out.addProperty("post", net.post(base + "/post", "{\"k\":1}"));
+        out.addProperty("req", net.req(base + "/req", "{\"method\":\"post\",\"headers\":{\"X-Test\":\"req\",\"Content-Type\":\"text/plain\"},\"body\":\"raw\"}"));
+        out.addProperty("json", net.json(jsonUrl, "{}"));
+        out.addProperty("session", net.session() != null);
+        return out.toString();
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        Net net = new Net();
+        JsonObject out = new JsonObject();
+        try {
+            String cached = net.cached("k1", "{\"ttl\":60000}", () -> "{\"value\":1}");
+            out.addProperty("cached", cached);
+            out.addProperty("peek", net.peek("k1"));
+            out.addProperty("invalidated", net.invalidateCache("k1", cached));
+            out.addProperty("peekAfter", net.peek("k1") == null);
+        } catch (Exception error) {
+            out.addProperty("cached", "error:" + error.getMessage());
+        }
+        net.setCookie(base + "/cookie", "sid=42");
+        out.addProperty("cookie", net.getCookie(base + "/cookie"));
+        net.close();
+        boolean closed = false;
+        try {
+            net.get(base + "/get");
+        } catch (IllegalStateException error) {
+            closed = true;
+        }
+        out.addProperty("closed", closed);
+        return out.toString();
+    }
+}

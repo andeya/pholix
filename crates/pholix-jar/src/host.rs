@@ -5,13 +5,15 @@
 //! `OkHttp`（接 `pholix-net`）、`okhttp3.*` 最小同步客户端、`com.google.gson.*`
 //!（含 `GsonBuilder`、`toJsonTree` 与普通对象的字段反射序列化）与 `com.github.catvod.utils.Json`
 //!（底层 `serde_json`，保留键序）、`android.util.Base64`、`android.text.TextUtils`、
-//! `android.util.Log`、`android.content.Context`、`android.net.Uri`、`android.os.Handler`/`Looper`，
+//! `android.util.Log`、`android.content.Context`、`android.net.Uri`、`android.os.Handler`/`Looper`、
+//! `com.github.catvod.utils.{Crypto,Local,UriUtil}` 与 `com.github.catvod.net.Net` 最小可用面，
 //! 以及真实插件 `implements` 所需的 JDK/Android/CatVod 接口 stub。
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::annotations::SerializedNames;
 
@@ -21,7 +23,7 @@ use dexvm::vm::object::{ArrayData, Native};
 use dexvm::vm::value::JValue;
 use dexvm::vm::{NatErr, NativeEntry, Vm};
 use pholix_net::http::{ClientConfig, HttpClient, Request};
-use pholix_net::options::RequestOptions;
+use pholix_net::options::{RequestOptions, form_encode};
 
 const IO_EXCEPTION: &str = "Ljava/io/IOException;";
 const ILLEGAL_ARGUMENT: &str = "Ljava/lang/IllegalArgumentException;";
@@ -2649,13 +2651,25 @@ fn send_response(
     headers: BTreeMap<String, String>,
     body: Option<String>,
 ) -> Result<pholix_net::http::HttpResponse, String> {
+    send_response_with(method, url, headers, body, 10_000, true)
+}
+
+fn send_response_with(
+    method: &str,
+    url: &str,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    timeout_ms: u64,
+    redirect: bool,
+) -> Result<pholix_net::http::HttpResponse, String> {
     let client = http_client()?;
     let options = RequestOptions {
         method: method.to_owned(),
         headers,
         body,
+        timeout_ms,
+        redirect,
         cookie: true,
-        ..RequestOptions::default()
     };
     client
         .execute(&Request {
@@ -3836,6 +3850,1251 @@ fn gson_from_json_class(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> 
         }
         _ => json_element(vm, &value),
     }
+}
+
+// ---- CatVod 宿主工具：Crypto / Net / Local / UriUtil ----
+//
+// 真实插件（`/CatVodSpider` 的 `csp_Demo`/`csp_AList`/`csp_MQiTV` 等）除 `Json` 外还依赖
+// `com.github.catvod.utils.Crypto`、`com.github.catvod.net.Net`、`utils.Local` 与 `utils.UriUtil`。
+// Crypto 走共享的 `pholix_spider::crypto`（与 JS 宿主桥同一套实现）；Net 的文本/JSON 请求走
+// `pholix-net`（与 okhttp shim 共用客户端和 cookie jar），`NetOptions` 的 JSON 请求选项按
+// `NetRequest` 规则解析（method/headers/body/data/postType/params/timeout/redirect/buffer）；
+// Local 是工作线程内的内存键值表（插件生命周期内有效，不落盘）；UriUtil 只做 RFC 3986 解析。
+
+const CRYPTO_CLASS: &str = "Lcom/github/catvod/utils/Crypto;";
+const NET_CLASS: &str = "Lcom/github/catvod/net/Net;";
+const LOCAL_CLASS: &str = "Lcom/github/catvod/utils/Local;";
+const URI_UTIL_CLASS: &str = "Lcom/github/catvod/utils/UriUtil;";
+const ILLEGAL_STATE: &str = "Ljava/lang/IllegalStateException;";
+const MESSAGE_DIGEST_CLASS: &str = "Ljava/security/MessageDigest;";
+const NET_METHODS: &[&str] = &[
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND", "SEARCH",
+];
+const NET_POST_TYPES: &[&str] = &["json", "form", "form-data"];
+const NET_CLOSED_KEY: &str = "closed";
+const NET_CACHE_PREFIX: &str = "k:";
+const NET_MULTIPART_BOUNDARY: &str = "----pholixFormBoundary";
+
+thread_local! {
+    /// `Local` 宿主的内存键值表（`<site>\0<key>` → JSON 文本）。
+    static LOCAL_STORE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+pub static CATVOD_NET_NATIVES: &[NativeEntry] = &[
+    // com.github.catvod.utils.Crypto
+    entry(CRYPTO_CLASS, "<init>", "()V", true, null),
+    entry(
+        CRYPTO_CLASS,
+        "md5",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        crypto_md5,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "sha256",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        crypto_sha256,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "randomUrlSafe",
+        "(I)Ljava/lang/String;",
+        false,
+        crypto_random_url_safe,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "aes",
+        "(Ljava/lang/String;ZLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
+        false,
+        crypto_aes,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "des",
+        "(Ljava/lang/String;ZLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
+        false,
+        crypto_des,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "rsa",
+        "(Ljava/lang/String;ZZLjava/lang/String;ZLjava/lang/String;Z)Ljava/lang/String;",
+        false,
+        crypto_rsa,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "decryptAesCbc",
+        "([B[B[B)[B",
+        false,
+        crypto_decrypt_aes_cbc,
+    ),
+    entry(
+        CRYPTO_CLASS,
+        "newDigest",
+        "(Ljava/lang/String;)Ljava/security/MessageDigest;",
+        false,
+        crypto_new_digest,
+    ),
+    // com.github.catvod.net.Net：最小可用面（文本/JSON 请求、cookie、缓存、sleep、session）。
+    entry(NET_CLASS, "<init>", "()V", true, net_init),
+    entry(
+        NET_CLASS,
+        "<init>",
+        "(Lcom/github/catvod/net/Net$Cookies;)V",
+        true,
+        net_init,
+    ),
+    entry(
+        NET_CLASS,
+        "<init>",
+        "(Lcom/github/catvod/net/Net$Cookies;Ljava/lang/String;)V",
+        true,
+        net_init,
+    ),
+    entry(
+        NET_CLASS,
+        "get",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_get,
+    ),
+    entry(
+        NET_CLASS,
+        "get",
+        "(Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;",
+        true,
+        net_get_headers,
+    ),
+    entry(
+        NET_CLASS,
+        "get",
+        "(Ljava/lang/String;I)Ljava/lang/String;",
+        true,
+        net_get_timeout,
+    ),
+    entry(
+        NET_CLASS,
+        "post",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_post,
+    ),
+    entry(
+        NET_CLASS,
+        "post",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;",
+        true,
+        net_post,
+    ),
+    entry(
+        NET_CLASS,
+        "req",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_req,
+    ),
+    entry(
+        NET_CLASS,
+        "json",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_json,
+    ),
+    entry(
+        NET_CLASS,
+        "jsonText",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_json_text,
+    ),
+    entry(NET_CLASS, "sleep", "(J)V", true, net_sleep),
+    entry(
+        NET_CLASS,
+        "getCookie",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_get_cookie,
+    ),
+    entry(
+        NET_CLASS,
+        "setCookie",
+        "(Ljava/lang/String;Ljava/lang/String;)Z",
+        true,
+        net_set_cookie,
+    ),
+    entry(
+        NET_CLASS,
+        "session",
+        "()Lcom/github/catvod/net/Net;",
+        true,
+        net_session,
+    ),
+    entry(NET_CLASS, "close", "()V", true, net_close),
+    entry(
+        NET_CLASS,
+        "peek",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        net_peek,
+    ),
+    entry(
+        NET_CLASS,
+        "cached",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Callable;)Ljava/lang/String;",
+        true,
+        net_cached,
+    ),
+    entry(
+        NET_CLASS,
+        "refresh",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/Callable;)V",
+        true,
+        net_refresh,
+    ),
+    entry(NET_CLASS, "clearCache", "()V", true, net_clear_cache_all),
+    entry(
+        NET_CLASS,
+        "clearCache",
+        "(Ljava/lang/String;)V",
+        true,
+        net_clear_cache_key,
+    ),
+    entry(
+        NET_CLASS,
+        "invalidateCache",
+        "(Ljava/lang/String;Ljava/lang/String;)Z",
+        true,
+        net_invalidate_cache,
+    ),
+    // com.github.catvod.utils.Local
+    entry(
+        LOCAL_CLASS,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        true,
+        local_init,
+    ),
+    entry(
+        LOCAL_CLASS,
+        "get",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        local_get,
+    ),
+    entry(
+        LOCAL_CLASS,
+        "set",
+        "(Ljava/lang/String;Ljava/lang/String;)V",
+        true,
+        local_set,
+    ),
+    entry(
+        LOCAL_CLASS,
+        "delete",
+        "(Ljava/lang/String;)V",
+        true,
+        local_delete,
+    ),
+    entry(LOCAL_CLASS, "clear", "()V", true, local_clear),
+    // com.github.catvod.utils.UriUtil
+    entry(
+        URI_UTIL_CLASS,
+        "resolve",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_resolve,
+    ),
+    entry(
+        URI_UTIL_CLASS,
+        "scheme",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_scheme,
+    ),
+    entry(
+        URI_UTIL_CLASS,
+        "host",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_host,
+    ),
+    entry(
+        URI_UTIL_CLASS,
+        "path",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_path,
+    ),
+    entry(
+        URI_UTIL_CLASS,
+        "stripQueryAndFragment",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_strip_query,
+    ),
+    entry(
+        URI_UTIL_CLASS,
+        "getName",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        uri_util_get_name,
+    ),
+];
+
+fn bool_arg(args: &[JValue], index: usize) -> bool {
+    matches!(args.get(index), Some(JValue::Int(value)) if *value != 0)
+}
+
+fn int_arg(args: &[JValue], index: usize) -> i32 {
+    match args.get(index) {
+        Some(JValue::Int(value)) => *value,
+        _ => 0,
+    }
+}
+
+fn long_arg(args: &[JValue], index: usize) -> i64 {
+    match args.get(index) {
+        Some(JValue::Long(value)) => *value,
+        Some(JValue::Int(value)) => i64::from(*value),
+        _ => 0,
+    }
+}
+
+fn crypto_md5(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let hash = args
+        .first()
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .map_or_else(String::new, |value| pholix_spider::crypto::md5(&value));
+    Ok(vm.alloc_string(&hash))
+}
+
+fn crypto_sha256(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let hash = args
+        .first()
+        .and_then(|value| vm.str_of_jvalue(*value))
+        .map_or_else(String::new, |value| pholix_spider::crypto::sha256(&value));
+    Ok(vm.alloc_string(&hash))
+}
+
+fn crypto_random_url_safe(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let size = int_arg(args, 0);
+    let value = usize::try_from(size)
+        .map(pholix_spider::crypto::random_url_safe)
+        .unwrap_or_default();
+    Ok(vm.alloc_string(&value))
+}
+
+fn crypto_aes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let mode = text_arg(vm, args, 0);
+    let input = text_arg(vm, args, 2);
+    let key = text_arg(vm, args, 4);
+    let iv = text_arg(vm, args, 5);
+    let output = pholix_spider::crypto::aes(
+        &mode,
+        bool_arg(args, 1),
+        &input,
+        bool_arg(args, 3),
+        &key,
+        &iv,
+        bool_arg(args, 6),
+    );
+    Ok(vm.alloc_string(&output))
+}
+
+fn crypto_des(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let mode = text_arg(vm, args, 0);
+    let input = text_arg(vm, args, 2);
+    let key = text_arg(vm, args, 4);
+    let iv = text_arg(vm, args, 5);
+    let output = pholix_spider::crypto::des(
+        &mode,
+        bool_arg(args, 1),
+        &input,
+        bool_arg(args, 3),
+        &key,
+        &iv,
+        bool_arg(args, 6),
+    );
+    Ok(vm.alloc_string(&output))
+}
+
+fn crypto_rsa(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let mode = text_arg(vm, args, 0);
+    let input = text_arg(vm, args, 3);
+    let key = text_arg(vm, args, 5);
+    let output = pholix_spider::crypto::rsa(
+        &mode,
+        bool_arg(args, 1),
+        bool_arg(args, 2),
+        &input,
+        bool_arg(args, 4),
+        &key,
+        bool_arg(args, 6),
+    );
+    Ok(vm.alloc_string(&output))
+}
+
+fn crypto_decrypt_aes_cbc(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let data = args.first().and_then(|value| vm.object_bytes(*value));
+    let key = args.get(1).and_then(|value| vm.object_bytes(*value));
+    let iv = args.get(2).and_then(|value| vm.object_bytes(*value));
+    let plain = match (data, key, iv) {
+        (Some(data), Some(key), Some(iv)) => {
+            pholix_spider::crypto::decrypt_aes_cbc(&data, &key, &iv).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    byte_array(vm, &plain)
+}
+
+fn crypto_new_digest(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let algorithm = text_arg(vm, args, 0);
+    let argument = vm.alloc_string(&algorithm);
+    vm.invoke_static(
+        MESSAGE_DIGEST_CLASS,
+        "getInstance",
+        "(Ljava/lang/String;)Ljava/security/MessageDigest;",
+        vec![argument],
+    )
+    .map_err(|_| {
+        NatErr::Throw(vm.throwable_of(ILLEGAL_STATE, format!("No such algorithm: {algorithm}")))
+    })
+}
+
+#[derive(Default)]
+struct NetOptions {
+    method: String,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+    data: Option<serde_json::Value>,
+    post_type: String,
+    params: Vec<(String, String)>,
+    timeout_ms: u64,
+    redirect: bool,
+    buffer: u8,
+}
+
+fn net_defaults() -> NetOptions {
+    NetOptions {
+        method: "GET".to_owned(),
+        post_type: "json".to_owned(),
+        timeout_ms: 10_000,
+        redirect: true,
+        ..NetOptions::default()
+    }
+}
+
+fn scalar_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        serde_json::Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn net_headers_value(value: &serde_json::Value) -> BTreeMap<String, String> {
+    let parsed;
+    let value = match value {
+        serde_json::Value::String(text) => {
+            parsed = serde_json::from_str::<serde_json::Value>(text).ok();
+            match parsed.as_ref() {
+                Some(inner) => inner,
+                None => return BTreeMap::new(),
+            }
+        }
+        other => other,
+    };
+    let Some(object) = value.as_object() else {
+        return BTreeMap::new();
+    };
+    object
+        .iter()
+        .map(|(name, item)| {
+            (
+                name.clone(),
+                scalar_text(item).unwrap_or_default().trim().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn net_options_from(text: &str) -> Result<NetOptions, String> {
+    let mut options = net_defaults();
+    if text.trim().is_empty() {
+        return Ok(options);
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "Invalid request options".to_owned())?;
+    let Some(object) = value.as_object() else {
+        return Ok(options);
+    };
+    if let Some(method) = object.get("method").and_then(serde_json::Value::as_str) {
+        let upper = method.to_ascii_uppercase();
+        let method = if upper == "HEADER" {
+            "HEAD".to_owned()
+        } else {
+            upper
+        };
+        if !NET_METHODS.contains(&method.as_str()) {
+            return Err("Unsupported method".to_owned());
+        }
+        options.method = method;
+    }
+    if let Some(headers) = object.get("headers") {
+        options.headers = net_headers_value(headers);
+    }
+    if let Some(body) = object.get("body").filter(|value| !value.is_null()) {
+        let Some(body) = body.as_str() else {
+            return Err("Body must be text".to_owned());
+        };
+        options.body = Some(body.to_owned());
+    }
+    if let Some(data) = object.get("data").filter(|value| !value.is_null()) {
+        options.data = Some(data.clone());
+    }
+    if let Some(post_type) = object.get("postType").and_then(serde_json::Value::as_str) {
+        options.post_type = if post_type.is_empty() {
+            "json".to_owned()
+        } else {
+            post_type.to_owned()
+        };
+    }
+    if !NET_POST_TYPES.contains(&options.post_type.as_str()) {
+        return Err("Unsupported postType".to_owned());
+    }
+    if let Some(timeout) = object.get("timeout").and_then(serde_json::Value::as_i64) {
+        if timeout < 0 {
+            return Err("timeout must not be negative".to_owned());
+        }
+        options.timeout_ms = u64::try_from(timeout).unwrap_or(10_000);
+    }
+    if let Some(redirect) = object.get("redirect").and_then(serde_json::Value::as_i64) {
+        options.redirect = redirect == 1;
+    }
+    if let Some(buffer) = object.get("buffer").filter(|value| !value.is_null()) {
+        let Some(buffer) = buffer.as_i64() else {
+            return Err("Buffer must be an integer from 0 to 3".to_owned());
+        };
+        if !(0..=3).contains(&buffer) {
+            return Err("Buffer must be an integer from 0 to 3".to_owned());
+        }
+        options.buffer = u8::try_from(buffer).unwrap_or(0);
+    }
+    if let Some(params) = object.get("params").filter(|value| !value.is_null()) {
+        let Some(params) = params.as_object() else {
+            return Err("params must be an object".to_owned());
+        };
+        for (name, value) in params {
+            if value.is_null() {
+                continue;
+            }
+            if let Some(items) = value.as_array() {
+                for item in items {
+                    let Some(text) = scalar_text(item) else {
+                        return Err("Query values must be scalar".to_owned());
+                    };
+                    options.params.push((name.clone(), text));
+                }
+            } else {
+                let Some(text) = scalar_text(value) else {
+                    return Err("Query values must be scalar".to_owned());
+                };
+                options.params.push((name.clone(), text));
+            }
+        }
+    }
+    Ok(options)
+}
+
+fn net_form_pairs(data: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+    let Some(object) = data.as_object() else {
+        return Err("Form data must be an object".to_owned());
+    };
+    Ok(object
+        .iter()
+        .map(|(name, value)| (name.clone(), scalar_text(value).unwrap_or_default()))
+        .collect())
+}
+
+fn net_multipart(pairs: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in pairs {
+        out.push_str("--");
+        out.push_str(NET_MULTIPART_BOUNDARY);
+        out.push_str("\r\nContent-Disposition: form-data; name=\"");
+        out.push_str(name);
+        out.push_str("\"\r\n\r\n");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("--");
+    out.push_str(NET_MULTIPART_BOUNDARY);
+    out.push_str("--\r\n");
+    out
+}
+
+fn net_default_content_type(headers: &mut BTreeMap<String, String>, value: &str) {
+    if !headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("content-type"))
+    {
+        headers.insert("Content-Type".to_owned(), value.to_owned());
+    }
+}
+
+struct NetRequest {
+    method: String,
+    url: String,
+    headers: BTreeMap<String, String>,
+    body: Option<String>,
+}
+
+fn net_build_request(options: &NetOptions, url: &str) -> Result<NetRequest, String> {
+    if options.data.is_some() && options.body.is_some() {
+        return Err("data and body are mutually exclusive".to_owned());
+    }
+    let method = options.method.clone();
+    let mut headers = options.headers.clone();
+    let accepts = method != "GET" && method != "HEAD";
+    let mut body = None;
+    if let Some(data) = &options.data {
+        if !accepts {
+            return Err("Method does not accept a body".to_owned());
+        }
+        if options.post_type != "json" && !data.is_object() {
+            return Err("Form data must be an object".to_owned());
+        }
+        body = Some(match options.post_type.as_str() {
+            "json" => {
+                net_default_content_type(&mut headers, "application/json; charset=utf-8");
+                data.to_string()
+            }
+            "form" => {
+                net_default_content_type(&mut headers, "application/x-www-form-urlencoded");
+                form_encode(&net_form_pairs(data)?)
+            }
+            "form-data" => {
+                net_default_content_type(
+                    &mut headers,
+                    &format!("multipart/form-data; boundary={NET_MULTIPART_BOUNDARY}"),
+                );
+                net_multipart(&net_form_pairs(data)?)
+            }
+            _ => return Err("Unsupported postType".to_owned()),
+        });
+    } else if let Some(raw) = &options.body {
+        if !accepts {
+            return Err("Method does not accept a body".to_owned());
+        }
+        if !headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("content-type"))
+        {
+            return Err("Raw body requires Content-Type".to_owned());
+        }
+        body = Some(raw.clone());
+    }
+    let mut url = url.to_owned();
+    if !options.params.is_empty() {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(&form_encode(&options.params));
+    }
+    Ok(NetRequest {
+        method,
+        url,
+        headers,
+        body,
+    })
+}
+
+enum NetError {
+    /// 请求选项非法（对应 Java `IllegalArgumentException`）。
+    Invalid(String),
+    /// 网络/传输失败（对应 okhttp `IOException`）。
+    Request(String),
+}
+
+impl NetError {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "Invalid request options",
+            Self::Request(message) => net_failure_label(message),
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!("Exception: {}", self.label())
+    }
+
+    fn failure_json(&self) -> String {
+        serde_json::json!({
+            "code": "",
+            "headers": {},
+            "error": self.describe(),
+            "content": "",
+        })
+        .to_string()
+    }
+}
+
+fn net_execute(
+    options: &NetOptions,
+    url: &str,
+) -> Result<pholix_net::http::HttpResponse, NetError> {
+    let request = net_build_request(options, url).map_err(NetError::Invalid)?;
+    send_response_with(
+        &request.method,
+        &request.url,
+        request.headers,
+        request.body,
+        options.timeout_ms,
+        options.redirect,
+    )
+    .map_err(NetError::Request)
+}
+
+fn net_headers_json(headers: &BTreeMap<String, Vec<String>>) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (name, values) in headers {
+        let value = if values.len() == 1 {
+            serde_json::Value::String(values[0].clone())
+        } else {
+            serde_json::Value::Array(
+                values
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            )
+        };
+        map.insert(name.clone(), value);
+    }
+    serde_json::Value::Object(map)
+}
+
+fn net_result_json(response: &pholix_net::http::HttpResponse, buffer: u8) -> String {
+    let content = if buffer == 0 {
+        String::from_utf8_lossy(&response.body).into_owned()
+    } else {
+        STANDARD.encode(&response.body)
+    };
+    serde_json::json!({
+        "code": response.status,
+        "headers": net_headers_json(&response.headers),
+        "content": content,
+    })
+    .to_string()
+}
+
+fn net_failure_label(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        "Timed out"
+    } else if lower.contains("tls") || lower.contains("certificate") {
+        "TLS verification failed"
+    } else if lower.contains("dns") || lower.contains("resolve") || lower.contains("lookup") {
+        "Host resolution failed"
+    } else {
+        "Network request failed"
+    }
+}
+
+fn net_check_open(vm: &mut Vm, receiver: JValue) -> Result<(), NatErr> {
+    if matches!(map_get(vm, receiver, NET_CLOSED_KEY), Some(JValue::Int(1))) {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_STATE, "Network owner closed"),
+        ));
+    }
+    Ok(())
+}
+
+fn net_init(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        set_payload(vm, receiver, Native::Map(Vec::new()));
+    }
+    Ok(JValue::Null)
+}
+
+fn net_text_request(vm: &mut Vm, options: &NetOptions, url: &str) -> Result<JValue, NatErr> {
+    let response = net_execute(options, url)
+        .map_err(|error| NatErr::Throw(vm.throwable_of(ILLEGAL_STATE, error.describe())))?;
+    let text = String::from_utf8_lossy(&response.body).into_owned();
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    net_text_request(vm, &net_defaults(), &url)
+}
+
+fn net_get_headers(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let mut options = net_defaults();
+    if let Some(headers) = args.get(2) {
+        options.headers = string_map(vm, *headers);
+    }
+    net_text_request(vm, &options, &url)
+}
+
+fn net_get_timeout(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let timeout = int_arg(args, 2);
+    if timeout < 0 {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "timeout must not be negative"),
+        ));
+    }
+    let mut options = net_defaults();
+    if timeout > 0 {
+        options.timeout_ms = u64::try_from(timeout).unwrap_or(10_000);
+    }
+    net_text_request(vm, &options, &url)
+}
+
+fn net_post(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let body = text_arg(vm, args, 2);
+    let mut headers = args
+        .get(3)
+        .map_or_else(BTreeMap::new, |value| string_map(vm, *value));
+    net_default_content_type(&mut headers, "application/json; charset=utf-8");
+    let options = NetOptions {
+        method: "POST".to_owned(),
+        headers,
+        body: Some(body),
+        ..net_defaults()
+    };
+    net_text_request(vm, &options, &url)
+}
+
+fn net_req(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let options_text = text_arg(vm, args, 2);
+    let text = match net_options_from(&options_text) {
+        Ok(options) => match net_execute(&options, &url) {
+            Ok(response) => net_result_json(&response, options.buffer),
+            Err(error) => error.failure_json(),
+        },
+        Err(message) => NetError::Invalid(message).failure_json(),
+    };
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_json_text_request(vm: &mut Vm, args: &[JValue], strict: bool) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let options_text = text_arg(vm, args, 2);
+    let options = net_options_from(&options_text)
+        .map_err(|message| NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message)))?;
+    if options.buffer != 0 {
+        return Err(NatErr::Throw(vm.throwable_of(
+            ILLEGAL_ARGUMENT,
+            "JSON requests require text content",
+        )));
+    }
+    let response = net_execute(&options, &url).map_err(|error| {
+        let (class, message) = match &error {
+            NetError::Invalid(message) => (ILLEGAL_ARGUMENT, message.clone()),
+            NetError::Request(_) => (ILLEGAL_STATE, error.describe()),
+        };
+        NatErr::Throw(vm.throwable_of(class, message))
+    })?;
+    if !(200..300).contains(&response.status) {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_STATE, format!("HTTP {}", response.status)),
+        ));
+    }
+    let text = String::from_utf8_lossy(&response.body).into_owned();
+    if strict && serde_json::from_str::<serde_json::Value>(&text).is_err() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Value must be JSON"),
+        ));
+    }
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_json(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_json_text_request(vm, args, true)
+}
+
+fn net_json_text(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_json_text_request(vm, args, false)
+}
+
+fn net_sleep(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let milliseconds = long_arg(args, 1);
+    if milliseconds < 0 {
+        return Err(NatErr::Throw(vm.throwable_of(
+            ILLEGAL_ARGUMENT,
+            "Sleep duration must not be negative",
+        )));
+    }
+    std::thread::sleep(Duration::from_millis(
+        u64::try_from(milliseconds).unwrap_or(0),
+    ));
+    Ok(JValue::Null)
+}
+
+fn net_get_cookie(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let value = http_client().map_or_else(|_| String::new(), |client| client.cookies(&url));
+    Ok(vm.alloc_string(&value))
+}
+
+fn net_set_cookie(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let url = text_arg(vm, args, 1);
+    let value = text_arg(vm, args, 2);
+    let stored = http_client().is_ok_and(|client| client.add_cookie(&url, &value));
+    Ok(JValue::Int(i32::from(stored)))
+}
+
+fn net_session(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    vm.alloc_native(NET_CLASS, Native::Map(Vec::new()))
+        .map_err(NatErr::Fatal)
+}
+
+fn net_close(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        map_put(vm, receiver, NET_CLOSED_KEY, JValue::Int(1));
+    }
+    Ok(JValue::Null)
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+fn net_cache_get(vm: &Vm, receiver: JValue, key: &str) -> Option<String> {
+    let stored = map_get(vm, receiver, &format!("{NET_CACHE_PREFIX}{key}"))?;
+    let text = vm.str_of_jvalue(stored)?;
+    let (expire, value) = text.split_once(':')?;
+    let expire: u64 = expire.parse().ok()?;
+    if expire != 0 && expire <= now_millis() {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn net_cache_put(vm: &mut Vm, receiver: JValue, key: &str, value: &str, ttl_ms: u64) {
+    let expire = if ttl_ms == 0 {
+        0
+    } else {
+        now_millis().saturating_add(ttl_ms)
+    };
+    let stored = vm.alloc_string(&format!("{expire}:{value}"));
+    map_put(vm, receiver, &format!("{NET_CACHE_PREFIX}{key}"), stored);
+}
+
+fn net_cache_ttl(options: &str) -> Result<u64, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(options).map_err(|_| "Invalid cache options".to_owned())?;
+    let Some(object) = value.as_object() else {
+        return Err("Invalid cache options".to_owned());
+    };
+    for key in object.keys() {
+        if !matches!(key.as_str(), "ttl" | "stale" | "persist") {
+            return Err(format!("Invalid cache option: {key}"));
+        }
+    }
+    let Some(ttl) = object.get("ttl").and_then(serde_json::Value::as_i64) else {
+        return Err("Cache ttl requires integer milliseconds".to_owned());
+    };
+    if ttl < 0 {
+        return Err("Cache ttl must not be negative".to_owned());
+    }
+    Ok(u64::try_from(ttl).unwrap_or(0))
+}
+
+fn map_remove(vm: &mut Vm, value: JValue, key: &str) {
+    let entries = payload_entries(vm, value);
+    let kept: Vec<(JValue, JValue)> = entries
+        .into_iter()
+        .filter(|(name, _)| vm.str_of_jvalue(*name).as_deref() != Some(key))
+        .collect();
+    set_payload(vm, value, Native::Map(kept));
+}
+
+fn map_remove_prefix(vm: &mut Vm, value: JValue, prefix: &str) {
+    let entries = payload_entries(vm, value);
+    let kept: Vec<(JValue, JValue)> = entries
+        .into_iter()
+        .filter(|(name, _)| {
+            vm.str_of_jvalue(*name)
+                .is_none_or(|name| !name.starts_with(prefix))
+        })
+        .collect();
+    set_payload(vm, value, Native::Map(kept));
+}
+
+fn net_peek(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let key = text_arg(vm, args, 1);
+    match net_cache_get(vm, receiver, &key) {
+        Some(value) => Ok(vm.alloc_string(&value)),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn net_cached(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    net_check_open(vm, receiver)?;
+    let key = text_arg(vm, args, 1);
+    let options = text_arg(vm, args, 2);
+    let loader = args.get(3).copied().unwrap_or(JValue::Null);
+    if loader.is_null() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Cache loader is required"),
+        ));
+    }
+    let ttl = net_cache_ttl(&options)
+        .map_err(|message| NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message)))?;
+    if ttl > 0
+        && let Some(value) = net_cache_get(vm, receiver, &key)
+    {
+        return Ok(vm.alloc_string(&value));
+    }
+    let loaded = vm
+        .invoke_virtual_args(loader, "call", "()Ljava/lang/Object;", Vec::new())
+        .map_err(NatErr::Fatal)?;
+    let text = vm.str_of_jvalue(loaded).unwrap_or_default();
+    if ttl > 0 {
+        net_cache_put(vm, receiver, &key, &text, ttl);
+    }
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_refresh(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = text_arg(vm, args, 1);
+    let options = text_arg(vm, args, 2);
+    let loader = args.get(3).copied().unwrap_or(JValue::Null);
+    if loader.is_null() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Cache loader is required"),
+        ));
+    }
+    if matches!(map_get(vm, receiver, NET_CLOSED_KEY), Some(JValue::Int(1))) {
+        return Ok(JValue::Null);
+    }
+    let ttl = net_cache_ttl(&options)
+        .map_err(|message| NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message)))?;
+    if let Ok(loaded) = vm.invoke_virtual_args(loader, "call", "()Ljava/lang/Object;", Vec::new())
+        && ttl > 0
+    {
+        let text = vm.str_of_jvalue(loaded).unwrap_or_default();
+        net_cache_put(vm, receiver, &key, &text, ttl);
+    }
+    Ok(JValue::Null)
+}
+
+fn net_clear_cache_all(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    map_remove_prefix(vm, receiver, NET_CACHE_PREFIX);
+    Ok(JValue::Null)
+}
+
+fn net_clear_cache_key(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = text_arg(vm, args, 1);
+    map_remove(vm, receiver, &format!("{NET_CACHE_PREFIX}{key}"));
+    Ok(JValue::Null)
+}
+
+fn net_invalidate_cache(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = text_arg(vm, args, 1);
+    let expected = text_arg(vm, args, 2);
+    let matched = net_cache_get(vm, receiver, &key).is_some_and(|value| value == expected);
+    if matched {
+        map_remove(vm, receiver, &format!("{NET_CACHE_PREFIX}{key}"));
+    }
+    Ok(JValue::Int(i32::from(matched)))
+}
+
+fn local_site(vm: &Vm, receiver: JValue) -> String {
+    map_get(vm, receiver, "site")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_default()
+}
+
+fn local_init(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let site = text_arg(vm, args, 1);
+    if site.is_empty() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Local requires a site key"),
+        ));
+    }
+    set_payload(vm, receiver, Native::Map(Vec::new()));
+    let site_value = vm.alloc_string(&site);
+    map_put(vm, receiver, "site", site_value);
+    Ok(JValue::Null)
+}
+
+fn local_key(vm: &mut Vm, args: &[JValue]) -> Result<String, NatErr> {
+    let key = text_arg(vm, args, 1);
+    if key.is_empty() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Local requires a nonempty key"),
+        ));
+    }
+    Ok(key)
+}
+
+fn local_get(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = local_key(vm, args)?;
+    let site = local_site(vm, receiver);
+    let value = LOCAL_STORE.with(|store| store.borrow().get(&format!("{site}\0{key}")).cloned());
+    match value {
+        Some(text) => Ok(vm.alloc_string(&text)),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn local_set(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = local_key(vm, args)?;
+    let value = text_arg(vm, args, 2);
+    if value.trim().is_empty() || serde_json::from_str::<serde_json::Value>(&value).is_err() {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "Value must be JSON"),
+        ));
+    }
+    let site = local_site(vm, receiver);
+    LOCAL_STORE.with(|store| {
+        store.borrow_mut().insert(format!("{site}\0{key}"), value);
+    });
+    Ok(JValue::Null)
+}
+
+fn local_delete(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let key = local_key(vm, args)?;
+    let site = local_site(vm, receiver);
+    LOCAL_STORE.with(|store| {
+        store.borrow_mut().remove(&format!("{site}\0{key}"));
+    });
+    Ok(JValue::Null)
+}
+
+fn local_clear(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let site = local_site(vm, receiver);
+    let prefix = format!("{site}\0");
+    LOCAL_STORE.with(|store| {
+        store
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&prefix));
+    });
+    Ok(JValue::Null)
+}
+
+fn uri_util_resolve(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let base = text_arg(vm, args, 0);
+    let reference = text_arg(vm, args, 1);
+    let resolved = resolve_uri_reference(&base, &reference);
+    Ok(vm.alloc_string(&resolved))
+}
+
+fn resolve_uri_reference(base: &str, reference: &str) -> String {
+    if reference.contains("://") {
+        return reference.to_owned();
+    }
+    url::Url::parse(base).map_or_else(
+        |_| reference.to_owned(),
+        |base| {
+            base.join(reference)
+                .map_or_else(|_| reference.to_owned(), |joined| joined.to_string())
+        },
+    )
+}
+
+fn uri_util_scheme(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let url = text_arg(vm, args, 0);
+    let scheme = parse_uri(url.trim())
+        .scheme
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Ok(vm.alloc_string(scheme.trim()))
+}
+
+fn uri_util_host(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let url = text_arg(vm, args, 0);
+    let host = parse_uri(url.trim())
+        .host
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    Ok(vm.alloc_string(host.trim()))
+}
+
+fn uri_util_last_segment(url: &str) -> String {
+    parse_uri(url.trim())
+        .path
+        .and_then(|path| {
+            let trimmed = path.trim_end_matches('/');
+            let segment = trimmed.rsplit('/').next()?;
+            if segment.is_empty() {
+                None
+            } else {
+                Some(segment.to_owned())
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn uri_util_path(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let url = text_arg(vm, args, 0);
+    let segment = uri_util_last_segment(&url);
+    Ok(vm.alloc_string(segment.trim()))
+}
+
+fn uri_util_strip_query(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let url = text_arg(vm, args, 0);
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    Ok(vm.alloc_string(&url[..end]))
+}
+
+fn uri_util_get_name(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let url = text_arg(vm, args, 0);
+    let path = uri_util_last_segment(&url);
+    if !path.is_empty() {
+        return Ok(vm.alloc_string(&path));
+    }
+    let host = parse_uri(url.trim()).host.unwrap_or_default();
+    if !host.is_empty() {
+        return Ok(vm.alloc_string(&host));
+    }
+    Ok(vm.alloc_string(&url))
 }
 
 #[cfg(test)]

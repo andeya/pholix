@@ -3665,6 +3665,7 @@ dependencies = [
  "pholix-spider",
  "regex",
  "serde_json",
+ "url",
  "zip 9.10.0",
 ]
 
@@ -3672,27 +3673,18 @@ dependencies = [
 name = "pholix-js"
 version = "0.1.0"
 dependencies = [
- "aes 0.8.4",
- "aes-gcm 0.10.3",
  "base64 0.22.1",
- "cbc",
- "cipher 0.4.4",
- "des",
- "ecb",
  "flate2",
  "md-5 0.10.6",
  "pholix-core",
  "pholix-net",
  "pholix-node",
  "pholix-spider",
- "rand 0.8.8",
  "regex",
  "rquickjs",
  "rquickjs-sys",
- "rsa",
  "scraper",
  "serde_json",
- "sha1 0.10.7",
  "sha2 0.10.9",
  "url",
 ]
@@ -3822,11 +3814,22 @@ dependencies = [
 name = "pholix-spider"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
+ "aes-gcm 0.10.3",
  "base64 0.22.1",
+ "cbc",
+ "cipher 0.4.4",
+ "des",
+ "ecb",
+ "md-5 0.10.6",
  "pholix-core",
  "pholix-net",
  "quick-xml",
+ "rand 0.8.8",
+ "rsa",
  "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
  "url",
 ]
 
