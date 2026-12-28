@@ -4544,6 +4544,34 @@ fn hidden_player_controls_leave_only_the_stage() {
 }
 
 #[test]
+fn desktop_volume_slider_expands_on_hover_without_leaving_the_dock() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("player-sound").is_some(), "桌面音量区在底栏");
+    assert!(rt.find("player-volume").is_none(), "未悬停时不展开音量滑块");
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        use pholix_ui::player::{PlayerAction, PlayerHost};
+        state.player_action(PlayerAction::VolumeHover(true), tx);
+    });
+    rt.frame(0.1);
+    assert!(rt.find("player-volume").is_some(), "悬停后音量滑块原地展开");
+    assert!(rt.find("player-volume-track").is_some());
+    assert!(rt.find("player-more-panel").is_none(), "不打开设置抽屉");
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        use pholix_ui::player::{PlayerAction, PlayerHost};
+        state.player_action(PlayerAction::VolumeHover(false), tx);
+    });
+    rt.frame(0.2);
+    assert!(rt.find("player-volume").is_none(), "移出后收起");
+}
+
+#[test]
 fn player_controls_sit_inside_the_first_viewport() {
     let mut state = AppState {
         screen: Screen::Player,

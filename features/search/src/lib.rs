@@ -213,28 +213,18 @@ impl SearchState {
     }
 
     fn merge_hits(&mut self, hits: Vec<SearchHit>) {
-        let mut slots: std::collections::HashMap<String, usize> = self
-            .hits
-            .iter()
-            .enumerate()
-            .filter_map(|(index, hit)| {
-                let key = title_key(&hit.vod.vod_name);
-                (!key.is_empty()).then_some((key, index))
-            })
-            .collect();
         for mut hit in hits {
             hit.sources = hit.sources.max(1);
-            let key = title_key(&hit.vod.vod_name);
-            if !key.is_empty()
-                && let Some(&slot) = slots.get(&key)
+            if let Some(primary) = self
+                .hits
+                .iter_mut()
+                .find(|existing| pholix_core::work::same_work(&existing.vod, &hit.vod))
             {
-                let primary = &mut self.hits[slot];
                 primary.sources += hit.sources;
-                fill_missing(&mut primary.vod, &hit.vod);
+                if pholix_core::work::merge_vod(&mut primary.vod, &hit.vod) {
+                    primary.site = hit.site;
+                }
                 continue;
-            }
-            if !key.is_empty() {
-                slots.insert(key, self.hits.len());
             }
             self.hits.push(hit);
         }
@@ -841,13 +831,10 @@ fn search_key<S: 'static>(
         })
 }
 
-/// 跨站合并键：去空白并小写（片名大小写/空格差异视为同一部）。
+/// 跨站合并键：与作品身份同一口径（全角半角、空白与常见标点归一、小写）。
 /// app 的搜索封面也用它做槽位键，保证合并与排序后仍对得上。
 pub fn title_key(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !ch.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect()
+    pholix_core::work::title_key(name)
 }
 
 /// 关键词命中排序：完全匹配 0、包含 1、其余 2。
@@ -860,21 +847,6 @@ fn title_rank(name: &str, keyword: &str) -> u8 {
         1
     } else {
         2
-    }
-}
-
-/// 合并片源时补齐主结果缺失的展示字段，不覆盖已有值。
-fn fill_missing(primary: &mut Vod, other: &Vod) {
-    for (target, source) in [
-        (&mut primary.vod_pic, &other.vod_pic),
-        (&mut primary.vod_remarks, &other.vod_remarks),
-        (&mut primary.vod_year, &other.vod_year),
-        (&mut primary.vod_actor, &other.vod_actor),
-        (&mut primary.vod_director, &other.vod_director),
-    ] {
-        if target.is_empty() {
-            target.clone_from(source);
-        }
     }
 }
 
@@ -958,6 +930,68 @@ mod tests {
         assert_eq!(merged.sources, 2);
         assert_eq!(merged.vod.vod_pic, "a.jpg", "保留主结果已有字段");
         assert_eq!(merged.vod.vod_remarks, "HD", "补齐主结果缺失字段");
+    }
+
+    #[test]
+    fn same_title_with_conflicting_years_stays_separate() {
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        let make = |site: &str, year: &str| SearchHit {
+            site: Site {
+                key: site.to_owned(),
+                name: site.to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: "剧名".to_owned(),
+                vod_year: year.to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        };
+        state.set_hits(vec![make("a", "2020"), make("b", "2024")]);
+        assert_eq!(state.hits().len(), 2, "不同年份的同名作品分开");
+        state.append_hits(vec![make("c", "")]);
+        assert_eq!(state.hits()[0].sources, 2, "缺年份的来源并入已有作品");
+    }
+
+    #[test]
+    fn richer_hit_becomes_the_primary_source() {
+        let mut state = SearchState::default();
+        state.begin_search("剧名");
+        let bare = SearchHit {
+            site: Site {
+                key: "a".to_owned(),
+                name: "甲站".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: "剧名".to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        };
+        let rich = SearchHit {
+            site: Site {
+                key: "b".to_owned(),
+                name: "乙站".to_owned(),
+                ..Site::default()
+            },
+            vod: Vod {
+                vod_name: "剧名".to_owned(),
+                vod_pic: "b.jpg".to_owned(),
+                vod_remarks: "HD".to_owned(),
+                vod_actor: "主演".to_owned(),
+                ..Vod::default()
+            },
+            sources: 1,
+        };
+        state.set_hits(vec![bare, rich]);
+        assert_eq!(state.hits().len(), 1);
+        let merged = &state.hits()[0];
+        assert_eq!(merged.site.key, "b", "更全的来源成为主条目");
+        assert_eq!(merged.vod.vod_pic, "b.jpg");
+        assert_eq!(merged.sources, 2);
     }
 
     #[test]

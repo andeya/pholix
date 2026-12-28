@@ -19,6 +19,13 @@ pub fn picker_columns() -> usize {
     }
 }
 
+/// 一组同名线路：`sources` 是簇内线路在 `flags` 里的下标。
+#[derive(Debug, Clone)]
+pub struct LineGroup {
+    pub name: String,
+    pub sources: Vec<usize>,
+}
+
 /// 线路聚类键：忽略大小写与空白；同名线路跨来源聚成一簇。
 fn line_key(name: &str) -> String {
     name.chars()
@@ -31,6 +38,8 @@ fn line_key(name: &str) -> String {
 #[derive(Debug, Default)]
 pub struct DetailState {
     vod: Vod,
+    /// 主来源站点名（多来源线路里给主来源线路当来源标签）；单来源可为空。
+    primary_source: String,
     flags: Vec<Flag>,
     /// 每条线路的来源；多来源聚合里非主来源线路为 `Some`，单来源为 `None`。
     flag_refs: Vec<Option<SourceRef>>,
@@ -67,6 +76,7 @@ impl DetailState {
         let episode_cursor = ListCursor::new(flags.first().map_or(0, |flag| flag.episodes.len()));
         Self {
             vod,
+            primary_source: String::new(),
             flags,
             flag_refs,
             flag_cursor,
@@ -148,6 +158,94 @@ impl DetailState {
             }
             _ => name.to_owned(),
         }
+    }
+
+    /// 设置主来源站点名，多来源时主来源线路也显示来源标签。
+    pub fn set_primary_source(&mut self, name: impl Into<String>) {
+        self.primary_source = name.into();
+    }
+
+    /// 线路聚类：按线路名把同名线路聚成一组，保持原顺序。
+    #[must_use]
+    pub fn line_groups(&self) -> Vec<LineGroup> {
+        let mut groups: Vec<LineGroup> = Vec::new();
+        for (index, flag) in self.flags.iter().enumerate() {
+            let key = line_key(&flag.flag);
+            if let Some(group) = groups.iter_mut().find(|group| line_key(&group.name) == key) {
+                group.sources.push(index);
+            } else {
+                groups.push(LineGroup {
+                    name: flag.show_or_flag().to_owned(),
+                    sources: vec![index],
+                });
+            }
+        }
+        groups
+    }
+
+    /// 线路的来源名：主来源用主来源站点名，其它来源用各自站点名。
+    #[must_use]
+    pub fn source_label(&self, index: usize) -> String {
+        match self.flag_source(index) {
+            Some(source) => source.site.name.clone(),
+            None if !self.primary_source.is_empty() => self.primary_source.clone(),
+            None => self
+                .flags
+                .get(index)
+                .map(|flag| flag.show_or_flag().to_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 线路聚类渲染：同名多条来源时先出组标题「线路A · 2 个来源」，组内标签用来源名。
+    fn flag_cluster_view(&self, theme: &pholix_ui::Theme, picker: bool) -> El {
+        let pal = theme.tv();
+        let mut view = col().w_full().gap(8.0);
+        for (group_index, group) in self.line_groups().iter().enumerate() {
+            if group.sources.len() > 1 {
+                view = view.child(
+                    text(pholix_ui::tf!(
+                        "detail.line_group_sources",
+                        ("name", &group.name),
+                        ("count", &group.sources.len())
+                    ))
+                    .key(format!("flag-group-{group_index}"))
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+                );
+            }
+            let chips: Vec<El> = group
+                .sources
+                .iter()
+                .map(|&index| {
+                    let label = if group.sources.len() > 1 {
+                        self.source_label(index)
+                    } else {
+                        self.flag_label(index)
+                    };
+                    let selected = Some(index) == self.flag_cursor.selected();
+                    if picker {
+                        picker_chip(
+                            &label,
+                            selected,
+                            format!("flag-{index}"),
+                            theme,
+                            pholix_ui::Tap::Flag(index),
+                        )
+                    } else {
+                        pholix_ui::tap_chip(
+                            &label,
+                            selected,
+                            format!("flag-{index}"),
+                            theme,
+                            pholix_ui::Tap::Flag(index),
+                        )
+                    }
+                })
+                .collect();
+            view = view.child(row().w_full().flex_wrap().gap(8.0).children(chips));
+        }
+        view
     }
 
     /// 并入另一个来源的线路：同名线路聚类相邻排列，每条线路挂来源站点；当前选中线路保持不变。
@@ -535,54 +633,12 @@ impl DetailState {
                 if self.flags.is_empty() {
                     body = body.child(picker_empty());
                 } else {
-                    let chips: Vec<El> = self
-                        .flags
-                        .iter()
-                        .enumerate()
-                        .map(|(index, _)| {
-                            picker_chip(
-                                &self.flag_label(index),
-                                Some(index) == self.flag_cursor.selected(),
-                                format!("flag-{index}"),
-                                theme,
-                                pholix_ui::Tap::Flag(index),
-                            )
-                        })
-                        .collect();
-                    body = body.child(
-                        row()
-                            .key("picker-lines")
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .children(chips),
-                    );
+                    body = body.child(self.flag_cluster_view(theme, true).key("picker-lines"));
                 }
             }
             PickerKind::Episode => {
                 if self.flags.len() > 1 {
-                    let chips: Vec<El> = self
-                        .flags
-                        .iter()
-                        .enumerate()
-                        .map(|(index, _)| {
-                            picker_chip(
-                                &self.flag_label(index),
-                                Some(index) == self.flag_cursor.selected(),
-                                format!("flag-{index}"),
-                                theme,
-                                pholix_ui::Tap::Flag(index),
-                            )
-                        })
-                        .collect();
-                    body = body.child(
-                        row()
-                            .key("picker-lines")
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .children(chips),
-                    );
+                    body = body.child(self.flag_cluster_view(theme, true).key("picker-lines"));
                 }
                 match self.selected_flag() {
                     Some(flag) if !flag.episodes.is_empty() => {
@@ -940,34 +996,13 @@ impl DetailState {
             body = body.child(row().w_full().flex_wrap().gap(8.0).children(episode_chips));
         }
         if self.flags.len() > 1 {
-            let flag_chips: Vec<El> = self
-                .flags
-                .iter()
-                .enumerate()
-                .map(|(index, _)| {
-                    pholix_ui::tap_chip(
-                        &self.flag_label(index),
-                        Some(index) == self.flag_cursor.selected(),
-                        format!("flag-{index}"),
-                        theme,
-                        pholix_ui::Tap::Flag(index),
-                    )
-                })
-                .collect();
             body = body.child(
                 text(pholix_ui::t!("detail.lines"))
                     .key("flag-title")
                     .font(pholix_ui::tv::section_style())
                     .color(pal.ink),
             );
-            body = body.child(
-                row()
-                    .key("detail-flags")
-                    .w_full()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .children(flag_chips),
-            );
+            body = body.child(self.flag_cluster_view(theme, false).key("detail-flags"));
         }
         pholix_ui::page_bare(theme, body)
     }
@@ -1672,5 +1707,51 @@ mod tests {
         assert_eq!(names, ["线路A", "线路A", "线路A", "线路B", "线路C"]);
         assert_eq!(detail.flag_label(2), "线路A · 丙站");
         assert_eq!(detail.flag_label(4), "线路C · 乙站");
+    }
+
+    #[test]
+    fn picker_renders_group_heading_for_clustered_lines() {
+        use pholix_core::model::Site;
+        let mut detail = DetailState::new(Vod {
+            vod_id: "a".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8$$$第1集$https://a/b.m3u8".to_owned(),
+            ..Vod::default()
+        });
+        assert!(detail.add_source(
+            &SourceRef {
+                site: Site {
+                    key: "b".to_owned(),
+                    name: "乙站".to_owned(),
+                    ..Site::default()
+                },
+                vod_id: "b1".to_owned(),
+            },
+            &Vod {
+                vod_id: "b1".to_owned(),
+                vod_play_from: "线路A$$$线路C".to_owned(),
+                vod_play_url: "第1集$https://b/1.m3u8$$$第1集$https://b/c.m3u8".to_owned(),
+                ..Vod::default()
+            },
+        ));
+        assert_eq!(detail.line_groups().len(), 3, "同名线路聚成一簇");
+        let mut rt = rune::Runtime::new(
+            detail,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.picker_view(
+                    PickerKind::Flag,
+                    &pholix_ui::Theme::new(true, &pholix_ui::Taps::new()),
+                )
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("flag-group-0").is_some(), "多来源同名线路出组标题");
+        assert!(rt.find("flag-group-1").is_none(), "单来源线路不出组标题");
+        assert!(rt.find("flag-0").is_some());
+        assert!(rt.find("flag-1").is_some());
+        assert!(rt.find("flag-2").is_some());
     }
 }

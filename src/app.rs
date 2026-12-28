@@ -391,6 +391,8 @@ pub struct AppState {
     browse_site_cursor: Option<usize>,
     list: Option<ListState>,
     detail: Option<DetailState>,
+    /// 桌面端音量区悬停展开：鼠标进入音量区时展开原地滑块。
+    player_volume_open: bool,
     /// 当前作品除主来源外的其它来源：详情页用来聚合多来源线路。
     detail_sources: Vec<pholix_core::work::SourceRef>,
     /// 其它来源详情在途请求。

@@ -29,6 +29,8 @@ pub enum PlayerAction {
     OpenEpisodes,
     OpenLines,
     ToggleMore,
+    /// 鼠标进入/离开音量区：桌面端原地展开或收起音量滑块。
+    VolumeHover(bool),
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -36,6 +38,8 @@ pub trait PlayerHost: 'static {
     fn player_action(&mut self, action: PlayerAction, tx: &mut Tx);
     /// 进度条拖动：横向位置换算进度由宿主完成。
     fn player_scrub_drag(&mut self, drag: &mut Drag, tx: &mut Tx);
+    /// 音量滑块拖动：横向位置换算音量由宿主完成。
+    fn player_volume_drag(&mut self, drag: &mut Drag, tx: &mut Tx);
 }
 
 /// 控制条文案；由宿主按当前语言传入，组件本身不读 i18n 目录。
@@ -50,6 +54,7 @@ pub struct PlayerLabels<'a> {
     pub mute: &'a str,
     pub unmute: &'a str,
     pub scrub: &'a str,
+    pub volume: &'a str,
     pub subtitle: &'a str,
     pub danmaku: &'a str,
     pub episodes: &'a str,
@@ -71,6 +76,10 @@ pub struct PlayerChrome<'a> {
     pub playing: bool,
     pub live: bool,
     pub muted: bool,
+    /// 当前音量（0..1）；静音时宿主传 0。
+    pub volume: f32,
+    /// 桌面端音量滑块是否展开（悬停音量区时展开）。
+    pub volume_open: bool,
     pub rate: f32,
     pub rate_label: &'a str,
     pub subtitle_on: bool,
@@ -272,6 +281,49 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         )
 }
 
+/// 音量滑块：只在桌面端悬停音量区时原地展开，不常驻底栏。
+fn volume_slider<S: PlayerHost>(props: &PlayerChrome<'_>) -> El {
+    let volume = props.volume.clamp(0.0, 1.0);
+    el().key("player-volume")
+        .w(72.0)
+        .h(24.0)
+        .center_y()
+        .role("slider")
+        .label(props.labels.volume.to_owned())
+        .range_value(f64::from(volume), 0.0, 1.0)
+        .range_step(0.05)
+        .on_drag(|state: &mut S, drag: &mut Drag, tx: &mut Tx| {
+            state.player_volume_drag(drag, tx);
+        })
+        .child(
+            row()
+                .key("player-volume-track")
+                .w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(Color::WHITE.alpha(0.28))
+                .items_center()
+                .child(
+                    row()
+                        .key("player-volume-fill")
+                        .h_full()
+                        .w_frac(volume)
+                        .min_w(8.0)
+                        .radius(2.0)
+                        .fill(Color::WHITE)
+                        .justify_end()
+                        .items_center()
+                        .child(
+                            el().key("player-volume-knob")
+                                .w(12.0)
+                                .h(12.0)
+                                .radius(6.0)
+                                .fill(Color::WHITE),
+                        ),
+                ),
+        )
+}
+
 fn time_row(props: &PlayerChrome<'_>) -> El {
     let time = row()
         .key("player-time-row")
@@ -367,18 +419,30 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         .items_center()
         .gap(if compact { 2.0 } else { 4.0 });
     if !compact {
-        actions = actions.child(text_button::<S>(
-            if props.muted {
-                props.labels.unmute
-            } else {
-                props.labels.mute
-            },
-            "player-mute",
-            PlayerAction::ToggleMute,
-            props.muted,
-            compact,
-            theme,
-        ));
+        // 桌面音量区：喇叭按钮 + 悬停原地展开的滑块（不悬停时不占位，底栏只有一条进度条）。
+        let mut sound = row()
+            .key("player-sound")
+            .items_center()
+            .gap(4.0)
+            .child(text_button::<S>(
+                if props.muted {
+                    props.labels.unmute
+                } else {
+                    props.labels.mute
+                },
+                "player-mute",
+                PlayerAction::ToggleMute,
+                props.muted,
+                compact,
+                theme,
+            ));
+        if props.volume_open {
+            sound = sound.child(volume_slider::<S>(props));
+        }
+        sound = sound.on_hover_change(|state: &mut S, hovered: bool, tx: &mut Tx| {
+            state.player_action(PlayerAction::VolumeHover(hovered), tx);
+        });
+        actions = actions.child(sound);
     }
     if !props.live {
         if !compact {
@@ -505,6 +569,7 @@ mod tests {
             self.actions.borrow_mut().push(action);
         }
         fn player_scrub_drag(&mut self, _drag: &mut Drag, _tx: &mut Tx) {}
+        fn player_volume_drag(&mut self, _drag: &mut Drag, _tx: &mut Tx) {}
     }
 
     fn labels() -> PlayerLabels<'static> {
@@ -519,6 +584,7 @@ mod tests {
             mute: "静音",
             unmute: "取消静音",
             scrub: "进度",
+            volume: "音量",
             subtitle: "字幕",
             danmaku: "弹幕",
             episodes: "选集",
@@ -538,6 +604,8 @@ mod tests {
             playing: true,
             live: false,
             muted: false,
+            volume: 0.8,
+            volume_open: false,
             rate: 1.0,
             rate_label: "1x",
             subtitle_on: true,
@@ -602,6 +670,60 @@ mod tests {
             rt.click(key);
             rt.frame(0.1);
             assert_eq!(actions.borrow().last().copied(), Some(expected), "{key}");
+        }
+    }
+
+    #[test]
+    fn desktop_volume_slider_expands_only_when_open() {
+        fn closed(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            chrome_of(false)
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            closed,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.find("player-volume").is_none(),
+            "不悬停时底栏不显示音量滑块"
+        );
+        assert!(rt.find("player-sound").is_some());
+
+        fn open(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 30.0,
+                duration: Some(120.0),
+                scrub_preview: None,
+                scrub_line: "00:30 / 02:00",
+                playing: true,
+                live: false,
+                muted: false,
+                volume: 0.8,
+                volume_open: true,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: true,
+                danmaku_on: false,
+                has_episodes: true,
+                has_lines: true,
+                more_open: false,
+                compact: false,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            open,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in ["player-volume", "player-volume-track", "player-volume-knob"] {
+            assert!(rt.find(key).is_some(), "展开后 {key} 可定位");
         }
     }
 

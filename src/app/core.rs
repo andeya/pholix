@@ -93,6 +93,7 @@ impl AppState {
             && now - self.player_controls_at >= PLAYER_CONTROLS_IDLE_SECS
         {
             self.player_controls_visible = false;
+            self.player_volume_open = false;
             return true;
         }
         false

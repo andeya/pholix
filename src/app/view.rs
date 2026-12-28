@@ -1605,6 +1605,13 @@ impl pholix_ui::player::PlayerHost for AppState {
                 player_scrub_step(self, steps, tx);
                 None
             }
+            PlayerAction::VolumeHover(open) => {
+                if self.player_volume_open != open {
+                    self.player_volume_open = open;
+                    tx.request_poll();
+                }
+                None
+            }
             PlayerAction::SeekTo(value) => {
                 player_scrub_set(self, value, tx);
                 None
@@ -1628,6 +1635,9 @@ impl pholix_ui::player::PlayerHost for AppState {
     }
     fn player_scrub_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
         player_scrub_drag(self, drag, tx);
+    }
+    fn player_volume_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+        player_volume_drag(self, drag, tx);
     }
 }
 /// 步进：一次移动总时长的 1/20（0.1–5 秒）。
@@ -2473,6 +2483,7 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         mute: pholix_ui::t!("player.mute"),
         unmute: pholix_ui::t!("player.unmute"),
         scrub: pholix_ui::t!("player.scrub_label"),
+        volume: pholix_ui::t!("player.volume_label"),
         subtitle: pholix_ui::t!("player.subtitle_short"),
         danmaku: pholix_ui::t!("player.danmaku_short"),
         episodes: pholix_ui::t!("detail.picker_episode"),
@@ -2489,6 +2500,15 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         playing: clip.state() == rune::PlayerState::Playing,
         live: state.player_from_live,
         muted,
+        volume: if muted {
+            0.0
+        } else {
+            clip.volume().clamp(0.0, 1.0)
+        },
+        volume_open: state.player_volume_open
+            && !compact
+            && !state.player_more
+            && state.player_controls_visible,
         rate,
         rate_label: &rate_text,
         subtitle_on: state.subtitle_on,

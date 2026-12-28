@@ -60,6 +60,7 @@ impl AppState {
             browse_site_cursor: None,
             list: None,
             detail: None,
+            player_volume_open: false,
             detail_sources: Vec::new(),
             detail_sources_pending: None,
             picker: None,
@@ -1495,6 +1496,9 @@ impl AppState {
             .map(|site| site.header.clone())
             .unwrap_or_default();
         let mut detail = DetailState::new(*vod);
+        if let Some(site) = self.current_site.as_ref() {
+            detail.set_primary_source(site.name.clone());
+        }
         self.rev_sort = false;
         self.rev_play = false;
         let mut resume = None;

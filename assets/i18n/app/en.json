@@ -166,6 +166,7 @@
   "detail.favorite_off": "Favorite",
   "detail.favorite_on": "Favorited",
   "detail.lines": "Sources",
+  "detail.line_group_sources": "{{name}} · {{count}} sources",
   "detail.picker_close": "Close",
   "detail.picker_empty": "This source has no episodes",
   "detail.picker_episode": "Episodes",
