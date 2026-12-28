@@ -218,6 +218,8 @@ impl AppState {
             pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             pholix_ui::Tap::HomeTab(index) => self.home_select_tab(index),
+            pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
+            pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::ListMore => self.load_more(),
             pholix_ui::Tap::List(index) => {
                 self.list.as_mut().is_some_and(|list| list.select(index))
@@ -242,6 +244,8 @@ impl AppState {
     pub(crate) fn tap_list(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
             pholix_ui::Tap::ListMore => self.load_more(),
+            pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
+            pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::List(index) => {
                 self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
             }
@@ -511,6 +515,8 @@ impl AppState {
     }
     pub(crate) fn tap_search(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
+            pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::Search(index) => {
                 if self
                     .search

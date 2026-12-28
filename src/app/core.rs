@@ -621,6 +621,7 @@ impl AppState {
                             .count();
                         self.history_db.sync_keeps(&records, force);
                         self.favorites_state = None;
+                        self.sync_card_favorites();
                         self.push_log(pholix_ui::tf!(
                             "log.sync_receive_keep",
                             ("count", &count),
@@ -1243,6 +1244,7 @@ impl AppState {
             SettingsAction::ClearFavorites => {
                 self.history_db.clear_favorites();
                 self.favorites_state = None;
+                self.sync_card_favorites();
             }
             SettingsAction::ExportAppData => {
                 self.queue_data_transfer(DataScope::App, false);

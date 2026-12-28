@@ -588,11 +588,13 @@ impl AppState {
                             .map(|item| PosterPreview {
                                 name: item.vod.vod_name.clone(),
                                 remark: item.vod.vod_remarks.clone(),
+                                year: item.vod.vod_year.clone(),
                             })
                             .collect(),
                     })
                     .collect();
                 self.home.set_shelves(previews);
+                self.sync_card_favorites();
                 self.queue_home_shelf_covers();
                 // 当前选中的分类在新一批标签里不存在了：回到推荐并丢弃在途的分类请求。
                 if self.screen == Screen::Home && self.home.active_tab() == 0 {
@@ -1353,6 +1355,7 @@ impl AppState {
                 if let Some(search) = self.search.as_mut() {
                     search.set_hits(hits);
                 }
+                self.sync_card_favorites();
                 self.screen == Screen::Search
             }
             Loaded::Failed(message) => {
@@ -1428,6 +1431,7 @@ impl AppState {
             self.reset_covers();
             self.queue_list_covers(0);
         }
+        self.sync_card_favorites();
         self.list_append = false;
         if can_continue && new_count < catalog::CATEGORY_PAGE_SIZE {
             return self.request_category_feed(true);
@@ -1484,6 +1488,7 @@ impl AppState {
             list.set_pages(self.list_page, self.list_pages);
             self.list = Some(list);
         }
+        self.sync_card_favorites();
         self.queue_list_covers(from);
     }
     /// 换页：新建列表并重排封面。
@@ -1495,6 +1500,7 @@ impl AppState {
         let mut list = ListState::new(title, page.list);
         list.set_pages(self.list_page, self.list_pages);
         self.list = Some(list);
+        self.sync_card_favorites();
         self.reset_covers();
         self.queue_list_covers(0);
     }

@@ -911,6 +911,7 @@ fn stale_taps_do_not_replay_on_a_new_screen() {
             items: vec![pholix_feature_home::PosterPreview {
                 name: "测试电影".to_owned(),
                 remark: String::new(),
+                year: String::new(),
             }],
         }]);
     assert!(
@@ -2305,10 +2306,12 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
                 pholix_feature_home::PosterPreview {
                     name: "甲".to_owned(),
                     remark: String::new(),
+                    year: String::new(),
                 },
                 pholix_feature_home::PosterPreview {
                     name: "乙".to_owned(),
                     remark: String::new(),
+                    year: String::new(),
                 },
             ],
         },
@@ -2317,6 +2320,7 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
             items: vec![pholix_feature_home::PosterPreview {
                 name: "丙".to_owned(),
                 remark: String::new(),
+                year: String::new(),
             }],
         },
     ]);
@@ -2378,6 +2382,7 @@ fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
             items: vec![pholix_feature_home::PosterPreview {
                 name: "甲".to_owned(),
                 remark: String::new(),
+                year: String::new(),
             }],
         }]);
     state
@@ -10346,4 +10351,145 @@ fn media_session_updates_ignore_position_drift_but_detect_state_changes() {
         ..base.clone()
     };
     assert!(now_playing_changed(&base, &no_next));
+}
+
+#[test]
+fn list_card_star_favorites_and_long_press_searches_the_title() {
+    use pholix_core::model::Vod;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let vod = Vod {
+        vod_id: "1".to_owned(),
+        vod_name: "测试电影".to_owned(),
+        vod_year: "2024".to_owned(),
+        ..Vod::default()
+    };
+    let key = pholix_core::browse::work_key(&vod);
+    let mut state = AppState {
+        screen: Screen::List,
+        current_site: Some(site("a", "甲站")),
+        list: Some(ListState::new("电影".to_owned(), vec![vod])),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    state.sync_card_favorites();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("vod-0-fav").is_some(), "列表卡片左上角有五角星");
+    rt.click("vod-0-fav");
+    rt.frame(0.1);
+    assert!(rt.state.history_db.is_favorite(&key), "点星标收藏该片");
+    let (x, y) = rt.find("vod-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.7);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Search, "长按卡片进入全局搜索");
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("测试电影"),
+        "搜索关键词是该片片名"
+    );
+}
+
+#[test]
+fn search_card_star_favorites_and_long_press_searches_the_title() {
+    use pholix_core::model::Vod;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let site = site("a", "甲站");
+    let vod = Vod {
+        vod_id: "2".to_owned(),
+        vod_name: "搜索结果片".to_owned(),
+        ..Vod::default()
+    };
+    let key = pholix_core::browse::work_key(&vod);
+    let mut search = SearchState::default();
+    search.set_hits(vec![SearchHit {
+        site: site.clone(),
+        vod: vod.clone(),
+        sources: 1,
+    }]);
+    let mut state = AppState {
+        screen: Screen::Search,
+        current_site: Some(site),
+        search: Some(search),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    state.sync_card_favorites();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("search-0-fav").is_some(), "搜索卡片左上角有五角星");
+    rt.click("search-0-fav");
+    rt.frame(0.1);
+    assert!(rt.state.history_db.is_favorite(&key), "点星标收藏该片");
+    let (x, y) = rt.find("search-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.7);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Search, "长按后留在搜索页");
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("搜索结果片"),
+        "长按以片名发起全局搜索"
+    );
+}
+
+#[test]
+fn home_shelf_card_shows_year_star_and_long_press_searches() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let vod = Vod {
+        vod_id: "7".to_owned(),
+        vod_name: "货架电影".to_owned(),
+        vod_year: "2025".to_owned(),
+        ..Vod::default()
+    };
+    let key = pholix_core::browse::work_key(&vod);
+    let mut state = AppState {
+        screen: Screen::Home,
+        current_site: Some(site.clone()),
+        home_shelves: vec![catalog::FeedShelf {
+            title: "推荐".to_owned(),
+            items: vec![catalog::FeedItem {
+                site: site.clone(),
+                vod: vod.clone(),
+            }],
+        }],
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    state.home.set_shelves(vec![ShelfPreview {
+        title: "推荐".to_owned(),
+        items: vec![PosterPreview {
+            name: "货架电影".to_owned(),
+            remark: String::new(),
+            year: "2025".to_owned(),
+        }],
+    }]);
+    state.sync_card_favorites();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("home-poster-0-year").is_some(),
+        "首页卡片左上角显示年份角标"
+    );
+    rt.click("home-poster-0-fav");
+    rt.frame(0.1);
+    assert!(rt.state.history_db.is_favorite(&key), "首页星标收藏该片");
+    let (x, y) = rt.find("home-poster-0").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.7);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Search, "长按首页卡片进入全局搜索");
+    assert_eq!(
+        rt.state.search.as_ref().map(SearchState::keyword),
+        Some("货架电影"),
+        "搜索关键词是该片片名"
+    );
 }

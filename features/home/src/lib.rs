@@ -22,12 +22,14 @@ pub struct HistoryPreview {
 }
 
 /// 货架海报的显示数据。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PosterPreview {
     /// 片名。
     pub name: String,
     /// 备注角标（如「更新至 12 集」）；空串不显示。
     pub remark: String,
+    /// 年份角标（`vod_year`）；空串不显示。
+    pub year: String,
 }
 
 /// 首页一个推荐货架。
@@ -71,6 +73,8 @@ pub struct HomeState {
     active_tab: usize,
     /// 键盘/遥控焦点是否停在分类标签条上。
     tab_focus: bool,
+    /// 已收藏作品的作品键；货架海报左上角五角星按它显示实心/空心。
+    favorites: std::collections::HashSet<String>,
 }
 
 impl HomeState {
@@ -103,6 +107,7 @@ impl HomeState {
             categories: Vec::new(),
             active_tab: 0,
             tab_focus: false,
+            favorites: std::collections::HashSet::new(),
         }
     }
 
@@ -147,6 +152,11 @@ impl HomeState {
     }
 
     /// 替换推荐货架；海报焦点夹到新范围内，旧封面槽作废。
+    /// 更新已收藏作品键（宿主在货架更新或收藏变化后同步）。
+    pub fn set_favorites(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.favorites = keys.into_iter().collect();
+    }
+
     pub fn set_shelves(&mut self, shelves: Vec<ShelfPreview>) {
         self.shelf_covers = shelves
             .iter()
@@ -760,6 +770,15 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
     strip
 }
 
+/// 货架海报的作品键：与详情/历史/收藏共用 `work_key`（片名归一化 + 年份）。
+fn poster_work_key(poster: &PosterPreview) -> String {
+    pholix_core::browse::work_key(&pholix_core::model::Vod {
+        vod_name: poster.name.clone(),
+        vod_year: poster.year.clone(),
+        ..pholix_core::model::Vod::default()
+    })
+}
+
 /// 推荐货架：横向滚动的海报行，室内焦点由扁平海报下标决定。
 fn shelf_row(
     state: &HomeState,
@@ -783,11 +802,12 @@ fn shelf_row(
     };
     for (item_index, poster) in shelf.items.iter().enumerate() {
         let flat = base + item_index;
+        let favorite = state.favorites.contains(&poster_work_key(poster));
         strip = strip.child(pholix_ui::vod_card(
             pholix_ui::PosterCard {
                 title: &poster.name,
                 remark: Some(&poster.remark),
-                year: None,
+                year: (!poster.year.is_empty()).then_some(poster.year.as_str()),
                 site: None,
                 time: None,
                 cover: state
@@ -796,6 +816,9 @@ fn shelf_row(
                     .and_then(|covers| covers.get(item_index))
                     .and_then(Option::as_ref),
                 delete: None,
+                favorite: Some(favorite),
+                favorite_tap: Some(pholix_ui::Tap::CardFavorite(flat)),
+                long_press: Some(pholix_ui::Tap::GlobalSearch(flat)),
             },
             show_selection && Some(flat) == state.cursor.selected(),
             format!("home-poster-{flat}"),
@@ -862,6 +885,7 @@ mod tests {
         PosterPreview {
             name: name.to_owned(),
             remark: remark.to_owned(),
+            year: String::new(),
         }
     }
 

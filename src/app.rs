@@ -1150,22 +1150,27 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                             PosterPreview {
                                 name: "示例影片一".to_owned(),
                                 remark: "已完结".to_owned(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例影片二".to_owned(),
                                 remark: "更新至 12 集".to_owned(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例影片三".to_owned(),
                                 remark: String::new(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例影片四".to_owned(),
                                 remark: "2026".to_owned(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例影片五".to_owned(),
                                 remark: String::new(),
+                                year: String::new(),
                             },
                         ],
                     },
@@ -1175,14 +1180,17 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                             PosterPreview {
                                 name: "示例电影一".to_owned(),
                                 remark: "HD".to_owned(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例电影二".to_owned(),
                                 remark: String::new(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例电影三".to_owned(),
                                 remark: "2025".to_owned(),
+                                year: String::new(),
                             },
                         ],
                     },
@@ -1192,10 +1200,12 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                             PosterPreview {
                                 name: "示例剧集一".to_owned(),
                                 remark: "全 24 集".to_owned(),
+                                year: String::new(),
                             },
                             PosterPreview {
                                 name: "示例剧集二".to_owned(),
                                 remark: String::new(),
+                                year: String::new(),
                             },
                         ],
                     },

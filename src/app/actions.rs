@@ -107,6 +107,7 @@ impl AppState {
         }
         self.history_db.delete_keep(&key);
         self.reset_library_covers();
+        self.sync_card_favorites();
         true
     }
 
@@ -141,6 +142,7 @@ impl AppState {
                     state.restore(undo.record, undo.index);
                 }
                 self.reset_library_covers();
+                self.sync_card_favorites();
                 true
             }
             _ => false,
@@ -1376,7 +1378,27 @@ impl AppState {
         }
         self.search_word_query = None;
         self.screen = Screen::Search;
+        self.sync_card_favorites();
         true
+    }
+    /// 按关键词直接进入搜索页并开始全局搜索（卡片长按）。
+    pub(crate) fn search_keyword(&mut self, keyword: &str) -> bool {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return false;
+        }
+        self.cancel_request();
+        let settings = self.settings.settings();
+        self.search.get_or_insert_with(SearchState::default);
+        if let Some(search) = self.search.as_mut() {
+            search.set_records(settings.search_records);
+            search.set_zhuyin(settings.search_zhuyin);
+            search.set_words(settings.hot_words, false);
+        }
+        self.search_word_query = None;
+        self.screen = Screen::Search;
+        self.sync_card_favorites();
+        self.handle_search_action(SearchAction::Start(keyword.to_owned()))
     }
     /// 执行搜索页交回的动作；返回状态是否变化。
     pub(crate) fn handle_search_action(&mut self, action: SearchAction) -> bool {
@@ -1464,26 +1486,38 @@ impl AppState {
     }
     /// 收藏/取消收藏当前详情；返回状态是否变化。
     pub(crate) fn toggle_favorite(&mut self) -> bool {
-        let (Some(detail), Some(site)) = (self.detail.as_ref(), self.current_site.as_ref()) else {
+        let Some(detail) = self.detail.as_ref() else {
             return false;
         };
-        let vod = detail.vod();
+        let vod = detail.vod().clone();
         if vod.vod_id.is_empty() {
             return false;
+        }
+        let site = self.current_site.clone();
+        self.toggle_vod_favorite(&vod, site.as_ref()).is_some()
+    }
+    /// 把一部影片写入/移出收藏，并同步详情页、播放页与卡片星标；返回操作后的收藏状态。
+    pub(crate) fn toggle_vod_favorite(
+        &mut self,
+        vod: &pholix_core::model::Vod,
+        site: Option<&Site>,
+    ) -> Option<bool> {
+        if vod.vod_id.is_empty() {
+            return None;
         }
         let key = pholix_core::browse::work_key(vod);
         let favorite = !self.history_db.is_favorite(&key);
         if favorite {
             self.history_db
                 .set_favorite(&pholix_store::model::KeepRecord {
-                    key,
-                    site_name: Some(site.name.clone()),
+                    key: key.clone(),
+                    site_name: site.map(|site| site.name.clone()),
                     vod_name: Some(vod.vod_name.clone()),
                     vod_pic: Some(vod.vod_pic.clone()),
                     create_time: now_millis(),
                     kind: 0,
                     cid: 0,
-                    site_key: Some(site.key.clone()),
+                    site_key: site.map(|site| site.key.clone()),
                     vod_id: Some(vod.vod_id.clone()),
                     vod_year: Some(vod.vod_year.clone()),
                     type_name: Some(vod.type_name.clone()),
@@ -1492,10 +1526,75 @@ impl AppState {
             self.history_db.clear_favorite(&key);
         }
         self.favorites_state = None;
-        if let Some(detail) = self.detail.as_mut() {
+        if let Some(detail) = self.detail.as_mut()
+            && pholix_core::browse::work_key(detail.vod()) == key
+        {
             detail.set_favorite(favorite);
         }
-        true
+        self.sync_card_favorites();
+        Some(favorite)
+    }
+    /// 把本地收藏同步到列表、搜索与首页卡片上的五角星状态。
+    pub(crate) fn sync_card_favorites(&mut self) {
+        let keys: Vec<String> = self
+            .history_db
+            .all_keeps()
+            .into_iter()
+            .filter(|record| record.kind == 0)
+            .map(|record| record.key)
+            .collect();
+        if let Some(list) = self.list.as_mut() {
+            list.set_favorites(keys.iter().cloned());
+        }
+        if let Some(search) = self.search.as_mut() {
+            search.set_favorites(keys.iter().cloned());
+        }
+        self.home.set_favorites(keys);
+    }
+    /// 卡片扁平下标对应的影片与来源站点（首页海报 / 列表 / 搜索结果）。
+    fn card_work_at(&self, index: usize) -> Option<(pholix_core::model::Vod, Option<Site>)> {
+        match self.screen {
+            Screen::Home if self.home.active_tab() == 0 => {
+                let mut offset = 0;
+                for shelf in &self.home_shelves {
+                    if index < offset + shelf.items.len() {
+                        let item = shelf.items.get(index - offset)?;
+                        return Some((item.vod.clone(), Some(item.site.clone())));
+                    }
+                    offset += shelf.items.len();
+                }
+                None
+            }
+            Screen::Home | Screen::List => {
+                let list = self.list.as_ref()?;
+                let vod = list.items().get(index)?.clone();
+                let site = list
+                    .origin(index)
+                    .map(|origin| origin.site.clone())
+                    .or_else(|| self.current_site.clone());
+                Some((vod, site))
+            }
+            Screen::Search => {
+                let hit = self.search.as_ref()?.hits().get(index)?;
+                Some((hit.vod.clone(), Some(hit.site.clone())))
+            }
+            _ => None,
+        }
+    }
+    /// 卡片左上角五角星：切换该条目的收藏。
+    pub(crate) fn toggle_card_favorite(&mut self, index: usize) -> bool {
+        let Some((vod, site)) = self.card_work_at(index) else {
+            return false;
+        };
+        self.toggle_vod_favorite(&vod, site.as_ref()).is_some()
+    }
+    /// 长按卡片：按片名进入搜索页并开始全局搜索。
+    pub(crate) fn global_search_card(&mut self, index: usize) -> bool {
+        let Some((vod, _)) = self.card_work_at(index) else {
+            return false;
+        };
+        let keyword = vod.vod_name.trim().to_owned();
+        self.search_keyword(&keyword)
     }
     /// 打开收藏项：按记录里的来源站点与影片 id 重新拉详情。
     pub(crate) fn open_favorite(&mut self) -> bool {

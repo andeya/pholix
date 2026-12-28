@@ -57,6 +57,8 @@ pub struct ListState {
     pages: i64,
     /// 聚合列表的「还有更多」由聚合器决定，不再看页数。
     more: Option<bool>,
+    /// 已收藏作品的作品键（`work_key`）；卡片左上角五角星按它显示实心/空心。
+    favorites: std::collections::HashSet<String>,
 }
 
 impl ListState {
@@ -74,6 +76,7 @@ impl ListState {
             page: 1,
             pages: 0,
             more: None,
+            favorites: std::collections::HashSet::new(),
         }
     }
 
@@ -95,7 +98,13 @@ impl ListState {
             page: 1,
             pages: 0,
             more: None,
+            favorites: std::collections::HashSet::new(),
         }
+    }
+
+    /// 更新已收藏作品键（宿主在打开列表或收藏变化后同步）。
+    pub fn set_favorites(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.favorites = keys.into_iter().collect();
     }
 
     #[must_use]
@@ -243,6 +252,7 @@ impl ListState {
                     .origin(index)
                     .filter(|origin| origin.sources() > 1)
                     .map(|origin| pholix_ui::tf!("list.sources", ("count", &origin.sources())));
+                let favorite = self.favorites.contains(&pholix_core::browse::work_key(vod));
                 pholix_ui::vod_card(
                     pholix_ui::PosterCard {
                         title: &name,
@@ -252,6 +262,9 @@ impl ListState {
                         time: None,
                         cover: self.covers.get(index).and_then(Option::as_ref),
                         delete: None,
+                        favorite: Some(favorite),
+                        favorite_tap: Some(pholix_ui::Tap::CardFavorite(index)),
+                        long_press: Some(pholix_ui::Tap::GlobalSearch(index)),
                     },
                     Some(index) == self.cursor.selected(),
                     key,

@@ -58,6 +58,8 @@ pub struct SearchState {
     words_suggest: bool,
     /// 注音键盘开关。
     zhuyin: bool,
+    /// 已收藏作品的作品键；结果卡片左上角五角星按它显示实心/空心。
+    favorites: std::collections::HashSet<String>,
 }
 
 impl Default for SearchState {
@@ -74,6 +76,7 @@ impl Default for SearchState {
             words: Vec::new(),
             words_suggest: false,
             zhuyin: false,
+            favorites: std::collections::HashSet::new(),
         }
     }
 }
@@ -131,6 +134,11 @@ impl SearchState {
     /// 按设置初始化注音键盘状态（不产生动作）。
     pub fn set_zhuyin(&mut self, zhuyin: bool) {
         self.zhuyin = zhuyin;
+    }
+
+    /// 更新已收藏作品键（宿主在打开搜索或收藏变化后同步）。
+    pub fn set_favorites(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.favorites = keys.into_iter().collect();
     }
 
     #[must_use]
@@ -640,6 +648,9 @@ impl SearchState {
             // 用户眼里是「几个片源」，不是站点名：单源不标角标，多源标片源数。
             let source_label = (hit.sources > 1)
                 .then(|| pholix_ui::tf!("search.sources", ("count", &hit.sources)));
+            let favorite = self
+                .favorites
+                .contains(&pholix_core::browse::work_key(&hit.vod));
             cards.push(pholix_ui::vod_card(
                 pholix_ui::PosterCard {
                     title: name,
@@ -649,6 +660,9 @@ impl SearchState {
                     time: None,
                     cover: self.cover_for(name),
                     delete: None,
+                    favorite: Some(favorite),
+                    favorite_tap: Some(pholix_ui::Tap::CardFavorite(index)),
+                    long_press: Some(pholix_ui::Tap::GlobalSearch(index)),
                 },
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),

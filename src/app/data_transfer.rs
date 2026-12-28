@@ -280,6 +280,7 @@ impl AppState {
         self.history_db.replace_keeps(&app.keep);
         self.history_state = None;
         self.favorites_state = None;
+        self.sync_card_favorites();
         self.refresh_home_history();
         Ok(())
     }

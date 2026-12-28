@@ -757,6 +757,9 @@ mod tests {
                         time: Some("12-28 14:30"),
                         cover: None,
                         delete: None,
+                        favorite: Some(true),
+                        favorite_tap: Some(Tap::CardFavorite(0)),
+                        long_press: Some(Tap::GlobalSearch(0)),
                     },
                     true,
                     "vod-0".to_owned(),
@@ -774,6 +777,7 @@ mod tests {
             "vod-0-site",
             "vod-0-time",
             "vod-0-remark",
+            "vod-0-fav",
         ] {
             assert!(rt.find(key).is_some(), "TV 海报卡应渲染 {key}");
         }
@@ -963,6 +967,9 @@ mod tests {
                             tap: Tap::FavoriteDeleteAt(0),
                             label: "移除",
                         }),
+                        favorite: None,
+                        favorite_tap: None,
+                        long_press: None,
                     },
                     false,
                     "fav-0".to_owned(),
@@ -985,6 +992,58 @@ mod tests {
             rt.state.taps.drain(),
             vec![Tap::HistoryDeleteAt(0), Tap::FavoriteDeleteAt(0)],
             "点行内删除只发删除动作，不打开卡片"
+        );
+    }
+
+    #[test]
+    fn card_star_toggles_favorite_and_long_press_searches() {
+        use rune::{Env, Runtime};
+        struct Card {
+            taps: Taps,
+        }
+        fn view(state: &Card, _cx: &mut rune::Cx<Card>) -> El {
+            let theme = Theme::new(true, &state.taps);
+            col().w_full().child(vod_card(
+                PosterCard {
+                    title: "示例影片",
+                    remark: None,
+                    year: Some("2026"),
+                    site: None,
+                    time: None,
+                    cover: None,
+                    delete: None,
+                    favorite: Some(false),
+                    favorite_tap: Some(Tap::CardFavorite(0)),
+                    long_press: Some(Tap::GlobalSearch(0)),
+                },
+                false,
+                "vod-0".to_owned(),
+                &theme,
+                Tap::List(0),
+            ))
+        }
+        let mut rt = Runtime::new(
+            Card { taps: Taps::new() },
+            view,
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        rt.click("vod-0-fav");
+        assert_eq!(
+            rt.state.taps.drain(),
+            vec![Tap::CardFavorite(0)],
+            "点五角星只切换收藏，不打开卡片"
+        );
+        let (x, y) = rt.find("vod-0").expect("海报卡应可定位");
+        rt.pointer_down(x, y);
+        rt.frame(0.7);
+        rt.pointer_up(x, y);
+        rt.frame(0.05);
+        assert_eq!(
+            rt.state.taps.drain(),
+            vec![Tap::GlobalSearch(0)],
+            "长按卡片触发全局搜索"
         );
     }
 }
@@ -1184,6 +1243,10 @@ pub enum Tap {
     Depot(usize),
     /// 首页推荐货架的海报：扁平下标。
     HomePoster(usize),
+    /// 卡片左上角五角星：切换该条目的收藏（首页海报 / 列表 / 搜索结果）。
+    CardFavorite(usize),
+    /// 长按卡片：按片名发起全局搜索（首页海报 / 列表 / 搜索结果）。
+    GlobalSearch(usize),
     /// 首页最近观看横条：点第几条直接续播。
     HomeHistory(usize),
     /// 首页快捷导航（电视/大屏方向键条目）：搜索/直播/我的。
@@ -1273,6 +1336,12 @@ pub enum Tap {
     PlayerMore,
     /// 播放页控件隐藏后，点击画面重新显示控件。
     PlayerReveal,
+    /// 播放页右上角五角星：收藏 / 取消收藏当前作品。
+    PlayerFavorite,
+    /// 播放页右上角旋转：移动端切换横竖屏，桌面/Web 旋转画面 90°。
+    PlayerRotate,
+    /// 播放页右上角锁屏：锁定后隐藏控件并忽略画面手势，只留解锁按钮。
+    PlayerLock,
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。
@@ -1480,6 +1549,16 @@ impl Theme {
     pub fn press(&self, tap: Tap) -> TxHandler {
         let taps = self.taps.clone();
         TxHandler::any(move |tx| {
+            taps.push(tap);
+            tx.request_poll();
+        })
+    }
+
+    /// 长按把一次点击排进队列（卡片长按全局搜索）；直接挂到 `on_long_press_handler`。
+    #[must_use]
+    pub fn long_press(&self, tap: Tap) -> rune::PointerHandler {
+        let taps = self.taps.clone();
+        rune::PointerHandler::any(move |_event, tx: &mut rune::Tx| {
             taps.push(tap);
             tx.request_poll();
         })
@@ -1867,6 +1946,13 @@ pub struct PosterCard<'a> {
     pub cover: Option<&'a rune::Image>,
     /// 右上角行内操作（如移除单条收藏）；`None` 时不画按钮。
     pub delete: Option<CardAction<'a>>,
+    /// 封面左上角五角星收藏角标：`Some(true)` 实心（已收藏），`Some(false)` 空心；
+    /// `None` 不画星标。
+    pub favorite: Option<bool>,
+    /// 五角星点击动作（切换收藏）；`None` 时星标仅作状态显示。
+    pub favorite_tap: Option<Tap>,
+    /// 长按整张卡片的动作（全局搜索该片名）；`None` 不挂长按。
+    pub long_press: Option<Tap>,
 }
 
 /// TV 海报卡（``）：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
@@ -1913,8 +1999,44 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
             ),
     };
     let mut stack = col().w_full().h(cover_height).child(cover_box);
-    let mut tags = row().absolute(6.0, 6.0).gap(4.0);
+    let mut tags = row().absolute(6.0, 6.0).gap(4.0).items_center();
     let mut has_tags = false;
+    if let Some(active) = card.favorite {
+        let color = if active {
+            Color::srgb_u8(0xff, 0xd1, 0x66)
+        } else {
+            pal.on_badge
+        };
+        let mut star = el()
+            .key(format!("{key}-fav"))
+            .w(22.0)
+            .h(20.0)
+            .radius(tv::RADIUS_XS)
+            .fill(pal.badge)
+            .center()
+            .child(
+                text(if active { "★" } else { "☆" })
+                    .font(tv::badge_style())
+                    .color(color)
+                    .max_lines(1),
+            );
+        if let Some(tap) = card.favorite_tap {
+            star = star
+                .hover(Color::BLACK.alpha(0.82))
+                .role("button")
+                .label(
+                    if active {
+                        crate::t!("detail.favorite_on")
+                    } else {
+                        crate::t!("detail.favorite_off")
+                    }
+                    .to_owned(),
+                )
+                .on_press(theme.press(tap));
+        }
+        tags = tags.child(star);
+        has_tags = true;
+    }
     if let Some(year) = card.year.filter(|value| !value.is_empty()) {
         tags = tags.child(card_badge(format!("{key}-year"), year, pal.badge_year, pal));
         has_tags = true;
@@ -1971,7 +2093,7 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                 .align(Align::Center)
                 .max_lines(1),
         );
-    col()
+    let mut card_el = col()
         .key(key)
         .w(card_width)
         .radius(tv::RADIUS_CARD)
@@ -1980,7 +2102,11 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .on_press(theme.press(tap))
         .child(stack)
-        .child(name)
+        .child(name);
+    if let Some(long_press) = card.long_press {
+        card_el = card_el.on_long_press_handler(theme.long_press(long_press));
+    }
+    card_el
 }
 
 /// 单张海报卡（简化接口）：`subtitle` 作备注角标；需要年份/站点角标时用 [`vod_card`]。
@@ -2007,6 +2133,9 @@ pub fn poster_card(
             time: None,
             cover,
             delete: None,
+            favorite: None,
+            favorite_tap: None,
+            long_press: None,
         },
         selected,
         key,
