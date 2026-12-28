@@ -31,11 +31,12 @@ impl PluginEntry {
         }
     }
 
+    /// 行标题只用站点名；内部 key 是配置细节，不展给普通用户。
     fn title(&self) -> String {
-        if self.key.is_empty() || self.key == self.name {
-            self.name.clone()
+        if self.name.trim().is_empty() {
+            self.key.clone()
         } else {
-            format!("{} · {}", self.name, self.key)
+            self.name.clone()
         }
     }
 }
@@ -63,6 +64,8 @@ pub struct PluginsState {
     crashes: Vec<CrashRow>,
     cursor: ListCursor,
     note: String,
+    /// 选中插件的「详情」是否展开（来源地址默认收起）。
+    detail_open: bool,
 }
 
 /// 把原始崩溃行（`<unix秒> <api> <message>`）翻成用户能看懂的一条记录。
@@ -167,6 +170,7 @@ impl PluginsState {
             crashes: rows,
             cursor,
             note: String::new(),
+            detail_open: false,
         }
     }
 
@@ -193,15 +197,41 @@ impl PluginsState {
     }
 
     pub fn move_down(&mut self) -> bool {
-        self.cursor.move_next()
+        let moved = self.cursor.move_next();
+        if moved {
+            self.detail_open = false;
+        }
+        moved
     }
 
     pub fn move_up(&mut self) -> bool {
-        self.cursor.move_prev()
+        let moved = self.cursor.move_prev();
+        if moved {
+            self.detail_open = false;
+        }
+        moved
     }
 
     pub fn select(&mut self, index: usize) -> bool {
-        self.cursor.select(index)
+        let moved = self.cursor.select(index);
+        if moved {
+            self.detail_open = false;
+        }
+        moved
+    }
+
+    /// 展开/收起来源地址详情；没有插件时不可展开。
+    pub fn toggle_detail(&mut self) -> bool {
+        if self.selected().is_none() {
+            return false;
+        }
+        self.detail_open = !self.detail_open;
+        true
+    }
+
+    #[must_use]
+    pub fn detail_open(&self) -> bool {
+        self.detail_open
     }
 
     /// 标记选中项已清理；下次进入站点会重新下载源码。
@@ -248,14 +278,28 @@ impl PluginsState {
             ));
         }
         if let Some(entry) = self.selected() {
-            body = body.child(
-                text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
-                    .key("plugin-source")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
-            );
+            body = body.child(pholix_ui::setting_row(
+                pholix_ui::t!("plugins.detail"),
+                if self.detail_open {
+                    pholix_ui::t!("plugins.detail_hide")
+                } else {
+                    pholix_ui::t!("plugins.detail_show")
+                },
+                false,
+                "plugin-detail".to_owned(),
+                theme,
+                pholix_ui::Tap::PluginDetail,
+            ));
+            if self.detail_open {
+                body = body.child(
+                    text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
+                        .key("plugin-source")
+                        .w_full()
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted),
+                );
+            }
         }
         if !self.entries.is_empty() {
             body = body.child(row().w_full().child(pholix_ui::tap_button(
@@ -324,11 +368,17 @@ impl PluginsState {
     }
 }
 
+/// 缓存大小用日常单位：不到 10 KB 保留一位小数，其余取整，避免 `KiB` 这种开发者写法。
 fn format_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else if bytes >= 1024 {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
+        let kb = bytes as f64 / 1024.0;
+        if kb >= 10.0 {
+            format!("{kb:.0} KB")
+        } else {
+            format!("{kb:.1} KB")
+        }
     } else {
         format!("{bytes} B")
     }
@@ -359,8 +409,10 @@ mod tests {
         );
         assert_eq!(
             entry(true, true, 2048).status(),
-            pholix_ui::tf!("plugins.cached", ("size", &"2.0 KiB"))
+            pholix_ui::tf!("plugins.cached", ("size", &"2.0 KB"))
         );
+        assert_eq!(format_size(20 * 1024), "20 KB");
+        assert_eq!(format_size(3 * 1024 * 1024), "3.0 MB");
         assert_eq!(
             entry(true, false, 300).status(),
             pholix_ui::tf!("plugins.stale", ("size", &"300 B"))
@@ -434,6 +486,51 @@ mod tests {
             "连续相同的崩溃合并为一行并标次数"
         );
         assert!(rt.find("plugin-crash-2").is_some());
+    }
+
+    fn render(state: &PluginsState) -> (bool, bool) {
+        fn view(
+            state: &(PluginsState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(PluginsState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (
+            PluginsState {
+                entries: state.entries.clone(),
+                crashes: state.crashes.clone(),
+                cursor: state.cursor,
+                note: state.note.clone(),
+                detail_open: state.detail_open,
+            },
+            pholix_ui::Taps::new(),
+        );
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        (
+            rt.find("plugin-detail").is_some(),
+            rt.find("plugin-source").is_some(),
+        )
+    }
+
+    #[test]
+    fn detail_row_hides_source_url_until_expanded_and_resets_on_selection() {
+        let mut state = PluginsState::new(
+            vec![entry(true, true, 2048), entry(false, false, 0)],
+            vec![],
+        );
+        assert_eq!(
+            state.selected().unwrap().title(),
+            "示例",
+            "行标题不带内部 key"
+        );
+        assert_eq!(render(&state), (true, false), "默认收起来源地址");
+        assert!(state.toggle_detail());
+        assert!(state.detail_open());
+        assert_eq!(render(&state), (true, true));
+        assert!(state.move_down());
+        assert!(!state.detail_open(), "换插件后详情自动收起");
+        assert_eq!(render(&state), (true, false));
     }
 
     #[test]

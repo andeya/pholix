@@ -169,6 +169,12 @@ impl AppState {
                         .as_mut()
                         .is_some_and(|plugins| plugins.select(index));
                 }
+                pholix_ui::Tap::PluginDetail => {
+                    return self
+                        .plugins
+                        .as_mut()
+                        .is_some_and(PluginsState::toggle_detail);
+                }
                 pholix_ui::Tap::PluginClear => return self.clear_selected_plugin(),
                 _ => {}
             }

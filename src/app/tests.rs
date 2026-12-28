@@ -7069,9 +7069,44 @@ fn plugin_manager_lists_type_three_sites() {
     let entry = plugins.selected().unwrap();
     assert_eq!(entry.name, "JS 站");
     assert_eq!(entry.api, "https://example.com/spider.js");
-    assert!(state.back());
-    assert!(state.plugins.is_none());
-    assert_eq!(state.screen, Screen::Settings);
+    // Enter 展开详情，再按一次收起；详情行也可点。
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    let enter = KeyEvent {
+        key: Key::Enter,
+        mods: Default::default(),
+    };
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        assert!(on_key(state, &enter, tx));
+    });
+    assert!(
+        rt.state
+            .plugins
+            .as_ref()
+            .is_some_and(PluginsState::detail_open)
+    );
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        assert!(on_key(state, &enter, tx));
+    });
+    assert!(
+        !rt.state
+            .plugins
+            .as_ref()
+            .is_some_and(PluginsState::detail_open)
+    );
+    assert!(
+        rt.state.apply_tap(pholix_ui::Tap::PluginDetail),
+        "详情行可点"
+    );
+    assert!(
+        rt.state
+            .plugins
+            .as_ref()
+            .is_some_and(PluginsState::detail_open)
+    );
+    assert!(rt.state.back());
+    assert!(rt.state.plugins.is_none());
+    assert_eq!(rt.state.screen, Screen::Settings);
 }
 
 #[test]

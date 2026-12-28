@@ -1175,6 +1175,8 @@ pub enum Tap {
     Settings(usize),
     /// 插件管理页的插件行。
     Plugin(usize),
+    /// 插件管理页的「详情」行：展开/收起来源地址。
+    PluginDetail,
     /// 插件管理页的「清除选中缓存」。
     PluginClear,
 }

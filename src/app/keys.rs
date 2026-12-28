@@ -545,7 +545,13 @@ fn key_plugins(state: &mut AppState, event: &KeyEvent) -> Option<bool> {
     match &event.key {
         Key::Down => Some(state.plugins.as_mut().is_some_and(PluginsState::move_down)),
         Key::Up => Some(state.plugins.as_mut().is_some_and(PluginsState::move_up)),
-        Key::Enter | Key::Delete => Some(state.clear_selected_plugin()),
+        Key::Enter => Some(
+            state
+                .plugins
+                .as_mut()
+                .is_some_and(PluginsState::toggle_detail),
+        ),
+        Key::Delete => Some(state.clear_selected_plugin()),
         Key::Escape => Some(state.back()),
         _ => None,
     }
