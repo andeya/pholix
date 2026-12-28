@@ -355,7 +355,8 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
     }
     link_type_token(ctx)?;
     link_collections_fields(ctx)?;
-    link_net_result_fields(ctx)
+    link_net_result_fields(ctx)?;
+    link_util_fields(ctx)
 }
 
 /// Gson `TypeToken` 实例同时充当 `java.lang.reflect.Type`（`getType()` 直接返回自身），
@@ -433,6 +434,36 @@ fn link_net_result_fields(ctx: &mut Context) -> Result<(), String> {
             .instance_fields
             .push((name_id, ty_id, dexvm::vm::class::ACC_PUBLIC));
         class.field_offsets.insert((name_id, ty_id), offset);
+    }
+    Ok(())
+}
+
+/// `com.github.catvod.utils.Util` 的静态字段（`OKHTTP`/`CHROME`/`URL_SAFE`）：dexvm 宿主类没有
+/// 静态字段表，这里注入值并登记 `static_fields`，让插件的 `sget-object`/`sget` 能读到。
+fn link_util_fields(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    let class_id = vm
+        .ensure_class_by_desc(host::UTIL_CLASS)
+        .map_err(|error| format!("Util 宿主类加载失败：{error}"))?;
+    let okhttp = vm.alloc_string(host::UTIL_OKHTTP);
+    let chrome = vm.alloc_string(host::UTIL_CHROME);
+    let fields = [
+        ("OKHTTP", "Ljava/lang/String;", okhttp),
+        ("CHROME", "Ljava/lang/String;", chrome),
+        ("URL_SAFE", "I", JValue::Int(host::UTIL_URL_SAFE)),
+    ];
+    for (name, ty, value) in fields {
+        let name_id = vm.intern(name);
+        let ty_id = vm.intern(ty);
+        let Some(class) = vm.classes.get_mut(class_id as usize) else {
+            return Err("Util 宿主类索引无效".to_owned());
+        };
+        let offset = class.statics.len() as u32;
+        class.statics.push(value);
+        class.statics_lazy.push(None);
+        class
+            .static_fields
+            .insert((name_id, ty_id), (class_id, offset));
     }
     Ok(())
 }

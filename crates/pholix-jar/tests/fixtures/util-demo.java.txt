@@ -1,0 +1,33 @@
+package com.github.catvod.spider;
+
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.utils.Util;
+import com.google.gson.JsonObject;
+
+public class UtilDemo extends Spider {
+    @Override
+    public String homeContent(boolean filter) {
+        JsonObject out = new JsonObject();
+        out.addProperty("okhttp", Util.OKHTTP);
+        out.addProperty("chrome", Util.CHROME.startsWith("Mozilla/5.0"));
+        out.addProperty("urlSafe", Util.URL_SAFE);
+        out.addProperty("b64", Util.base64("hello"));
+        out.addProperty("b64Flags", Util.base64("??>", Util.URL_SAFE));
+        out.addProperty("b64Bytes", Util.base64(new byte[]{1, 2, 3}, 0));
+        out.addProperty("decoded", new String(Util.decode("aGVsbG8=")));
+        out.addProperty("decodedFlags", Util.decode("Pz8-", Util.URL_SAFE).length);
+        byte[] hex = Util.hex2byte("ff00");
+        out.addProperty("hexLength", hex.length);
+        out.addProperty("hexFirst", (int) hex[0]);
+        out.addProperty("contain", Util.containOrMatch("hello world", "world"));
+        out.addProperty("match", Util.containOrMatch("abc123", "[a-z]+\\d+"));
+        out.addProperty("noMatch", Util.containOrMatch("abc123", "[a-z]+"));
+        out.addProperty("badRegex", Util.containOrMatch("abc", "["));
+        out.addProperty("sub", Util.substring("abcdef", 2));
+        out.addProperty("subDefault", Util.substring("abc"));
+        out.addProperty("subShort", Util.substring("a", 5));
+        out.addProperty("nullSub", Util.substring(null) == null);
+        out.addProperty("ip", Util.getIp() != null);
+        return out.toString();
+    }
+}

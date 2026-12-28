@@ -50,5 +50,10 @@ cp out/classes.dex catvod-demo.dex
 的 `IllegalArgumentException`；请求打到测试内的本地 HTTP 服务。`Net`/`NetOptions`/`Net$Result`、`com.google.gson.*` 与
 `Spider` 只作编译桩放进 `--lib`，不进 DEX（编译同 `catvod-net.dex` 的 javac + d8 流程）。
 
+`catvod-util.dex` 只含 `com.github.catvod.spider.UtilDemo`（源码 `util-demo.java.txt`），
+验证 `com.github.catvod.utils.Util` 宿主垫片：静态字段 `OKHTTP`/`CHROME`/`URL_SAFE` 与静态方法
+`base64`（String/byte[] 与标志位）/`decode`/`hex2byte`/`containOrMatch`（包含或整串正则）/`substring`/`getIp`。
+`Util`、`com.google.gson.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
+
 `real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：
 `PHOLIX_TEST_JAR=<jar 路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。

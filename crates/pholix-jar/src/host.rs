@@ -4317,6 +4317,12 @@ const NET_MAPPER_CLASS: &str = "Lcom/github/catvod/net/Net$Mapper;";
 const NET_COOKIES_CLASS: &str = "Lcom/github/catvod/net/Net$Cookies;";
 const LOCAL_CLASS: &str = "Lcom/github/catvod/utils/Local;";
 const URI_UTIL_CLASS: &str = "Lcom/github/catvod/utils/UriUtil;";
+/// `com.github.catvod.utils.Util` 宿主类（静态字段由 `dex.rs::link_util_fields` 注入）。
+pub const UTIL_CLASS: &str = "Lcom/github/catvod/utils/Util;";
+pub const UTIL_OKHTTP: &str = "okhttp/5.5.1";
+pub const UTIL_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+/// `Base64.DEFAULT | Base64.URL_SAFE | Base64.NO_WRAP`。
+pub const UTIL_URL_SAFE: i32 = 10;
 const ILLEGAL_STATE: &str = "Ljava/lang/IllegalStateException;";
 const MESSAGE_DIGEST_CLASS: &str = "Ljava/security/MessageDigest;";
 const NET_METHODS: &[&str] = &[
@@ -4782,6 +4788,84 @@ pub static CATVOD_NET_NATIVES: &[NativeEntry] = &[
         "(Ljava/lang/String;)Ljava/lang/String;",
         false,
         uri_util_get_name,
+    ),
+    // com.github.catvod.utils.Util
+    entry(
+        UTIL_CLASS,
+        "base64",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        util_base64_text,
+    ),
+    entry(
+        UTIL_CLASS,
+        "base64",
+        "([B)Ljava/lang/String;",
+        false,
+        util_base64_bytes,
+    ),
+    entry(
+        UTIL_CLASS,
+        "base64",
+        "(Ljava/lang/String;I)Ljava/lang/String;",
+        false,
+        util_base64_text_flags,
+    ),
+    entry(
+        UTIL_CLASS,
+        "base64",
+        "([BI)Ljava/lang/String;",
+        false,
+        util_base64_bytes_flags,
+    ),
+    entry(
+        UTIL_CLASS,
+        "decode",
+        "(Ljava/lang/String;)[B",
+        false,
+        util_decode,
+    ),
+    entry(
+        UTIL_CLASS,
+        "decode",
+        "(Ljava/lang/String;I)[B",
+        false,
+        util_decode_flags,
+    ),
+    entry(
+        UTIL_CLASS,
+        "hex2byte",
+        "(Ljava/lang/String;)[B",
+        false,
+        util_hex2byte,
+    ),
+    entry(
+        UTIL_CLASS,
+        "containOrMatch",
+        "(Ljava/lang/String;Ljava/lang/String;)Z",
+        false,
+        util_contain_or_match,
+    ),
+    entry(
+        UTIL_CLASS,
+        "substring",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        util_substring_default,
+    ),
+    entry(
+        UTIL_CLASS,
+        "substring",
+        "(Ljava/lang/String;I)Ljava/lang/String;",
+        false,
+        util_substring,
+    ),
+    entry(
+        UTIL_CLASS,
+        "getIp",
+        "()Ljava/lang/String;",
+        false,
+        util_get_ip,
     ),
 ];
 
@@ -6377,6 +6461,134 @@ fn uri_util_get_name(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
         return Ok(vm.alloc_string(&host));
     }
     Ok(vm.alloc_string(&url))
+}
+
+// ---- com.github.catvod.utils.Util ----
+//
+// 静态字段 `OKHTTP`/`CHROME`/`URL_SAFE` 由 `dex.rs::link_util_fields` 注入；
+// 静态方法对齐 `Util`（base64/decode 走与 android.util.Base64 相同的标志位语义）。
+
+const UTIL_BASE64_FLAGS: i32 = 2;
+
+fn util_base64_text(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let encoded = encode_base64(text.as_bytes(), UTIL_BASE64_FLAGS);
+    Ok(vm.alloc_string(&encoded))
+}
+
+fn util_base64_bytes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let bytes = args
+        .first()
+        .and_then(|value| vm.object_bytes(*value))
+        .unwrap_or_default();
+    let encoded = encode_base64(&bytes, UTIL_BASE64_FLAGS);
+    Ok(vm.alloc_string(&encoded))
+}
+
+fn util_base64_text_flags(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let encoded = encode_base64(text.as_bytes(), flags_arg(args, 1));
+    Ok(vm.alloc_string(&encoded))
+}
+
+fn util_base64_bytes_flags(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let bytes = args
+        .first()
+        .and_then(|value| vm.object_bytes(*value))
+        .unwrap_or_default();
+    let encoded = encode_base64(&bytes, flags_arg(args, 1));
+    Ok(vm.alloc_string(&encoded))
+}
+
+fn util_decode(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    util_decode_with(vm, args, UTIL_BASE64_FLAGS)
+}
+
+fn util_decode_flags(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    util_decode_with(vm, args, flags_arg(args, 1))
+}
+
+fn util_decode_with(vm: &mut Vm, args: &[JValue], flags: i32) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let decoded = decode_base64(&text, flags)
+        .map_err(|message| NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message)))?;
+    byte_array(vm, &decoded)
+}
+
+fn util_hex2byte(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = text_arg(vm, args, 0);
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        let pair = std::str::from_utf8(&bytes[index..index + 2]).unwrap_or_default();
+        let Some(value) = i32::from_str_radix(pair, 16).ok() else {
+            return Err(NatErr::Throw(vm.throwable_of(
+                ILLEGAL_ARGUMENT,
+                format!("For input string: \"{pair}\""),
+            )));
+        };
+        out.push(u8::try_from(value & 0xff).unwrap_or_default());
+        index += 2;
+    }
+    byte_array(vm, &out)
+}
+
+fn util_contain_or_match(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = args.first().and_then(|value| ref_text(vm, *value));
+    let pattern = args.get(1).and_then(|value| ref_text(vm, *value));
+    let matched = match (text, pattern) {
+        (Some(text), Some(pattern)) => {
+            text.contains(&pattern)
+                || regex::Regex::new(&format!("^(?:{pattern})$"))
+                    .ok()
+                    .is_some_and(|regex| regex.is_match(&text))
+        }
+        _ => false,
+    };
+    Ok(JValue::Int(i32::from(matched)))
+}
+
+fn util_substring_default(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    util_substring_with(vm, args.first().copied().unwrap_or(JValue::Null), 1)
+}
+
+fn util_substring(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    util_substring_with(
+        vm,
+        args.first().copied().unwrap_or(JValue::Null),
+        int_arg(args, 1),
+    )
+}
+
+fn util_substring_with(vm: &mut Vm, value: JValue, num: i32) -> Result<JValue, NatErr> {
+    let Some(text) = ref_text(vm, value) else {
+        return Ok(JValue::Null);
+    };
+    let Some(num) = usize::try_from(num).ok() else {
+        return Err(NatErr::Throw(
+            vm.throwable_of(ILLEGAL_ARGUMENT, "String index out of range"),
+        ));
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= num {
+        return Ok(vm.alloc_string(&text));
+    }
+    let kept = String::from_utf16_lossy(&units[..units.len() - num]);
+    Ok(vm.alloc_string(&kept))
+}
+
+fn util_get_ip(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    let ip = local_ipv4().unwrap_or_default();
+    Ok(vm.alloc_string(&ip))
+}
+
+/// 不实际发包，只借 UDP connect 选路拿到本机默认出口 IPv4；无路由/失败时回 `None`。
+fn local_ipv4() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let address = socket.local_addr().ok()?;
+    address.is_ipv4().then(|| address.ip().to_string())
 }
 
 #[cfg(test)]

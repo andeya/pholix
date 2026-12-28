@@ -22,6 +22,7 @@ const GSON_DEX: &[u8] = include_bytes!("fixtures/catvod-gson.dex");
 const HOSTAPI_DEX: &[u8] = include_bytes!("fixtures/catvod-hostapi.dex");
 const NET_DEX: &[u8] = include_bytes!("fixtures/catvod-net.dex");
 const NET_ADVANCED_DEX: &[u8] = include_bytes!("fixtures/catvod-net-advanced.dex");
+const UTIL_DEX: &[u8] = include_bytes!("fixtures/catvod-util.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -435,6 +436,40 @@ fn catvod_net_options_result_batch_and_map_shims() {
     assert_eq!(search["bufferInvalid"], true);
     assert_eq!(search["fromInvalid"], true);
     echo.join().unwrap();
+}
+
+#[test]
+fn catvod_util_shims_cover_base64_hex_regex_and_substring() {
+    let mut spider = JarSpider::spawn(
+        UTIL_DEX,
+        JarSpiderOptions {
+            api: "csp_UtilDemo".to_owned(),
+            class: None,
+            init: None,
+        },
+    )
+    .unwrap();
+    let home: serde_json::Value =
+        serde_json::from_str(&spider.home_content(true).unwrap()).unwrap();
+    assert_eq!(home["okhttp"], "okhttp/5.5.1");
+    assert_eq!(home["chrome"], true);
+    assert_eq!(home["urlSafe"], 10);
+    assert_eq!(home["b64"], "aGVsbG8=");
+    assert_eq!(home["b64Flags"], "Pz8-");
+    assert_eq!(home["b64Bytes"], "AQID");
+    assert_eq!(home["decoded"], "hello");
+    assert_eq!(home["decodedFlags"], 3);
+    assert_eq!(home["hexLength"], 2);
+    assert_eq!(home["hexFirst"], -1);
+    assert_eq!(home["contain"], true);
+    assert_eq!(home["match"], true);
+    assert_eq!(home["noMatch"], false);
+    assert_eq!(home["badRegex"], false);
+    assert_eq!(home["sub"], "abcd");
+    assert_eq!(home["subDefault"], "ab");
+    assert_eq!(home["subShort"], "a");
+    assert_eq!(home["nullSub"], true);
+    assert_eq!(home["ip"], true);
 }
 
 /// 真实社区 jar 冒烟：`PHOLIX_TEST_JAR=<路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、
