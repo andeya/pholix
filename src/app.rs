@@ -87,7 +87,7 @@ use pholix_feature_settings::{
     TranslationServiceEditState, TranslationServicesAction, TranslationServicesState,
 };
 use pholix_platform::update::{InstallAction, ReleaseInfo};
-use rune::tok::{self, type_};
+use rune::tok;
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
     SurfaceFit, TextEdit, TextStyle, Tx, Waker, col, el, row, text, text_input,
@@ -1738,19 +1738,35 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.handle_settings_action();
             }),
             ("history", |s: &mut AppState| {
-                let record =
-                    |name: &str, position: i64, episode: &str| pholix_store::model::HistoryRecord {
+                s.home = HomeState::new(vec![
+                    Site {
+                        key: "a".to_owned(),
+                        name: "示例站点甲".to_owned(),
+                        kind: Some(3),
+                        ..Site::default()
+                    },
+                    Site {
+                        key: "b".to_owned(),
+                        name: "示例站点乙".to_owned(),
+                        kind: Some(1),
+                        ..Site::default()
+                    },
+                ]);
+                let record = |name: &str, site: Option<&str>, position: i64, episode: &str| {
+                    pholix_store::model::HistoryRecord {
                         key: format!("https://example.com/{name}"),
                         vod_name: Some(name.to_owned()),
+                        site_key: site.map(str::to_owned),
                         episode_name: Some(episode.to_owned()),
                         position,
                         duration: 3_600_000,
                         ..pholix_store::model::HistoryRecord::default()
-                    };
+                    }
+                };
                 s.history_state = Some(HistoryState::new(vec![
-                    record("示例影片一", 1_840_000, "第3集"),
-                    record("示例影片二", 30_000, "第1集"),
-                    record("示例影片三", 0, "第1集"),
+                    record("示例影片一", Some("a"), 1_840_000, "第3集"),
+                    record("示例影片二", Some("b"), 30_000, "第1集"),
+                    record("示例影片三", None, 0, "第1集"),
                 ]));
                 s.screen = Screen::History;
             }),

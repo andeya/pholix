@@ -5,7 +5,6 @@
 
 use pholix_playback::audio_effect::{Bands, PRESET_CUSTOM};
 use pholix_ui::{ListCursor, Tap};
-use rune::tok::{self, type_};
 use rune::{El, col, text};
 
 use crate::SettingsState;
@@ -113,8 +112,7 @@ impl AudioEffectPanel {
     /// 面板视图。
     #[must_use]
     pub fn view(&self, state: &SettingsState, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = tok::theme(dark);
+        let pal = theme.tv();
         let title = pholix_ui::t!("settings.audio_effect_title");
         let mut body = col().gap(8.0);
         if !self.available {
@@ -126,8 +124,8 @@ impl AudioEffectPanel {
                         .key("audio-effect-unsupported")
                         .w_full()
                         .wrap()
-                        .font(type_::BODY)
-                        .color(t.text_secondary),
+                        .font(pholix_ui::tv::caption_style())
+                        .color(pal.ink_muted),
                 ),
             );
         }

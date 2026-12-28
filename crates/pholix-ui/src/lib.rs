@@ -1,11 +1,10 @@
-//! 设计系统、主题、焦点与通用组件；唯一允许依赖 rune-kit 的领域 UI 层。
+//! 设计系统、主题、焦点与通用组件；颜色/圆角/字号统一取 [`tv`] 的 token。
 
 use std::sync::{Arc, Mutex};
 
 use rune::{
     Align, Color, Cycle, DotCycle, DotCycleDot, El, SurfaceFit, TxHandler, col, el, row, text,
 };
-use rune_kit::Kit;
 
 pub mod i18n;
 pub mod player;
@@ -150,8 +149,8 @@ pub fn back_button(theme: &Theme) -> El {
     let label = format!("← {}", crate::t!("app.back"));
     el().key("back")
         .h(36.0)
-        .px(12.0)
-        .radius(tv::RADIUS_SHEET)
+        .px(14.0)
+        .radius(tv::RADIUS_PILL)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
@@ -575,7 +574,7 @@ pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap:
         .px(16.0)
         .gap(12.0)
         .items_center()
-        .radius(16.0)
+        .radius(tv::RADIUS_CARD)
         .fill(pal.item_fill(selected))
         .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
@@ -584,7 +583,7 @@ pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap:
         .child(
             el().w(44.0)
                 .h(44.0)
-                .radius(12.0)
+                .radius(tv::RADIUS_CARD)
                 .fill(pal.fill_focus)
                 .center()
                 .child(
@@ -790,6 +789,7 @@ mod tests {
                         title: "示例影片",
                         subtitle: "第2集 · 剩余 12 分钟",
                         progress: 0.4,
+                        site: None,
                         cover: None,
                         width: None,
                         delete: None,
@@ -823,6 +823,7 @@ mod tests {
                         title: "示例影片",
                         subtitle: "",
                         progress: 0.0,
+                        site: None,
                         cover: None,
                         width: None,
                         delete: None,
@@ -843,6 +844,40 @@ mod tests {
     }
 
     #[test]
+    fn resume_card_shows_the_source_badge_only_when_present() {
+        use rune::{Env, Runtime};
+        struct Card {
+            site: Option<&'static str>,
+        }
+        fn view(state: &Card, _cx: &mut rune::Cx<Card>) -> El {
+            let theme = pholix_ui_theme(true);
+            col().w_full().child(resume_card(
+                ResumeCard {
+                    title: "示例影片",
+                    subtitle: "第2集",
+                    progress: 0.4,
+                    site: state.site,
+                    cover: None,
+                    width: None,
+                    delete: None,
+                },
+                false,
+                "resume-0".to_owned(),
+                &theme,
+                Tap::HomeHistory(0),
+            ))
+        }
+        let render = |site: Option<&'static str>| {
+            let mut rt = Runtime::new(Card { site }, view, (960.0, 600.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.find("resume-0-site").is_some()
+        };
+        assert!(render(Some("站点甲")), "有内容源时封面左上角画来源角标");
+        assert!(!render(None), "无内容源时不画角标");
+        assert!(!render(Some("")), "空内容源不画角标");
+    }
+
+    #[test]
     fn card_delete_action_emits_only_delete() {
         use rune::{Env, Runtime};
         struct Card {
@@ -857,6 +892,7 @@ mod tests {
                         title: "示例影片",
                         subtitle: "第2集",
                         progress: 0.4,
+                        site: None,
                         cover: None,
                         width: None,
                         delete: Some(CardAction {
@@ -991,7 +1027,7 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
                 .px(12.0)
                 .gap(10.0)
                 .items_center()
-                .radius(12.0)
+                .radius(tv::RADIUS_CARD)
                 .fill(if selected {
                     pal.fill_focus
                 } else {
@@ -1052,7 +1088,7 @@ pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
                 .items_center()
                 .justify_center()
                 .gap(1.0)
-                .radius(14.0)
+                .radius(tv::RADIUS_CARD)
                 .fill(if selected {
                     pal.fill_focus
                 } else {
@@ -1360,8 +1396,6 @@ impl Taps {
 pub struct Theme {
     /// 是否深色外观；语义取用请用 [`Theme::is_dark`]。
     dark: bool,
-    /// 与 `dark` 对应的 token 束。
-    kit: Kit,
     /// 点击入队队列（内部是 `Arc`，克隆只增加引用计数）。
     taps: Taps,
 }
@@ -1372,7 +1406,6 @@ impl Theme {
     pub fn new(dark: bool, taps: &Taps) -> Self {
         Self {
             dark,
-            kit: theme::kit(dark),
             taps: taps.clone(),
         }
     }
@@ -1381,12 +1414,6 @@ impl Theme {
     #[must_use]
     pub fn is_dark(&self) -> bool {
         self.dark
-    }
-
-    /// 当前外观的 token 束。
-    #[must_use]
-    pub fn kit(&self) -> &Kit {
-        &self.kit
     }
 
     /// TV 视觉调色板：页面视觉的唯一颜色来源。
@@ -1412,8 +1439,8 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
     let pal = theme.tv();
     el().key(key)
         .h(36.0)
-        .px(14.0)
-        .radius(tv::RADIUS_SHEET)
+        .px(16.0)
+        .radius(tv::RADIUS_PILL)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
@@ -1442,9 +1469,9 @@ pub fn field_box_state(input: El, theme: &Theme, focused: bool) -> El {
     row()
         .w_full()
         .min_h(44.0)
-        .px(12.0)
+        .px(14.0)
         .py(8.0)
-        .radius(tv::RADIUS_SHEET)
+        .radius(tv::RADIUS_PILL)
         .fill(if focused {
             pal.fill_focus
         } else {
@@ -1474,8 +1501,8 @@ pub fn tap_button_danger(label: &str, key: String, theme: &Theme, tap: Tap) -> E
     let pal = theme.tv();
     el().key(key)
         .h(36.0)
-        .px(14.0)
-        .radius(tv::RADIUS_SHEET)
+        .px(16.0)
+        .radius(tv::RADIUS_PILL)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
@@ -1497,9 +1524,10 @@ pub fn tap_button_primary(label: &str, key: String, theme: &Theme, tap: Tap) -> 
     let pal = theme.tv();
     el().key(key)
         .h(40.0)
-        .px(18.0)
-        .radius(tv::RADIUS_SHEET)
+        .px(20.0)
+        .radius(tv::RADIUS_PILL)
         .fill(pal.primary)
+        .hover(pal.primary.alpha(0.88))
         .center()
         .role("button")
         .label(label.to_owned())
@@ -1878,6 +1906,7 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
         .key(key)
         .w(card_width)
         .radius(tv::RADIUS_CARD)
+        .clip_rounded(tv::RADIUS_CARD)
         .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .on_press(theme.press(tap))
@@ -1927,6 +1956,8 @@ pub struct ResumeCard<'a> {
     pub progress: f32,
     /// 封面图；缺失时用渐变占位。
     pub cover: Option<&'a rune::Image>,
+    /// 内容源（站点名）角标，显示在封面左上角；`None` 或不显示。
+    pub site: Option<&'a str>,
     /// 卡片宽度；缺省按设备档位（手机 248 / 桌面 300）。
     pub width: Option<f32>,
     /// 右上角行内操作（如移除单条历史）；`None` 时不画按钮。
@@ -2017,7 +2048,7 @@ pub fn resume_card(
                         .h_full()
                         .w_frac(progress)
                         .radius(1.5)
-                        .fill(pal.primary),
+                        .fill(pal.on_badge),
                 ),
         );
     }
@@ -2042,12 +2073,21 @@ pub fn resume_card(
                 .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
         )
         .child(footer);
+    if let Some(site) = card.site.filter(|value| !value.is_empty()) {
+        frame = frame.child(row().absolute(6.0, 6.0).child(card_badge(
+            format!("{key}-site"),
+            site,
+            pal.badge_site,
+            pal,
+        )));
+    }
     if let Some(delete) = card.delete {
         frame = frame.child(card_delete_row(format!("{key}-delete"), delete, theme));
     }
     el().key(key.clone())
         .w(width)
         .radius(tv::RADIUS_CARD)
+        .clip_rounded(tv::RADIUS_CARD)
         .hover(pal.fill_hover)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .role("button")
@@ -2061,7 +2101,7 @@ fn card_badge(key: String, label: &str, fill: Color, pal: tv::Palette) -> El {
     el().key(key)
         .px(6.0)
         .py(2.0)
-        .radius(tv::RADIUS_ITEM)
+        .radius(tv::RADIUS_XS)
         .fill(fill)
         .child(
             text(label.to_owned())
@@ -2107,7 +2147,7 @@ pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Ta
     el().key(key)
         .h(36.0)
         .px(14.0)
-        .radius(18.0)
+        .radius(tv::RADIUS_PILL)
         .fill(if selected {
             pal.primary
         } else {

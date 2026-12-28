@@ -107,7 +107,9 @@ impl HistoryState {
         self.cursor.select(index)
     }
 
-    pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
+    /// 历史页：`sites` 用来把记录里的 `site_key` 解析成内容源标签。
+    /// 历史以作品为粒度，不区分线路；同作品换线路/来源仍是同一条续播记录。
+    pub(crate) fn view(&self, theme: &pholix_ui::Theme, sites: &[Site]) -> El {
         if self.records.is_empty() {
             let empty = pholix_ui::empty_state(
                 pholix_ui::EmptyState {
@@ -171,12 +173,18 @@ impl HistoryState {
                     .as_deref()
                     .unwrap_or(pholix_ui::t!("history.unknown"));
                 let subtitle = history_subtitle(record);
+                let site = record
+                    .site_key
+                    .as_deref()
+                    .and_then(|key| sites.iter().find(|site| site.key == key))
+                    .map(|site| site.name.as_str());
                 pholix_ui::resume_card(
                     pholix_ui::ResumeCard {
                         title: name,
                         subtitle: &subtitle,
                         progress: history_progress(record),
                         cover: self.covers.get(index).and_then(Option::as_ref),
+                        site,
                         width: card_width,
                         delete: Some(pholix_ui::CardAction {
                             tap: pholix_ui::Tap::HistoryDeleteAt(index),
@@ -350,7 +358,7 @@ impl FavoritesState {
                     title: name,
                     remark: None,
                     year: None,
-                    site: None,
+                    site: record.site_name.as_deref(),
                     cover: self.covers.get(index).and_then(Option::as_ref),
                     delete: Some(pholix_ui::CardAction {
                         tap: pholix_ui::Tap::FavoriteDeleteAt(index),
@@ -672,8 +680,8 @@ impl EpgState {
             body.child(
                 text(help)
                     .key("epg-help")
-                    .font(type_::LABEL)
-                    .color(tok::theme(dark).text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pholix_ui::tv::Palette::new(dark).ink_muted),
             )
         } else {
             body

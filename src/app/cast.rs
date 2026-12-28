@@ -460,8 +460,7 @@ impl CastState {
     }
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = tok::theme(dark);
+        let pal = theme.tv();
         let mut body = col().key("cast").gap(6.0);
         for (index, device) in self.devices.iter().enumerate() {
             body = body.child(pholix_ui::tap_row(
@@ -496,8 +495,8 @@ impl CastState {
                     ("progress", &progress)
                 ))
                 .key("cast-active")
-                .font(type_::LABEL)
-                .color(t.text),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink),
             );
             body = body.child(
                 row()
@@ -550,8 +549,8 @@ impl CastState {
             body = body.child(
                 text(self.status.clone())
                     .key("cast-status")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         let hint = if self.searching {
@@ -565,8 +564,8 @@ impl CastState {
             body = body.child(
                 text(hint)
                     .key("cast-help")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("cast.title"), theme, body)

@@ -204,8 +204,8 @@ pub(crate) fn dialog_field_error(
     body.child(
         text(error.to_owned())
             .key(format!("dialog-field-error-{index}"))
-            .font(type_::LABEL)
-            .color(tok::theme(theme.is_dark()).indicator),
+            .font(pholix_ui::tv::badge_style())
+            .color(theme.tv().danger),
     )
 }
 

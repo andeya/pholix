@@ -678,7 +678,7 @@ impl DialogState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let t = tok::theme(theme.is_dark());
+        let pal = theme.tv();
         let mut body = self.view_header(col().key("dialog").gap(8.0), theme);
         for (index, field) in self.fields.iter().enumerate() {
             body = self.view_field::<S>(body, index, field, theme, access);
@@ -690,8 +690,8 @@ impl DialogState {
             body = body.child(
                 text(pholix_ui::t!("dialog.help"))
                     .key("dialog-help")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(&self.title, theme, body)
@@ -699,13 +699,13 @@ impl DialogState {
 
     /// 顶部：消息正文、复制入口、二维码、图片与错误行。
     pub(crate) fn view_header(&self, mut body: El, theme: &pholix_ui::Theme) -> El {
-        let t = tok::theme(theme.is_dark());
+        let pal = theme.tv();
         if !self.message.is_empty() {
             body = body.child(
                 text(self.message.clone())
                     .key("dialog-message")
-                    .font(type_::BODY)
-                    .color(t.text),
+                    .font(pholix_ui::tv::caption_style())
+                    .color(pal.ink),
             );
         }
         if self.copyable && !self.message.is_empty() {
@@ -739,8 +739,8 @@ impl DialogState {
             body = body.child(
                 text(error.clone())
                     .key("dialog-error")
-                    .font(type_::LABEL)
-                    .color(t.indicator),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.danger),
             );
         }
         body
@@ -790,18 +790,18 @@ impl DialogState {
             ));
             return dialog_field_error(body, field, index, theme);
         }
-        let t = tok::theme(theme.is_dark());
+        let pal = theme.tv();
         body = body.child(
             text(label)
                 .key(format!("dialog-label-{index}"))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
-        let input = text_input(&field.edit, type_::BODY.lh(24.0))
+        let input = text_input(&field.edit, pholix_ui::tv::caption_style().lh(24.0))
             .key(format!("dialog-field-{index}"))
             .w_full()
             .disabled(self.busy())
-            .color(t.text)
+            .color(pal.ink)
             .on_edit_opt(move |root: &mut S| {
                 access(root).map(|state| &mut state.fields[index].edit)
             })

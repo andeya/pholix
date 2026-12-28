@@ -5,7 +5,6 @@
 
 use pholix_danmaku::search::ApiItem;
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 
 /// 弹幕搜索页交给宿主的动作。
@@ -188,16 +187,15 @@ impl DanmakuSearchState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
-        let keyword = text_input(&self.keyword, type_::BODY.lh(24.0))
+        let pal = theme.tv();
+        let keyword = text_input(&self.keyword, pholix_ui::tv::caption_style().lh(24.0))
             .key("danmaku-keyword")
             .single_line()
             .w_full()
-            .color(t.text)
+            .color(pal.ink)
             .placeholder(
                 pholix_ui::t!("danmaku_search.keyword_placeholder"),
-                t.text_secondary,
+                pal.ink_muted,
             )
             .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.keyword))
             .on_input_key(move |root: &mut S, event: &KeyEvent, tx: &mut Tx| {
@@ -208,14 +206,14 @@ impl DanmakuSearchState {
                     state.submit();
                 }
             });
-        let episode = text_input(&self.episode, type_::BODY.lh(24.0))
+        let episode = text_input(&self.episode, pholix_ui::tv::caption_style().lh(24.0))
             .key("danmaku-episode")
             .single_line()
             .w_full()
-            .color(t.text)
+            .color(pal.ink)
             .placeholder(
                 pholix_ui::t!("danmaku_search.episode_placeholder"),
-                t.text_secondary,
+                pal.ink_muted,
             )
             .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.episode))
             .on_input_key(move |root: &mut S, event: &KeyEvent, tx: &mut Tx| {
@@ -235,21 +233,21 @@ impl DanmakuSearchState {
                     .key("danmaku-search-help")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(
                 text(pholix_ui::t!("danmaku_search.keyword"))
                     .key("danmaku-keyword-label")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(pholix_ui::field_box(keyword, theme))
             .child(
                 text(pholix_ui::t!("danmaku_search.episode"))
                     .key("danmaku-episode-label")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(pholix_ui::field_box(episode, theme))
             .child(
@@ -274,8 +272,8 @@ impl DanmakuSearchState {
             body = body.child(
                 text(pholix_ui::t!("search.loading"))
                     .key("danmaku-search-loading")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         if !self.note.is_empty() {
@@ -284,8 +282,8 @@ impl DanmakuSearchState {
                     .key("danmaku-search-note")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         for (index, item) in self.results.iter().enumerate() {
@@ -302,8 +300,8 @@ impl DanmakuSearchState {
                 .key("danmaku-search-footer")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         pholix_ui::page(pholix_ui::t!("danmaku_search.title"), theme, body)
     }

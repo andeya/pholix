@@ -444,7 +444,7 @@ impl SearchState {
             .px(16.0)
             .gap(8.0)
             .items_center()
-            .radius(24.0)
+            .radius(pholix_ui::tv::RADIUS_PILL)
             .fill(pal.fill_normal)
             .border(1.0, pal.stroke_soft)
             .child(field)

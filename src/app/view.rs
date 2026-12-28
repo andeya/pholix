@@ -7,8 +7,7 @@ use super::*;
 use rune::Align;
 
 fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
-    let dark = theme.is_dark();
-    let t = tok::theme(dark);
+    let pal = theme.tv();
     // 有系统 WebView：内嵌登录页铺满内容区，工具栏只留「完成登录 / 外部浏览器 / 返回」。
     if let Some(session) = web.session.as_ref()
         && let Some(overlay) = session.overlay()
@@ -23,7 +22,7 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
             .key("web-embed")
             .w_full()
             .h_full()
-            .fill(t.bg)
+            .fill(pal.screen)
             .gap(10.0)
             .px(16.0)
             .py(16.0)
@@ -38,8 +37,8 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
                             .key("web-title")
                             .grow(1.0)
                             .max_lines(1)
-                            .font(type_::BODY)
-                            .color(t.text),
+                            .font(pholix_ui::tv::caption_style())
+                            .color(pal.ink),
                     )
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("app.web_complete"),
@@ -65,16 +64,16 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
                     .key("web-url")
                     .w_full()
                     .max_lines(1)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(
                 text(note)
                     .key("web-hint")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(
                 el().key("web-login-host")
@@ -97,16 +96,16 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
         .child(
             text(web.url.clone())
                 .key("web-url")
-                .font(type_::BODY)
-                .color(t.text),
+                .font(pholix_ui::tv::caption_style())
+                .color(pal.ink),
         )
         .child(
             text(hint)
                 .key("web-hint")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         )
         .child(
             row()
@@ -207,7 +206,7 @@ fn live_loading_view(theme: &pholix_ui::Theme) -> El {
                 text(pholix_ui::t!("live.loading"))
                     .key("live-loading")
                     .w_full()
-                    .font(type_::LABEL)
+                    .font(pholix_ui::tv::badge_style())
                     .color(pal.ink_muted)
                     .align(Align::Center),
             ),
@@ -261,7 +260,7 @@ fn sources_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 .key("sources-skipped")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
+                .font(pholix_ui::tv::badge_style())
                 .color(pal.ink_faint),
         );
     }
@@ -297,7 +296,7 @@ fn sources_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             .child(
                 text(status.to_owned())
                     .key(format!("source-status-{index}"))
-                    .font(type_::LABEL)
+                    .font(pholix_ui::tv::badge_style())
                     .color(status_color),
             );
         if enabled {
@@ -516,7 +515,6 @@ fn app_shell(state: &AppState, theme: &pholix_ui::Theme, content: El) -> El {
 }
 fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = theme_dark(state.settings.theme(), cx.system_dark());
-    let t = tok::theme(dark);
     let theme = pholix_ui::Theme::new(dark, &state.taps);
     if let Some(dialog) = &state.dialog {
         return dialog.view_in(&theme, |state: &mut AppState| state.dialog.as_mut());
@@ -567,8 +565,8 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 ("state", &format!("{:?}", clip.state()))
             ))
             .key("media-status")
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+            .font(pholix_ui::tv::badge_style())
+            .color(theme.tv().ink_muted),
         );
     }
     root
@@ -634,7 +632,7 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 .child(
                     text(pholix_ui::t!("browse.sources"))
                         .key("browse-sources-label")
-                        .font(type_::LABEL)
+                        .font(pholix_ui::tv::badge_style())
                         .color(pal.ink_faint),
                 )
                 .child(chips),
@@ -740,8 +738,8 @@ fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
 fn library_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     match state.screen {
         Screen::History => state.history_state.as_ref().map_or_else(
-            || HistoryState::default().view(theme),
-            |history| history.view(theme),
+            || HistoryState::default().view(theme, &[]),
+            |history| history.view(theme, state.home.sites()),
         ),
         Screen::Favorites => state.favorites_state.as_ref().map_or_else(
             || FavoritesState::default().view(theme),
@@ -1035,8 +1033,7 @@ fn danmaku_layer(
     layer
 }
 fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
-    let dark = theme.is_dark();
-    let t = tok::theme(dark);
+    let pal = theme.tv();
     if depot.pending.is_some() {
         return loading(theme, pholix_ui::t!("app.config"));
     }
@@ -1100,11 +1097,11 @@ fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
             .key("depot-help")
             .w_full()
             .wrap()
-            .font(type_::LABEL)
+            .font(pholix_ui::tv::badge_style())
             .color(if depot.error.is_some() {
                 theme.tv().danger
             } else {
-                t.text_secondary
+                pal.ink_muted
             }),
     );
     pholix_ui::page(pholix_ui::t!("app.depot_title"), theme, body)
@@ -1216,7 +1213,7 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
 ///
 /// `family` 为已注册的外部字体族名；`None` 用内置字体。
 pub(super) fn subtitle_style(size: u8, family: Option<&str>) -> TextStyle {
-    let mut style = type_::BODY;
+    let mut style = pholix_ui::tv::caption_style();
     style.size *= f32::from(size.clamp(50, 200)) / 100.0;
     if let Some(family) = family {
         style = style.family(tok::Family::intern(family));
@@ -1241,7 +1238,7 @@ pub(super) fn player_fit(mode: u8) -> SurfaceFit {
 /// 更新页：版本说明、进度/结果与操作按钮。
 fn update_view(state: &AppState, dark: bool) -> El {
     let theme = pholix_ui::Theme::new(dark, &state.taps);
-    let t = tok::theme(dark);
+    let pal = theme.tv();
     let update = &state.update;
     let title = update_title(update);
     let mut body = col().w_full().gap(8.0);
@@ -1256,8 +1253,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
                 .key("update-notes")
                 .w_full()
                 .wrap()
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::caption_style())
+                .color(pal.ink_muted),
         );
     }
     let status = update_status(update);
@@ -1267,8 +1264,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
                 .key("update-status")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
     }
     if !update.note.is_empty() {
@@ -1277,8 +1274,8 @@ fn update_view(state: &AppState, dark: bool) -> El {
                 .key("update-note")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.indicator),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
     }
     body = body.child(update_buttons(update, &theme));
@@ -1374,19 +1371,19 @@ pub(super) fn run_install(action: &InstallAction, url: &str, tx: &mut Tx) -> Res
 }
 /// 网页解析进行中的播放页：系统 WebView 铺满内容区，上面只有一行状态。
 fn parse_view(job: &crate::webparse::WebParse, dark: bool) -> El {
-    let t = tok::theme(dark);
+    let pal = pholix_ui::tv::Palette::new(dark);
     let mut page = col()
         .key("parse-page")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(pal.screen)
         .gap(8.0)
         .px(16.0)
         .py(16.0)
         .child(
             text(pholix_ui::t!("player.parsing").to_owned())
-                .font(type_::BODY)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::caption_style())
+                .color(pal.ink_muted),
         );
     if let Some(overlay) = job.overlay() {
         page = page.child(
@@ -1665,7 +1662,6 @@ fn player_scrub_set(state: &mut AppState, value: f64, _: &mut Tx) {
 }
 /// 播放页「音轨翻译」面板：状态、目标语言、开始/停止。
 fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
-    let k = theme.kit();
     let pal = theme.tv();
     let running = matches!(state.voice.status(), VoiceStatus::Running);
     let action = if running {
@@ -1715,8 +1711,8 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                     .key("voice-status")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(k.c.text_muted),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             ),
     );
     if pholix_ui::responsive::show_shortcuts() {
@@ -1726,8 +1722,8 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 .w_full()
                 .max_w(520.0)
                 .wrap()
-                .font(type_::LABEL)
-                .color(k.c.text_muted),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
     }
     pholix_ui::page(pholix_ui::t!("voice.title"), theme, layout)
@@ -1745,14 +1741,14 @@ fn player_chip(label: &str, key: &str, theme: &pholix_ui::Theme, tap: pholix_ui:
 }
 
 /// 「更多设置」的分组：一行小标题 + 若干控制行。
-fn more_group(key: &str, title: &str, rows: Vec<El>, t: &tok::Theme) -> El {
+fn more_group(key: &str, title: &str, rows: Vec<El>, pal: pholix_ui::tv::Palette) -> El {
     let mut group = col().key(key).w_full().gap(8.0);
     group = group.child(
         text(title)
             .key(format!("{key}-title"))
             .w_full()
-            .font(type_::LABEL)
-            .color(t.text_secondary),
+            .font(pholix_ui::tv::badge_style())
+            .color(pal.ink_muted),
     );
     for row in rows {
         group = group.child(row);
@@ -2038,7 +2034,7 @@ pub(super) fn shows_center_play(state: &AppState, clip: &Player, buffering: bool
 
 fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     let theme = pholix_ui::Theme::new(true, &state.taps);
-    let t = tok::theme(true);
+    let pal = theme.tv();
     let title = player_title(state);
     let compact = pholix_ui::responsive::current().uses_bottom_nav();
     let window_h = rune::memo::window_size().map_or(600.0, |(_, height)| height);
@@ -2436,19 +2432,19 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     "player-group-subtitle",
                     pholix_ui::t!("player.group_subtitle"),
                     vec![advanced_controls, subtitle_controls],
-                    &t,
+                    pal,
                 ))
                 .child(more_group(
                     "player-group-picture",
                     pholix_ui::t!("player.group_picture"),
                     vec![picture_controls],
-                    &t,
+                    pal,
                 ))
                 .child(more_group(
                     "player-group-playback",
                     pholix_ui::t!("player.group_playback"),
                     vec![skip_controls, frame_controls],
-                    &t,
+                    pal,
                 )),
         )
     } else {
@@ -2663,26 +2659,21 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         page = page.child(row().w_full().justify_center().child(dock));
     }
     if more_drawer && let Some(groups) = more_groups.take() {
-        page = page.child(player_more_drawer(state, &theme, &t, &title, groups));
+        page = page.child(player_more_drawer(state, &theme, &title, groups));
     }
     page
 }
 
 /// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
-fn player_more_drawer(
-    state: &AppState,
-    theme: &pholix_ui::Theme,
-    t: &tok::Theme,
-    title: &str,
-    groups: El,
-) -> El {
+fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, groups: El) -> El {
+    let pal = theme.tv();
     let pad = pholix_ui::tv::PAGE_PAD;
     let mut sheet = col()
         .key("player-more-drawer")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(pal.screen)
         .px(pad)
         .pt(16.0)
         .pb(20.0)
@@ -2712,7 +2703,7 @@ fn player_more_drawer(
                         .min_w(0.0)
                         .max_lines(1)
                         .font(rune::TextStyle::new(18.0, 600.0))
-                        .color(t.text),
+                        .color(pal.ink),
                 ),
         );
     if let Some(order_controls) = player_order_controls(state, theme) {

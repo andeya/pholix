@@ -659,7 +659,7 @@ fn search_entry(theme: &pholix_ui::Theme) -> El {
         .px(16.0)
         .gap(10.0)
         .items_center()
-        .radius(24.0)
+        .radius(pholix_ui::tv::RADIUS_PILL)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)
@@ -692,7 +692,7 @@ fn home_tab(
     el().key(key)
         .px(2.0)
         .py(2.0)
-        .radius(21.0)
+        .radius(pholix_ui::tv::RADIUS_PILL)
         .border(
             2.0,
             if focused {
@@ -706,7 +706,7 @@ fn home_tab(
         .child(
             el().h(34.0)
                 .px(14.0)
-                .radius(17.0)
+                .radius(pholix_ui::tv::RADIUS_PILL)
                 .fill(if selected {
                     pal.primary
                 } else {
@@ -745,6 +745,7 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
                 title: &item.name,
                 subtitle: &item.remark,
                 progress: item.progress,
+                site: None,
                 cover: state.history_covers.get(index).and_then(Option::as_ref),
                 width: None,
                 delete: None,

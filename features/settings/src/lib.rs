@@ -1,7 +1,6 @@
 //! `settings` 页面：播放偏好开关与本地数据清理；状态落盘由宿主负责。
 
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
@@ -2042,16 +2041,15 @@ impl SubtitleServicesState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.subtitle_sites_help"))
                 .key("subtitle-services-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         for (row, service) in pholix_subtitle::service::Service::ORDERED
             .into_iter()
@@ -2079,8 +2077,8 @@ impl SubtitleServicesState {
                     .key("subtitle-services-footer")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.subtitle_sites"), theme, body)
@@ -2179,7 +2177,7 @@ impl SubtitleKeysState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let t = rune::tok::theme(theme.is_dark());
+        let pal = theme.tv();
         let labels = [
             pholix_ui::t!("settings.subtitle_key_subdl"),
             pholix_ui::t!("settings.subtitle_key_opensubtitles"),
@@ -2192,21 +2190,21 @@ impl SubtitleKeysState {
                 .key("keys-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         for (index, label) in labels.into_iter().enumerate() {
             body = body.child(
                 text(label)
                     .key(format!("keys-label-{index}"))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
             body = body.child(pholix_ui::field_box_state(
-                text_input(&self.edits[index], type_::BODY.lh(24.0))
+                text_input(&self.edits[index], pholix_ui::tv::caption_style().lh(24.0))
                     .key(format!("keys-field-{index}"))
                     .w_full()
-                    .color(t.text)
+                    .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| {
                         access(root).map(|state| &mut state.edits[index])
                     })
@@ -2237,8 +2235,8 @@ impl SubtitleKeysState {
                     .key("keys-footer")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), theme, body)
@@ -2403,16 +2401,15 @@ impl TranslationServicesState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let index = self.cursor.index();
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.translation_services_help"))
                 .key("translation-services-help")
                 .w_full()
                 .wrap()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         for (row, service) in self.ordered_services().into_iter().enumerate() {
             let status = self.service_status(service);
@@ -2431,8 +2428,8 @@ impl TranslationServicesState {
                     .key("translation-services-sorting")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         } else {
             body = body.child(
@@ -2464,16 +2461,16 @@ impl TranslationServicesState {
                     .key("translation-services-note")
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("settings.translation_services_footer"))
                     .key("translation-services-footer")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.translation_services"), theme, body)
@@ -2616,13 +2613,12 @@ impl ChatGptAccountState {
 
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let mut body = col().w_full().gap(2.0).child(
             text(pholix_ui::t!("settings.chatgpt_help"))
                 .key("chatgpt-account-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         let status = match &self.active {
             Some(label) => pholix_ui::tf!("settings.chatgpt_current_account", ("account", label)),
@@ -2631,23 +2627,23 @@ impl ChatGptAccountState {
         body = body.child(
             text(status)
                 .key("chatgpt-account-status")
-                .font(type_::BODY)
-                .color(t.text),
+                .font(pholix_ui::tv::caption_style())
+                .color(pal.ink),
         );
         if self.signing_in {
             body = body.child(
                 text(pholix_ui::t!("settings.chatgpt_signing_in"))
                     .key("chatgpt-signing-in")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         if self.signing_out {
             body = body.child(
                 text(pholix_ui::t!("settings.chatgpt_signing_out"))
                     .key("chatgpt-signing-out")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         for (index, (_, label)) in self.profiles.iter().enumerate() {
@@ -2695,16 +2691,16 @@ impl ChatGptAccountState {
             body = body.child(
                 text(self.note.clone())
                     .key("chatgpt-account-note")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("settings.chatgpt_footer"))
                     .key("chatgpt-account-footer")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.chatgpt_title"), theme, body)
@@ -2965,8 +2961,7 @@ impl TranslationServiceEditState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
+        let pal = theme.tv();
         let help = self
             .fields
             .get(self.focus)
@@ -2976,22 +2971,22 @@ impl TranslationServiceEditState {
         let mut body = col().w_full().gap(8.0).child(
             text(help.to_owned())
                 .key("translation-edit-help")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
         );
         for (index, field) in self.fields.iter().enumerate() {
             let marker = if index == self.focus { "▶ " } else { "  " };
             body = body.child(
                 text(format!("{marker}{}", field.label))
                     .key(format!("translation-label-{index}"))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
             body = body.child(pholix_ui::field_box(
-                text_input(&field.edit, type_::BODY.lh(24.0))
+                text_input(&field.edit, pholix_ui::tv::caption_style().lh(24.0))
                     .key(field.key)
                     .w_full()
-                    .color(t.text)
+                    .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| {
                         access(root).map(|state| &mut state.fields[index].edit)
                     })
@@ -3033,8 +3028,8 @@ impl TranslationServiceEditState {
             body = body.child(
                 text(message)
                     .key("translation-test-result")
-                    .font(type_::LABEL)
-                    .color(t.text),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink),
             );
         }
         if self.service.has_model() {
@@ -3043,16 +3038,16 @@ impl TranslationServiceEditState {
                     body = body.child(
                         text(pholix_ui::t!("settings.translation_models_loading"))
                             .key("translation-models-loading")
-                            .font(type_::LABEL)
-                            .color(t.text_secondary),
+                            .font(pholix_ui::tv::badge_style())
+                            .color(pal.ink_muted),
                     );
                 }
             } else {
                 body = body.child(
                     text(pholix_ui::t!("settings.translation_models_help"))
                         .key("translation-models-help")
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
+                        .font(pholix_ui::tv::badge_style())
+                        .color(pal.ink_muted),
                 );
                 for (index, model) in self.models.iter().enumerate() {
                     let selected = self.model() == *model;
@@ -3076,8 +3071,8 @@ impl TranslationServiceEditState {
             body = body.child(
                 text(pholix_ui::t!("settings.translation_edit_footer"))
                     .key("translation-edit-footer")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(
@@ -3187,7 +3182,7 @@ impl TextSettingState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let t = rune::tok::theme(theme.is_dark());
+        let pal = theme.tv();
         let (title, key, help, footer) = self.copy();
         let mut body = col()
             .w_full()
@@ -3197,14 +3192,14 @@ impl TextSettingState {
                     .key(format!("{key}-help"))
                     .w_full()
                     .wrap()
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             )
             .child(pholix_ui::field_box(
-                text_input(&self.edit, type_::BODY.lh(24.0))
+                text_input(&self.edit, pholix_ui::tv::caption_style().lh(24.0))
                     .key(format!("{key}-field"))
                     .w_full()
-                    .color(t.text)
+                    .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.edit))
                     .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
                         let Some(state) = access(root) else {
@@ -3240,8 +3235,8 @@ impl TextSettingState {
             body = body.child(
                 text(footer)
                     .key(format!("{key}-footer"))
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
             );
         }
         pholix_ui::page(title, theme, body)

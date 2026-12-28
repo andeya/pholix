@@ -3125,13 +3125,19 @@ fn danmaku_style_follows_size_and_opacity() {
 #[test]
 fn subtitle_style_follows_the_size_setting() {
     let normal = view::subtitle_style(100, None);
-    assert!((normal.size - type_::BODY.size).abs() < f32::EPSILON);
+    assert!((normal.size - pholix_ui::tv::caption_style().size).abs() < f32::EPSILON);
     assert_eq!(normal.family, tok::Family::Sans);
     let large = view::subtitle_style(175, None);
-    assert!((large.size - type_::BODY.size * 1.75).abs() < 1e-6);
-    assert!((view::subtitle_style(200, None).size - type_::BODY.size * 2.0).abs() < 1e-6);
-    assert!((view::subtitle_style(0, None).size - type_::BODY.size * 0.5).abs() < 1e-6);
-    assert_eq!(large.weight, type_::BODY.weight);
+    assert!((large.size - pholix_ui::tv::caption_style().size * 1.75).abs() < 1e-6);
+    assert!(
+        (view::subtitle_style(200, None).size - pholix_ui::tv::caption_style().size * 2.0).abs()
+            < 1e-6
+    );
+    assert!(
+        (view::subtitle_style(0, None).size - pholix_ui::tv::caption_style().size * 0.5).abs()
+            < 1e-6
+    );
+    assert_eq!(large.weight, pholix_ui::tv::caption_style().weight);
     let custom = view::subtitle_style(100, Some("思源黑体"));
     assert_eq!(custom.family, tok::Family::Named("思源黑体"));
 }
@@ -3641,6 +3647,66 @@ fn library_undo_bar_shows_and_expires() {
     rt.frame(0.2);
     assert!(rt.find("library-undo").is_none(), "超时后撤销条消失");
     assert!(rt.find("history-empty").is_some());
+}
+
+#[test]
+fn history_and_favorites_label_the_content_source() {
+    use pholix_store::model::{HistoryRecord, KeepRecord};
+    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
+    state.history_state = Some(HistoryState::new(vec![
+        HistoryRecord {
+            key: "a@@@1".to_owned(),
+            vod_name: Some("影片一".to_owned()),
+            site_key: Some("a".to_owned()),
+            ..HistoryRecord::default()
+        },
+        HistoryRecord {
+            key: "gone@@@2".to_owned(),
+            vod_name: Some("影片二".to_owned()),
+            site_key: Some("gone".to_owned()),
+            ..HistoryRecord::default()
+        },
+    ]));
+    state.screen = Screen::History;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("history-0-site").is_some(),
+        "已知站点显示内容源标签"
+    );
+    assert!(
+        rt.find("history-1-site").is_none(),
+        "站点已不在配置里时不画空标签"
+    );
+
+    rt.update(|state: &mut AppState, _tx: &mut Tx| {
+        state.favorites_state = Some(FavoritesState::new(vec![
+            KeepRecord {
+                key: "k1".to_owned(),
+                site_name: Some("甲站".to_owned()),
+                vod_name: Some("影片一".to_owned()),
+                kind: 0,
+                ..KeepRecord::default()
+            },
+            KeepRecord {
+                key: "k2".to_owned(),
+                vod_name: Some("CCTV1".to_owned()),
+                kind: 1,
+                ..KeepRecord::default()
+            },
+        ]));
+        state.screen = Screen::Favorites;
+    });
+    rt.frame(0.1);
+    assert!(
+        rt.find("favorite-0-site").is_some(),
+        "收藏卡片显示内容源标签"
+    );
+    assert!(
+        rt.find("favorite-1-site").is_none(),
+        "直播收藏没有内容源标签"
+    );
 }
 
 #[test]

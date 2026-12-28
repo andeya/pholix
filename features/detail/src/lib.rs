@@ -3,7 +3,6 @@
 use pholix_core::model::{Episode, Flag, Vod};
 use pholix_core::work::SourceRef;
 use pholix_ui::ListCursor;
-use rune::tok::type_;
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 
 /// 选集浮层每页的剧集数：超过一页时显示「1-30 / 31-60」范围标签。
@@ -314,7 +313,7 @@ impl DetailState {
                 .items_center()
                 .gap(10.0)
                 .px(12.0)
-                .radius(10.0)
+                .radius(pholix_ui::tv::RADIUS_CARD)
                 .fill(if open {
                     pal.fill_active
                 } else {
@@ -591,7 +590,7 @@ impl DetailState {
         el().key(key)
             .h(22.0)
             .px(8.0)
-            .radius(11.0)
+            .radius(pholix_ui::tv::RADIUS_PILL)
             .fill(fill)
             .center()
             .child(
@@ -998,16 +997,16 @@ impl DetailState {
             .px(pad)
             .pt(10.0)
             .pb(pad)
-            .radius(if compact { 20.0 } else { 16.0 })
+            .radius(pholix_ui::tv::RADIUS_SHEET)
             .fill(pal.sheet)
-            .border(1.0, Color::WHITE.alpha(0.08))
+            .border(1.0, pal.stroke_soft)
             .child(
                 row().w_full().justify_center().child(
                     el().key("picker-handle")
                         .w(36.0)
                         .h(4.0)
                         .radius(2.0)
-                        .fill(Color::WHITE.alpha(0.22)),
+                        .fill(pal.fill_active),
                 ),
             )
             .child(
@@ -1025,17 +1024,17 @@ impl DetailState {
                                 text(title.to_owned())
                                     .key("picker-title")
                                     .font(rune::TextStyle::new(18.0, 700.0))
-                                    .color(Color::WHITE),
+                                    .color(pal.ink),
                             )
                             .child(
                                 text(subtitle)
                                     .key("picker-subtitle")
-                                    .font(rune::TextStyle::new(12.0, 500.0))
-                                    .color(Color::WHITE.alpha(0.62))
+                                    .font(pholix_ui::tv::badge_style())
+                                    .color(pal.ink_faint)
                                     .max_lines(1),
                             ),
                     )
-                    .child(picker_close_button(theme)),
+                    .child(picker_close_button(theme, pal)),
             );
 
         let mut body = col()
@@ -1048,7 +1047,7 @@ impl DetailState {
         match kind {
             PickerKind::Flag => {
                 if self.flags.is_empty() {
-                    body = body.child(picker_empty());
+                    body = body.child(picker_empty(pal));
                 } else {
                     // 浮层始终用深色表格，与详情页线路下拉同一套列与来源标签。
                     body = body.child(self.line_table_view(theme, pal).key("picker-lines"));
@@ -1117,7 +1116,7 @@ impl DetailState {
                         ));
                     }
                     _ => {
-                        body = body.child(picker_empty());
+                        body = body.child(picker_empty(pal));
                     }
                 }
             }
@@ -1127,8 +1126,8 @@ impl DetailState {
             sheet = sheet.child(
                 text(pholix_ui::t!("detail.picker_help"))
                     .key("picker-help")
-                    .font(type_::LABEL)
-                    .color(Color::WHITE.alpha(0.56)),
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_faint),
             );
         }
         col()
@@ -1310,7 +1309,7 @@ impl DetailState {
                 el().key("detail-plot-toggle")
                     .h(28.0)
                     .px(4.0)
-                    .radius(8.0)
+                    .radius(pholix_ui::tv::RADIUS_ITEM)
                     .role("button")
                     .child(
                         text(if self.plot_expanded {
@@ -1478,9 +1477,9 @@ fn table_frame(key: &str, pal: pholix_ui::tv::Palette) -> El {
     col()
         .key(key.to_owned())
         .w_full()
-        .radius(10.0)
+        .radius(pholix_ui::tv::RADIUS_CARD)
         .border(1.0, pal.stroke_soft)
-        .clip_rounded(10.0)
+        .clip_rounded(pholix_ui::tv::RADIUS_CARD)
 }
 
 /// 等宽网格表格的一格。
@@ -1586,30 +1585,30 @@ fn line_header_cell(
 }
 
 /// 选集浮层右上角关闭按钮：点一下回到播放页。
-fn picker_close_button(theme: &pholix_ui::Theme) -> El {
+fn picker_close_button(theme: &pholix_ui::Theme, pal: pholix_ui::tv::Palette) -> El {
     el().key("picker-close")
         .w(36.0)
         .h(36.0)
         .radius(18.0)
-        .fill(Color::WHITE.alpha(0.08))
-        .hover(Color::WHITE.alpha(0.16))
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
         .center()
         .role("button")
         .label(pholix_ui::t!("detail.picker_close"))
         .child(
             text("×")
                 .font(rune::TextStyle::new(20.0, 600.0))
-                .color(Color::WHITE.alpha(0.86)),
+                .color(pal.ink),
         )
         .on_press(theme.press(pholix_ui::Tap::Back))
 }
 
 /// 选集浮层的空态：该线路没有剧集。
-fn picker_empty() -> El {
+fn picker_empty(pal: pholix_ui::tv::Palette) -> El {
     text(pholix_ui::t!("detail.picker_empty"))
         .key("picker-empty")
-        .font(type_::BODY)
-        .color(Color::WHITE.alpha(0.62))
+        .font(pholix_ui::tv::caption_style())
+        .color(pal.ink_faint)
 }
 
 /// 播放页弹出的选择器：线路或剧集。
