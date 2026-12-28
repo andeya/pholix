@@ -55,6 +55,15 @@ impl AppState {
             .as_ref()
             .and_then(DetailState::selected_flag)
             .map_or_else(String::new, |flag| flag.flag.clone());
+        // 多来源线路：起播用选中线路自己的来源站点（请求头、playerContent 与历史都跟着走）。
+        if let Some(site) = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag_source)
+            .map(|source| source.site.clone())
+        {
+            self.current_site = Some(site);
+        }
         let preloaded = self.take_preloaded(&episode.url, &flag);
         self.clear_preload();
         if let Some(old) = self.media.take() {

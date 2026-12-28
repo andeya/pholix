@@ -1,6 +1,7 @@
 //! `detail` 页面：线路与剧集列表。
 
 use pholix_core::model::{Episode, Flag, Vod};
+use pholix_core::work::SourceRef;
 use pholix_ui::ListCursor;
 use rune::tok::type_;
 use rune::{Color, El, SurfaceFit, col, el, row, text};
@@ -18,11 +19,21 @@ pub fn picker_columns() -> usize {
     }
 }
 
+/// 线路聚类键：忽略大小写与空白；同名线路跨来源聚成一簇。
+fn line_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
 pub struct DetailState {
     vod: Vod,
     flags: Vec<Flag>,
+    /// 每条线路的来源；多来源聚合里非主来源线路为 `Some`，单来源为 `None`。
+    flag_refs: Vec<Option<SourceRef>>,
     flag_cursor: ListCursor,
     episode_cursor: ListCursor,
     /// 选集浮层当前展示的剧集范围页（每页 [`PICKER_RANGE_SIZE`] 集）。
@@ -51,11 +62,13 @@ impl DetailState {
     #[must_use]
     pub fn new(vod: Vod) -> Self {
         let flags = pholix_core::detail::flags(&vod);
+        let flag_refs = vec![None; flags.len()];
         let flag_cursor = ListCursor::new(flags.len());
         let episode_cursor = ListCursor::new(flags.first().map_or(0, |flag| flag.episodes.len()));
         Self {
             vod,
             flags,
+            flag_refs,
             flag_cursor,
             episode_cursor,
             episode_range: 0,
@@ -95,6 +108,96 @@ impl DetailState {
     #[must_use]
     pub fn flags(&self) -> &[Flag] {
         &self.flags
+    }
+
+    /// 第 `index` 条线路的来源；主来源线路为 `None`。
+    #[must_use]
+    pub fn flag_source(&self, index: usize) -> Option<&SourceRef> {
+        self.flag_refs.get(index).and_then(Option::as_ref)
+    }
+
+    /// 当前选中线路的来源。
+    #[must_use]
+    pub fn selected_flag_source(&self) -> Option<&SourceRef> {
+        self.selected_flag_index()
+            .and_then(|index| self.flag_source(index))
+    }
+
+    /// 作品共有几个来源（按站点去重）；单来源返回 1。
+    #[must_use]
+    pub fn source_count(&self) -> usize {
+        let mut keys: Vec<&str> = Vec::new();
+        for source in self.flag_refs.iter().flatten() {
+            if !keys.contains(&source.site.key.as_str()) {
+                keys.push(source.site.key.as_str());
+            }
+        }
+        if keys.is_empty() { 1 } else { keys.len() + 1 }
+    }
+
+    /// 线路标签：多来源时在名称后挂来源站点名（内容源就是线路的来源标签）。
+    #[must_use]
+    pub fn flag_label(&self, index: usize) -> String {
+        let Some(flag) = self.flags.get(index) else {
+            return String::new();
+        };
+        let name = flag.show_or_flag();
+        match self.flag_source(index) {
+            Some(source) if self.source_count() > 1 && !source.site.name.trim().is_empty() => {
+                format!("{name} · {}", source.site.name.trim())
+            }
+            _ => name.to_owned(),
+        }
+    }
+
+    /// 并入另一个来源的线路：同名线路聚类相邻排列，每条线路挂来源站点；当前选中线路保持不变。
+    pub fn add_source(&mut self, source: &SourceRef, vod: &Vod) -> bool {
+        let selected = self.selected_flag_index().map(|index| {
+            (
+                self.flags[index].flag.to_lowercase(),
+                self.flag_source(index).map(|item| item.site.key.clone()),
+            )
+        });
+        let mut added = false;
+        for flag in pholix_core::detail::flags(vod) {
+            let key = line_key(&flag.flag);
+            let duplicate = self.flags.iter().enumerate().any(|(index, existing)| {
+                line_key(&existing.flag) == key
+                    && self
+                        .flag_source(index)
+                        .is_some_and(|item| item.site.key == source.site.key)
+            });
+            if duplicate {
+                continue;
+            }
+            // 同名线路聚成一簇：插在同名簇末尾；簇不存在时追加到末尾。
+            let insert_at = self
+                .flags
+                .iter()
+                .enumerate()
+                .rposition(|(_, existing)| line_key(&existing.flag) == key)
+                .map_or(self.flags.len(), |index| index + 1);
+            self.flags.insert(insert_at, flag);
+            self.flag_refs.insert(insert_at, Some(source.clone()));
+            added = true;
+        }
+        if added
+            && let Some((flag, site_key)) = selected
+            && let Some(index) = self.flags.iter().enumerate().position(|(index, item)| {
+                item.flag.to_lowercase() == flag
+                    && self.flag_source(index).map(|item| item.site.key.clone()) == site_key
+            })
+        {
+            let mut cursor = ListCursor::new(self.flags.len());
+            let _ = cursor.select(index);
+            self.flag_cursor = cursor;
+            let episodes = self.selected_flag().map_or(0, |flag| flag.episodes.len());
+            if self.episode_cursor.len() != episodes {
+                self.episode_cursor = ListCursor::new(episodes);
+                self.episode_range = 0;
+            }
+        }
+        added
     }
 
     #[must_use]
@@ -436,9 +539,9 @@ impl DetailState {
                         .flags
                         .iter()
                         .enumerate()
-                        .map(|(index, flag)| {
+                        .map(|(index, _)| {
                             picker_chip(
-                                flag.show_or_flag(),
+                                &self.flag_label(index),
                                 Some(index) == self.flag_cursor.selected(),
                                 format!("flag-{index}"),
                                 theme,
@@ -462,9 +565,9 @@ impl DetailState {
                         .flags
                         .iter()
                         .enumerate()
-                        .map(|(index, flag)| {
+                        .map(|(index, _)| {
                             picker_chip(
-                                flag.show_or_flag(),
+                                &self.flag_label(index),
                                 Some(index) == self.flag_cursor.selected(),
                                 format!("flag-{index}"),
                                 theme,
@@ -841,9 +944,9 @@ impl DetailState {
                 .flags
                 .iter()
                 .enumerate()
-                .map(|(index, flag)| {
+                .map(|(index, _)| {
                     pholix_ui::tap_chip(
-                        flag.show_or_flag(),
+                        &self.flag_label(index),
                         Some(index) == self.flag_cursor.selected(),
                         format!("flag-{index}"),
                         theme,
@@ -1483,5 +1586,91 @@ mod tests {
         assert!(rt.find("episode-30").is_some());
         assert!(rt.find("episode-35").is_some());
         assert!(rt.find("episode-0").is_none(), "切到第二页后不再渲染第一页");
+    }
+
+    #[test]
+    fn add_source_clusters_same_line_names_and_tags_source() {
+        use pholix_core::model::Site;
+        let mut detail = DetailState::new(Vod {
+            vod_id: "a".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8$$$第1集$https://a/b.m3u8".to_owned(),
+            ..Vod::default()
+        });
+        assert_eq!(detail.source_count(), 1);
+        assert_eq!(detail.flag_label(0), "线路A");
+        let source = SourceRef {
+            site: Site {
+                key: "b".to_owned(),
+                name: "乙站".to_owned(),
+                ..Site::default()
+            },
+            vod_id: "b1".to_owned(),
+        };
+        let other = Vod {
+            vod_id: "b1".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A$$$线路C".to_owned(),
+            vod_play_url: "第1集$https://b/1.m3u8$$$第1集$https://b/c.m3u8".to_owned(),
+            ..Vod::default()
+        };
+        assert!(detail.add_source(&source, &other));
+        let names: Vec<&str> = detail
+            .flags()
+            .iter()
+            .map(|flag| flag.flag.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["线路A", "线路A", "线路B", "线路C"],
+            "同名线路聚类相邻，新线路追加在后"
+        );
+        assert_eq!(detail.flag_label(0), "线路A", "主来源线路不挂来源名");
+        assert_eq!(
+            detail.flag_label(1),
+            "线路A · 乙站",
+            "其它来源线路挂来源标签"
+        );
+        assert_eq!(detail.flag_label(2), "线路B");
+        assert_eq!(
+            detail.flag_source(1).map(|item| item.site.key.as_str()),
+            Some("b")
+        );
+        assert_eq!(detail.source_count(), 2);
+        assert!(
+            !detail.add_source(&source, &other),
+            "同来源同名线路不重复添加"
+        );
+        // 选中线路后并入新来源，选中项保持不变。
+        assert!(detail.select_flag(3));
+        let more = SourceRef {
+            site: Site {
+                key: "c".to_owned(),
+                name: "丙站".to_owned(),
+                ..Site::default()
+            },
+            vod_id: "c1".to_owned(),
+        };
+        let third = Vod {
+            vod_id: "c1".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://c/1.m3u8".to_owned(),
+            ..Vod::default()
+        };
+        assert!(detail.add_source(&more, &third));
+        assert_eq!(
+            detail.selected_flag().map(|flag| flag.flag.as_str()),
+            Some("线路C"),
+            "并入新来源后选中线路不跳"
+        );
+        let names: Vec<&str> = detail
+            .flags()
+            .iter()
+            .map(|flag| flag.flag.as_str())
+            .collect();
+        assert_eq!(names, ["线路A", "线路A", "线路A", "线路B", "线路C"]);
+        assert_eq!(detail.flag_label(2), "线路A · 丙站");
+        assert_eq!(detail.flag_label(4), "线路C · 乙站");
     }
 }

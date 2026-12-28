@@ -4,11 +4,45 @@ use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
 use rune::{El, col, row};
 
-/// 列表条目的来源：点进详情与下载封面都用它；`sources` 是同名合并后的片源数。
+/// 列表条目的来源：主来源站点 + 同名合并后的全部来源（供详情页聚合线路）。
 #[derive(Debug, Clone)]
 pub struct ListOrigin {
+    /// 主来源站点：当前展示数据与默认详情请求用它。
     pub site: Site,
-    pub sources: usize,
+    /// 同一作品的全部来源（按站点去重，至少包含主来源）。
+    pub refs: Vec<pholix_core::work::SourceRef>,
+}
+
+impl ListOrigin {
+    #[must_use]
+    pub fn new(site: Site, vod_id: impl Into<String>) -> Self {
+        let vod_id = vod_id.into();
+        Self {
+            site: site.clone(),
+            refs: vec![pholix_core::work::SourceRef { site, vod_id }],
+        }
+    }
+
+    /// 同名合并后的片源数。
+    #[must_use]
+    pub fn sources(&self) -> usize {
+        self.refs.len().max(1)
+    }
+
+    fn add_ref(&mut self, site: &Site, vod_id: &str) {
+        if vod_id.trim().is_empty()
+            || self
+                .refs
+                .iter()
+                .any(|existing| existing.site.key == site.key)
+        {
+            return;
+        }
+        self.refs.push(pholix_core::work::SourceRef {
+            site: site.clone(),
+            vod_id: vod_id.to_owned(),
+        });
+    }
 }
 
 /// 列表状态；`title` 用于从分类返回时保持上下文。
@@ -100,24 +134,17 @@ impl ListState {
         self.cursor.reset(self.items.len());
     }
 
-    /// 同名影片在另一个站点再次命中：片源数加一并补齐缺失的展示字段。
-    pub fn add_source(&mut self, index: usize, other: &Vod) -> bool {
+    /// 同名影片在另一个站点再次命中：片源数加一，补齐缺失字段；
+    /// 对方数据更全时换成对方当主条目，来源站点同步换成对方站点。
+    pub fn merge_source(&mut self, index: usize, other: &Vod, other_site: &Site) -> bool {
         let (items, origins) = (&mut self.items, &mut self.origins);
         let (Some(item), Some(Some(origin))) = (items.get_mut(index), origins.get_mut(index))
         else {
             return false;
         };
-        origin.sources += 1;
-        for (target, source) in [
-            (&mut item.vod_pic, &other.vod_pic),
-            (&mut item.vod_remarks, &other.vod_remarks),
-            (&mut item.vod_year, &other.vod_year),
-            (&mut item.vod_actor, &other.vod_actor),
-            (&mut item.vod_director, &other.vod_director),
-        ] {
-            if target.is_empty() {
-                target.clone_from(source);
-            }
+        origin.add_ref(other_site, &other.vod_id);
+        if pholix_core::work::merge_vod(item, other) {
+            origin.site = other_site.clone();
         }
         true
     }
@@ -214,8 +241,8 @@ impl ListState {
                 // 用户眼里是「几个来源」：单源不标角标，同名合并后标片源数。
                 let source_label = self
                     .origin(index)
-                    .filter(|origin| origin.sources > 1)
-                    .map(|origin| pholix_ui::tf!("list.sources", ("count", &origin.sources)));
+                    .filter(|origin| origin.sources() > 1)
+                    .map(|origin| pholix_ui::tf!("list.sources", ("count", &origin.sources())));
                 pholix_ui::vod_card(
                     pholix_ui::PosterCard {
                         title: &name,
@@ -374,10 +401,11 @@ mod tests {
     }
 
     fn origin(key: &str, sources: usize) -> ListOrigin {
-        ListOrigin {
-            site: site(key),
-            sources,
+        let mut origin = ListOrigin::new(site(key), format!("{key}-0"));
+        for index in 1..sources {
+            origin.add_ref(&site(&format!("{key}-{index}")), &format!("{key}-{index}"));
         }
+        origin
     }
 
     #[test]
@@ -387,21 +415,35 @@ mod tests {
             vec![(vod("A"), origin("a", 1)), (vod("B"), origin("a", 1))],
         );
         assert_eq!(state.origin(0).unwrap().site.key, "a");
-        assert!(state.add_source(
+        assert!(state.merge_source(
             0,
             &Vod {
                 vod_remarks: "HD".to_owned(),
                 vod_year: "2026".to_owned(),
                 ..vod("A")
-            }
+            },
+            &site("b"),
         ));
-        assert!(!state.add_source(5, &vod("X")), "越界不合并");
-        assert_eq!(state.origin(0).unwrap().sources, 2);
+        assert!(!state.merge_source(5, &vod("X"), &site("b")), "越界不合并");
+        assert_eq!(state.origin(0).unwrap().sources(), 2);
         assert_eq!(state.items()[0].vod_remarks, "HD");
+        let refs: Vec<&str> = state
+            .origin(0)
+            .unwrap()
+            .refs
+            .iter()
+            .map(|source| source.site.key.as_str())
+            .collect();
+        assert_eq!(refs, ["a", "b"], "全部来源都记下来供详情页聚合线路");
+        assert_eq!(
+            state.origin(0).unwrap().site.key,
+            "b",
+            "数据更全的来源成为主条目，站点同步切换"
+        );
         state.append_sourced(vec![(vod("C"), origin("b", 3))]);
         assert_eq!(state.items().len(), 3);
         assert_eq!(state.origin(2).unwrap().site.key, "b");
-        assert_eq!(state.selected_origin().unwrap().site.key, "a");
+        assert_eq!(state.selected_origin().unwrap().site.key, "b");
         let mut rt = rune::Runtime::new(
             state,
             |state: &ListState, _cx: &mut rune::Cx<ListState>| {

@@ -60,6 +60,8 @@ impl AppState {
             browse_site_cursor: None,
             list: None,
             detail: None,
+            detail_sources: Vec::new(),
+            detail_sources_pending: None,
             picker: None,
             cover_epoch: 0,
             cover_queue: std::collections::VecDeque::new(),
@@ -799,6 +801,8 @@ impl AppState {
         self.current_site = Some(item.site.clone());
         self.current_category = None;
         self.detail = None;
+        self.detail_sources.clear();
+        self.detail_sources_pending = None;
         self.detail_back = Screen::Home;
         self.reset_covers();
         self.error = None;
@@ -1073,11 +1077,12 @@ impl AppState {
         true
     }
     pub(crate) fn open_selected_vod(&mut self) -> bool {
-        let origin_site = self
+        let origin = self
             .list
             .as_ref()
             .and_then(ListState::selected_origin)
-            .map(|origin| origin.site.clone());
+            .cloned();
+        let origin_site = origin.as_ref().map(|origin| origin.site.clone());
         let Some(site) = origin_site.or_else(|| self.current_site.clone()) else {
             return false;
         };
@@ -1092,6 +1097,15 @@ impl AppState {
         // 聚合列表里每部影片可能来自不同站点：详情、封面与历史都用它自己的来源站点。
         self.current_site = Some(site.clone());
         self.detail = None;
+        // 同一作品的其它来源：主来源详情先上屏，其它来源的线路随后并发补齐。
+        self.detail_sources_pending = None;
+        self.detail_sources = origin.map_or_else(Vec::new, |origin| {
+            origin
+                .refs
+                .into_iter()
+                .filter(|source| !(source.site.key == site.key && source.vod_id == id))
+                .collect()
+        });
         self.detail_back = if self.screen == Screen::Home {
             Screen::Home
         } else {
@@ -1309,6 +1323,7 @@ impl AppState {
                 true
             }
             Loaded::CategoryPages(pages) => self.apply_category_pages(pages),
+            Loaded::DetailSources(sources) => self.apply_loaded_detail_sources(sources),
             Loaded::Search(hits) => {
                 if self.search.is_none() {
                     return false;
@@ -1366,7 +1381,7 @@ impl AppState {
                     hit.vod,
                     ListOrigin {
                         site: hit.site,
-                        sources: hit.sources,
+                        refs: hit.refs,
                     },
                 )
             })
@@ -1375,7 +1390,7 @@ impl AppState {
             let from = list.items().len();
             list.append_sourced(new_items);
             for merged in batch.merged {
-                list.add_source(merged.index, &merged.vod);
+                list.merge_source(merged.index, &merged.vod, &merged.site);
             }
             list.set_has_more(has_more);
             self.queue_list_covers(from);
@@ -1386,7 +1401,7 @@ impl AppState {
                 .map_or_else(String::new, |category| category.type_name.clone());
             let mut list = ListState::new_sourced(title, new_items);
             for merged in batch.merged {
-                list.add_source(merged.index, &merged.vod);
+                list.merge_source(merged.index, &merged.vod, &merged.site);
             }
             list.set_has_more(has_more);
             self.list = Some(list);
@@ -1501,6 +1516,49 @@ impl AppState {
         self.detail = Some(detail);
         self.reset_covers();
         self.enqueue_cover(CoverSlot::Detail, &pic, &headers);
+        if self.detail_sources.is_empty() {
+            self.detail_sources_pending = None;
+        } else {
+            let refs = std::mem::take(&mut self.detail_sources);
+            self.detail_sources_pending = catalog::detail_many(refs, self.wake.0.clone());
+        }
+        true
+    }
+    /// 其它来源的详情到达：线路并进当前详情页，同名线路聚类并挂来源标签。
+    pub(crate) fn apply_loaded_detail_sources(
+        &mut self,
+        sources: Vec<(pholix_core::work::SourceRef, pholix_core::model::Vod)>,
+    ) -> bool {
+        if self.screen != Screen::Detail {
+            return false;
+        }
+        let Some(detail) = self.detail.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for (source, vod) in sources {
+            changed |= detail.add_source(&source, &vod);
+        }
+        changed
+    }
+    /// 选中多来源线路时把当前片源切到该线路的来源站点（起播、请求头与历史都跟着走）。
+    pub(crate) fn sync_detail_line_site(&mut self) -> bool {
+        let Some(site) = self
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag_source)
+            .map(|source| source.site.clone())
+        else {
+            return false;
+        };
+        if self
+            .current_site
+            .as_ref()
+            .is_some_and(|current| current.key == site.key)
+        {
+            return false;
+        }
+        self.current_site = Some(site);
         true
     }
     /// 播放载荷：先取地址，再按需走解析，最后起播。

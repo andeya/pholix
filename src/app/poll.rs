@@ -502,6 +502,18 @@ fn poll_page_load(state: &mut AppState) -> bool {
             }
         }
     }
+    if let Some(rx) = state.detail_sources_pending.take() {
+        match rx.try_recv() {
+            Ok(Loaded::DetailSources(sources)) => {
+                dirty |= state.apply_loaded_detail_sources(sources);
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                state.detail_sources_pending = Some(rx);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
     if state.poll_preload_job() {
         dirty = true;
     }

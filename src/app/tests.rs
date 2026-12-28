@@ -2424,10 +2424,19 @@ fn home_category_aggregates_sources_round_robin_and_dedupes() {
         .iter()
         .map(|vod| vod.vod_name.as_str())
         .collect();
-    assert_eq!(names, ["甲片", " 同名 ", "乙片"], "两站轮流取片，同名合并");
+    assert_eq!(names, ["甲片", "同名", "乙片"], "两站轮流取片，同名合并");
     let merged = list.origin(1).expect("每条都记来源");
-    assert_eq!(merged.site.key, "b", "保留先出现的主条目");
-    assert_eq!(merged.sources, 2, "同名影片累计片源数");
+    assert_eq!(
+        merged.site.key, "a",
+        "甲站的数据更全（有备注），换成甲站当主条目"
+    );
+    assert_eq!(merged.sources(), 2, "同名影片累计片源数");
+    let refs: Vec<&str> = merged
+        .refs
+        .iter()
+        .map(|source| source.site.key.as_str())
+        .collect();
+    assert_eq!(refs, ["b", "a"], "全部来源都记录下来供详情页聚合线路");
     assert_eq!(list.items()[1].vod_remarks, "HD", "合并补齐缺失字段");
     assert!(!list.has_more(), "两站都到末页，不再显示加载更多");
     // 选中乙站来的影片：详情按条目自己的来源站点走，而不是标签的首个站点。
@@ -2441,6 +2450,120 @@ fn home_category_aggregates_sources_round_robin_and_dedupes() {
         state.retry_action.as_ref(),
         Some(RetryAction::Detail { site, id }) if site.key == "b" && id == "b-3"
     ));
+}
+
+#[test]
+fn detail_merges_other_sources_lines_with_source_tags() {
+    use pholix_core::model::{Category, Vod};
+    let site_a = site("a", "甲站");
+    let site_b = site("b", "乙站");
+    let mut state = AppState::with_home(HomeState::new(vec![site_a.clone(), site_b.clone()]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![
+            catalog::FeedCategorySource {
+                site: site_a.clone(),
+                category: Category {
+                    type_id: "1".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+            },
+            catalog::FeedCategorySource {
+                site: site_b.clone(),
+                category: Category {
+                    type_id: "9".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+            },
+        ],
+    }];
+    assert!(state.home_select_tab(1));
+    state.pending = None;
+    assert!(state.apply_loaded(Loaded::CategoryPages(vec![
+        catalog::CategoryPage {
+            index: 0,
+            page: 1,
+            result: Ok(VodResult {
+                list: vec![Vod {
+                    vod_id: "a-1".to_owned(),
+                    vod_name: "同名".to_owned(),
+                    vod_remarks: "HD".to_owned(),
+                    ..Vod::default()
+                }],
+                pagecount: Some(1),
+                ..VodResult::default()
+            }),
+        },
+        catalog::CategoryPage {
+            index: 1,
+            page: 1,
+            result: Ok(VodResult {
+                list: vec![Vod {
+                    vod_id: "b-1".to_owned(),
+                    vod_name: "同名".to_owned(),
+                    ..Vod::default()
+                }],
+                pagecount: Some(1),
+                ..VodResult::default()
+            }),
+        },
+    ])));
+    // 打开详情：主来源为数据更全的甲站，乙站作为其它来源随后并发补齐线路。
+    assert!(state.open_selected_vod());
+    assert_eq!(state.screen, Screen::Detail);
+    assert_eq!(
+        state.current_site.as_ref().map(|site| site.key.as_str()),
+        Some("a")
+    );
+    state.pending = None;
+    assert!(state.apply_loaded(Loaded::Detail {
+        vod: Box::new(Vod {
+            vod_id: "a-1".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8".to_owned(),
+            ..Vod::default()
+        }),
+        danmaku: Vec::new(),
+    }));
+    assert!(state.detail_sources_pending.is_some(), "其它来源详情在途");
+    state.detail_sources_pending = None;
+    let b_source = pholix_core::work::SourceRef {
+        site: site_b.clone(),
+        vod_id: "b-1".to_owned(),
+    };
+    assert!(state.apply_loaded_detail_sources(vec![(
+        b_source,
+        Vod {
+            vod_id: "b-1".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://b/1.m3u8$$$第1集$https://b/2.m3u8".to_owned(),
+            ..Vod::default()
+        },
+    )]));
+    let detail = state.detail.as_ref().expect("详情");
+    assert_eq!(detail.flags().len(), 3);
+    assert_eq!(detail.flag_label(0), "线路A");
+    assert_eq!(detail.flag_label(1), "线路A · 乙站");
+    assert_eq!(detail.flag_label(2), "线路B · 乙站");
+    // 选中乙站线路：当前片源切到乙站，起播与请求头跟着走。
+    assert!(state.apply_tap(pholix_ui::Tap::Flag(1)));
+    assert_eq!(
+        state.current_site.as_ref().map(|site| site.key.as_str()),
+        Some("b")
+    );
+    assert_eq!(
+        state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag_source)
+            .map(|source| source.site.key.as_str()),
+        Some("b")
+    );
 }
 
 #[test]

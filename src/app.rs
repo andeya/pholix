@@ -391,6 +391,10 @@ pub struct AppState {
     browse_site_cursor: Option<usize>,
     list: Option<ListState>,
     detail: Option<DetailState>,
+    /// 当前作品除主来源外的其它来源：详情页用来聚合多来源线路。
+    detail_sources: Vec<pholix_core::work::SourceRef>,
+    /// 其它来源详情在途请求。
+    detail_sources_pending: Option<Receiver<Loaded>>,
     picker: Option<PickerKind>,
     /// 递增后旧封面结果全部丢弃，避免换页后把图贴到新列表的同一下标。
     cover_epoch: u64,
@@ -1174,9 +1178,19 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                                 vod_year: year.to_owned(),
                                 ..Vod::default()
                             },
-                            ListOrigin {
-                                site: site.clone(),
-                                sources,
+                            {
+                                let mut origin = ListOrigin::new(site.clone(), index.to_string());
+                                for extra in 1..sources {
+                                    origin.refs.push(pholix_core::work::SourceRef {
+                                        site: Site {
+                                            key: format!("{}-{extra}", site.key),
+                                            name: format!("示例站点{extra}"),
+                                            ..site.clone()
+                                        },
+                                        vod_id: index.to_string(),
+                                    });
+                                }
+                                origin
                             },
                         )
                     };

@@ -186,10 +186,7 @@ fn key_down_pages(state: &mut AppState) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_episode_vertical(true)),
-            Some(PickerKind::Flag) => state
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.move_flag(true)),
+            Some(PickerKind::Flag) => move_detail_flag(state, true),
             None => false,
         },
     }
@@ -279,10 +276,7 @@ fn key_up_pages(state: &mut AppState) -> bool {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.move_episode_vertical(false)),
-            Some(PickerKind::Flag) => state
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.move_flag(false)),
+            Some(PickerKind::Flag) => move_detail_flag(state, false),
             None => false,
         },
     }
@@ -396,20 +390,26 @@ fn key_horizontal_browse(state: &mut AppState, dir: Dir) -> bool {
     }
     state.browse.move_value(false)
 }
-/// 详情页的线路切换。
-fn key_horizontal_flag(state: &mut AppState, dir: Dir) -> bool {
-    state
+/// 换线路后同步当前片源站点（多来源线路时起播、请求头与历史跟着走）。
+fn move_detail_flag(state: &mut AppState, forward: bool) -> bool {
+    if !state
         .detail
         .as_mut()
-        .is_some_and(|detail| detail.move_flag(dir.is_next()))
+        .is_some_and(|detail| detail.move_flag(forward))
+    {
+        return false;
+    }
+    state.sync_detail_line_site();
+    true
+}
+/// 详情页的线路切换。
+fn key_horizontal_flag(state: &mut AppState, dir: Dir) -> bool {
+    move_detail_flag(state, dir.is_next())
 }
 /// 选集浮层：线路页左右换线路；选集页按网格左右移动一集。
 fn key_horizontal_picker(state: &mut AppState, dir: Dir) -> bool {
     match state.picker {
-        Some(PickerKind::Flag) => state
-            .detail
-            .as_mut()
-            .is_some_and(|detail| detail.move_flag(dir.is_next())),
+        Some(PickerKind::Flag) => move_detail_flag(state, dir.is_next()),
         Some(PickerKind::Episode) => state
             .detail
             .as_mut()

@@ -254,10 +254,17 @@ impl AppState {
             pholix_ui::Tap::DetailPlotToggle => {
                 self.detail.as_mut().is_some_and(DetailState::toggle_plot)
             }
-            pholix_ui::Tap::Flag(index) => self
-                .detail
-                .as_mut()
-                .is_some_and(|detail| detail.select_flag(index)),
+            pholix_ui::Tap::Flag(index) => {
+                if !self
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.select_flag(index))
+                {
+                    return false;
+                }
+                self.sync_detail_line_site();
+                true
+            }
             pholix_ui::Tap::Episode(index) => {
                 self.detail
                     .as_mut()
@@ -393,6 +400,7 @@ impl AppState {
                     return false;
                 };
                 let _ = detail.select_flag(index);
+                self.sync_detail_line_site();
                 // 选集浮层里的线路标签只切换线路，留在浮层里继续挑剧集。
                 if self.picker == Some(PickerKind::Episode) {
                     return true;

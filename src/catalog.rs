@@ -45,6 +45,8 @@ pub enum Loaded {
     Search(Vec<SearchHit>),
     /// 分类聚合的一轮站点分页结果：每个来源一项，失败也带回由聚合器决定重试。
     CategoryPages(Vec<CategoryPage>),
+    /// 同一作品其它来源的详情：详情页用来聚合多来源线路。
+    DetailSources(Vec<(pholix_core::work::SourceRef, Vod)>),
     /// JSON 解析服务返回的真实播放地址。
     Parsed {
         url: String,
@@ -313,10 +315,7 @@ fn feed_shelves_for_site(site: &Site) -> (Vec<FeedShelf>, Vec<FeedCategory>) {
     (shelves, categories)
 }
 
-/// 首页分类标签总数上限。
-pub const FEED_CATEGORY_TAB_LIMIT: usize = 12;
-
-/// 单站点进入首页分类标签的分类：可用且不重名，最多 [`FEED_CATEGORY_TAB_LIMIT`] 个。
+/// 单站点进入首页分类标签的分类：可用且不重名，数量不设上限（标签条横向滚动）。
 #[cfg(not(target_arch = "wasm32"))]
 fn site_feed_categories(
     site: &Site,
@@ -324,9 +323,6 @@ fn site_feed_categories(
 ) -> Vec<FeedCategory> {
     let mut tabs: Vec<FeedCategory> = Vec::new();
     for category in categories {
-        if tabs.len() >= FEED_CATEGORY_TAB_LIMIT {
-            break;
-        }
         let name = category.type_name.trim();
         if category.type_id.trim().is_empty()
             || name.is_empty()
@@ -345,7 +341,7 @@ fn site_feed_categories(
     tabs
 }
 
-/// 合并各站点的分类标签：同名分类合并来源（不丢弃后来站点），按常见分类顺序稳定排序，总量封顶。
+/// 合并各站点的分类标签：同名分类合并来源（不丢弃后来站点），按常见分类顺序稳定排序，不设总量上限。
 fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedCategory>) {
     for mut category in incoming {
         let name = category.name.trim().to_owned();
@@ -384,7 +380,6 @@ fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedC
             .cmp(&category_rank(&b.name))
             .then_with(|| a.name.cmp(&b.name))
     });
-    categories.truncate(FEED_CATEGORY_TAB_LIMIT);
 }
 
 /// 分类标签排序：常见视频分类排前面，其余按名称稳定排列。
@@ -501,14 +496,19 @@ fn merge_feed_shelves(shelves: &mut Vec<FeedShelf>, incoming: Vec<FeedShelf>) {
             if target.items.len() >= FEED_ITEM_LIMIT {
                 break;
             }
-            let name = item.vod.vod_name.trim().to_lowercase();
-            if name.is_empty()
-                || item.vod.vod_id.trim().is_empty()
-                || target
-                    .items
-                    .iter()
-                    .any(|existing| existing.vod.vod_name.trim().to_lowercase() == name)
+            if item.vod.vod_id.trim().is_empty()
+                || pholix_core::work::title_key(&item.vod.vod_name).is_empty()
             {
+                continue;
+            }
+            if let Some(existing) = target
+                .items
+                .iter_mut()
+                .find(|existing| pholix_core::work::same_work(&existing.vod, &item.vod))
+            {
+                if pholix_core::work::merge_vod(&mut existing.vod, &item.vod) {
+                    existing.site = item.site.clone();
+                }
                 continue;
             }
             target.items.push(item);
@@ -547,19 +547,23 @@ impl CategorySource {
     }
 }
 
-/// 分类聚合的一条新影片：来自哪个站点、同名合并后有几个片源。
+/// 分类聚合的一条新影片：主来源、同名合并后的片源数与全部来源。
 #[derive(Debug, Clone)]
 pub struct CategoryHit {
     pub vod: Vod,
     pub site: Site,
     pub sources: usize,
+    /// 同一作品的全部来源（按站点去重），详情页用它聚合线路。
+    pub refs: Vec<pholix_core::work::SourceRef>,
 }
 
-/// 同名影片在另一个站点再次命中：按列表下标补齐展示字段并累加片源数。
+/// 同名影片在另一个站点再次命中：按列表下标合并片源数、补齐字段，
+/// 对方数据更全时把主条目换成对方并更新来源站点。
 #[derive(Debug, Clone)]
 pub struct CategoryMerge {
     pub index: usize,
     pub vod: Vod,
+    pub site: Site,
 }
 
 /// 一轮站点分页应用后的产出。
@@ -610,7 +614,8 @@ struct CategoryCursor {
 #[derive(Debug, Default)]
 pub struct CategoryFeed {
     cursors: Vec<CategoryCursor>,
-    seen: std::collections::HashMap<String, usize>,
+    /// 片名归一化键 → 已出现作品的 `(年份, 列表下标)`；同名不同年并存。
+    seen: std::collections::HashMap<String, Vec<(Option<i32>, usize)>>,
     emitted: usize,
 }
 
@@ -761,55 +766,62 @@ impl CategoryFeed {
     }
 
     fn ingest(&mut self, cursor: usize, vod: Vod, batch: &mut CategoryBatch) {
-        let key = title_key(&vod.vod_name);
+        let key = pholix_core::work::title_key(&vod.vod_name);
         if key.is_empty() {
             return;
         }
-        if let Some(&existing) = self.seen.get(&key) {
+        let year = pholix_core::work::year(&vod);
+        let existing = self.seen.get(&key).and_then(|entries| {
+            entries
+                .iter()
+                .find(|(entry_year, _)| pholix_core::work::years_compatible(*entry_year, year))
+                .map(|(_, index)| *index)
+        });
+        let site = self.cursors[cursor].source.site.clone();
+        if let Some(existing) = existing {
             let base = self.emitted - batch.items.len();
             if existing >= base {
                 let item = &mut batch.items[existing - base];
-                item.sources += 1;
-                fill_missing(&mut item.vod, &vod);
+                let vod_id = vod.vod_id.clone();
+                if !item.refs.iter().any(|source| source.site.key == site.key) {
+                    item.refs.push(pholix_core::work::SourceRef {
+                        site: site.clone(),
+                        vod_id,
+                    });
+                    item.sources += 1;
+                }
+                if pholix_core::work::merge_vod(&mut item.vod, &vod) {
+                    item.site = site;
+                    let new_year = pholix_core::work::year(&item.vod);
+                    if let Some(entries) = self.seen.get_mut(&key)
+                        && let Some(entry) =
+                            entries.iter_mut().find(|(_, index)| *index == existing)
+                    {
+                        entry.0 = new_year;
+                    }
+                }
             } else {
                 batch.merged.push(CategoryMerge {
                     index: existing,
                     vod,
+                    site,
                 });
             }
             return;
         }
         let index = self.emitted;
         self.emitted += 1;
-        self.seen.insert(key, index);
+        self.seen.entry(key).or_default().push((year, index));
+        let refs = vec![pholix_core::work::SourceRef {
+            site: site.clone(),
+            vod_id: vod.vod_id.clone(),
+        }];
         batch.items.push(CategoryHit {
             vod,
-            site: self.cursors[cursor].source.site.clone(),
+            site,
             sources: 1,
+            refs,
         });
-    }
-}
-
-/// 片名归一化：去空白并小写（与搜索合并同一口径）。
-fn title_key(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !ch.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// 同名合并时补齐主条目缺失的展示字段，不覆盖已有值。
-fn fill_missing(primary: &mut Vod, other: &Vod) {
-    for (target, source) in [
-        (&mut primary.vod_pic, &other.vod_pic),
-        (&mut primary.vod_remarks, &other.vod_remarks),
-        (&mut primary.vod_year, &other.vod_year),
-        (&mut primary.vod_actor, &other.vod_actor),
-        (&mut primary.vod_director, &other.vod_director),
-    ] {
-        if target.is_empty() {
-            target.clone_from(source);
-        }
     }
 }
 
@@ -859,25 +871,29 @@ fn fetch_category_request(request: CategoryRequest) -> CategoryPage {
     }
 }
 
+/// 同步取详情载荷。
+fn detail_sync(site: &Site, id: &str) -> Result<VodResult, pholix_spider::SpiderError> {
+    if pholix_spider::plain::is_spider(site) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            return js_spider::detail(site, id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err(pholix_spider::SpiderError::new(
+                "Web 宿主暂不支持 JS 插件站点",
+            ));
+        }
+    }
+    let site = request_site(site.clone());
+    let query = pholix_spider::plain::detail_query(&site, id)?;
+    with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))
+}
+
 /// 详情；载荷里没有 `list` 时返回空详情错误。
 pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
-        let result = if pholix_spider::plain::is_spider(&site) {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                js_spider::detail(&site, &id)?
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                return Err(pholix_spider::SpiderError::new(
-                    "Web 宿主暂不支持 JS 插件站点",
-                ));
-            }
-        } else {
-            let site = request_site(site);
-            let query = pholix_spider::plain::detail_query(&site, &id)?;
-            with_client(|client| pholix_spider::plain::fetch_result(client, &query, &site))?
-        };
+        let result = detail_sync(&site, &id)?;
         let vod = result
             .list
             .into_iter()
@@ -887,6 +903,43 @@ pub fn detail(site: Site, id: String, wake: Option<Waker>) -> Option<Receiver<Lo
             vod: Box::new(vod),
             danmaku: result.danmaku,
         })
+    })
+}
+
+/// 并发拉取同一作品其它来源的详情；单来源失败跳过，不影响主来源。
+pub fn detail_many(
+    refs: Vec<pholix_core::work::SourceRef>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = refs
+                .into_iter()
+                .map(|source| {
+                    scope.spawn(move || {
+                        let result =
+                            guarded(|| None, || detail_sync(&source.site, &source.vod_id).ok())?;
+                        let vod = result.list.into_iter().next()?;
+                        Some((source, vod))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok().flatten())
+                .collect::<Vec<_>>()
+        });
+        #[cfg(target_arch = "wasm32")]
+        let results = refs
+            .into_iter()
+            .filter_map(|source| {
+                let result = detail_sync(&source.site, &source.vod_id).ok()?;
+                let vod = result.list.into_iter().next()?;
+                Some((source, vod))
+            })
+            .collect::<Vec<_>>();
+        Ok(Loaded::DetailSources(results))
     })
 }
 
@@ -3558,7 +3611,7 @@ mod feed_tests {
     }
 
     #[test]
-    fn merge_categories_dedupes_orders_by_common_names_and_caps() {
+    fn merge_categories_dedupes_orders_by_common_names_without_cap() {
         let mut tabs = Vec::new();
         merge_feed_categories(
             &mut tabs,
@@ -3598,7 +3651,7 @@ mod feed_tests {
             .map(|index| feed_category(&format!("分类{index:02}"), "a", &format!("t{index}")))
             .collect();
         merge_feed_categories(&mut many, incoming);
-        assert_eq!(many.len(), FEED_CATEGORY_TAB_LIMIT);
+        assert_eq!(many.len(), 30, "分类标签不设数量上限，排版靠横向滚动自适应");
     }
 
     fn feed_vod(id: &str, name: &str) -> Vod {
@@ -3785,6 +3838,37 @@ mod feed_tests {
             .collect();
         assert_eq!(merged, [(0, "x"), (1, "Y")], "重复命中指回已有下标");
         assert!(!feed.has_more());
+    }
+
+    #[test]
+    fn category_feed_treats_same_name_different_year_as_distinct_and_prefers_richer() {
+        let mut feed = CategoryFeed::new(vec![feed_source("a", "1")]);
+        let mut first = feed_vod("a-1", "同名");
+        first.vod_year = "2024".to_owned();
+        let mut other_year = feed_vod("a-2", "同名");
+        other_year.vod_year = "2025".to_owned();
+        let mut richer = feed_vod("a-3", "同名");
+        richer.vod_remarks = "HD".to_owned();
+        richer.vod_pic = "https://example.test/p.jpg".to_owned();
+        let batch = feed.accept(
+            vec![ok_page(0, 1, vec![first, other_year, richer], Some(1))],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert_eq!(
+            batch.items.len(),
+            2,
+            "同名不同年是两部作品，缺年份的并入先出现的 2024"
+        );
+        assert_eq!(batch.items[0].sources, 1, "同一站点重复只算一个片源");
+        assert_eq!(batch.items[0].vod.vod_id, "a-3", "数据更全的条目当主条目");
+        assert_eq!(batch.items[0].vod.vod_remarks, "HD");
+        assert_eq!(
+            batch.items[0].vod.vod_year, "2024",
+            "主条目从旧主条目补全年份"
+        );
+        assert_eq!(batch.items[0].refs.len(), 1);
+        assert_eq!(batch.items[1].vod.vod_year, "2025");
+        assert_eq!(batch.items[1].sources, 1);
     }
 
     #[test]
