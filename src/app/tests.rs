@@ -8697,7 +8697,7 @@ fn fixture_site_ui_click_matrix() {
         rt.state.settings.page(),
         pholix_feature_settings::SettingsPage::Main
     );
-    rt.click("settings-group-1");
+    rt.click("settings-group-2");
     rt.frame(0.1);
     assert_eq!(
         rt.state.settings.page(),

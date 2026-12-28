@@ -614,31 +614,37 @@ const ROW_CHECK_UPDATE: usize = 44;
 const ROW_SOURCES: usize = 45;
 const ROW_LICENSE: usize = 46;
 
-/// 设置一级分组：一级只有这四行，设置项按组进入子页（两层，不再嵌套「高级」）。
+/// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
     #[default]
     Main,
-    /// 播放与字幕：播放行为、画面/字幕/弹幕样式、字体、翻译语言与弹幕匹配。
+    /// 播放偏好：播放行为、画面比例、字幕/弹幕样式。
     Playback,
-    /// 内容源：片源管理、配置地址、直播、字幕/弹幕源与翻译服务。
+    /// 字幕与弹幕：字体、翻译、弹幕匹配与字幕/弹幕源。
+    Subtitles,
+    /// 内容源：片源管理、配置地址、插件与 User-Agent。
     Sources,
-    /// 数据与同步：备份恢复、清空记录与无痕。
+    /// 直播：切台、换线与启动进入直播。
+    Live,
+    /// 数据与备份：备份恢复、清空记录与无痕。
     Data,
-    /// 通用：主题、语言、投屏与遥控、更新、插件与 User-Agent。
+    /// 外观与通用：主题、语言、投屏与遥控、更新与许可。
     About,
 }
 
 /// 一级分组的页序：下标即 `Tap::SettingsGroup` 的索引。
-const MAIN_PAGES: [SettingsPage; 4] = [
+const MAIN_PAGES: [SettingsPage; 6] = [
     SettingsPage::Playback,
+    SettingsPage::Subtitles,
     SettingsPage::Sources,
+    SettingsPage::Live,
     SettingsPage::Data,
     SettingsPage::About,
 ];
 
-/// 播放与字幕组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式 → 字体与翻译 → 弹幕匹配。
-const PAGE_PLAYBACK: [usize; 21] = [
+/// 播放偏好组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式。
+const PAGE_PLAYBACK: [usize; 13] = [
     ROW_DANMAKU,
     ROW_SUBTITLE,
     ROW_SPEED,
@@ -652,32 +658,42 @@ const PAGE_PLAYBACK: [usize; 21] = [
     ROW_DANMAKU_SCROLL,
     ROW_DANMAKU_TOP,
     ROW_DANMAKU_BOTTOM,
+];
+
+/// 字幕与弹幕组：字体 → 翻译 → 弹幕匹配 → 字幕/弹幕源与密钥。
+const PAGE_SUBTITLES: [usize; 12] = [
     ROW_SUBTITLE_FONT,
     ROW_SUBTITLE_FONT_RESET,
     ROW_DANMAKU_FONT,
     ROW_DANMAKU_FONT_RESET,
     ROW_TRANSLATE_LANG,
+    ROW_TRANSLATION_SERVICES,
     ROW_DANMAKU_LOAD,
     ROW_DANMAKU_AUTO,
     ROW_DANMAKU_SPIDER_FIRST,
+    ROW_DANMAKU_API,
+    ROW_SUBTITLE_SITES,
+    ROW_SUBTITLE_KEYS,
 ];
 
-/// 内容源组：片源与配置 → 直播 → 字幕/弹幕源与翻译服务。
-const PAGE_SOURCES: [usize; 11] = [
+/// 内容源组：片源与配置 → 插件 → User-Agent。
+const PAGE_SOURCES: [usize; 5] = [
     ROW_SOURCES,
     ROW_RELOAD_CONFIG,
     ROW_CONFIG_URL,
+    ROW_PLUGINS,
+    ROW_USER_AGENT,
+];
+
+/// 直播组：切台、换线与启动进入直播。
+const PAGE_LIVE: [usize; 4] = [
     ROW_LIVE_ACROSS,
     ROW_LIVE_CHANGE,
     ROW_LIVE_INVERT,
     ROW_BOOT_LIVE,
-    ROW_SUBTITLE_SITES,
-    ROW_SUBTITLE_KEYS,
-    ROW_TRANSLATION_SERVICES,
-    ROW_DANMAKU_API,
 ];
 
-/// 数据与同步组：只有数据本身（备份、清空、无痕）。
+/// 数据与备份组：只有数据本身（备份、清空、无痕）。
 const PAGE_DATA: [usize; 5] = [
     ROW_EXPORT_BACKUP,
     ROW_IMPORT_BACKUP,
@@ -686,8 +702,8 @@ const PAGE_DATA: [usize; 5] = [
     ROW_INCOGNITO,
 ];
 
-/// 通用组：外观与语言、投屏与遥控、更新、插件、User-Agent。
-const PAGE_ABOUT: [usize; 10] = [
+/// 外观与通用组：外观与语言、投屏与遥控、更新、许可。
+const PAGE_ABOUT: [usize; 8] = [
     ROW_THEME,
     ROW_LANGUAGE,
     ROW_CAST,
@@ -695,8 +711,6 @@ const PAGE_ABOUT: [usize; 10] = [
     ROW_REMOTE,
     ROW_AUTO_UPDATE,
     ROW_CHECK_UPDATE,
-    ROW_PLUGINS,
-    ROW_USER_AGENT,
     ROW_LICENSE,
 ];
 
@@ -705,7 +719,9 @@ fn rows_of(page: SettingsPage) -> &'static [usize] {
     match page {
         SettingsPage::Main => &[],
         SettingsPage::Playback => &PAGE_PLAYBACK,
+        SettingsPage::Subtitles => &PAGE_SUBTITLES,
         SettingsPage::Sources => &PAGE_SOURCES,
+        SettingsPage::Live => &PAGE_LIVE,
         SettingsPage::Data => &PAGE_DATA,
         SettingsPage::About => &PAGE_ABOUT,
     }
@@ -724,7 +740,9 @@ fn page_len(page: SettingsPage) -> usize {
 fn page_of_row(row: usize) -> Option<SettingsPage> {
     [
         SettingsPage::Playback,
+        SettingsPage::Subtitles,
         SettingsPage::Sources,
+        SettingsPage::Live,
         SettingsPage::Data,
         SettingsPage::About,
     ]
@@ -737,7 +755,9 @@ fn page_label(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::Main => pholix_ui::t!("settings.title"),
         SettingsPage::Playback => pholix_ui::t!("settings.group_playback"),
+        SettingsPage::Subtitles => pholix_ui::t!("settings.group_subtitles"),
         SettingsPage::Sources => pholix_ui::t!("settings.group_sources"),
+        SettingsPage::Live => pholix_ui::t!("settings.group_live"),
         SettingsPage::Data => pholix_ui::t!("settings.group_data"),
         SettingsPage::About => pholix_ui::t!("settings.group_about"),
     }
@@ -786,7 +806,7 @@ impl SettingsState {
         rows_of(self.page).get(self.cursor.index()).copied()
     }
 
-    /// 进入第 `index` 个一级分组（0 播放与字幕、1 内容源、2 数据与同步、3 关于）。
+    /// 进入第 `index` 个一级分组（0 播放偏好、1 字幕与弹幕、2 内容源、3 直播、4 数据与备份、5 外观与通用）。
     pub fn open_group(&mut self, index: usize) -> bool {
         let Some(page) = MAIN_PAGES.get(index).copied() else {
             return false;
@@ -1718,7 +1738,7 @@ impl SettingsState {
         pholix_ui::page(page_label(self.page), theme, body)
     }
 
-    /// 一级设置：四个分组入口（播放与字幕 / 内容源 / 数据与同步 / 关于）。
+    /// 一级设置：六个分组入口（播放偏好 / 字幕与弹幕 / 内容源 / 直播 / 数据与备份 / 外观与通用）。
     fn main_view(&self, theme: &pholix_ui::Theme) -> El {
         let selected = self.cursor.selected();
         let mut body = col().w_full().gap(8.0);
@@ -3583,28 +3603,28 @@ mod tests {
     }
 
     #[test]
-    fn main_page_lists_four_groups_and_enter_opens_one() {
+    fn main_page_lists_six_groups_and_enter_opens_one() {
         let mut state = SettingsState::new(Settings::default());
         assert_eq!(state.page(), SettingsPage::Main);
         assert!(state.move_down());
         assert!(state.move_down());
         assert!(state.activate());
-        assert_eq!(state.page(), SettingsPage::Data);
+        assert_eq!(state.page(), SettingsPage::Sources);
         assert!(state.cursor_row().is_some());
         assert!(state.back_page());
         assert_eq!(state.page(), SettingsPage::Main);
         assert!(!state.back_page(), "一级再返回交给外壳");
-        assert!(state.open_group(1));
+        assert!(state.open_group(2));
         assert_eq!(state.page(), SettingsPage::Sources);
         assert!(state.activate());
         assert_eq!(state.take_action(), Some(SettingsAction::Sources));
-        assert!(!state.open_group(4), "越界分组被拒绝");
+        assert!(!state.open_group(6), "越界分组被拒绝");
     }
 
     #[test]
     fn every_row_lands_in_exactly_one_group_without_nested_pages() {
         let mut state = SettingsState::new(Settings::default());
-        // 四组两层：不再有「高级」子页；返回一次就回到一级。
+        // 六组两层：不再有「高级」子页；返回一次就回到一级。
         for (group, page) in MAIN_PAGES.into_iter().enumerate() {
             assert!(state.open_group(group));
             assert_eq!(state.page(), page);
@@ -3620,9 +3640,9 @@ mod tests {
         assert_eq!(state.page(), SettingsPage::Sources);
         assert_eq!(state.cursor_row(), Some(ROW_CONFIG_URL));
         assert!(state.select(ROW_USER_AGENT));
-        assert_eq!(state.page(), SettingsPage::About);
+        assert_eq!(state.page(), SettingsPage::Sources);
         assert!(state.select(ROW_SUBTITLE_FONT));
-        assert_eq!(state.page(), SettingsPage::Playback);
+        assert_eq!(state.page(), SettingsPage::Subtitles);
         assert!(state.select(ROW_CAST));
         assert_eq!(state.page(), SettingsPage::About);
         assert!(state.select(ROW_INCOGNITO));
@@ -3631,7 +3651,7 @@ mod tests {
 
     #[test]
     fn groups_follow_the_same_mental_model_as_their_labels() {
-        // 播放与字幕：只放播放/画面/字幕/弹幕/字体/翻译语言与弹幕匹配。
+        // 播放偏好：播放行为与画面/字幕/弹幕样式。
         for row in [
             ROW_DANMAKU,
             ROW_SUBTITLE,
@@ -3646,32 +3666,46 @@ mod tests {
             ROW_DANMAKU_SCROLL,
             ROW_DANMAKU_TOP,
             ROW_DANMAKU_BOTTOM,
-            ROW_SUBTITLE_FONT,
-            ROW_DANMAKU_FONT,
-            ROW_TRANSLATE_LANG,
-            ROW_DANMAKU_LOAD,
-            ROW_DANMAKU_AUTO,
-            ROW_DANMAKU_SPIDER_FIRST,
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::Playback), "row {row}");
         }
-        // 内容源：片源与配置、直播、字幕/弹幕源与翻译服务。
+        // 字幕与弹幕：字体、翻译、弹幕匹配与字幕/弹幕源。
+        for row in [
+            ROW_SUBTITLE_FONT,
+            ROW_SUBTITLE_FONT_RESET,
+            ROW_DANMAKU_FONT,
+            ROW_DANMAKU_FONT_RESET,
+            ROW_TRANSLATE_LANG,
+            ROW_TRANSLATION_SERVICES,
+            ROW_DANMAKU_LOAD,
+            ROW_DANMAKU_AUTO,
+            ROW_DANMAKU_SPIDER_FIRST,
+            ROW_DANMAKU_API,
+            ROW_SUBTITLE_SITES,
+            ROW_SUBTITLE_KEYS,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::Subtitles), "row {row}");
+        }
+        // 内容源：片源与配置、插件、User-Agent。
         for row in [
             ROW_SOURCES,
             ROW_RELOAD_CONFIG,
             ROW_CONFIG_URL,
+            ROW_PLUGINS,
+            ROW_USER_AGENT,
+        ] {
+            assert_eq!(page_of_row(row), Some(SettingsPage::Sources), "row {row}");
+        }
+        // 直播：切台、换线与启动进入直播。
+        for row in [
             ROW_LIVE_ACROSS,
             ROW_LIVE_CHANGE,
             ROW_LIVE_INVERT,
             ROW_BOOT_LIVE,
-            ROW_SUBTITLE_SITES,
-            ROW_SUBTITLE_KEYS,
-            ROW_TRANSLATION_SERVICES,
-            ROW_DANMAKU_API,
         ] {
-            assert_eq!(page_of_row(row), Some(SettingsPage::Sources), "row {row}");
+            assert_eq!(page_of_row(row), Some(SettingsPage::Live), "row {row}");
         }
-        // 数据与同步：只有数据。
+        // 数据与备份：只有数据。
         for row in [
             ROW_EXPORT_BACKUP,
             ROW_IMPORT_BACKUP,
@@ -3681,7 +3715,7 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::Data), "row {row}");
         }
-        // 通用：外观语言、投屏遥控、更新、插件、UA。
+        // 外观与通用：主题语言、投屏遥控、更新、许可。
         for row in [
             ROW_THEME,
             ROW_LANGUAGE,
@@ -3690,8 +3724,6 @@ mod tests {
             ROW_REMOTE,
             ROW_AUTO_UPDATE,
             ROW_CHECK_UPDATE,
-            ROW_PLUGINS,
-            ROW_USER_AGENT,
             ROW_LICENSE,
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
@@ -3707,7 +3739,7 @@ mod tests {
     }
 
     #[test]
-    fn main_view_shows_only_the_four_groups() {
+    fn main_view_shows_only_the_six_groups() {
         fn render(
             state: &(SettingsState, pholix_ui::Taps),
             _cx: &mut rune::Cx<(SettingsState, pholix_ui::Taps)>,
@@ -3720,10 +3752,10 @@ mod tests {
         );
         let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
-        for index in 0..4 {
+        for index in 0..6 {
             assert!(rt.find(&format!("settings-group-{index}")).is_some());
         }
-        assert!(rt.find("setting-0").is_none(), "一级不直接展示 45 个设置项");
+        assert!(rt.find("setting-0").is_none(), "一级不直接展示 47 个设置项");
         rt.click("settings-group-1");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::SettingsGroup(1)]);
     }

@@ -1634,6 +1634,11 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             ("settings-group", |s: &mut AppState| {
                 s.open_settings();
+                s.settings.open_group(0);
+            }),
+            // 字幕与弹幕子页：字体、翻译、弹幕匹配与字幕/弹幕源。
+            ("settings-subtitles", |s: &mut AppState| {
+                s.open_settings();
                 s.settings.open_group(1);
             }),
             ("config", |s: &mut AppState| {
