@@ -254,6 +254,10 @@ impl AppState {
             pholix_ui::Tap::DetailPlotToggle => {
                 self.detail.as_mut().is_some_and(DetailState::toggle_plot)
             }
+            pholix_ui::Tap::DetailLineMenu => self
+                .detail
+                .as_mut()
+                .is_some_and(DetailState::toggle_line_menu),
             pholix_ui::Tap::Flag(index) => {
                 if !self
                     .detail

@@ -1264,6 +1264,14 @@ impl AppState {
     /// 有额外收尾的页面：网页、弹窗、播放、搜索弹幕、更新。
     pub(crate) fn back_leave(&mut self) -> bool {
         self.cancel_request();
+        if self.screen == Screen::Detail
+            && self
+                .detail
+                .as_mut()
+                .is_some_and(DetailState::close_line_menu)
+        {
+            return true;
+        }
         match self.screen {
             Screen::Home => false,
             Screen::Web => self.close_web(),

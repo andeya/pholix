@@ -1141,6 +1141,8 @@ pub enum Tap {
     DetailFavorite,
     /// 详情页简介展开/收起。
     DetailPlotToggle,
+    /// 详情页线路下拉展开/收起。
+    DetailLineMenu,
     /// 当前文本编辑页/密钥页/翻译服务编辑页的「保存」。
     SaveEdit,
     Category(usize),

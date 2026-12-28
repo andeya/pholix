@@ -1050,6 +1050,56 @@ fn demo_player_detail(s: &mut AppState) {
     s.player_back = Screen::Detail;
 }
 
+/// 长剧集 + 多来源线路详情页：验证线路下拉（收起/展开）与剧集/范围表格。
+fn demo_long_detail(s: &mut AppState, open_lines: bool) {
+    let episodes: Vec<String> = (1..=670)
+        .map(|index| format!("第{index}集$https://example.com/{index}.m3u8"))
+        .collect();
+    let mut detail = DetailState::new(pholix_core::model::Vod {
+        vod_id: "long".to_owned(),
+        vod_name: "无上神帝".to_owned(),
+        vod_year: "2020".to_owned(),
+        vod_area: "大陆".to_owned(),
+        vod_remarks: "更新第670集".to_owned(),
+        type_name: "国产动漫".to_owned(),
+        vod_director: "示例导演".to_owned(),
+        vod_actor: "示例主演".to_owned(),
+        vod_content: "少年叶尘身怀神帝血脉，一路修行成长，最终登临神帝之位。".to_owned(),
+        vod_play_from: "线路A$$$线路B".to_owned(),
+        vod_play_url: format!(
+            "{}$$$第1集$https://example.com/b1.m3u8#第2集$https://example.com/b2.m3u8",
+            episodes.join("#")
+        ),
+        ..pholix_core::model::Vod::default()
+    });
+    detail.set_primary_source("示例站点甲");
+    assert!(detail.add_source(
+        &pholix_core::work::SourceRef {
+            site: Site {
+                key: "b".to_owned(),
+                name: "示例站点乙".to_owned(),
+                ..Site::default()
+            },
+            vod_id: "long-b".to_owned(),
+        },
+        &pholix_core::model::Vod {
+            vod_id: "long-b".to_owned(),
+            vod_name: "无上神帝".to_owned(),
+            vod_play_from: "线路A$$$线路C".to_owned(),
+            vod_play_url: "第1集$https://example.com/c1.m3u8#第2集$https://example.com/c2.m3u8$$$第1集$https://example.com/d1.m3u8"
+                .to_owned(),
+            ..pholix_core::model::Vod::default()
+        },
+    ));
+    if open_lines {
+        assert!(detail.toggle_line_menu());
+    }
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
+    s.detail = Some(detail);
+    s.screen = Screen::Detail;
+}
+
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
@@ -1294,52 +1344,11 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.detail = Some(detail);
                 s.screen = Screen::Detail;
             }),
-            // 长剧集 + 多来源线路：验证详情页线路表（来源标签/集数/同名簇）与剧集/范围表格。
-            ("detail-long", |s: &mut AppState| {
-                let episodes: Vec<String> = (1..=670)
-                    .map(|index| format!("第{index}集$https://example.com/{index}.m3u8"))
-                    .collect();
-                let mut detail = DetailState::new(pholix_core::model::Vod {
-                    vod_id: "long".to_owned(),
-                    vod_name: "无上神帝".to_owned(),
-                    vod_year: "2020".to_owned(),
-                    vod_area: "大陆".to_owned(),
-                    vod_remarks: "更新第670集".to_owned(),
-                    type_name: "国产动漫".to_owned(),
-                    vod_director: "示例导演".to_owned(),
-                    vod_actor: "示例主演".to_owned(),
-                    vod_content: "少年叶尘身怀神帝血脉，一路修行成长，最终登临神帝之位。"
-                        .to_owned(),
-                    vod_play_from: "线路A$$$线路B".to_owned(),
-                    vod_play_url: format!(
-                        "{}$$$第1集$https://example.com/b1.m3u8#第2集$https://example.com/b2.m3u8",
-                        episodes.join("#")
-                    ),
-                    ..pholix_core::model::Vod::default()
-                });
-                detail.set_primary_source("示例站点甲");
-                assert!(detail.add_source(
-                    &pholix_core::work::SourceRef {
-                        site: Site {
-                            key: "b".to_owned(),
-                            name: "示例站点乙".to_owned(),
-                            ..Site::default()
-                        },
-                        vod_id: "long-b".to_owned(),
-                    },
-                    &pholix_core::model::Vod {
-                        vod_id: "long-b".to_owned(),
-                        vod_name: "无上神帝".to_owned(),
-                        vod_play_from: "线路A$$$线路C".to_owned(),
-                        vod_play_url: "第1集$https://example.com/c1.m3u8#第2集$https://example.com/c2.m3u8$$$第1集$https://example.com/d1.m3u8"
-                            .to_owned(),
-                        ..pholix_core::model::Vod::default()
-                    },
-                ));
-                let cache = rune::ImageCache::new(Arc::new(|| {}));
-                detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
-                s.detail = Some(detail);
-                s.screen = Screen::Detail;
+            // 长剧集 + 多来源线路：详情页线路下拉收起态（默认）。
+            ("detail-long", |s: &mut AppState| demo_long_detail(s, false)),
+            // 同上，但线路下拉展开：预览并切换全部线路与来源标签。
+            ("detail-long-lines", |s: &mut AppState| {
+                demo_long_detail(s, true);
             }),
             ("list", |s: &mut AppState| {
                 let mut list = ListState::new(

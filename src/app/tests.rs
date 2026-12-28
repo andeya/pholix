@@ -6066,6 +6066,34 @@ fn tapping_a_flag_moves_the_detail_cursor() {
     assert_eq!(state.taps.drain(), vec![pholix_ui::Tap::Flag(0)]);
 }
 
+#[test]
+fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
+    let vod = pholix_core::model::Vod {
+        vod_name: "测试剧".to_owned(),
+        vod_play_from: "线路A$$$线路B".to_owned(),
+        vod_play_url: "第1集$https://a/1$$$第1集$https://b/1".to_owned(),
+        ..pholix_core::model::Vod::default()
+    };
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.detail = Some(DetailState::new(vod));
+    state.screen = Screen::Detail;
+    assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
+    assert!(state.detail.as_ref().unwrap().line_menu_open());
+    assert!(state.back_leave(), "返回先收起线路下拉");
+    assert_eq!(state.screen, Screen::Detail, "收起下拉不离开详情页");
+    assert!(!state.detail.as_ref().unwrap().line_menu_open());
+    assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
+    assert!(state.apply_tap(pholix_ui::Tap::Flag(1)));
+    assert_eq!(
+        state.detail.as_ref().unwrap().selected_flag().unwrap().flag,
+        "线路B"
+    );
+    assert!(
+        !state.detail.as_ref().unwrap().line_menu_open(),
+        "选线后收起下拉"
+    );
+}
+
 /// 测试用预取结果：固定一份直链与线路，`clip` 由测试自行决定状态。
 fn preloaded_sample(episode_url: &str, flag: &str) -> PreloadedVod {
     PreloadedVod {
@@ -9469,9 +9497,15 @@ fn fixture_site_end_to_end() {
     assert_eq!(detail.vod().vod_name, "语料电影一");
     assert_eq!(detail.vod().vod_play_from, "线路A$$$线路B");
     assert!(
-        rt.find("episode-0").is_some() && rt.find("flag-1").is_some(),
-        "详情页应渲染剧集与两条线路"
+        rt.find("episode-0").is_some() && rt.find("detail-line-trigger").is_some(),
+        "详情页应渲染剧集与线路下拉"
     );
+    rt.click("detail-line-trigger");
+    rt.frame(0.1);
+    assert!(rt.find("flag-1").is_some(), "展开线路下拉应列出两条线路");
+    rt.click("detail-line-trigger");
+    rt.frame(0.1);
+    assert!(rt.find("flag-1").is_none(), "再次点按收起线路下拉");
     // 封面是后台任务：等它真的发出请求，而不是赌一次断言时已经到站。
     let mut covered = site.requested("/cover.png");
     for _ in 0..200 {

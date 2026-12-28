@@ -67,6 +67,8 @@ pub struct DetailState {
     resume: Option<ResumePoint>,
     /// 已折叠的线路簇（按 `line_key`）；默认全部展开。
     collapsed_groups: Vec<String>,
+    /// 线路下拉是否展开；默认收起，只显示当前线路。
+    line_menu_open: bool,
 }
 
 /// 续播定位：剧集展示名、剧集地址 + 毫秒进度。
@@ -105,6 +107,7 @@ impl DetailState {
             plot_expanded: false,
             resume: None,
             collapsed_groups: Vec::new(),
+            line_menu_open: false,
         }
     }
 
@@ -187,6 +190,28 @@ impl DetailState {
     /// 设置主来源站点名，主来源线路也显示来源标签。
     pub fn set_primary_source(&mut self, name: impl Into<String>) {
         self.primary_source = name.into();
+    }
+
+    /// 线路下拉是否展开。
+    #[must_use]
+    pub fn line_menu_open(&self) -> bool {
+        self.line_menu_open
+    }
+
+    /// 展开/收起线路下拉；展开时把当前线路所在簇展开，保证当前线路在列表中可见。
+    pub fn toggle_line_menu(&mut self) -> bool {
+        self.line_menu_open = !self.line_menu_open;
+        if self.line_menu_open
+            && let Some(index) = self.flag_cursor.selected()
+        {
+            self.reveal_flag_group(index);
+        }
+        true
+    }
+
+    /// 收起线路下拉；原本就是收起状态时返回 `false`。
+    pub fn close_line_menu(&mut self) -> bool {
+        std::mem::take(&mut self.line_menu_open)
     }
 
     /// 线路聚类：按线路名把同名线路聚成一组，保持原顺序。
@@ -336,40 +361,108 @@ impl DetailState {
         view
     }
 
-    /// 详情页「线路与来源」表格：表头（线路 / 来源 / 集数）+ 同名线路簇标题行 + 线路行。
+    /// 线路下拉：收起时只显示当前线路（线路名 + 来源标签 + 集数），展开后列出全部线路表格供切换。
+    fn line_select_view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
+        let mut view = col().w_full().gap(8.0);
+        let Some(index) = self
+            .flag_cursor
+            .selected()
+            .filter(|index| *index < self.flags.len())
+        else {
+            return view;
+        };
+        let flag = &self.flags[index];
+        let open = self.line_menu_open;
+        let count = pholix_ui::tf!(
+            "detail.picker_episode_count",
+            ("count", &flag.episodes.len())
+        );
+        view = view.child(
+            row()
+                .key("detail-line-trigger")
+                .w_full()
+                .h(44.0)
+                .items_center()
+                .gap(10.0)
+                .px(12.0)
+                .radius(10.0)
+                .fill(if open {
+                    pal.fill_active
+                } else {
+                    pal.fill_normal
+                })
+                .hover(pal.fill_hover)
+                .border(1.0, pal.stroke_soft)
+                .role("button")
+                .label(self.flag_label(index))
+                .on_press(theme.press(pholix_ui::Tap::DetailLineMenu))
+                .child(
+                    text(flag.show_or_flag().to_owned())
+                        .font(rune::TextStyle::new(14.0, 600.0))
+                        .color(pal.ink)
+                        .max_lines(1),
+                )
+                .child(self.source_pill(index, false, true, pal))
+                .child(el().grow(1.0).min_w(0.0))
+                .child(
+                    text(count)
+                        .font(rune::TextStyle::new(13.0, 500.0))
+                        .color(pal.ink_muted)
+                        .max_lines(1),
+                )
+                .child(
+                    text(if open { "▴" } else { "▾" }.to_owned())
+                        .font(rune::TextStyle::new(12.0, 600.0))
+                        .color(pal.ink_faint),
+                ),
+        );
+        if open {
+            view = view.child(self.line_table_view(theme));
+        }
+        view
+    }
+
+    /// 线路下拉展开后的「线路与来源」表格：表头（线路 / 来源 / 集数）+ 同名线路簇标题行 + 线路行。
     ///
-    /// 单线路也渲染，保证线路枚举与来源站点标签始终可见；同名多来源簇可点标题折叠。
+    /// 单线路也列出，来源站点标签与集数一目了然；同名多来源簇可点标题折叠。
     fn line_table_view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
-        let mut table = table_frame("detail-flags", pal).child(
-            row()
-                .w_full()
-                .h(30.0)
-                .items_center()
-                .fill(pal.fill_normal)
-                .border_sides([0.0, 0.0, 1.0, 0.0], table_line(pal))
-                .child(line_header_cell(
-                    pholix_ui::t!("detail.col_line"),
-                    1.6,
-                    false,
-                    false,
-                    pal,
-                ))
-                .child(line_header_cell(
-                    pholix_ui::t!("detail.col_source"),
-                    1.4,
-                    true,
-                    false,
-                    pal,
-                ))
-                .child(line_header_cell(
-                    pholix_ui::t!("detail.col_episodes"),
-                    0.6,
-                    true,
-                    true,
-                    pal,
-                )),
-        );
+        let mut table = table_frame("detail-flags", pal)
+            .shadow(
+                6.0,
+                18.0,
+                Color::BLACK.alpha(if pal.dark { 0.45 } else { 0.16 }),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .h(30.0)
+                    .items_center()
+                    .fill(pal.fill_normal)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], table_line(pal))
+                    .child(line_header_cell(
+                        pholix_ui::t!("detail.col_line"),
+                        1.6,
+                        false,
+                        false,
+                        pal,
+                    ))
+                    .child(line_header_cell(
+                        pholix_ui::t!("detail.col_source"),
+                        1.4,
+                        true,
+                        false,
+                        pal,
+                    ))
+                    .child(line_header_cell(
+                        pholix_ui::t!("detail.col_episodes"),
+                        0.6,
+                        true,
+                        true,
+                        pal,
+                    )),
+            );
         // 先收集要渲染的行，才能知道哪一行是最后一行（最后一行不画底边线，由外框收口）。
         enum Entry {
             Group {
@@ -521,7 +614,7 @@ impl DetailState {
             .child(
                 cell(1.4, true)
                     .px(10.0)
-                    .child(self.source_pill(index, selected, pal)),
+                    .child(self.source_pill(index, selected, false, pal)),
             )
             .child(
                 cell(0.6, true).justify_end().child(
@@ -534,12 +627,22 @@ impl DetailState {
     }
 
     /// 线路的来源站点标签：未记录站点名时显示「未知来源」占位。
-    fn source_pill(&self, index: usize, selected: bool, pal: pholix_ui::tv::Palette) -> El {
+    ///
+    /// `raised` 用在带底色的触发行上，胶囊底色比普通行稍深一层。
+    fn source_pill(
+        &self,
+        index: usize,
+        selected: bool,
+        raised: bool,
+        pal: pholix_ui::tv::Palette,
+    ) -> El {
         let tag = self.source_tag(index);
         let known = tag.is_some();
         let label = tag.unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
         let fill = if selected {
             pal.on_primary.alpha(0.16)
+        } else if raised {
+            pal.fill_active
         } else {
             pal.fill_normal
         };
@@ -550,7 +653,12 @@ impl DetailState {
         } else {
             pal.ink_faint
         };
-        el().key(format!("flag-source-{index}"))
+        let key = if raised {
+            "detail-line-source".to_owned()
+        } else {
+            format!("flag-source-{index}")
+        };
+        el().key(key)
             .h(22.0)
             .px(8.0)
             .radius(11.0)
@@ -673,10 +781,12 @@ impl DetailState {
         flag.episodes.get(target)
     }
 
-    /// 点击线路；剧集焦点回到第一集。
+    /// 点击线路；剧集焦点回到第一集，并收起线路下拉。
     pub fn select_flag(&mut self, index: usize) -> bool {
+        let was_open = std::mem::take(&mut self.line_menu_open);
         if !self.flag_cursor.select(index) {
-            return false;
+            // 点中的就是当前线路：只收起下拉也算一次变化。
+            return was_open;
         }
         self.episode_cursor =
             ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
@@ -1350,7 +1460,7 @@ impl DetailState {
                         .font(pholix_ui::tv::section_style())
                         .color(pal.ink),
                 )
-                .child(self.line_table_view(theme)),
+                .child(self.line_select_view(theme)),
         );
         // 剧集：范围分组与当前页剧集都用等宽紧凑表格网格，长剧集分页与选集浮层同一套 30 集范围。
         let mut episodes = col().w_full().gap(8.0).child(
@@ -2059,17 +2169,66 @@ mod tests {
             rune::Env::new(true, 2.0),
         );
         rt.frame(0.0);
-        assert!(rt.find("flag-0").is_some());
-        assert!(rt.find("flag-title").is_some(), "线路与来源表格始终有标题");
-        assert!(rt.find("detail-flags").is_some());
-        assert!(rt.find("flag-source-0").is_some(), "线路行带来源标签");
+        assert!(rt.find("flag-title").is_some(), "线路区始终有标题");
+        assert!(
+            rt.find("detail-line-trigger").is_some(),
+            "线路下拉触发器始终显示"
+        );
+        assert!(
+            rt.find("detail-line-source").is_some(),
+            "当前线路的来源标签可见"
+        );
+        assert!(rt.find("detail-flags").is_none(), "线路下拉默认收起");
+        assert!(rt.find("flag-0").is_none(), "收起时不铺开全部线路");
         assert!(rt.find("episode-1").is_some());
+        let (_, line_y) = rt.find("detail-line-trigger").unwrap();
+        let (_, episode_y) = rt.find("episode-1").unwrap();
+        assert!(
+            line_y < episode_y,
+            "线路下拉排在剧集之前（line y={line_y}, episode y={episode_y}）"
+        );
+    }
+
+    #[test]
+    fn line_dropdown_lists_all_lines_and_switches() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        let state = (DetailState::new(vod()), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("detail-line-trigger");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::DetailLineMenu]);
+        assert!(rt.state.0.toggle_line_menu());
+        rt.invalidate();
+        rt.frame(0.1);
+        for key in [
+            "detail-flags",
+            "flag-0",
+            "flag-1",
+            "flag-source-0",
+            "flag-source-1",
+        ] {
+            assert!(rt.find(key).is_some(), "展开后 {key} 必须可定位");
+        }
         let (_, flag_y) = rt.find("flag-0").unwrap();
         let (_, episode_y) = rt.find("episode-1").unwrap();
         assert!(
             flag_y < episode_y,
-            "线路与来源枚举排在剧集之前（flag y={flag_y}, episode y={episode_y}）"
+            "展开的线路列表在剧集之前（flag y={flag_y}, episode y={episode_y}）"
         );
+        rt.click("flag-1");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::Flag(1)]);
+        assert!(rt.state.0.select_flag(1), "点选另一条线路切过去");
+        assert!(!rt.state.0.line_menu_open(), "选择线路后自动收起下拉");
+        rt.invalidate();
+        rt.frame(0.2);
+        assert!(rt.find("detail-flags").is_none(), "收起后不再铺开线路表格");
+        assert!(rt.find("detail-line-trigger").is_some());
+        assert!(rt.find("episode-0").is_some(), "换线路后剧集列表跟着更新");
     }
 
     #[test]
@@ -2093,12 +2252,27 @@ mod tests {
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("episode-0").is_some());
-        assert!(rt.find("flag-0").is_some(), "只有一条线路时也列出线路行");
-        assert!(rt.find("flag-source-0").is_some(), "线路行带来源标签");
         assert!(rt.find("flag-title").is_some());
-        assert!(rt.find("detail-flags").is_some());
+        assert!(
+            rt.find("detail-line-trigger").is_some(),
+            "单线路也有线路下拉"
+        );
+        assert!(
+            rt.find("detail-line-source").is_some(),
+            "当前线路带来源标签"
+        );
+        assert!(rt.find("flag-0").is_none(), "默认收起不铺开线路列表");
+        rt.click("detail-line-trigger");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::DetailLineMenu]);
+        assert!(rt.state.0.toggle_line_menu());
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.find("flag-0").is_some(), "展开后列出单线路行");
+        assert!(rt.find("flag-source-0").is_some(), "线路行带来源标签");
         rt.click("flag-0");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::Flag(0)]);
+        assert!(rt.state.0.select_flag(0), "点当前线路只收起下拉也算变化");
+        assert!(!rt.state.0.line_menu_open());
     }
 
     #[test]
@@ -2137,6 +2311,8 @@ mod tests {
         ));
         assert_eq!(detail.source_tag(0).as_deref(), Some("甲站"));
         assert_eq!(detail.source_tag(1).as_deref(), Some("乙站"));
+        let mut detail = detail;
+        assert!(detail.toggle_line_menu(), "先展开线路下拉");
         let state = (detail, pholix_ui::Taps::new());
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
@@ -2160,6 +2336,49 @@ mod tests {
         assert!(rt.find("flag-group-0").is_some(), "折叠后仍保留簇标题");
         assert!(rt.find("flag-0").is_none(), "折叠后簇内线路隐藏");
         assert!(rt.find("flag-2").is_some(), "其它线路仍显示");
+        assert!(rt.state.0.select_flag(2));
+        assert!(!rt.state.0.line_menu_open(), "选择线路后自动收起下拉");
+    }
+
+    #[test]
+    fn line_dropdown_reveals_current_group_and_closes_cleanly() {
+        use pholix_core::model::Site;
+        let mut detail = DetailState::new(Vod {
+            vod_id: "a".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8".to_owned(),
+            ..Vod::default()
+        });
+        assert!(detail.add_source(
+            &SourceRef {
+                site: Site {
+                    key: "b".to_owned(),
+                    name: "乙站".to_owned(),
+                    ..Site::default()
+                },
+                vod_id: "b1".to_owned(),
+            },
+            &Vod {
+                vod_id: "b1".to_owned(),
+                vod_play_from: "线路A".to_owned(),
+                vod_play_url: "第1集$https://b/1.m3u8".to_owned(),
+                ..Vod::default()
+            },
+        ));
+        assert!(!detail.line_menu_open(), "默认收起");
+        assert!(detail.toggle_line_menu());
+        assert!(detail.line_menu_open());
+        assert!(detail.toggle_line_group(0), "展开状态下可折叠当前簇");
+        assert!(detail.line_group_collapsed(0));
+        assert!(detail.close_line_menu());
+        assert!(!detail.line_menu_open());
+        assert!(!detail.close_line_menu(), "已收起时关闭返回 false");
+        assert!(detail.toggle_line_menu());
+        assert!(
+            !detail.line_group_collapsed(0),
+            "重新展开下拉时自动展开当前线路所在簇"
+        );
     }
 
     fn long_vod(count: usize) -> Vod {
@@ -2404,7 +2623,10 @@ mod tests {
             rune::Env::new(true, 2.0),
         );
         rt.frame(0.0);
-        assert!(rt.find("flag-0").is_some(), "单线路也列出线路表格");
+        assert!(
+            rt.find("detail-line-trigger").is_some(),
+            "单线路也显示线路下拉"
+        );
         assert!(rt.find("detail-ranges").is_some(), "长剧集出范围分页");
         assert!(rt.find("detail-episodes").is_some());
         assert!(rt.find("episode-range-1").is_some());
