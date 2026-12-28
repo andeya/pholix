@@ -14,6 +14,10 @@ pub struct KeepRecord {
     #[serde(rename = "type")]
     pub kind: i32,
     pub cid: i32,
+    /// 来源站点 key：作品键不含站点，重新打开详情时靠它找回来源。
+    pub site_key: Option<String>,
+    /// 来源站点内的影片 id。
+    pub vod_id: Option<String>,
 }
 
 /// `Site`：站点开关覆盖。
@@ -103,6 +107,10 @@ pub struct HistoryRecord {
     pub speed: f32,
     pub scale: i32,
     pub cid: i32,
+    /// 来源站点 key：作品键不含站点，续播时靠它找回请求头与站点类型。
+    pub site_key: Option<String>,
+    /// 来源站点内的影片 id。
+    pub vod_id: Option<String>,
 }
 
 impl Default for HistoryRecord {
@@ -124,6 +132,8 @@ impl Default for HistoryRecord {
             speed: 1.0,
             scale: -1,
             cid: 0,
+            site_key: None,
+            vod_id: None,
         }
     }
 }

@@ -27,6 +27,19 @@ pub fn history_key(site_key: &str, vod_id: &str, cid: i32) -> String {
     format!("{site_key}{HISTORY_SEPARATOR}{vod_id}{HISTORY_SEPARATOR}{cid}")
 }
 
+/// 作品键：`titleKey@@@year@@@0`；同一部作品跨来源共用一个历史/收藏键。
+///
+/// 片名先按 [`crate::work::title_key`] 归一化并去掉历史分隔符 `@`，年份缺失记 0。
+#[must_use]
+pub fn work_key(vod: &crate::model::Vod) -> String {
+    let title: String = crate::work::title_key(&vod.vod_name)
+        .chars()
+        .filter(|ch| *ch != '@')
+        .collect();
+    let year = crate::work::year(vod).unwrap_or(0);
+    format!("{title}{HISTORY_SEPARATOR}{year}{HISTORY_SEPARATOR}0")
+}
+
 /// 回读 `history_key`；cid 不是整数或段数不足返回 `None`。
 #[must_use]
 pub fn parse_history_key(key: &str) -> Option<(&str, &str, i32)> {
@@ -154,6 +167,30 @@ mod tests {
         assert_eq!(parse_history_key(&key), Some(("site", "vod", 7)));
         assert_eq!(parse_history_key("site@@@vod"), None);
         assert_eq!(parse_history_key("site@@@vod@@@x"), None);
+    }
+
+    #[test]
+    fn work_key_is_shared_across_sources_and_split_by_year() {
+        let mut a = crate::model::Vod {
+            vod_id: "1".to_owned(),
+            vod_name: " 测试·电影 ".to_owned(),
+            vod_year: "2024".to_owned(),
+            ..crate::model::Vod::default()
+        };
+        let b = crate::model::Vod {
+            vod_id: "2".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_year: "2024".to_owned(),
+            ..crate::model::Vod::default()
+        };
+        assert_eq!(work_key(&a), work_key(&b), "不同来源的同一部作品共用键");
+        assert_eq!(work_key(&a), "测试电影@@@2024@@@0");
+        a.vod_year = "2020".to_owned();
+        assert_ne!(work_key(&a), work_key(&b), "不同年份分开");
+        a.vod_year.clear();
+        assert_eq!(work_key(&a), "测试电影@@@0@@@0", "缺年份记 0");
+        a.vod_name = "a@b".to_owned();
+        assert_eq!(work_key(&a), "ab@@@0@@@0", "键里不残留分隔符");
     }
 
     #[test]

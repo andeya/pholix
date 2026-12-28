@@ -1501,18 +1501,16 @@ impl AppState {
         }
         self.rev_sort = false;
         self.rev_play = false;
+        let key = pholix_core::browse::work_key(detail.vod());
+        detail.set_favorite(self.history_db.is_favorite(&key));
         let mut resume = None;
-        if let Some(site) = self.current_site.as_ref() {
-            let key = pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0);
-            detail.set_favorite(self.history_db.is_favorite(&key));
-            if let Some(record) = self.history_db.load(&key) {
-                self.rev_sort = record.rev_sort;
-                self.rev_play = record.rev_play;
-                if record.rev_sort {
-                    detail.reverse_episodes();
-                }
-                resume = Some((record.vod_flag, record.episode_url, record.position));
+        if let Some(record) = self.history_db.load(&key) {
+            self.rev_sort = record.rev_sort;
+            self.rev_play = record.rev_play;
+            if record.rev_sort {
+                detail.reverse_episodes();
             }
+            resume = Some((record.vod_flag, record.episode_url, record.position));
         }
         if let Some((flag, url, position)) = resume {
             detail.restore_resume(flag.as_deref(), url.as_deref().unwrap_or(""), position);

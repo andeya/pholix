@@ -77,13 +77,9 @@ impl AppState {
         self.player_back = Screen::Detail;
         self.screen = Screen::Player;
         self.episode_url.clone_from(&episode.url);
-        self.history_key = self
-            .current_site
-            .as_ref()
-            .zip(self.detail.as_ref())
-            .map_or_else(String::new, |(site, detail)| {
-                pholix_core::browse::history_key(&site.key, &detail.vod().vod_id, 0)
-            });
+        self.history_key = self.detail.as_ref().map_or_else(String::new, |detail| {
+            pholix_core::browse::work_key(detail.vod())
+        });
         if let Some(preloaded) = preloaded {
             return self.start_preloaded(preloaded);
         }
@@ -578,6 +574,8 @@ impl AppState {
         record.key.clone_from(&self.history_key);
         record.vod_pic = Some(vod.vod_pic.clone());
         record.vod_name = Some(vod.vod_name.clone());
+        record.site_key = self.current_site.as_ref().map(|site| site.key.clone());
+        record.vod_id = Some(vod.vod_id.clone());
         record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
         record.vod_remarks = Some(vod.vod_remarks.clone());
         record.episode_url = Some(self.episode_url.clone());
@@ -625,6 +623,8 @@ impl AppState {
                 let vod = detail.vod();
                 record.vod_pic = Some(vod.vod_pic.clone());
                 record.vod_name = Some(vod.vod_name.clone());
+                record.site_key = self.current_site.as_ref().map(|site| site.key.clone());
+                record.vod_id = Some(vod.vod_id.clone());
                 record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
                 record.vod_remarks = Some(vod.vod_remarks.clone());
                 record.episode_url = Some(self.episode_url.clone());

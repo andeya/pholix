@@ -48,13 +48,13 @@ impl From<rusqlite::Error> for StoreError {
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 const SCHEMA: &str = r"
-CREATE TABLE IF NOT EXISTS Keep (`key` TEXT NOT NULL, siteName TEXT, vodName TEXT, vodPic TEXT, createTime INTEGER NOT NULL, type INTEGER NOT NULL, cid INTEGER NOT NULL, PRIMARY KEY(`key`));
+CREATE TABLE IF NOT EXISTS Keep (`key` TEXT NOT NULL, siteName TEXT, vodName TEXT, vodPic TEXT, createTime INTEGER NOT NULL, type INTEGER NOT NULL, cid INTEGER NOT NULL, siteKey TEXT, vodId TEXT, PRIMARY KEY(`key`));
 CREATE TABLE IF NOT EXISTS Site (`key` TEXT NOT NULL, searchable INTEGER, changeable INTEGER, PRIMARY KEY(`key`));
 CREATE TABLE IF NOT EXISTS Live (`name` TEXT NOT NULL, keep TEXT, boot INTEGER NOT NULL, pass INTEGER NOT NULL, PRIMARY KEY(`name`));
 CREATE TABLE IF NOT EXISTS Track (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, type INTEGER NOT NULL, role INTEGER NOT NULL, ordinal INTEGER NOT NULL, `key` TEXT, name TEXT, format TEXT, label TEXT, language TEXT, mimeType TEXT, selected INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS Config (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, type INTEGER NOT NULL, time INTEGER NOT NULL, url TEXT, json TEXT, name TEXT, logo TEXT, home TEXT, parse TEXT);
 CREATE TABLE IF NOT EXISTS Device (`id` INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT, name TEXT, ip TEXT, type INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS History (`key` TEXT NOT NULL, vodPic TEXT, vodName TEXT, vodFlag TEXT, vodRemarks TEXT, episodeUrl TEXT, revSort INTEGER NOT NULL, revPlay INTEGER NOT NULL, createTime INTEGER NOT NULL, opening INTEGER NOT NULL, ending INTEGER NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL, speed REAL NOT NULL, scale INTEGER NOT NULL, cid INTEGER NOT NULL, PRIMARY KEY(`key`));
+CREATE TABLE IF NOT EXISTS History (`key` TEXT NOT NULL, vodPic TEXT, vodName TEXT, vodFlag TEXT, vodRemarks TEXT, episodeUrl TEXT, revSort INTEGER NOT NULL, revPlay INTEGER NOT NULL, createTime INTEGER NOT NULL, opening INTEGER NOT NULL, ending INTEGER NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL, speed REAL NOT NULL, scale INTEGER NOT NULL, cid INTEGER NOT NULL, siteKey TEXT, vodId TEXT, PRIMARY KEY(`key`));
 ";
 
 /// 单写连接的 SQLite 库。
@@ -71,7 +71,7 @@ impl std::fmt::Debug for Database {
 /// 历史表的列清单只写一处：新增列时同时改这里与 `history_row`。
 macro_rules! history_select {
     ($tail:literal) => {
-        concat!("SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid FROM History ", $tail)
+        concat!("SELECT `key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid,siteKey,vodId FROM History ", $tail)
     };
 }
 
@@ -272,12 +272,12 @@ impl Database {
     /// 写入失败。
     pub fn save_history(&self, record: &HistoryRecord) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO History (`key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(`key`) DO UPDATE SET vodPic=?2,vodName=?3,vodFlag=?4,vodRemarks=?5,episodeUrl=?6,revSort=?7,revPlay=?8,createTime=?9,opening=?10,ending=?11,position=?12,duration=?13,speed=?14,scale=?15,cid=?16",
+            "INSERT INTO History (`key`,vodPic,vodName,vodFlag,vodRemarks,episodeUrl,revSort,revPlay,createTime,opening,ending,position,duration,speed,scale,cid,siteKey,vodId) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18) ON CONFLICT(`key`) DO UPDATE SET vodPic=?2,vodName=?3,vodFlag=?4,vodRemarks=?5,episodeUrl=?6,revSort=?7,revPlay=?8,createTime=?9,opening=?10,ending=?11,position=?12,duration=?13,speed=?14,scale=?15,cid=?16,siteKey=?17,vodId=?18",
             params![
                 record.key, record.vod_pic, record.vod_name, record.vod_flag, record.vod_remarks,
                 record.episode_url, record.rev_sort, record.rev_play, record.create_time,
                 record.opening, record.ending, record.position, record.duration, record.speed,
-                record.scale, record.cid
+                record.scale, record.cid, record.site_key, record.vod_id
             ],
         )?;
         Ok(())
@@ -408,7 +408,7 @@ impl Database {
     /// 查询失败。
     pub fn keeps(&self) -> Result<Vec<KeepRecord>> {
         let mut statement = self.conn.prepare(
-            "SELECT `key`,siteName,vodName,vodPic,createTime,type,cid FROM Keep ORDER BY createTime DESC",
+            "SELECT `key`,siteName,vodName,vodPic,createTime,type,cid,siteKey,vodId FROM Keep ORDER BY createTime DESC",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(KeepRecord {
@@ -419,6 +419,8 @@ impl Database {
                 create_time: row.get(4)?,
                 kind: row.get(5)?,
                 cid: row.get(6)?,
+                site_key: row.get(7)?,
+                vod_id: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -430,7 +432,7 @@ impl Database {
     /// 查询失败。
     pub fn keep(&self, key: &str) -> Result<Option<KeepRecord>> {
         let mut statement = self.conn.prepare(
-            "SELECT `key`,siteName,vodName,vodPic,createTime,type,cid FROM Keep WHERE `key` = ?1",
+            "SELECT `key`,siteName,vodName,vodPic,createTime,type,cid,siteKey,vodId FROM Keep WHERE `key` = ?1",
         )?;
         let mut rows = statement.query_map([key], |row| {
             Ok(KeepRecord {
@@ -441,6 +443,8 @@ impl Database {
                 create_time: row.get(4)?,
                 kind: row.get(5)?,
                 cid: row.get(6)?,
+                site_key: row.get(7)?,
+                vod_id: row.get(8)?,
             })
         })?;
         rows.next().transpose().map_err(Into::into)
@@ -458,8 +462,8 @@ impl Database {
     /// 写入失败。
     pub fn save_keep(&self, record: &KeepRecord) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO Keep (`key`,siteName,vodName,vodPic,createTime,type,cid) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(`key`) DO UPDATE SET siteName=?2,vodName=?3,vodPic=?4,createTime=?5,type=?6,cid=?7",
-            params![record.key, record.site_name, record.vod_name, record.vod_pic, record.create_time, record.kind, record.cid],
+            "INSERT INTO Keep (`key`,siteName,vodName,vodPic,createTime,type,cid,siteKey,vodId) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(`key`) DO UPDATE SET siteName=?2,vodName=?3,vodPic=?4,createTime=?5,type=?6,cid=?7,siteKey=?8,vodId=?9",
+            params![record.key, record.site_name, record.vod_name, record.vod_pic, record.create_time, record.kind, record.cid, record.site_key, record.vod_id],
         )?;
         Ok(())
     }
@@ -610,6 +614,8 @@ fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryRecord> {
         speed: row.get(13)?,
         scale: row.get(14)?,
         cid: row.get(15)?,
+        site_key: row.get(16)?,
+        vod_id: row.get(17)?,
     })
 }
 

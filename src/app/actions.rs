@@ -1099,16 +1099,13 @@ impl AppState {
         record: pholix_store::model::HistoryRecord,
         back: Screen,
     ) -> bool {
-        let Some((site_key, _vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
-        else {
-            return false;
-        };
-        let site = self
-            .home
-            .sites()
-            .iter()
-            .find(|site| site.key == site_key)
-            .cloned();
+        let site = record.site_key.as_deref().and_then(|key| {
+            self.home
+                .sites()
+                .iter()
+                .find(|site| site.key == key)
+                .cloned()
+        });
         let Some(url) = record.episode_url.clone() else {
             return false;
         };
@@ -1254,7 +1251,7 @@ impl AppState {
         if vod.vod_id.is_empty() {
             return false;
         }
-        let key = pholix_core::browse::history_key(&site.key, &vod.vod_id, 0);
+        let key = pholix_core::browse::work_key(vod);
         let favorite = !self.history_db.is_favorite(&key);
         if favorite {
             self.history_db
@@ -1266,6 +1263,8 @@ impl AppState {
                     create_time: now_millis(),
                     kind: 0,
                     cid: 0,
+                    site_key: Some(site.key.clone()),
+                    vod_id: Some(vod.vod_id.clone()),
                 });
         } else {
             self.history_db.clear_favorite(&key);
@@ -1276,7 +1275,7 @@ impl AppState {
         }
         true
     }
-    /// 打开收藏项：按 key 拆站点与影片 id，重新拉详情。
+    /// 打开收藏项：按记录里的来源站点与影片 id 重新拉详情。
     pub(crate) fn open_favorite(&mut self) -> bool {
         let Some(record) = self
             .favorites_state
@@ -1290,7 +1289,7 @@ impl AppState {
             let name = record.vod_name.unwrap_or(record.key);
             return self.play_live_favorite(&name);
         }
-        let Some((site_key, vod_id, _cid)) = pholix_core::browse::parse_history_key(&record.key)
+        let (Some(site_key), Some(vod_id)) = (record.site_key.as_deref(), record.vod_id.as_deref())
         else {
             return false;
         };

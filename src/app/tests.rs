@@ -1839,7 +1839,7 @@ fn history_speed_and_scale_restore_on_play() {
     let database = pholix_store::Database::open_in_memory().unwrap();
     database
         .save_history(&HistoryRecord {
-            key: "site@@@100@@@0".to_owned(),
+            key: "测试电影@@@0@@@0".to_owned(),
             episode_url: Some("https://example.com/1.m3u8".to_owned()),
             speed: 1.5,
             scale: 2,
@@ -1942,7 +1942,7 @@ fn detail_restores_rev_sort_and_rev_play_from_history() {
     let database = pholix_store::Database::open_in_memory().unwrap();
     database
         .save_history(&HistoryRecord {
-            key: "site@@@100@@@0".to_owned(),
+            key: "测试电影@@@0@@@0".to_owned(),
             rev_sort: true,
             rev_play: true,
             ..HistoryRecord::default()
@@ -1977,7 +1977,7 @@ fn detail_restores_resume_episode_and_progress() {
     let database = pholix_store::Database::open_in_memory().unwrap();
     database
         .save_history(&HistoryRecord {
-            key: "site@@@100@@@0".to_owned(),
+            key: "测试电影@@@0@@@0".to_owned(),
             vod_flag: Some("线路B".to_owned()),
             episode_url: Some("https://a/2".to_owned()),
             position: 120_000,
@@ -4059,7 +4059,7 @@ fn favorite_toggles_and_lists_in_the_favorites_screen() {
         ..AppState::with_home(HomeState::new(vec![site]))
     };
     assert!(state.toggle_favorite());
-    assert!(state.history_db.is_favorite("a@@@100@@@0"));
+    assert!(state.history_db.is_favorite("测试电影@@@0@@@0"));
     assert!(state.open_favorites());
     assert_eq!(state.screen, Screen::Favorites);
     assert_eq!(
@@ -4070,10 +4070,82 @@ fn favorite_toggles_and_lists_in_the_favorites_screen() {
             .and_then(|record| record.vod_name.as_deref()),
         Some("测试电影")
     );
+    let keep = state.history_db.keeps(0).unwrap().remove(0);
+    assert_eq!(keep.site_key.as_deref(), Some("a"), "收藏记录留着来源站点");
+    assert_eq!(keep.vod_id.as_deref(), Some("100"), "收藏记录留着影片 id");
 
     assert!(state.toggle_favorite());
-    assert!(!state.history_db.is_favorite("a@@@100@@@0"));
+    assert!(!state.history_db.is_favorite("测试电影@@@0@@@0"));
     assert!(state.history_db.keeps(0).unwrap().is_empty());
+}
+
+#[test]
+fn favorite_and_history_are_shared_across_sources_of_the_same_work() {
+    use pholix_core::model::Vod;
+    use pholix_store::model::{HistoryRecord, KeepRecord};
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let site_b = site("b", "乙站");
+    let mut state = AppState {
+        current_site: Some(site_b),
+        detail: Some(DetailState::new(Vod {
+            vod_id: "200".to_owned(),
+            vod_name: "同名·电影".to_owned(),
+            vod_year: "2024".to_owned(),
+            ..Vod::default()
+        })),
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]))
+    };
+    // 甲站已经收藏过、也看过进度。
+    assert!(!state.history_db.is_favorite("同名电影@@@2024@@@0"));
+    state.history_db.set_favorite(&KeepRecord {
+        key: "同名电影@@@2024@@@0".to_owned(),
+        site_name: Some("甲站".to_owned()),
+        vod_name: Some("同名·电影".to_owned()),
+        vod_pic: None,
+        create_time: 1,
+        kind: 0,
+        cid: 0,
+        site_key: Some("a".to_owned()),
+        vod_id: Some("100".to_owned()),
+    });
+    state.history_db.save(&HistoryRecord {
+        key: "同名电影@@@2024@@@0".to_owned(),
+        vod_name: Some("同名·电影".to_owned()),
+        episode_url: Some("https://a/1.m3u8".to_owned()),
+        position: 30_000,
+        create_time: now_millis(),
+        site_key: Some("a".to_owned()),
+        vod_id: Some("100".to_owned()),
+        ..HistoryRecord::default()
+    });
+    // 从乙站打开同一部作品：收藏态与续播进度都能对上。
+    state.screen = Screen::Detail;
+    assert!(state.apply_loaded_detail(
+        Box::new(Vod {
+            vod_id: "200".to_owned(),
+            vod_name: "同名·电影".to_owned(),
+            vod_year: "2024".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://b/1.m3u8".to_owned(),
+            ..Vod::default()
+        }),
+        Vec::new()
+    ));
+    assert!(
+        state.detail.as_ref().is_some_and(DetailState::is_favorite),
+        "另一来源打开同一作品仍是已收藏"
+    );
+    assert!(state.toggle_favorite(), "再次收藏切换应取消");
+    assert!(state.history_db.keeps(0).unwrap().is_empty());
+    // 起播写历史：键按作品算，记录里记住当前来源站点与影片 id。
+    assert!(state.play_selected());
+    assert_eq!(state.history_key, "同名电影@@@2024@@@0");
+    state.save_history(30.0, Some(60.0), false, 100.0);
+    let record = state.history_db.load("同名电影@@@2024@@@0").unwrap();
+    assert_eq!(record.site_key.as_deref(), Some("b"));
+    assert_eq!(record.vod_id.as_deref(), Some("200"));
+    assert_eq!(record.position, 30_000);
 }
 
 #[test]
