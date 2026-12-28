@@ -13,6 +13,7 @@ use serde_json::Value;
 /// 真实采集站常把 `vod_id`、`type_id`、`vod_year` 等写成 JSON 数字，而的
 /// Gson 会把这些值强转成字符串；这里按同样口径接受字符串、数字、布尔与 `null`。
 mod lenient {
+    use std::collections::BTreeMap;
     use std::fmt;
 
     use serde::Deserializer;
@@ -73,6 +74,122 @@ mod lenient {
         deserializer.deserialize_any(LenientString)
     }
 
+    /// 显式 `null` 当作空数组；数组里类型不对的条目直接跳过，一条坏数据不废整页。
+    pub fn vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: serde::de::DeserializeOwned,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value {
+            Value::Array(items) => items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect(),
+            _ => Vec::new(),
+        })
+    }
+
+    /// 显式 `null` 当作空映射；值为 `null` 或类型不对的项直接跳过。
+    pub fn map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: serde::de::DeserializeOwned,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        Ok(match value {
+            Value::Object(entries) => entries
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    serde_json::from_value(value).ok().map(|value| (key, value))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        })
+    }
+
+    fn scalar_i64(value: &Value) -> Option<i64> {
+        match value {
+            Value::Number(number) => number
+                .as_i64()
+                .or_else(|| number.as_f64().map(|float| float as i64)),
+            Value::String(text) => {
+                let trimmed = text.trim();
+                trimmed
+                    .parse::<i64>()
+                    .ok()
+                    .or_else(|| trimmed.parse::<f64>().ok().map(|float| float as i64))
+            }
+            _ => None,
+        }
+    }
+
+    /// 数字或数字字符串 → `Option<i64>`；`null`/无法解析为空。
+    pub fn opt_i64<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        Ok(scalar_i64(&value))
+    }
+
+    /// 数字或数字字符串 → `Option<i32>`；`null`/越界为空。
+    pub fn opt_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        Ok(scalar_i64(&value).and_then(|number| i32::try_from(number).ok()))
+    }
+
+    /// 数字或数字字符串 → `i32`；无法解析为 0。
+    pub fn int32<'de, D>(deserializer: D) -> Result<i32, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(opt_i32(deserializer)?.unwrap_or(0))
+    }
+
+    /// 数字或数字字符串 → `i64`；无法解析为 0。
+    pub fn int64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(opt_i64(deserializer)?.unwrap_or(0))
+    }
+
+    /// 数字或数字字符串 → `Option<f32>`；`null`/无法解析为空。
+    pub fn opt_f32<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::Deserialize as _;
+
+        let value = Value::deserialize(deserializer)?;
+        let number = match &value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        Ok(number.map(|number| number as f32))
+    }
+
+    /// 数字或数字字符串 → `f32`；无法解析为 0。
+    pub fn float32<'de, D>(deserializer: D) -> Result<f32, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(opt_f32(deserializer)?.unwrap_or(0.0))
+    }
+
     /// 电视 `Site.ext` 既可能是字符串也可能是 JSON 对象/数组；统一序列化成字符串。
     pub fn ext<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
@@ -120,24 +237,34 @@ pub struct Site {
     #[serde(rename = "playUrl", skip_serializing_if = "String::is_empty")]
     pub play_url: String,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub kind: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub hide: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub indexs: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub timeout: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub searchable: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub changeable: Option<i32>,
     #[serde(rename = "quickSearch", skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub quick_search: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub danmaku: Option<i32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub categories: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "lenient::map")]
     pub header: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<Style>,
@@ -151,6 +278,8 @@ pub struct Site {
 pub struct Style {
     #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
     pub kind: String,
+
+    #[serde(deserialize_with = "lenient::float32")]
     pub ratio: f32,
 }
 
@@ -161,6 +290,7 @@ pub struct Parse {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub kind: Option<i32>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
@@ -175,8 +305,10 @@ pub struct Parse {
 #[serde(default)]
 pub struct ParseExt {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub flag: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "lenient::map")]
     pub header: BTreeMap<String, String>,
 }
 
@@ -191,10 +323,12 @@ pub struct Flag {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub urls: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub episodes: Vec<Episode>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub selected: bool,
     #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub position: i32,
 }
 
@@ -221,8 +355,10 @@ pub struct Episode {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
     #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub index: i32,
     #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub number: i32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub selected: bool,
@@ -253,12 +389,16 @@ pub struct Category {
     )]
     pub type_flag: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub filters: Vec<Filter>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub land: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub circle: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_f32")]
     pub ratio: Option<f32>,
 }
 
@@ -273,6 +413,7 @@ pub struct Filter {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub init: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub value: Vec<FilterValue>,
 }
 
@@ -281,6 +422,7 @@ pub struct Filter {
 #[serde(default)]
 pub struct FilterValue {
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub n: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub v: String,
@@ -384,10 +526,13 @@ pub struct Vod {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<Style>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub land: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub circle: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_f32")]
     pub ratio: Option<f32>,
 }
 
@@ -396,10 +541,13 @@ pub struct Vod {
 #[serde(default)]
 pub struct Cate {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub land: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub circle: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_f32")]
     pub ratio: Option<f32>,
 }
 
@@ -408,10 +556,13 @@ pub struct Cate {
 #[serde(default)]
 pub struct Config {
     #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub id: i32,
     #[serde(rename = "type", skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub kind: i32,
     #[serde(skip_serializing_if = "is_zero_i64")]
+    #[serde(deserialize_with = "lenient::int64")]
     pub time: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
@@ -424,6 +575,7 @@ pub struct Config {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub home: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub parse: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub notice: String,
@@ -436,10 +588,13 @@ pub struct Config {
 #[serde(default)]
 pub struct Result {
     #[serde(rename = "class", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub categories: Vec<Category>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub list: Vec<Vod>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "lenient::map")]
     pub filters: BTreeMap<String, Vec<Filter>>,
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -447,6 +602,7 @@ pub struct Result {
     )]
     pub url: Option<Url>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "lenient::map")]
     pub header: BTreeMap<String, String>,
     #[serde(rename = "playbackReport", skip_serializing_if = "Option::is_none")]
     pub playback_report: Option<Value>,
@@ -458,10 +614,13 @@ pub struct Result {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web: Option<Web>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub danmaku: Vec<Danmaku>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub subs: Vec<Sub>,
     #[serde(rename = "skips", skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub skip_segments: Vec<SkipSegment>,
     #[serde(rename = "playUrl", skip_serializing_if = "String::is_empty")]
     pub play_url: String,
@@ -474,20 +633,26 @@ pub struct Result {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub desc: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub format: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub click: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i64")]
     pub position: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i64")]
     pub pagecount: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub parse: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i32")]
     pub jx: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drm: Option<Drm>,
@@ -539,7 +704,10 @@ where
 #[serde(default)]
 pub struct Url {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub values: Vec<FilterValue>,
+
+    #[serde(deserialize_with = "lenient::int32")]
     pub position: i32,
 }
 
@@ -552,6 +720,7 @@ pub struct Web {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mode: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub cookie: Vec<WebCookie>,
 }
 
@@ -562,6 +731,7 @@ pub struct WebCookie {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "lenient::vec")]
     pub keys: Vec<String>,
 }
 
@@ -570,6 +740,7 @@ pub struct WebCookie {
 #[serde(default)]
 pub struct Danmaku {
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
@@ -580,14 +751,17 @@ pub struct Danmaku {
 #[serde(default)]
 pub struct Sub {
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub url: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "lenient::string")]
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub lang: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub format: String,
     #[serde(skip_serializing_if = "is_zero")]
+    #[serde(deserialize_with = "lenient::int32")]
     pub flag: i32,
 }
 
@@ -598,8 +772,10 @@ pub struct SkipSegment {
     #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i64")]
     pub start: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "lenient::opt_i64")]
     pub end: Option<i64>,
 }
 
@@ -614,6 +790,7 @@ pub struct Drm {
     #[serde(rename = "forceKey", skip_serializing_if = "std::ops::Not::not")]
     pub force_key: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "lenient::map")]
     pub header: BTreeMap<String, String>,
 }
 
@@ -624,8 +801,10 @@ pub struct Timeshift {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub url: String,
     #[serde(skip_serializing_if = "is_zero_i64")]
+    #[serde(deserialize_with = "lenient::int64")]
     pub start: i64,
     #[serde(skip_serializing_if = "is_zero_i64")]
+    #[serde(deserialize_with = "lenient::int64")]
     pub window: i64,
 }
 
@@ -773,5 +952,64 @@ mod tests {
         let result: Result = serde_json::from_value(json!({})).unwrap();
         assert_eq!(result, Result::default());
         assert_eq!(serde_json::to_value(&result).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn lenient_payload_accepts_nulls_and_numeric_strings() {
+        let result: Result = serde_json::from_value(json!({
+            "class": null,
+            "list": [
+                null,
+                {
+                    "vod_id": 42,
+                    "vod_name": "片名",
+                    "vod_play_from": null,
+                    "vod_play_url": "第1集$https://a/1.m3u8",
+                    "land": "1",
+                    "ratio": "0.75"
+                }
+            ],
+            "filters": null,
+            "header": {"User-Agent": "okhttp", "X-Drop": null},
+            "pagecount": "12",
+            "position": "3",
+            "parse": "1",
+            "msg": null
+        }))
+        .unwrap();
+        assert!(result.categories.is_empty());
+        assert_eq!(result.list.len(), 1, "null 条目被丢弃");
+        assert_eq!(result.list[0].vod_id, "42");
+        assert_eq!(result.list[0].land, Some(1));
+        assert_eq!(result.list[0].ratio, Some(0.75));
+        assert_eq!(result.pagecount, Some(12));
+        assert_eq!(result.position, Some(3));
+        assert_eq!(result.parse, Some(1));
+        assert_eq!(result.header.len(), 1);
+        assert!(result.msg.is_empty());
+    }
+
+    #[test]
+    fn lenient_site_and_flag_accept_string_numbers() {
+        let site: Site = serde_json::from_value(json!({
+            "key": "a",
+            "type": "3",
+            "searchable": "0",
+            "categories": null,
+            "header": null
+        }))
+        .unwrap();
+        assert_eq!(site.kind, Some(3));
+        assert_eq!(site.searchable, Some(0));
+        assert!(site.categories.is_empty());
+
+        let flag: Flag = serde_json::from_value(json!({
+            "flag": "a",
+            "position": "2",
+            "episodes": null
+        }))
+        .unwrap();
+        assert_eq!(flag.position, 2);
+        assert!(flag.episodes.is_empty());
     }
 }

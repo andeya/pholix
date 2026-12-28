@@ -310,16 +310,94 @@ pub fn fetch_result(
 ) -> std::result::Result<VodResult, SpiderError> {
     let response = fetch_response(client, query, site)?;
     let body = response.text();
-    let mut result = if site_type(site) == 0 {
-        xml_result(&body)?
-    } else {
-        serde_json::from_str::<VodResult>(&body)
-            .map_err(|error| SpiderError::new(error.to_string()))?
-    };
+    let mut result = parse_result_body(&body, site_type(site))?;
     if matches!(site_type(site), 0 | 1) {
         resolve_pics(&mut result, &response.url);
     }
     Ok(result)
+}
+
+/// 按站点类型解析载荷：type 0 先按 XML 解析，失败再回退 JSON（真实站点常把类型标错）。
+///
+/// # Errors
+/// 两种格式都无法识别时给出带正文片段的错误。
+pub fn parse_result_body(body: &str, kind: i32) -> std::result::Result<VodResult, SpiderError> {
+    let text = body.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return Err(SpiderError::new("站点返回了空内容"));
+    }
+    if kind == 0 {
+        // 标成 type 0 却返回 JSON 的站点很多：先看首字符，空 XML 结果也回退 JSON。
+        if (text.starts_with('{') || text.starts_with('['))
+            && let Ok(result) = parse_json_result(text)
+        {
+            return Ok(result);
+        }
+        match xml_result(text) {
+            Ok(result) if !result.categories.is_empty() || !result.list.is_empty() => {
+                return Ok(result);
+            }
+            Ok(result) => {
+                if let Ok(json) = parse_json_result(text) {
+                    return Ok(json);
+                }
+                return Ok(result);
+            }
+            Err(_) => {
+                if let Ok(result) = parse_json_result(text) {
+                    return Ok(result);
+                }
+            }
+        }
+        return Err(SpiderError::new(format!(
+            "站点返回的 XML 无法解析：{}",
+            snippet(text)
+        )));
+    }
+    parse_json_result(text).map_err(|error| {
+        SpiderError::new(format!(
+            "站点返回内容无法识别（{}）：{}",
+            error,
+            snippet(text)
+        ))
+    })
+}
+
+/// 取一段可读的正文片段，放进错误提示方便判断是反爬页、跳转页还是坏 JSON。
+fn snippet(text: &str) -> String {
+    let end = text
+        .char_indices()
+        .nth(80)
+        .map_or(text.len(), |(index, _)| index);
+    let compact: String = text[..end]
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    compact.trim().to_owned()
+}
+
+/// 宽容的 JSON 结果解析：去 BOM、剥掉 JSONP 回调/尾部杂字符、截取第一个对象。
+///
+/// # Errors
+/// 正文里找不到可解析的 JSON 对象时返回 serde 错误。
+pub fn parse_json_result(text: &str) -> std::result::Result<VodResult, serde_json::Error> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    let first = match serde_json::from_str::<VodResult>(trimmed) {
+        Ok(result) => return Ok(result),
+        Err(error) => error,
+    };
+    // JSONP：`cb({...})`、前缀 `<br/>`、尾部 `;` 或 `)` 都常见。
+    let Some(start) = trimmed.find('{') else {
+        return Err(first);
+    };
+    let Some(end) = trimmed.rfind('}') else {
+        return Err(first);
+    };
+    if end <= start {
+        return Err(first);
+    }
+    let slice = &trimmed[start..=end];
+    serde_json::from_str::<VodResult>(slice).map_err(|_| first)
 }
 
 /// 把相对封面按响应最终 URL 补全，保留 `@Headers=` 等后缀。
@@ -383,8 +461,13 @@ pub fn fetch_pic(
         result.list.clear();
         return Ok(result);
     }
-    let query = pic_query(site, &ids)?;
-    result.list = fetch_result(client, &query, site)?.list;
+    // 补封面是锦上添花：详情批请求失败时保留已解析出的列表，不把整页判成加载失败。
+    let Ok(query) = pic_query(site, &ids) else {
+        return Ok(result);
+    };
+    if let Ok(page) = fetch_result(client, &query, site) {
+        result.list = page.list;
+    }
     Ok(result)
 }
 
@@ -428,7 +511,8 @@ pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
     use quick_xml::Reader;
     use quick_xml::events::Event;
 
-    let mut reader = Reader::from_str(body);
+    let cleaned = sanitize_xml(body);
+    let mut reader = Reader::from_str(&cleaned);
     reader.config_mut().trim_text(true);
     let mut result = VodResult::default();
     let mut in_class = false;
@@ -466,9 +550,11 @@ pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
                 }
             }
             Ok(Event::Text(text)) => {
-                let value = text
-                    .unescape()
-                    .map_or_else(|_| String::new(), |text| text.into_owned());
+                // 采集站 XML 常混入 `&nbsp;` 或裸 `&`：实体解析失败时退回原文，不丢字段。
+                let value = text.unescape().map_or_else(
+                    |_| String::from_utf8_lossy(text.as_ref()).into_owned(),
+                    |text| text.into_owned(),
+                );
                 apply_xml_text(&mut category, &mut flag, &mut vod, field.as_deref(), &value);
             }
             Ok(Event::CData(data)) => {
@@ -500,11 +586,66 @@ pub fn xml_result(body: &str) -> std::result::Result<VodResult, SpiderError> {
                 }
             }
             Ok(Event::Eof) => break,
-            Err(error) => return Err(SpiderError::new(error.to_string())),
+            // 中途遇到坏标签：已经解析出的分类/影片照常返回，别让一条脏标签废掉整页。
+            Err(error) => {
+                if result.categories.is_empty() && result.list.is_empty() {
+                    return Err(SpiderError::new(error.to_string()));
+                }
+                break;
+            }
             _ => {}
         }
     }
     Ok(result)
+}
+
+/// XML 预处理：去 BOM 与非法控制字符，替换 `&nbsp;` 等常见 HTML 实体。
+fn sanitize_xml(body: &str) -> String {
+    let body = body.trim_start_matches('\u{feff}');
+    let mut out = String::with_capacity(body.len());
+    let chars: Vec<char> = body.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '&' {
+            // 只有 `&name;` / `&#123;` 这种完整实体才整体处理；裸 `&` 原样保留。
+            let mut end = None;
+            for offset in 1..=10 {
+                let Some(&next) = chars.get(index + offset) else {
+                    break;
+                };
+                if next == ';' {
+                    end = Some(index + offset);
+                    break;
+                }
+                if !(next.is_ascii_alphanumeric() || next == '#') {
+                    break;
+                }
+            }
+            if let Some(end) = end {
+                let name: String = chars[index + 1..end].iter().collect();
+                if name.eq_ignore_ascii_case("nbsp") {
+                    out.push(' ');
+                } else {
+                    out.push('&');
+                    out.push_str(&name);
+                    out.push(';');
+                }
+                index = end + 1;
+                continue;
+            }
+            out.push('&');
+            index += 1;
+            continue;
+        }
+        if ch == '\u{feff}' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
+            index += 1;
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
 }
 
 /// 把 XML 文本/CDATA 落到当前分类、剧集或字段；的采集接口大量字段使用 CDATA。
@@ -913,5 +1054,47 @@ mod tests {
         assert_eq!(vod.vod_remarks, "HD");
         assert_eq!(vod.vod_play_from, "线路A$$$线路B");
         assert!(vod.vod_play_url.starts_with("第1集$https://v/1.m3u8#"));
+    }
+
+    #[test]
+    fn tolerant_json_accepts_bom_jsonp_prefix_and_nulls() {
+        // 标准对象：BOM + 前缀 HTML + JSONP 包裹。
+        let body =
+            "\u{feff}<br/>cb({\"list\":null,\"class\":null,\"pagecount\":\"3\"});".to_owned();
+        let result = parse_result_body(&body, 1).unwrap();
+        assert_eq!(result.pagecount, Some(3));
+        assert!(result.list.is_empty());
+        assert!(result.categories.is_empty());
+
+        let jsonp = "callback({\"list\":[{\"vod_id\":1,\"vod_name\":\"甲\"}]});";
+        let result = parse_result_body(jsonp, 1).unwrap();
+        assert_eq!(result.list[0].vod_name, "甲");
+    }
+
+    #[test]
+    fn tolerant_xml_handles_nbsp_bare_amp_and_partial_dirty_tags() {
+        let xml = r#"<rss><class><ty id="1">电影&nbsp;频道</ty></class>
+        <list><video><id>7</id><name>A & B 的故事</name>
+        <dl><dd flag="a">第1集$https://v/1.m3u8</dd></dl>
+        </video><broken attr=></list></rss>"#;
+        let result = xml_result(xml).unwrap();
+        assert_eq!(result.categories[0].type_name, "电影 频道");
+        assert_eq!(result.list[0].vod_name, "A & B 的故事");
+        assert_eq!(result.list[0].vod_play_from, "a");
+    }
+
+    #[test]
+    fn type0_payload_falls_back_to_json_when_xml_is_not_xml() {
+        let body = r#"{"class":[{"type_id":"1","type_name":"电影"}],"list":[]}"#;
+        let result = parse_result_body(body, 0).unwrap();
+        assert_eq!(result.categories[0].type_name, "电影");
+    }
+
+    #[test]
+    fn parse_error_includes_a_readable_snippet() {
+        let error = parse_result_body("<html>访问被拦截</html>", 1).unwrap_err();
+        assert!(error.message.contains("无法识别"));
+        assert!(error.message.contains("访问被拦截"));
+        assert!(parse_result_body("   ", 1).is_err());
     }
 }
