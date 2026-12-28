@@ -2780,6 +2780,134 @@ fn player_picker_opens_episodes_and_returns_to_playback() {
     assert!(rt.find("flag-1").is_some(), "线路选择器列出所有线路");
 }
 
+/// 36 集两线路的详情状态：验证选集浮层的范围分页与线路标签。
+fn long_series_state() -> AppState {
+    let episodes: Vec<String> = (1..=36)
+        .map(|index| format!("第{index}集$https://a/{index}.m3u8"))
+        .collect();
+    let other: Vec<String> = (1..=3)
+        .map(|index| format!("第{index}集$https://b/{index}.m3u8"))
+        .collect();
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.detail = Some(DetailState::new(Vod {
+        vod_name: "测试剧".to_owned(),
+        vod_play_from: "线路A$$$线路B".to_owned(),
+        vod_play_url: format!("{}$$${}", episodes.join("#"), other.join("#")),
+        ..Vod::default()
+    }));
+    state.player_back = Screen::Detail;
+    state.screen = Screen::Player;
+    state
+}
+
+#[test]
+fn picker_episode_sheet_switches_ranges_and_lines_without_leaving() {
+    let mut state = long_series_state();
+    assert!(state.open_picker(PickerKind::Episode));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "picker-sheet",
+        "picker-header",
+        "picker-close",
+        "picker-lines",
+        "picker-ranges",
+        "episode-range-0",
+        "episode-range-1",
+        "episode-0",
+        "episode-29",
+    ] {
+        assert!(rt.find(key).is_some(), "{key} 必须可定位");
+    }
+    assert!(rt.find("episode-30").is_none(), "第二页剧集先不渲染");
+    rt.click("episode-range-1");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Picker, "切页留在选集浮层");
+    assert_eq!(
+        rt.state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode_index),
+        Some(0),
+        "切页不改变选中集"
+    );
+    assert_eq!(
+        rt.state.detail.as_ref().map(DetailState::episode_range),
+        Some(1)
+    );
+    assert!(rt.find("episode-30").is_some());
+    assert!(rt.find("episode-0").is_none());
+    rt.click("flag-1");
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::Picker, "浮层内换线路不直接开播");
+    assert_eq!(
+        rt.state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_flag_index),
+        Some(1)
+    );
+    assert_eq!(
+        rt.state.detail.as_ref().map(DetailState::episode_range),
+        Some(0),
+        "换线路后范围回到第一页"
+    );
+    rt.click("picker-close");
+    rt.frame(0.3);
+    assert_eq!(rt.state.screen, Screen::Player, "关闭按钮回到播放页");
+}
+
+#[test]
+fn picker_episode_grid_moves_by_rows_and_columns_with_arrows() {
+    let mut state = long_series_state();
+    assert!(state.open_picker(PickerKind::Episode));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    let press = |rt: &mut Runtime<AppState>, key: Key| {
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(
+                on_key(
+                    state,
+                    &KeyEvent {
+                        key,
+                        mods: Default::default(),
+                    },
+                    tx,
+                ),
+                "方向键应由选集浮层消费"
+            );
+        });
+    };
+    let index = |rt: &Runtime<AppState>| {
+        rt.state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode_index)
+    };
+    press(&mut rt, Key::Down);
+    rt.frame(0.1);
+    assert_eq!(index(&rt), Some(8), "下键跨一整行（8 列）");
+    press(&mut rt, Key::Right);
+    rt.frame(0.2);
+    assert_eq!(index(&rt), Some(9));
+    press(&mut rt, Key::Up);
+    rt.frame(0.3);
+    assert_eq!(index(&rt), Some(1));
+    press(&mut rt, Key::Left);
+    rt.frame(0.4);
+    assert_eq!(index(&rt), Some(0));
+    // 光标跨页时范围页跟随，第二页的剧集可见。
+    rt.update(|state: &mut AppState, _tx: &mut Tx| {
+        let detail = state.detail.as_mut().unwrap();
+        assert!(detail.select_episode(31));
+    });
+    rt.invalidate();
+    rt.frame(0.5);
+    assert!(rt.find("episode-31").is_some());
+}
+
 #[test]
 fn cast_page_lists_devices_and_queues_a_tap() {
     fn view(
@@ -4196,6 +4324,39 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
     assert!(rt.state.player_more);
     assert!(rt.find("player-more-panel").is_some());
     assert!(rt.find("player-mute").is_some(), "手机静音入口在设置面板里");
+}
+
+#[test]
+fn compact_player_shows_episode_entry_inside_the_viewport() {
+    let mut state = long_series_state();
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "player-prev",
+        "player-toggle",
+        "player-next",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-episodes",
+        "player-more",
+    ] {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 必须可定位"));
+        assert!(
+            (0.0..390.0).contains(&x) && (0.0..844.0).contains(&y),
+            "{key} 在手机首屏内，实际 ({x}, {y})"
+        );
+    }
+    let (prev_x, _) = rt.find("player-prev").unwrap();
+    let (next_x, _) = rt.find("player-next").unwrap();
+    let (episodes_x, _) = rt.find("player-episodes").unwrap();
+    let (more_x, _) = rt.find("player-more").unwrap();
+    assert!(prev_x < next_x && next_x < episodes_x && episodes_x < more_x);
+    assert!(
+        rt.find("player-lines").is_none(),
+        "手机线路入口收进选集浮层的线路标签"
+    );
 }
 
 #[test]

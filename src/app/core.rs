@@ -11,6 +11,9 @@ impl AppState {
         if self.player_from_live || self.player_back != Screen::Detail || self.detail.is_none() {
             return false;
         }
+        if let Some(detail) = self.detail.as_mut() {
+            detail.sync_episode_range();
+        }
         self.picker = Some(kind);
         self.screen = Screen::Picker;
         true

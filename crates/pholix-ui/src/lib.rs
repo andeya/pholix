@@ -1154,6 +1154,8 @@ pub enum Tap {
     UpdateCancel,
     Flag(usize),
     Episode(usize),
+    /// 选集浮层的剧集范围页（每页 30 集）：只切换展示页，不改变当前选中集。
+    EpisodeRange(usize),
     Live(usize),
     /// 直播分组标题：点一次切到下一组。
     LiveGroup,
@@ -1771,22 +1773,38 @@ pub fn grid_of(items: Vec<El>, columns: usize, gap: f32) -> El {
     rows
 }
 
-/// 标签（线路、剧集、分类）：4dp 圆角、`black_20/40` 填充、选中态 1.5dp 白描边。
+/// 标签（线路、剧集、分类）：8pt 圆角胶囊；选中态实心主色 + 加粗，与首页分类标签一致。
 #[must_use]
 pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
     el().key(key)
         .h(36.0)
-        .px(12.0)
-        .radius(tv::RADIUS_ITEM)
-        .fill(pal.item_fill(selected))
+        .px(14.0)
+        .radius(18.0)
+        .fill(if selected {
+            pal.primary
+        } else {
+            pal.fill_normal
+        })
         .hover(pal.fill_hover)
-        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .border(
+            1.0,
+            if selected {
+                pal.primary
+            } else {
+                pal.stroke_soft
+            },
+        )
         .center()
+        .role("button")
+        .label(label.to_owned())
         .child(
             text(label.to_owned())
-                .font(tv::body_style())
-                .color(pal.ink)
+                .font(rune::TextStyle::new(
+                    14.0,
+                    if selected { 700.0 } else { 500.0 },
+                ))
+                .color(if selected { pal.on_primary } else { pal.ink })
                 .max_lines(1),
         )
         .on_press(theme.press(tap))

@@ -185,7 +185,7 @@ fn key_down_pages(state: &mut AppState) -> bool {
             Some(PickerKind::Episode) => state
                 .detail
                 .as_mut()
-                .is_some_and(|detail| detail.move_episode(true)),
+                .is_some_and(|detail| detail.move_episode_vertical(true)),
             Some(PickerKind::Flag) => state
                 .detail
                 .as_mut()
@@ -278,7 +278,7 @@ fn key_up_pages(state: &mut AppState) -> bool {
             Some(PickerKind::Episode) => state
                 .detail
                 .as_mut()
-                .is_some_and(|detail| detail.move_episode(false)),
+                .is_some_and(|detail| detail.move_episode_vertical(false)),
             Some(PickerKind::Flag) => state
                 .detail
                 .as_mut()
@@ -374,7 +374,8 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
             }
         }
         Screen::Browse => key_horizontal_browse(state, dir),
-        Screen::Detail | Screen::Picker => key_horizontal_flag(state, dir),
+        Screen::Detail => key_horizontal_flag(state, dir),
+        Screen::Picker => key_horizontal_picker(state, dir),
         Screen::Live => key_horizontal_live(state, dir),
         Screen::Settings
         | Screen::AudioEffect
@@ -395,21 +396,26 @@ fn key_horizontal_browse(state: &mut AppState, dir: Dir) -> bool {
     }
     state.browse.move_value(false)
 }
-/// 详情与选集浮层的线路切换。
+/// 详情页的线路切换。
 fn key_horizontal_flag(state: &mut AppState, dir: Dir) -> bool {
-    if state.screen == Screen::Detail {
-        return state
-            .detail
-            .as_mut()
-            .is_some_and(|detail| detail.move_flag(dir.is_next()));
-    }
-    if state.picker != Some(PickerKind::Flag) {
-        return false;
-    }
     state
         .detail
         .as_mut()
         .is_some_and(|detail| detail.move_flag(dir.is_next()))
+}
+/// 选集浮层：线路页左右换线路；选集页按网格左右移动一集。
+fn key_horizontal_picker(state: &mut AppState, dir: Dir) -> bool {
+    match state.picker {
+        Some(PickerKind::Flag) => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_flag(dir.is_next())),
+        Some(PickerKind::Episode) => state
+            .detail
+            .as_mut()
+            .is_some_and(|detail| detail.move_episode_horizontal(dir.is_next())),
+        None => false,
+    }
 }
 /// 直播页上下移动频道：移动后刷新右侧节目单列。
 fn move_live_channel(state: &mut AppState, forward: bool) -> bool {

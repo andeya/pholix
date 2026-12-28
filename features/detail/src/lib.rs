@@ -5,6 +5,19 @@ use pholix_ui::ListCursor;
 use rune::tok::type_;
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 
+/// 选集浮层每页的剧集数：超过一页时显示「1-30 / 31-60」范围标签。
+const PICKER_RANGE_SIZE: usize = 30;
+
+/// 选集浮层剧集网格的列数：手机 5 列、平板/电视 8 列、桌面 10 列。
+#[must_use]
+pub fn picker_columns() -> usize {
+    match pholix_ui::responsive::current() {
+        pholix_ui::responsive::DeviceClass::Compact => 5,
+        pholix_ui::responsive::DeviceClass::Medium => 8,
+        pholix_ui::responsive::DeviceClass::Expanded => 10,
+    }
+}
+
 /// 详情状态；线路来自 `pholix_core::detail::flags`。
 #[derive(Debug, Default)]
 pub struct DetailState {
@@ -12,6 +25,8 @@ pub struct DetailState {
     flags: Vec<Flag>,
     flag_cursor: ListCursor,
     episode_cursor: ListCursor,
+    /// 选集浮层当前展示的剧集范围页（每页 [`PICKER_RANGE_SIZE`] 集）。
+    episode_range: usize,
     favorite: bool,
     cover: Option<rune::Image>,
     /// 「详情」按钮：展开/收起完整简介。
@@ -43,6 +58,7 @@ impl DetailState {
             flags,
             flag_cursor,
             episode_cursor,
+            episode_range: 0,
             favorite: false,
             cover: None,
             plot_expanded: false,
@@ -122,6 +138,7 @@ impl DetailState {
         };
         if index < len {
             let _ = self.episode_cursor.select(len - 1 - index);
+            self.follow_episode_range();
         }
     }
 
@@ -146,12 +163,17 @@ impl DetailState {
         }
         self.episode_cursor =
             ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
+        self.episode_range = 0;
         true
     }
 
     /// 点击剧集；线路不变。
     pub fn select_episode(&mut self, index: usize) -> bool {
-        self.episode_cursor.select(index)
+        let moved = self.episode_cursor.select(index);
+        if moved {
+            self.follow_episode_range();
+        }
+        moved
     }
 
     /// 用历史记录定位上次观看的线路/剧集，并把主按钮切到「继续播放」。
@@ -191,6 +213,8 @@ impl DetailState {
         self.flag_cursor.select(flag_index);
         self.episode_cursor = ListCursor::new(self.flags[flag_index].episodes.len());
         self.episode_cursor.select(episode_index);
+        self.episode_range = 0;
+        self.follow_episode_range();
         self.resume = Some(ResumePoint {
             episode: self.flags[flag_index].episodes[episode_index].name.clone(),
             position_ms,
@@ -214,6 +238,7 @@ impl DetailState {
         if moved {
             self.episode_cursor =
                 ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
+            self.episode_range = 0;
         }
         moved
     }
@@ -237,66 +262,311 @@ impl DetailState {
 
     /// 上下换集；当前线路没有剧集时不移动。
     pub fn move_episode(&mut self, forward: bool) -> bool {
-        if forward {
+        let moved = if forward {
             self.episode_cursor.move_next()
         } else {
             self.episode_cursor.move_prev()
+        };
+        if moved {
+            self.follow_episode_range();
         }
+        moved
+    }
+
+    /// 选集浮层网格里左右移动一集。
+    pub fn move_episode_horizontal(&mut self, forward: bool) -> bool {
+        self.move_episode(forward)
+    }
+
+    /// 选集浮层网格里上下移动一行（±列数）；越界夹到末集/首集，已在边界时不移动。
+    pub fn move_episode_vertical(&mut self, forward: bool) -> bool {
+        let Some(len) = self.selected_flag().map(|flag| flag.episodes.len()) else {
+            return false;
+        };
+        let Some(current) = self.episode_cursor.selected().filter(|index| *index < len) else {
+            return false;
+        };
+        let columns = picker_columns();
+        let last = len.saturating_sub(1) as isize;
+        let target = if forward {
+            (current as isize + columns as isize).min(last)
+        } else {
+            (current as isize - columns as isize).max(0)
+        };
+        let Ok(target) = usize::try_from(target) else {
+            return false;
+        };
+        if target == current || !self.episode_cursor.select(target) {
+            return false;
+        }
+        self.follow_episode_range();
+        true
+    }
+
+    /// 选集浮层当前展示的剧集范围页（0 起）。
+    #[must_use]
+    pub fn episode_range(&self) -> usize {
+        self.episode_range
+            .min(self.episode_range_count().saturating_sub(1))
+    }
+
+    /// 剧集范围页总数；没有剧集时按 1 页处理。
+    #[must_use]
+    pub fn episode_range_count(&self) -> usize {
+        let len = self.selected_flag().map_or(0, |flag| flag.episodes.len());
+        len.div_ceil(PICKER_RANGE_SIZE).max(1)
+    }
+
+    /// 切换选集浮层的展示范围页；不改变当前选中集。
+    pub fn select_episode_range(&mut self, range: usize) -> bool {
+        if range >= self.episode_range_count() || range == self.episode_range() {
+            return false;
+        }
+        self.episode_range = range;
+        true
+    }
+
+    /// 打开选集浮层前把展示范围对齐到当前剧集所在页。
+    pub fn sync_episode_range(&mut self) {
+        self.follow_episode_range();
+    }
+
+    fn follow_episode_range(&mut self) {
+        let range = self
+            .episode_cursor
+            .selected()
+            .map_or(0, |index| index / PICKER_RANGE_SIZE);
+        self.episode_range = range.min(self.episode_range_count().saturating_sub(1));
     }
 
     /// 播放页的线路/选集浮层；复用详情页的行与点击动作。
     #[must_use]
     pub fn picker_view(&self, kind: PickerKind, theme: &pholix_ui::Theme) -> El {
-        let dark = theme.is_dark();
-        let t = rune::tok::theme(dark);
-        let title = match kind {
-            PickerKind::Flag => pholix_ui::t!("detail.picker_flag"),
-            PickerKind::Episode => pholix_ui::t!("detail.picker_episode"),
+        // 播放器固定深色，浮层跟随播放器用深色调色板，不受应用浅色主题影响。
+        let pal = pholix_ui::tv::Palette::new(true);
+        let compact = pholix_ui::responsive::current().uses_bottom_nav();
+        let window_h = rune::memo::window_size().map_or(600.0, |(_, height)| height);
+        let pad = if compact { 16.0 } else { 24.0 };
+        let margin = if compact { 8.0 } else { 16.0 };
+        let sheet_max_h = (window_h * if compact { 0.72 } else { 0.82 }).max(220.0);
+        let body_max_h = (sheet_max_h - 148.0).max(140.0);
+
+        let (title, subtitle) = match kind {
+            PickerKind::Flag => (
+                pholix_ui::t!("detail.picker_flag"),
+                pholix_ui::tf!("detail.picker_flag_count", ("count", &self.flags.len())),
+            ),
+            PickerKind::Episode => {
+                let count = self.selected_flag().map_or(0, |flag| flag.episodes.len());
+                let subtitle = self.selected_flag().map_or_else(
+                    || pholix_ui::tf!("detail.picker_episode_count", ("count", &count)),
+                    |flag| {
+                        format!(
+                            "{} · {}",
+                            flag.show_or_flag(),
+                            pholix_ui::tf!("detail.picker_episode_count", ("count", &count))
+                        )
+                    },
+                );
+                (pholix_ui::t!("detail.picker_episode"), subtitle)
+            }
         };
-        let mut body = col().key("picker").w_full().gap(8.0);
+
+        let mut sheet = col()
+            .key("picker-sheet")
+            .w_full()
+            .max_w(if compact { f32::INFINITY } else { 920.0 })
+            .max_h(sheet_max_h)
+            .gap(12.0)
+            .px(pad)
+            .pt(10.0)
+            .pb(pad)
+            .radius(if compact { 20.0 } else { 16.0 })
+            .fill(pal.sheet)
+            .border(1.0, Color::WHITE.alpha(0.08))
+            .child(
+                row().w_full().justify_center().child(
+                    el().key("picker-handle")
+                        .w(36.0)
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(Color::WHITE.alpha(0.22)),
+                ),
+            )
+            .child(
+                row()
+                    .key("picker-header")
+                    .w_full()
+                    .items_center()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(title.to_owned())
+                                    .key("picker-title")
+                                    .font(rune::TextStyle::new(18.0, 700.0))
+                                    .color(Color::WHITE),
+                            )
+                            .child(
+                                text(subtitle)
+                                    .key("picker-subtitle")
+                                    .font(rune::TextStyle::new(12.0, 500.0))
+                                    .color(Color::WHITE.alpha(0.62))
+                                    .max_lines(1),
+                            ),
+                    )
+                    .child(picker_close_button(theme)),
+            );
+
+        let mut body = col()
+            .key("picker-body")
+            .w_full()
+            .max_h(body_max_h)
+            .gap(10.0)
+            .scroll(rune::ScrollSpec::default());
         match kind {
             PickerKind::Flag => {
-                for (index, flag) in self.flags.iter().enumerate() {
-                    body = body.child(pholix_ui::tap_row(
-                        flag.show_or_flag(),
-                        Some(index) == self.flag_cursor.selected(),
-                        format!("flag-{index}"),
-                        theme,
-                        pholix_ui::Tap::Flag(index),
-                    ));
-                }
-            }
-            PickerKind::Episode => match self.selected_flag() {
-                Some(flag) if !flag.episodes.is_empty() => {
-                    for (index, episode) in flag.episodes.iter().enumerate() {
-                        body = body.child(pholix_ui::tap_row(
-                            &episode.name,
-                            Some(index) == self.episode_cursor.selected(),
-                            format!("episode-{index}"),
-                            theme,
-                            pholix_ui::Tap::Episode(index),
-                        ));
-                    }
-                }
-                _ => {
+                if self.flags.is_empty() {
+                    body = body.child(picker_empty());
+                } else {
+                    let chips: Vec<El> = self
+                        .flags
+                        .iter()
+                        .enumerate()
+                        .map(|(index, flag)| {
+                            picker_chip(
+                                flag.show_or_flag(),
+                                Some(index) == self.flag_cursor.selected(),
+                                format!("flag-{index}"),
+                                theme,
+                                pholix_ui::Tap::Flag(index),
+                            )
+                        })
+                        .collect();
                     body = body.child(
-                        text(pholix_ui::t!("detail.picker_empty"))
-                            .key("picker-empty")
-                            .font(type_::BODY)
-                            .color(t.text_secondary),
+                        row()
+                            .key("picker-lines")
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .children(chips),
                     );
                 }
-            },
+            }
+            PickerKind::Episode => {
+                if self.flags.len() > 1 {
+                    let chips: Vec<El> = self
+                        .flags
+                        .iter()
+                        .enumerate()
+                        .map(|(index, flag)| {
+                            picker_chip(
+                                flag.show_or_flag(),
+                                Some(index) == self.flag_cursor.selected(),
+                                format!("flag-{index}"),
+                                theme,
+                                pholix_ui::Tap::Flag(index),
+                            )
+                        })
+                        .collect();
+                    body = body.child(
+                        row()
+                            .key("picker-lines")
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .children(chips),
+                    );
+                }
+                match self.selected_flag() {
+                    Some(flag) if !flag.episodes.is_empty() => {
+                        let range_count = self.episode_range_count();
+                        if range_count > 1 {
+                            let active = self.episode_range();
+                            let chips: Vec<El> = (0..range_count)
+                                .map(|range| {
+                                    let start = range * PICKER_RANGE_SIZE + 1;
+                                    let end =
+                                        ((range + 1) * PICKER_RANGE_SIZE).min(flag.episodes.len());
+                                    picker_chip(
+                                        &format!("{start}-{end}"),
+                                        range == active,
+                                        format!("episode-range-{range}"),
+                                        theme,
+                                        pholix_ui::Tap::EpisodeRange(range),
+                                    )
+                                })
+                                .collect();
+                            body = body.child(
+                                row()
+                                    .key("picker-ranges")
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(6.0)
+                                    .children(chips),
+                            );
+                        }
+                        let active = self.episode_range();
+                        let start = active * PICKER_RANGE_SIZE;
+                        let end = (start + PICKER_RANGE_SIZE).min(flag.episodes.len());
+                        let columns = picker_columns();
+                        let gap = 8.0;
+                        let cell_w = picker_cell_width(columns, pad, gap, margin);
+                        let cells: Vec<El> = flag.episodes[start..end]
+                            .iter()
+                            .enumerate()
+                            .map(|(offset, episode)| {
+                                let index = start + offset;
+                                let label = if episode.name.is_empty() {
+                                    format!("{}", index + 1)
+                                } else {
+                                    episode.name.clone()
+                                };
+                                picker_episode_cell(
+                                    &label,
+                                    Some(index) == self.episode_cursor.selected(),
+                                    cell_w,
+                                    format!("episode-{index}"),
+                                    theme,
+                                    pholix_ui::Tap::Episode(index),
+                                )
+                            })
+                            .collect();
+                        body = body.child(
+                            col()
+                                .key("picker-grid")
+                                .w_full()
+                                .child(pholix_ui::grid_of(cells, columns, gap)),
+                        );
+                    }
+                    _ => {
+                        body = body.child(picker_empty());
+                    }
+                }
+            }
         }
+        sheet = sheet.child(body);
         if pholix_ui::responsive::show_shortcuts() {
-            body = body.child(
+            sheet = sheet.child(
                 text(pholix_ui::t!("detail.picker_help"))
                     .key("picker-help")
                     .font(type_::LABEL)
-                    .color(t.text_secondary),
+                    .color(Color::WHITE.alpha(0.56)),
             );
         }
-        pholix_ui::page(title, theme, body)
+        col()
+            .key("picker")
+            .w_full()
+            .h_full()
+            .fill(Color::BLACK)
+            .justify_end()
+            .items_center()
+            .px(margin)
+            .pb(margin)
+            .child(sheet)
     }
 
     #[must_use]
@@ -598,6 +868,139 @@ impl DetailState {
         }
         pholix_ui::page_bare(theme, body)
     }
+}
+
+/// 选集浮层右上角关闭按钮：点一下回到播放页。
+fn picker_close_button(theme: &pholix_ui::Theme) -> El {
+    el().key("picker-close")
+        .w(36.0)
+        .h(36.0)
+        .radius(18.0)
+        .fill(Color::WHITE.alpha(0.08))
+        .hover(Color::WHITE.alpha(0.16))
+        .center()
+        .role("button")
+        .label(pholix_ui::t!("detail.picker_close"))
+        .child(
+            text("×")
+                .font(rune::TextStyle::new(20.0, 600.0))
+                .color(Color::WHITE.alpha(0.86)),
+        )
+        .on_press(theme.press(pholix_ui::Tap::Back))
+}
+
+/// 选集浮层的线路/范围标签：选中态实心主色，未选中态浅玻璃底。
+fn picker_chip(
+    label: &str,
+    selected: bool,
+    key: String,
+    theme: &pholix_ui::Theme,
+    tap: pholix_ui::Tap,
+) -> El {
+    let pal = pholix_ui::tv::Palette::new(true);
+    el().key(key)
+        .h(36.0)
+        .px(14.0)
+        .radius(18.0)
+        .fill(if selected {
+            pal.primary
+        } else {
+            Color::WHITE.alpha(0.08)
+        })
+        .hover(Color::WHITE.alpha(0.16))
+        .border(
+            1.0,
+            if selected {
+                pal.primary
+            } else {
+                Color::WHITE.alpha(0.16)
+            },
+        )
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(
+                    14.0,
+                    if selected { 700.0 } else { 500.0 },
+                ))
+                .color(if selected {
+                    pal.on_primary
+                } else {
+                    Color::WHITE.alpha(0.88)
+                })
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 选集浮层的剧集格：固定宽高，选中态实心主色 + 加粗。
+fn picker_episode_cell(
+    label: &str,
+    selected: bool,
+    width: f32,
+    key: String,
+    theme: &pholix_ui::Theme,
+    tap: pholix_ui::Tap,
+) -> El {
+    let pal = pholix_ui::tv::Palette::new(true);
+    el().key(key)
+        .w(width)
+        .h(44.0)
+        .radius(8.0)
+        .fill(if selected {
+            pal.primary
+        } else {
+            Color::WHITE.alpha(0.08)
+        })
+        .hover(Color::WHITE.alpha(0.16))
+        .border(
+            1.0,
+            if selected {
+                pal.primary
+            } else {
+                Color::WHITE.alpha(0.10)
+            },
+        )
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(
+                    14.0,
+                    if selected { 700.0 } else { 500.0 },
+                ))
+                .color(if selected {
+                    pal.on_primary
+                } else {
+                    Color::WHITE.alpha(0.90)
+                })
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
+}
+
+/// 选集浮层的空态：该线路没有剧集。
+fn picker_empty() -> El {
+    text(pholix_ui::t!("detail.picker_empty"))
+        .key("picker-empty")
+        .font(type_::BODY)
+        .color(Color::WHITE.alpha(0.62))
+}
+
+/// 剧集格宽度：按抽屉内宽、列数与间距均分，避免不同列宽把网格拉歪。
+fn picker_cell_width(columns: usize, pad: f32, gap: f32, margin: f32) -> f32 {
+    let class = pholix_ui::responsive::current();
+    let window_w = rune::memo::window_size().map_or(960.0, |(width, _)| width);
+    let sheet_w = if class.uses_bottom_nav() {
+        window_w - 2.0 * margin
+    } else {
+        window_w.min(920.0)
+    };
+    let inner = (sheet_w - 2.0 * pad).max(120.0);
+    ((inner - gap * (columns as f32 - 1.0)) / columns as f32).max(44.0)
 }
 
 /// 播放页弹出的选择器：线路或剧集。
@@ -994,5 +1397,91 @@ mod tests {
         assert!(rt.find("flag-0").is_none(), "只有一条线路时不出现线路行");
         assert!(rt.find("flag-title").is_none());
         assert!(rt.find("detail-flags").is_none());
+    }
+
+    fn long_vod(count: usize) -> Vod {
+        let episodes: Vec<String> = (1..=count)
+            .map(|index| format!("第{index}集$https://a/{index}"))
+            .collect();
+        Vod {
+            vod_name: "长剧".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: episodes.join("#"),
+            ..Vod::default()
+        }
+    }
+
+    #[test]
+    fn picker_grid_pages_long_series_and_moves_by_columns() {
+        let mut state = DetailState::new(long_vod(36));
+        assert_eq!(state.episode_range_count(), 2);
+        assert_eq!(state.episode_range(), 0);
+        assert!(state.select_episode_range(1), "可以切到第二页");
+        assert_eq!(state.selected_episode_index(), Some(0), "切页不改变选中集");
+        assert!(!state.select_episode_range(2), "越界页不生效");
+        assert!(!state.select_episode_range(1), "重复切同一页不生效");
+        assert!(state.select_episode(31));
+        assert_eq!(state.episode_range(), 1, "选中集所在页跟随光标");
+
+        let columns = picker_columns();
+        assert_eq!(columns, 8, "960×600 归入平板/电视类，8 列");
+        let mut state = DetailState::new(long_vod(36));
+        assert!(state.move_episode_vertical(true));
+        assert_eq!(state.selected_episode_index(), Some(columns));
+        assert!(state.move_episode_horizontal(true));
+        assert_eq!(state.selected_episode_index(), Some(columns + 1));
+        assert!(state.move_episode_vertical(false));
+        assert_eq!(state.selected_episode_index(), Some(1));
+        assert!(state.move_episode_vertical(false), "首行再向上夹到首集");
+        assert_eq!(state.selected_episode_index(), Some(0));
+        assert!(!state.move_episode_vertical(false), "已在首行不移动");
+    }
+
+    #[test]
+    fn picker_renders_sheet_header_and_only_the_active_range() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state
+                .0
+                .picker_view(PickerKind::Episode, &pholix_ui::Theme::new(true, &state.1))
+        }
+        let mut state = DetailState::new(long_vod(36));
+        assert!(state.select_episode(2));
+        let state = (state, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "picker-sheet",
+            "picker-header",
+            "picker-title",
+            "picker-subtitle",
+            "picker-close",
+            "picker-ranges",
+            "episode-range-0",
+            "episode-range-1",
+            "picker-grid",
+            "episode-0",
+            "episode-29",
+            "picker-help",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        assert!(rt.find("episode-30").is_none(), "第二页剧集先不渲染");
+        assert!(
+            rt.find("episode-0").is_some()
+                && rt.find("episode-29").is_some()
+                && rt.find("episode-30").is_none(),
+            "只渲染当前范围页的 30 集"
+        );
+        let mut state = DetailState::new(long_vod(36));
+        assert!(state.select_episode_range(1));
+        let state = (state, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("episode-30").is_some());
+        assert!(rt.find("episode-35").is_some());
+        assert!(rt.find("episode-0").is_none(), "切到第二页后不再渲染第一页");
     }
 }

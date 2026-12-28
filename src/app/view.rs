@@ -1481,7 +1481,7 @@ fn player_order_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<E
         },
     )
 }
-/// 底栏玻璃态文字按钮：40pt 高、20pt 圆角；开启态用高亮描边表示开关。
+/// 底栏玻璃态文字按钮：与圆形图标按钮同高 40pt；开启态实心主色 + 加粗，和首页标签一致。
 fn dock_button(
     label: &str,
     key: &str,
@@ -1489,22 +1489,28 @@ fn dock_button(
     tap: pholix_ui::Tap,
     active: bool,
 ) -> El {
+    let pal = theme.tv();
+    let compact = pholix_ui::responsive::current().uses_bottom_nav();
     el().key(key.to_owned())
         .h(40.0)
-        .px(12.0)
+        .px(if compact { 10.0 } else { 14.0 })
         .radius(20.0)
         .fill(if active {
-            Color::WHITE.alpha(0.22)
+            pal.primary
         } else {
-            Color::BLACK.alpha(0.48)
+            Color::BLACK.alpha(0.42)
         })
-        .hover(Color::WHITE.alpha(0.14))
+        .hover(if active {
+            pal.primary
+        } else {
+            Color::WHITE.alpha(0.16)
+        })
         .border(
             1.0,
             if active {
-                Color::WHITE.alpha(0.85)
+                pal.primary
             } else {
-                Color::WHITE.alpha(0.28)
+                Color::WHITE.alpha(0.18)
             },
         )
         .center()
@@ -1512,17 +1518,20 @@ fn dock_button(
         .label(label.to_owned())
         .child(
             text(label.to_owned())
-                .font(rune::TextStyle::new(14.0, 600.0))
+                .font(rune::TextStyle::new(
+                    if compact { 13.0 } else { 14.0 },
+                    if active { 700.0 } else { 600.0 },
+                ))
                 .color(if active {
-                    Color::WHITE
+                    pal.on_primary
                 } else {
-                    Color::WHITE.alpha(0.86)
+                    Color::WHITE.alpha(0.90)
                 })
                 .max_lines(1),
         )
         .on_press(theme.press(tap))
 }
-/// 底栏圆形图标按钮（手机窄屏）：glyph 负责视觉，label 留给读屏与无障碍树。
+/// 底栏圆形图标按钮：主播放键 48pt 实心，其余 40pt 玻璃底；glyph 负责视觉，label 留给读屏。
 fn dock_icon(
     label: &str,
     glyph: &str,
@@ -1532,7 +1541,7 @@ fn dock_icon(
     primary: bool,
 ) -> El {
     let pal = theme.tv();
-    let size = if primary { 46.0 } else { 40.0 };
+    let size = if primary { 48.0 } else { 40.0 };
     el().key(key.to_owned())
         .w(size)
         .h(size)
@@ -1540,15 +1549,19 @@ fn dock_icon(
         .fill(if primary {
             pal.primary
         } else {
-            Color::BLACK.alpha(0.48)
+            Color::BLACK.alpha(0.42)
         })
-        .hover(Color::WHITE.alpha(0.14))
+        .hover(if primary {
+            pal.primary
+        } else {
+            Color::WHITE.alpha(0.16)
+        })
         .border(
             1.0,
             if primary {
                 pal.primary
             } else {
-                Color::WHITE.alpha(0.28)
+                Color::WHITE.alpha(0.18)
             },
         )
         .center()
@@ -1557,7 +1570,7 @@ fn dock_icon(
         .child(
             text(glyph.to_owned())
                 .font(rune::TextStyle::new(
-                    if primary { 18.0 } else { 14.0 },
+                    if primary { 20.0 } else { 13.0 },
                     700.0,
                 ))
                 .color(if primary {
@@ -1568,7 +1581,7 @@ fn dock_icon(
         )
         .on_press(theme.press(tap))
 }
-/// 底栏快退/快进按钮：圆形玻璃底 + 方向箭头 + 10 秒数字。
+/// 底栏快退/快进按钮：与其余次控同规格 40pt 圆形玻璃底 + 方向箭头 + 10 秒数字。
 fn dock_skip(
     label: &str,
     glyph: &str,
@@ -1580,9 +1593,9 @@ fn dock_skip(
         .w(40.0)
         .h(40.0)
         .radius(20.0)
-        .fill(Color::BLACK.alpha(0.48))
-        .hover(Color::WHITE.alpha(0.14))
-        .border(1.0, Color::WHITE.alpha(0.28))
+        .fill(Color::BLACK.alpha(0.42))
+        .hover(Color::WHITE.alpha(0.16))
+        .border(1.0, Color::WHITE.alpha(0.18))
         .center()
         .role("button")
         .label(label.to_owned())
@@ -1603,7 +1616,7 @@ fn dock_skip(
         )
         .on_press(theme.press(tap))
 }
-/// 舞台上的圆形图标按钮（顶部返回）：glyph 负责视觉，label 留给读屏。
+/// 舞台上的圆形图标按钮（顶部返回）：与底栏次控同规格 40pt 玻璃底。
 fn stage_icon_button(
     label: &str,
     glyph: &str,
@@ -1615,9 +1628,9 @@ fn stage_icon_button(
         .w(40.0)
         .h(40.0)
         .radius(20.0)
-        .fill(Color::BLACK.alpha(0.58))
-        .hover(Color::WHITE.alpha(0.14))
-        .border(1.0, Color::WHITE.alpha(0.36))
+        .fill(Color::BLACK.alpha(0.42))
+        .hover(Color::WHITE.alpha(0.16))
+        .border(1.0, Color::WHITE.alpha(0.18))
         .center()
         .role("button")
         .label(label.to_owned())
@@ -1628,7 +1641,7 @@ fn stage_icon_button(
         )
         .on_press(theme.press(tap))
 }
-/// 桌面底栏音量滑块：静音时显示为空，拖动即解除静音。
+/// 桌面底栏音量滑块：紧贴静音按钮，静音时显示为空，拖动即解除静音。
 fn player_volume_control(clip: &Player) -> El {
     let volume = if clip.muted() {
         0.0
@@ -1636,7 +1649,7 @@ fn player_volume_control(clip: &Player) -> El {
         clip.volume().clamp(0.0, 1.0)
     };
     el().key("player-volume")
-        .w(84.0)
+        .w(88.0)
         .h(28.0)
         .center_y()
         .role("slider")
@@ -1664,9 +1677,9 @@ fn player_volume_control(clip: &Player) -> El {
                         .items_center()
                         .child(
                             el().key("player-volume-knob")
-                                .w(10.0)
-                                .h(10.0)
-                                .radius(5.0)
+                                .w(12.0)
+                                .h(12.0)
+                                .radius(6.0)
                                 .fill(Color::WHITE),
                         ),
                 ),
@@ -1707,7 +1720,47 @@ fn player_danmaku_layer(state: &AppState, clip: &Player, stage_height: f32) -> E
         },
     )
 }
-/// 进度条：轨道 + 当前/总时长；值、步进与拖动都挂在同一个滑块上。
+/// 播放时间：`当前 / 总时长` 紧凑排列，桌面紧跟主控按钮，手机单独一行左对齐。
+fn player_time(state: &AppState, clip: &Player) -> El {
+    let position = state.scrub_preview.unwrap_or_else(|| clip.time());
+    let mut time = row()
+        .key("player-time-row")
+        .items_center()
+        .gap(4.0)
+        .center_y();
+    if state.player_from_live {
+        return time.child(
+            text(format!("LIVE  {}", clock(position)))
+                .key("player-scrub-text")
+                .font(type_::LABEL)
+                .color(Color::WHITE.alpha(0.72)),
+        );
+    }
+    let total = clip
+        .duration()
+        .filter(|duration| *duration > 0.0)
+        .map_or_else(|| "--:--".to_owned(), clock);
+    time = time
+        .child(
+            text(clock(position))
+                .key("player-scrub-text")
+                .font(rune::TextStyle::new(12.0, 600.0))
+                .color(Color::WHITE.alpha(0.92)),
+        )
+        .child(
+            text("/")
+                .font(rune::TextStyle::new(12.0, 500.0))
+                .color(Color::WHITE.alpha(0.45)),
+        )
+        .child(
+            text(total)
+                .key("player-time-total")
+                .font(type_::LABEL)
+                .color(Color::WHITE.alpha(0.62)),
+        );
+    time
+}
+/// 进度条：只有轨道；值、步进与拖动都挂在同一个滑块上。
 fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
     let position = state.scrub_preview.unwrap_or_else(|| clip.time());
     let duration = clip.duration();
@@ -1743,40 +1796,9 @@ fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
                         .fill(Color::WHITE),
                 ),
         );
-    let mut time_row = row()
-        .key("player-time-row")
-        .w_full()
-        .items_center()
-        .justify_between();
-    if state.player_from_live {
-        time_row = time_row.child(
-            text(format!("LIVE  {}", clock(position)))
-                .key("player-scrub-text")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
-    } else {
-        let total = duration
-            .filter(|duration| *duration > 0.0)
-            .map_or_else(|| "--:--".to_owned(), clock);
-        time_row = time_row
-            .child(
-                text(clock(position))
-                    .key("player-scrub-text")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            )
-            .child(
-                text(total)
-                    .key("player-time-total")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            );
-    }
     col()
         .key("player-scrub")
         .w_full()
-        .gap(4.0)
         .role("slider")
         .label(pholix_ui::t!("player.scrub_label"))
         .range_value(position, 0.0, duration.unwrap_or(0.0).max(1e-6))
@@ -1793,7 +1815,6 @@ fn player_scrub(state: &AppState, clip: &Player, t: &tok::Theme) -> El {
                 .center_y()
                 .child(track),
         )
-        .child(time_row)
 }
 /// 音量滑块拖动：横向位置即音量（0..1），松手落盘。
 fn player_volume_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
@@ -2372,9 +2393,9 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 .h_full()
                 .center()
                 .child(
-                    el().w(76.0)
-                        .h(76.0)
-                        .radius(38.0)
+                    el().w(72.0)
+                        .h(72.0)
+                        .radius(36.0)
                         .fill(Color::WHITE.alpha(0.92))
                         .hover(Color::WHITE)
                         .center()
@@ -2450,9 +2471,12 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     // 手机只留字幕/弹幕/设置，静音与选集/线路进设置面板。
     let muted = state.media.as_ref().is_some_and(rune::Player::muted);
     let leanback = pholix_ui::responsive::uses_leanback_nav();
-    let mut dock_actions = row().key("player-dock-actions").items_center().gap(6.0);
+    let mut dock_actions = row()
+        .key("player-dock-actions")
+        .items_center()
+        .gap(if compact { 4.0 } else { 8.0 });
     if !compact {
-        dock_actions = dock_actions.child(dock_button(
+        let mut sound = row().items_center().gap(4.0).child(dock_button(
             if muted {
                 pholix_ui::t!("player.unmute")
             } else {
@@ -2464,8 +2488,9 @@ fn player_view(state: &AppState, _dark: bool) -> El {
             muted,
         ));
         if !leanback {
-            dock_actions = dock_actions.child(player_volume_control(clip));
+            sound = sound.child(player_volume_control(clip));
         }
+        dock_actions = dock_actions.child(sound);
     }
     if !state.player_from_live {
         if !compact {
@@ -2493,22 +2518,23 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 pholix_ui::Tap::PlayerDanmaku,
                 state.danmaku_on,
             ));
-        if !compact && state.detail.is_some() && state.player_back == Screen::Detail {
-            dock_actions = dock_actions
-                .child(dock_button(
-                    pholix_ui::t!("detail.picker_episode"),
-                    "player-episodes",
-                    &theme,
-                    pholix_ui::Tap::PlayerEpisodes,
-                    false,
-                ))
-                .child(dock_button(
+        if state.detail.is_some() && state.player_back == Screen::Detail {
+            dock_actions = dock_actions.child(dock_button(
+                pholix_ui::t!("detail.picker_episode"),
+                "player-episodes",
+                &theme,
+                pholix_ui::Tap::PlayerEpisodes,
+                false,
+            ));
+            if !compact {
+                dock_actions = dock_actions.child(dock_button(
                     pholix_ui::t!("player.lines"),
                     "player-lines",
                     &theme,
                     pholix_ui::Tap::PlayerLines,
                     false,
                 ));
+            }
         }
         dock_actions = dock_actions.child(dock_button(
             if state.player_more {
@@ -2770,22 +2796,31 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         .key("player-dock")
         .w_full()
         .max_w(1100.0)
-        .gap(4.0)
+        .gap(6.0)
         .px(pad)
-        .pt(6.0)
-        .pb(10.0)
-        .fill(Color::BLACK.alpha(0.80))
-        .child(player_scrub(state, clip, &t))
-        .child(
+        .pt(8.0)
+        .pb(12.0)
+        .fill(Color::BLACK.alpha(0.86))
+        .child(player_scrub(state, clip, &t));
+    // 手机窄屏放不下主控旁的时间，单独一行左对齐；桌面与主流播放器一致紧跟主控。
+    if compact {
+        dock = dock.child(
             row()
-                .key("player-controls-row")
+                .key("player-time-line")
                 .w_full()
-                .items_center()
-                .gap(8.0)
-                .child(controls)
-                .child(el().grow(1.0))
-                .child(dock_actions),
+                .child(player_time(state, clip)),
         );
+    }
+    let mut controls_row = row()
+        .key("player-controls-row")
+        .w_full()
+        .items_center()
+        .gap(if compact { 4.0 } else { 8.0 })
+        .child(controls);
+    if !compact {
+        controls_row = controls_row.child(player_time(state, clip));
+    }
+    dock = dock.child(controls_row.child(el().grow(1.0)).child(dock_actions));
     if state.player_more && !state.player_from_live && !more_drawer {
         if let Some(picker_controls) = player_picker_controls(state, &theme) {
             dock = dock.child(picker_controls);

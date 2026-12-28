@@ -1019,6 +1019,19 @@ fn history_scale(scale: i32) -> Option<u8> {
     (0..=2).contains(&scale).then_some(scale as u8)
 }
 
+/// 播放场景带上详情与两条线路，底栏才能展示选集/线路入口（真实从详情起播即如此）。
+fn demo_player_detail(s: &mut AppState) {
+    s.detail = Some(DetailState::new(pholix_core::model::Vod {
+        vod_name: "示例影片".to_owned(),
+        vod_play_from: "线路A$$$线路B".to_owned(),
+        vod_play_url:
+            "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8$$$第1集$https://example.com/b1.m3u8"
+                .to_owned(),
+        ..pholix_core::model::Vod::default()
+    }));
+    s.player_back = Screen::Detail;
+}
+
 fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
@@ -1465,6 +1478,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.media_probe = true;
             }),
             ("player", |s: &mut AppState| {
+                demo_player_detail(s);
                 s.ensure_media();
                 s.player_title = "示例影片".to_owned();
                 s.player_artist = "第1集".to_owned();
@@ -1472,6 +1486,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             // 暂停态：中央大播放键与底部控制坞同时可见。
             ("player-paused", |s: &mut AppState| {
+                demo_player_detail(s);
                 s.ensure_media();
                 if let Some(clip) = s.media.as_ref() {
                     clip.pause();
@@ -1482,11 +1497,50 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             }),
             // 播放页「更多设置」展开态：验收高级控制按钮的换行与高度。
             ("player-more", |s: &mut AppState| {
+                demo_player_detail(s);
                 s.ensure_media();
                 s.player_title = "示例影片".to_owned();
                 s.player_artist = "第1集".to_owned();
                 s.screen = Screen::Player;
                 s.player_more = true;
+            }),
+            // 选集浮层：底部抽屉 + 线路标签 + 剧集网格 + 范围分页（36 集两页）。
+            ("picker", |s: &mut AppState| {
+                let episodes: Vec<String> = (1..=36)
+                    .map(|index| format!("第{index}集$https://example.com/{index}.m3u8"))
+                    .collect();
+                let mut detail = DetailState::new(pholix_core::model::Vod {
+                    vod_name: "示例影片".to_owned(),
+                    vod_play_from: "线路A$$$线路B".to_owned(),
+                    vod_play_url: format!(
+                        "{}$$$第1集$https://example.com/b1.m3u8#第2集$https://example.com/b2.m3u8",
+                        episodes.join("#")
+                    ),
+                    ..pholix_core::model::Vod::default()
+                });
+                assert!(detail.restore_resume(
+                    Some("线路A"),
+                    "https://example.com/3.m3u8",
+                    5_025_000
+                ));
+                s.detail = Some(detail);
+                s.player_back = Screen::Detail;
+                assert!(s.open_picker(PickerKind::Episode));
+            }),
+            // 线路浮层：多条线路以标签展示。
+            ("picker-lines", |s: &mut AppState| {
+                let mut detail = DetailState::new(pholix_core::model::Vod {
+                    vod_name: "示例影片".to_owned(),
+                    vod_play_from: "线路A$$$线路B$$$线路C".to_owned(),
+                    vod_play_url:
+                        "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8$$$第1集$https://example.com/b1.m3u8$$$第1集$https://example.com/c1.m3u8"
+                            .to_owned(),
+                    ..pholix_core::model::Vod::default()
+                });
+                assert!(detail.select_flag(1));
+                s.detail = Some(detail);
+                s.player_back = Screen::Detail;
+                assert!(s.open_picker(PickerKind::Flag));
             }),
             // 播放页内错误层：全部线路与换源都失败时的重试/换源/返回。
             ("player-error", |s: &mut AppState| {
