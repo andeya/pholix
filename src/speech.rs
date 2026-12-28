@@ -224,17 +224,15 @@ fn drain_speech(events: &mut Vec<Event>, out: &mut Vec<SpeechWindow>) {
     }
 }
 
-/// 实时翻译的分帧长度：100 ms 一帧（协议侧的典型上限）。
-pub const REALTIME_FRAME_MS: usize = 100;
-
-/// 把解码结果折成 24 kHz 单声道 `i16`，再按 100 ms 切帧。
+/// 把解码结果折成提供方要求的采样率与单声道 `i16`，再按该提供方的帧长切帧。
 ///
-/// 末帧可能不足 100 ms，按实际长度送出：协议不要求整数帧。
+/// 末帧可能不足一帧，按实际长度送出：协议不要求整数帧。
 #[must_use]
-pub fn realtime_frames(pcm: &Pcm) -> Vec<Vec<i16>> {
-    let samples = pholix_decode::speech::to_pcm16(pcm, pholix_audio::realtime::REALTIME_RATE);
-    let frame = usize::try_from(pholix_audio::realtime::REALTIME_RATE).unwrap_or_default()
-        * REALTIME_FRAME_MS
+pub fn realtime_frames(pcm: &Pcm, config: &pholix_audio::realtime::Config) -> Vec<Vec<i16>> {
+    let rate = config.sample_rate();
+    let samples = pholix_decode::speech::to_pcm16(pcm, rate);
+    let frame = usize::try_from(rate).unwrap_or_default()
+        * usize::try_from(config.frame_duration_ms()).unwrap_or_default()
         / 1000;
     if frame == 0 {
         return Vec::new();
@@ -256,7 +254,7 @@ pub fn translate(
     match resolve(client, url, headers)? {
         AudioSource::Direct { bytes, mime } => {
             let pcm = decode_media(bytes, mime.as_deref())?;
-            stream_pcm(&mut session, &pcm, &mut captions, &mut elapsed_ms)?;
+            stream_pcm(&mut session, config, &pcm, &mut captions, &mut elapsed_ms)?;
         }
         AudioSource::Segments { init, segments } => {
             let init_body = match init {
@@ -272,26 +270,32 @@ pub fn translate(
                 let duration = u64::try_from(blob.len()).unwrap_or(u64::MAX);
                 let _ = duration;
                 let pcm = decode_media(blob, Some("audio/mp4"))?;
-                stream_pcm(&mut session, &pcm, &mut captions, &mut elapsed_ms)?;
+                stream_pcm(&mut session, config, &pcm, &mut captions, &mut elapsed_ms)?;
             }
         }
     }
     session.finish()?;
-    drain_until_closed(&mut session, &mut captions, &mut elapsed_ms)?;
+    drain_until_closed(
+        &mut session,
+        config.acknowledges_finish(),
+        &mut captions,
+        &mut elapsed_ms,
+    )?;
     session.close();
     Ok(captions.take())
 }
 
-/// 送一段 PCM：等服务端就绪后按 100 ms 分帧发送。
+/// 送一段 PCM：等服务端就绪后按提供方的采样率与帧长分帧发送。
 #[cfg(not(target_arch = "wasm32"))]
 fn stream_pcm(
     session: &mut pholix_audio::realtime::Session,
+    config: &pholix_audio::realtime::Config,
     pcm: &Pcm,
     captions: &mut pholix_audio::caption::Captions,
     elapsed_ms: &mut u64,
 ) -> Result<(), SpeechError> {
     wait_ready(session, captions, elapsed_ms)?;
-    for frame in realtime_frames(pcm) {
+    for frame in realtime_frames(pcm, config) {
         session.send_audio(&frame)?;
         // 边送边收：读超时视为「暂无事件」，避免只发不收把接收缓冲顶满。
         loop {
@@ -308,10 +312,11 @@ fn stream_pcm(
     Ok(())
 }
 
-/// 收尾阶段读到 `Finished` 或超时为止。
+/// 收尾阶段读到 `Finished` 或超时为止；不回显结束事件的提供方（Gemini）等一次静默即收尾。
 #[cfg(not(target_arch = "wasm32"))]
 fn drain_until_closed(
     session: &mut pholix_audio::realtime::Session,
+    wait_for_finish: bool,
     captions: &mut pholix_audio::caption::Captions,
     elapsed_ms: &mut u64,
 ) -> Result<(), SpeechError> {
@@ -328,10 +333,15 @@ fn drain_until_closed(
             Err(pholix_audio::realtime::RealtimeError::Transport(
                 pholix_net::ws::WsError::Closed,
             )) => return Ok(()),
-            // 收尾阶段允许慢回投：单次超时只说明还没等到，继续读。
+            // 收尾阶段允许慢回投：单次超时只说明还没等到，继续读；
+            // 不需要结束回执的提供方在第一次静默后收尾。
             Err(pholix_audio::realtime::RealtimeError::Transport(
                 pholix_net::ws::WsError::Timeout,
-            )) => {}
+            )) => {
+                if !wait_for_finish {
+                    return Ok(());
+                }
+            }
             Err(error) => return Err(SpeechError::Realtime(error)),
         }
     }
@@ -372,7 +382,29 @@ fn absorb(
                 .unwrap_or(*elapsed_ms);
             captions.push(start, start.max(*elapsed_ms), text);
         }
-        Event::Ready | Event::Finished | Event::Limit | Event::Access => {}
+        Event::Final {
+            text,
+            source_end_ms,
+        } => {
+            let end = source_end_ms
+                .and_then(|ms| u64::try_from(ms).ok())
+                .unwrap_or(*elapsed_ms);
+            let start = (*elapsed_ms).min(end);
+            captions.push(start, end.max(start), text);
+        }
+        Event::Caption(caption) if caption.complete => {
+            let start = u64::try_from(caption.start_ms).unwrap_or(*elapsed_ms);
+            let end = u64::try_from(caption.end_ms).unwrap_or(start);
+            captions.push(start, end.max(start), caption.text);
+        }
+        Event::NewSegment
+        | Event::Caption(_)
+        | Event::Ready
+        | Event::Finished
+        | Event::Limit
+        | Event::Access
+        | Event::GoAway { .. }
+        | Event::Resumption { .. } => {}
         Event::Failed(message) => return Err(SpeechError::Translate(message)),
     }
     Ok(())
@@ -539,7 +571,7 @@ mod tests {
             sample_rate: SPEECH_RATE,
             channels: 1,
         };
-        let frames = realtime_frames(&pcm);
+        let frames = realtime_frames(&pcm, &pholix_audio::realtime::Config::openai("k", "zh"));
         // 1 秒 16 kHz → 24 kHz 后 24000 样本 → 100 ms 一帧正好 10 帧。
         assert_eq!(frames.len(), 10);
         let total: usize = frames.iter().map(Vec::len).sum();
@@ -732,8 +764,7 @@ seg.m4s
         let (endpoint, server) = realtime_server();
         let config = pholix_audio::realtime::Config {
             endpoint,
-            key: "sk-test".to_owned(),
-            target_language: "zh-CN".to_owned(),
+            ..pholix_audio::realtime::Config::openai("sk-test", "zh-CN")
         };
         let captions = translate(&client(), &site.url("/clip.m4a"), &[], &config).unwrap();
         assert_eq!(site.requests(), vec!["/clip.m4a"], "整轨只取一次");

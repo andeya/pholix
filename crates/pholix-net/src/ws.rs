@@ -138,6 +138,13 @@ type Handshake = (
     BTreeMap<String, Vec<String>>,
 );
 
+/// 长连接收到的一条消息：文本或二进制（豆包/自定义实时翻译用二进制帧）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsMessage {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
 /// 长连接会话：一次握手、多轮收发，最后显式关闭。
 #[derive(Debug)]
 pub struct WsSession {
@@ -182,13 +189,21 @@ impl WsSession {
             .map_err(|error| WsError::Send(error.to_string()))
     }
 
-    /// 等一条文本消息；超时返回 [`WsError::Timeout`]，对端关闭返回 [`WsError::Closed`]。
+    /// 发送一条二进制消息。
     ///
-    /// 二进制消息按 UTF-8 尽力解码（实时翻译协议只发 JSON 文本）。
+    /// # Errors
+    /// 底层写失败（连接被对端关闭）。
+    pub fn send_binary(&mut self, bytes: &[u8]) -> Result<(), WsError> {
+        self.socket
+            .send(Message::Binary(bytes.to_vec()))
+            .map_err(|error| WsError::Send(error.to_string()))
+    }
+
+    /// 等一条消息（文本或二进制）；超时返回 [`WsError::Timeout`]，对端关闭返回 [`WsError::Closed`]。
     ///
     /// # Errors
     /// 超时、对端关闭或协议错误。
-    pub fn next_text(&mut self, timeout: Duration) -> Result<String, WsError> {
+    pub fn next_message(&mut self, timeout: Duration) -> Result<WsMessage, WsError> {
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -197,10 +212,8 @@ impl WsSession {
             }
             set_read_timeout(self.socket.get_mut(), remaining)?;
             match self.socket.read() {
-                Ok(Message::Text(text)) => return Ok(text),
-                Ok(Message::Binary(bytes)) => {
-                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
-                }
+                Ok(Message::Text(text)) => return Ok(WsMessage::Text(text)),
+                Ok(Message::Binary(bytes)) => return Ok(WsMessage::Binary(bytes)),
                 Ok(Message::Close(_)) => return Err(WsError::Closed),
                 Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
                 Err(tungstenite::Error::Io(error))
@@ -211,6 +224,19 @@ impl WsSession {
                 }
                 Err(error) => return Err(WsError::Handshake(error.to_string())),
             }
+        }
+    }
+
+    /// 等一条文本消息；超时返回 [`WsError::Timeout`]，对端关闭返回 [`WsError::Closed`]。
+    ///
+    /// 二进制消息按 UTF-8 尽力解码。
+    ///
+    /// # Errors
+    /// 超时、对端关闭或协议错误。
+    pub fn next_text(&mut self, timeout: Duration) -> Result<String, WsError> {
+        match self.next_message(timeout)? {
+            WsMessage::Text(text) => Ok(text),
+            WsMessage::Binary(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         }
     }
 

@@ -3,7 +3,7 @@
 //! 端到端：取回播放地址的音频（直连或 HLS 逐段）→ 16 kHz→24 kHz 分帧 → 实时翻译会话
 //! → 返回带时间的字幕行，覆盖到播放页字幕层。任务在后台线程跑，主线程只轮询结果。
 //!
-//! 服务按路由口径选择：优先已配置且支持实时协议的 OpenAI / 自定义（`wss://`）。
+//! 服务按路由口径选择：优先已配置且支持实时协议的 OpenAI / Gemini / 豆包 / 自定义。
 
 use super::*;
 
@@ -89,11 +89,10 @@ impl VoiceSubtitle {
         &self.status
     }
 
-    /// 目标语言在口径下的基础语言码（`zh-CN` → `zh`），实时协议按它声明输出。
+    /// 目标语言标签（`en` / `zh-CN` / `zh-TW`），实时协议按它声明输出。
     #[must_use]
-    pub(crate) fn protocol_language(&self) -> &'static str {
-        let tag = TARGET_LANGUAGES[self.language];
-        tag.split('-').next().unwrap_or(tag)
+    pub(crate) fn language_tag(&self) -> &'static str {
+        TARGET_LANGUAGES[self.language]
     }
 
     /// 目标语言的展示名（界面不出现 `zh-CN` 这类语言标签码）。
@@ -207,7 +206,8 @@ impl VoiceSubtitle {
 
 /// 从已配置的翻译服务挑一个支持实时协议的路由（的实时分支）。
 ///
-/// OpenAI 用固定端点；自定义要求地址是 `wss://`。
+/// OpenAI / 豆包用基础语言码（`zh-CN` → `zh`），Gemini / 自定义用完整语言标签；
+/// 自定义按规则在服务地址后追加实时路径（`http(s)` 映射到 `ws(s)`）。
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn realtime_config(
@@ -215,23 +215,32 @@ pub(crate) fn realtime_config(
     target_language: &str,
 ) -> Option<pholix_audio::realtime::Config> {
     use pholix_subtitle::translate::Service;
+    let base_language = target_language.split('-').next().unwrap_or(target_language);
     for config in settings.translation_configs() {
         let key = config.key.trim();
-        if key.is_empty() {
-            continue;
-        }
         match config.service {
-            Service::OpenAi => {
-                return Some(pholix_audio::realtime::Config::openai(key, target_language));
+            Service::OpenAi if !key.is_empty() => {
+                return Some(pholix_audio::realtime::Config::openai(key, base_language));
+            }
+            Service::Gemini if !key.is_empty() => {
+                return Some(pholix_audio::realtime::Config::gemini(key, target_language));
+            }
+            Service::Doubao if !key.is_empty() => {
+                return Some(pholix_audio::realtime::Config::doubao(
+                    key,
+                    "auto",
+                    base_language,
+                ));
             }
             Service::Custom => {
                 let endpoint = config.endpoint.trim();
-                if endpoint.starts_with("wss://") || endpoint.starts_with("ws://") {
-                    return Some(pholix_audio::realtime::Config {
-                        endpoint: endpoint.to_owned(),
-                        key: key.to_owned(),
-                        target_language: target_language.to_owned(),
-                    });
+                if !endpoint.is_empty() {
+                    return Some(pholix_audio::realtime::Config::custom(
+                        endpoint,
+                        key,
+                        "",
+                        target_language,
+                    ));
                 }
             }
             _ => {}
@@ -308,7 +317,7 @@ impl AppState {
             return true;
         }
         let settings = self.settings.settings();
-        let Some(config) = realtime_config(&settings, self.voice.protocol_language()) else {
+        let Some(config) = realtime_config(&settings, self.voice.language_tag()) else {
             self.voice
                 .apply_result(Err(pholix_ui::t!("voice.no_service").to_owned()));
             return true;
