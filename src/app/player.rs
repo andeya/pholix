@@ -552,10 +552,26 @@ impl AppState {
     }
     /// 每两秒落一次历史；片尾把进度归零，下次从头播放。
     pub(crate) fn save_history(&mut self, time: f64, duration: Option<f64>, ended: bool, now: f64) {
+        self.save_history_inner(time, duration, ended, now, false);
+    }
+
+    /// 离开播放页前立即落盘当前进度，不受 2 秒节流限制。
+    pub(crate) fn flush_history(&mut self, time: f64, duration: Option<f64>, ended: bool) {
+        self.save_history_inner(time, duration, ended, 0.0, true);
+    }
+
+    fn save_history_inner(
+        &mut self,
+        time: f64,
+        duration: Option<f64>,
+        ended: bool,
+        now: f64,
+        force: bool,
+    ) {
         if self.player_from_live
             || self.history_key.is_empty()
             || self.settings.settings().incognito
-            || now - self.history_at < 2.0
+            || (!force && now - self.history_at < 2.0)
         {
             return;
         }
@@ -588,6 +604,37 @@ impl AppState {
         self.merge_history(&mut record);
         self.history_db.save(&record);
     }
+    /// 离开播放页回详情前：把当前进度落盘，并把详情页续播点更新为刚看的剧集与进度。
+    ///
+    /// 详情页的「继续播放」因此始终记住当前剧集；看到片尾则清掉续播提示，下次从头播。
+    pub(crate) fn finish_player_for_detail(&mut self) {
+        if self.player_from_live || self.detail.is_none() {
+            return;
+        }
+        let Some(clip) = self.media.as_ref() else {
+            return;
+        };
+        let ended = matches!(clip.state(), rune::PlayerState::Ended);
+        let time = clip.time();
+        let duration = clip.duration();
+        let position = if ended {
+            0
+        } else {
+            (time.max(0.0) * 1000.0) as i64
+        };
+        let incognito = self.settings.settings().incognito;
+        if !incognito {
+            self.flush_history(time, duration, ended);
+        }
+        if let Some(detail) = self.detail.as_mut() {
+            if incognito {
+                detail.clear_resume();
+            } else {
+                detail.remember_resume(position);
+            }
+        }
+    }
+
     /// 保存前合并同名历史：同名且时长差不超过 10 分钟的
     /// 旧记录把片头/片尾让给新记录后删除。
     pub(crate) fn merge_history(&mut self, record: &mut pholix_store::model::HistoryRecord) {

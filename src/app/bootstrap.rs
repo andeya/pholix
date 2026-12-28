@@ -1289,6 +1289,9 @@ impl AppState {
                 self.sniff_pending = None;
                 self.sniff_resume = None;
                 self.cancel_translation_task();
+                if self.screen == Screen::Player && self.player_back == Screen::Detail {
+                    self.finish_player_for_detail();
+                }
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
@@ -1515,7 +1518,10 @@ impl AppState {
             if record.rev_sort {
                 detail.reverse_episodes();
             }
-            resume = Some((record.vod_flag, record.episode_url, record.position));
+            // 与起播续播同一口径：时长未知或已播完（进度归零）时不显示「继续播放」。
+            if record.duration > 0 {
+                resume = Some((record.vod_flag, record.episode_url, record.position));
+            }
         }
         if let Some((flag, url, position)) = resume {
             detail.restore_resume(flag.as_deref(), url.as_deref().unwrap_or(""), position);

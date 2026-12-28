@@ -57,10 +57,14 @@ pub struct DetailState {
     collapsed_groups: Vec<String>,
 }
 
-/// 续播定位：剧集展示名 + 毫秒进度。
+/// 续播定位：剧集展示名、剧集地址 + 毫秒进度。
+///
+/// 用地址判断续播点是否仍对应当前选中的剧集：换到别的剧集/线路后主按钮回到「立即播放」，
+/// 切回原剧集又恢复「继续播放」。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResumePoint {
     episode: String,
+    episode_url: String,
     position_ms: i64,
 }
 
@@ -491,15 +495,51 @@ impl DetailState {
         self.follow_episode_range();
         self.resume = Some(ResumePoint {
             episode: self.flags[flag_index].episodes[episode_index].name.clone(),
+            episode_url: episode_url.to_owned(),
             position_ms,
         });
         true
     }
 
-    /// 续播进度（毫秒）；未定位到历史时为 `None`。
+    /// 记录当前选中剧集的续播进度；进度无效或没有剧集时清掉续播提示。
+    pub fn remember_resume(&mut self, position_ms: i64) -> bool {
+        if position_ms <= 0 {
+            return self.clear_resume();
+        }
+        let Some(episode) = self.selected_episode().cloned() else {
+            return self.clear_resume();
+        };
+        if episode.url.is_empty() {
+            return self.clear_resume();
+        }
+        let next = ResumePoint {
+            episode: episode.name,
+            episode_url: episode.url,
+            position_ms,
+        };
+        if self.resume.as_ref() == Some(&next) {
+            return false;
+        }
+        self.resume = Some(next);
+        true
+    }
+
+    /// 清掉续播提示；没有续播点时返回 `false`。
+    pub fn clear_resume(&mut self) -> bool {
+        self.resume.take().is_some()
+    }
+
+    /// 当前选中剧集对应的续播点；选中的不是上次看的剧集时为 `None`。
+    fn active_resume(&self) -> Option<&ResumePoint> {
+        let resume = self.resume.as_ref()?;
+        let selected = self.selected_episode()?;
+        (selected.url == resume.episode_url && resume.position_ms > 0).then_some(resume)
+    }
+
+    /// 续播进度（毫秒）；当前选中剧集没有续播点时为 `None`。
     #[must_use]
     pub fn resume_position_ms(&self) -> Option<i64> {
-        self.resume.as_ref().map(|resume| resume.position_ms)
+        self.active_resume().map(|resume| resume.position_ms)
     }
 
     /// 左右换线路，剧集焦点回到第一集。
@@ -876,7 +916,8 @@ impl DetailState {
         } else {
             pholix_ui::t!("detail.favorite_off")
         };
-        let play_label = if self.resume.is_some() {
+        let active_resume = self.active_resume();
+        let play_label = if active_resume.is_some() {
             pholix_ui::t!("detail.resume")
         } else {
             pholix_ui::t!("detail.play_now")
@@ -909,7 +950,7 @@ impl DetailState {
                 .on_press(theme.press(pholix_ui::Tap::DetailFavorite)),
         );
         info = info.child(actions);
-        if let Some(resume) = &self.resume {
+        if let Some(resume) = active_resume {
             let time = format_clock(resume.position_ms);
             let note = if resume.episode.is_empty() {
                 pholix_ui::tf!("detail.resume_note_time", ("time", &time))
@@ -1413,6 +1454,28 @@ mod tests {
         assert!(moved.restore_resume(Some("线路A"), "https://b/1", 5_000));
         assert_eq!(moved.selected_flag().unwrap().flag, "线路B");
         assert_eq!(moved.selected_episode().unwrap().url, "https://b/1");
+    }
+
+    #[test]
+    fn resume_point_follows_the_selected_episode_and_can_be_remembered() {
+        let mut state = DetailState::new(vod());
+        assert!(state.restore_resume(Some("线路A"), "https://a/2", 30_000));
+        assert_eq!(state.resume_position_ms(), Some(30_000));
+        // 切到别的剧集：续播点不匹配当前选中项，主按钮回到「立即播放」。
+        assert!(state.select_episode(0));
+        assert!(state.resume_position_ms().is_none());
+        // 在新剧集上记住进度：续播点改为当前剧集，原剧集不再显示续播。
+        assert!(state.remember_resume(45_000));
+        assert_eq!(state.resume_position_ms(), Some(45_000));
+        assert!(state.select_episode(1));
+        assert!(state.resume_position_ms().is_none());
+        assert!(state.select_episode(0));
+        assert_eq!(state.resume_position_ms(), Some(45_000));
+        // 进度归零（播完/从头看）清掉续播提示。
+        assert!(state.clear_resume());
+        assert!(state.resume_position_ms().is_none());
+        assert!(!state.remember_resume(0));
+        assert!(state.resume_position_ms().is_none());
     }
 
     #[test]

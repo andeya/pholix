@@ -2007,6 +2007,135 @@ fn detail_restores_resume_episode_and_progress() {
 }
 
 #[test]
+fn detail_primary_button_resumes_last_watched_episode_and_progress() {
+    use pholix_core::model::Vod;
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "测试电影@@@0@@@0".to_owned(),
+            vod_flag: Some("线路B".to_owned()),
+            episode_url: Some("https://a/2.m3u8".to_owned()),
+            position: 120_000,
+            duration: 600_000,
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        screen: Screen::Detail,
+        current_site: Some(site("site", "测试站")),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.apply_loaded(Loaded::Detail {
+        vod: Box::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url:
+                "第1集$https://a/1.m3u8#第2集$https://a/2.m3u8$$$第1集$https://b/1".to_owned(),
+            ..Vod::default()
+        }),
+        danmaku: Vec::new(),
+    }));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("detail-resume-note").is_some(),
+        "详情页显示续播提示"
+    );
+    rt.click("detail-play-action");
+    rt.frame(0.0);
+    let taps: Vec<pholix_ui::Tap> = rt.state.taps.drain();
+    assert_eq!(
+        taps,
+        vec![pholix_ui::Tap::Episode(1)],
+        "主按钮指向上次观看的第 2 集"
+    );
+    // 手动消费点击，避免 headless 里假地址起播失败触发自动换线路。
+    rt.update(|state: &mut AppState, _tx: &mut Tx| {
+        for tap in taps {
+            let _ = state.apply_tap(tap);
+        }
+    });
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Player, "主按钮进入播放页");
+    assert_eq!(
+        rt.state.episode_url, "https://a/2.m3u8",
+        "续播上次观看的剧集"
+    );
+    let clip = rt.state.media.as_ref().expect("起播播放器");
+    assert!(
+        (clip.time() - 120.0).abs() < 1.0,
+        "主按钮直接跳到上次进度，实际 {}",
+        clip.time()
+    );
+}
+
+#[test]
+fn returning_to_detail_remembers_the_watched_episode_and_progress() {
+    use pholix_core::model::Vod;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        screen: Screen::Detail,
+        current_site: Some(site("site", "测试站")),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.apply_loaded(Loaded::Detail {
+        vod: Box::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url:
+                "第1集$https://a/1.m3u8#第2集$https://a/2.m3u8#第3集$https://a/3.m3u8".to_owned(),
+            ..Vod::default()
+        }),
+        danmaku: Vec::new(),
+    }));
+    assert!(state.detail.as_mut().unwrap().select_episode(1));
+    assert!(state.play_selected());
+    assert_eq!(state.episode_url, "https://a/2.m3u8");
+    state.media.as_ref().expect("播放器").seek(4.2);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Detail);
+    let detail = state.detail.as_ref().unwrap();
+    assert_eq!(detail.selected_episode().unwrap().url, "https://a/2.m3u8");
+    let resume = detail
+        .resume_position_ms()
+        .expect("返回详情后仍记住刚看的进度");
+    assert!(
+        (resume - 4_200).abs() <= 200,
+        "续播进度应贴近离开时位置，实际 {resume}"
+    );
+    let record = state
+        .history_db
+        .load("测试电影@@@0@@@0")
+        .expect("历史已落盘");
+    assert_eq!(record.episode_url.as_deref(), Some("https://a/2.m3u8"));
+    assert!(
+        (record.position - resume).abs() <= 200,
+        "落盘进度与详情续播点一致，实际 {}",
+        record.position
+    );
+    // 切到别的剧集后主按钮回到「立即播放」；切回刚看的剧集恢复续播。
+    assert!(state.detail.as_mut().unwrap().select_episode(0));
+    assert!(
+        state
+            .detail
+            .as_ref()
+            .unwrap()
+            .resume_position_ms()
+            .is_none()
+    );
+    assert!(state.detail.as_mut().unwrap().select_episode(1));
+    assert_eq!(
+        state.detail.as_ref().unwrap().resume_position_ms(),
+        Some(resume)
+    );
+}
+
+#[test]
 fn toggling_rev_sort_and_rev_play_persists_to_history() {
     use pholix_core::model::Vod;
     let database = pholix_store::Database::open_in_memory().unwrap();
