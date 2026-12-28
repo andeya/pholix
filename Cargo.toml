@@ -152,7 +152,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# 用 unwind 而不是 abort：Rune 的 Android JNI 入口（`jni_guard`）与后台站点线程靠
+# `catch_unwind` 兜住单帧/单站点 panic；abort 会让一次解析异常直接杀掉整个进程。
+panic = "unwind"
 incremental = false
 
 # 体积档：只在包体积比峰值性能更重要、且工具链允许选 profile 的目标上用

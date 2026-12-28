@@ -274,6 +274,8 @@ impl AppState {
             | pholix_ui::Tap::PlayerPrev
             | pholix_ui::Tap::PlayerNext
             | pholix_ui::Tap::PlayerStep(_)
+            | pholix_ui::Tap::PlayerSeekBy(_)
+            | pholix_ui::Tap::PlayerSpeed
             | pholix_ui::Tap::PlayerFaster
             | pholix_ui::Tap::PlayerSlower => self.tap_transport(tap),
             pholix_ui::Tap::PlayerSubtitle
@@ -308,6 +310,8 @@ impl AppState {
                 clip.step(frames);
                 true
             }
+            pholix_ui::Tap::PlayerSeekBy(seconds) => self.seek_by(f64::from(seconds)),
+            pholix_ui::Tap::PlayerSpeed => self.cycle_rate(),
             pholix_ui::Tap::PlayerFaster => self.change_rate(0.25),
             pholix_ui::Tap::PlayerSlower => self.change_rate(-0.25),
             _ => false,

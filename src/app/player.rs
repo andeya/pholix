@@ -327,7 +327,10 @@ impl AppState {
     /// 起播后开始 15 秒计时；`preloadable=false` 表示解析路径不能预取。
     pub(crate) fn begin_preload_watch(&mut self, preloadable: bool) {
         self.clear_preload();
-        if !preloadable
+        // Android 的硬件解码器实例有限：当前集占着 MediaCodec 时再预建下一集会抢不到解码器，
+        // 失败后连当前集也一起崩；移动端暂不预取，切集时重新起播。
+        if cfg!(target_os = "android")
+            || !preloadable
             || self.player_from_live
             || !self.settings.settings().preload_next
             || self.next_preload_episode().is_none()
@@ -814,6 +817,49 @@ impl AppState {
         self.settings.set_speed(rate);
         self.record_speed(rate);
         self.persist_play_prefs();
+        true
+    }
+    /// 快退/快进：按秒相对跳转，结果夹在 0 与总时长之间。
+    pub(crate) fn seek_by(&mut self, seconds: f64) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let mut target = (clip.time() + seconds).max(0.0);
+        if let Some(duration) = clip.duration().filter(|duration| *duration > 0.0) {
+            target = target.min(duration);
+        }
+        clip.seek(target);
+        true
+    }
+    /// 倍速按钮：在主流常用档位之间循环（0.5 → 0.75 → 1 → 1.25 → 1.5 → 2 → 3）。
+    pub(crate) fn cycle_rate(&mut self) -> bool {
+        const SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let current = clip.rate();
+        let next = SPEEDS
+            .iter()
+            .copied()
+            .find(|speed| *speed > current + 0.01)
+            .unwrap_or(SPEEDS[0]);
+        clip.set_rate(next);
+        self.play_rate = next;
+        self.settings.set_speed(next);
+        self.record_speed(next);
+        self.persist_play_prefs();
+        true
+    }
+    /// 音量滑块直接设值；拖动时顺带解除静音。
+    pub(crate) fn set_player_volume(&mut self, volume: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let volume = volume.clamp(0.0, 1.0);
+        clip.set_volume(volume);
+        if clip.muted() && volume > 0.0 {
+            clip.set_muted(false);
+        }
         true
     }
     /// 调音量并落盘；返回是否已开始播放。

@@ -218,7 +218,10 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                     let _ = std::thread::Builder::new()
                         .name("pholix-feed-site".to_owned())
                         .spawn(move || {
-                            let (shelves, categories) = feed_shelves_for_site(&site);
+                            let (shelves, categories) = guarded(
+                                || (Vec::new(), Vec::new()),
+                                || feed_shelves_for_site(&site),
+                            );
                             if !shelves.is_empty() || !categories.is_empty() {
                                 let _ = site_tx.send((shelves, categories));
                             }
@@ -555,7 +558,7 @@ pub fn search_all(
                 .into_iter()
                 .map(|site| {
                     let keyword = keyword.clone();
-                    scope.spawn(move || search_site(site, &keyword))
+                    scope.spawn(move || guarded(|| None, || search_site(site, &keyword)))
                 })
                 .collect();
             for handle in handles {
@@ -594,7 +597,8 @@ pub fn search_all_stream(
                 let _ = std::thread::Builder::new()
                     .name("pholix-search-site".to_owned())
                     .spawn(move || {
-                        let Some((site, result)) = search_site(site, &keyword) else {
+                        let Some((site, result)) = guarded(|| None, || search_site(site, &keyword))
+                        else {
                             return;
                         };
                         let hits: Vec<SearchHit> = result
@@ -1859,6 +1863,22 @@ mod js_spider {
     }
 }
 
+/// 后台任务兜底：单个站点/插件 panic 只让这一次请求失败，不拖垮整个进程。
+fn guarded<T>(fallback: impl FnOnce() -> T, body: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            eprintln!("pholix: site worker panicked: {message}");
+            fallback()
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn(
     wake: Option<Waker>,
@@ -1868,7 +1888,10 @@ fn spawn(
     std::thread::Builder::new()
         .name("pholix-catalog".to_owned())
         .spawn(move || {
-            let result = job().unwrap_or_else(|error| Loaded::Failed(error.to_string()));
+            let result = guarded(
+                || Loaded::Failed("站点处理异常，已跳过这个来源".to_owned()),
+                || job().unwrap_or_else(|error| Loaded::Failed(error.to_string())),
+            );
             let _ = tx.send(result);
             if let Some(wake) = wake {
                 wake();
@@ -1885,7 +1908,10 @@ fn spawn(
     job: impl FnOnce() -> Result<Loaded, pholix_spider::SpiderError> + Send + 'static,
 ) -> Option<Receiver<Loaded>> {
     let (tx, rx) = mpsc::channel();
-    let result = job().unwrap_or_else(|error| Loaded::Failed(error.to_string()));
+    let result = guarded(
+        || Loaded::Failed("站点处理异常，已跳过这个来源".to_owned()),
+        || job().unwrap_or_else(|error| Loaded::Failed(error.to_string())),
+    );
     tx.send(result).ok()?;
     if let Some(wake) = wake {
         wake();

@@ -4078,13 +4078,18 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-stage",
         "player-scrub",
         "player-scrub-text",
+        "player-time-total",
         "player-controls-row",
         "player-controls",
         "player-prev",
+        "player-rewind",
         "player-toggle",
+        "player-forward",
         "player-next",
         "player-dock-actions",
         "player-mute",
+        "player-volume",
+        "player-speed",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-more",
@@ -4103,9 +4108,13 @@ fn player_controls_sit_inside_the_first_viewport() {
     }
     for key in [
         "player-prev",
+        "player-rewind",
         "player-toggle",
+        "player-forward",
         "player-next",
         "player-mute",
+        "player-volume",
+        "player-speed",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-more",
@@ -4187,6 +4196,55 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
     assert!(rt.state.player_more);
     assert!(rt.find("player-more-panel").is_some());
     assert!(rt.find("player-mute").is_some(), "手机静音入口在设置面板里");
+}
+
+#[test]
+fn player_console_skips_seeks_cycles_speed_and_sets_volume() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.seek_by(-10.0), "快退不越界也不报错");
+    assert!(state.seek_by(10.0), "快进可用");
+    assert!(state.cycle_rate(), "倍速循环");
+    let rate = state.media.as_ref().map(rune::Player::rate).unwrap_or(1.0);
+    assert!((rate - 1.25).abs() < 0.01, "1x 后切到 1.25x，实际 {rate}");
+    assert_eq!(view::rate_label(rate), "1.25x");
+    assert_eq!(view::rate_label(1.0), "1x");
+    assert_eq!(view::rate_label(1.5), "1.5x");
+    assert!(state.set_player_volume(0.4));
+    let volume = state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(0.0);
+    assert!((volume - 0.4).abs() < 0.01, "音量滑块直接设值");
+}
+
+#[test]
+fn paused_player_shows_center_play_button() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let clip = state.media.as_ref().unwrap();
+    assert!(
+        !view::shows_center_play(&state, clip, false),
+        "播放中不显示"
+    );
+    clip.pause();
+    assert!(
+        view::shows_center_play(&state, clip, false),
+        "暂停时显示中央大播放键"
+    );
+    assert!(
+        !view::shows_center_play(&state, clip, true),
+        "缓冲中由 spinner 负责，不叠中央播放键"
+    );
+    state.error = Some("播放失败".to_owned());
+    assert!(!view::shows_center_play(&state, clip, false), "错误层优先");
 }
 
 #[test]

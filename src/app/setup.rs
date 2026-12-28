@@ -17,7 +17,12 @@ pub(crate) fn setup(state: &mut AppState, waker: Waker) {
         rune::ImageCache::new(waker.clone()).load(&include_bytes!("../../assets/icon-256.png")[..]);
     state.home.set_logo(brand.clone());
     state.brand_icon = Some(brand);
-    state.wake = Wake(Some(waker));
+    // 后台线程的唤醒回调出错只丢一次唤醒，不把进程带走。
+    let inner = waker;
+    let guarded: Waker = Arc::new(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner()));
+    });
+    state.wake = Wake(Some(guarded));
 }
 
 /// 应用自定义 UA：原生客户端与插件 `getUserAgent` 同步；Web 只能记录（浏览器禁止改 UA 头）。

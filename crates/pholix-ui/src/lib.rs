@@ -1027,6 +1027,10 @@ pub enum Tap {
     PlayerNext,
     /// 播放页下方的逐帧步进（负数为后退）。
     PlayerStep(i32),
+    /// 播放页的快退/快进：按秒相对跳转（负数后退）。
+    PlayerSeekBy(i32),
+    /// 播放页的倍速按钮：在常用档位之间循环。
+    PlayerSpeed,
     PlayerSubtitle,
     PlayerDanmaku,
     PlayerScale,

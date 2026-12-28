@@ -1470,6 +1470,16 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.player_artist = "第1集".to_owned();
                 s.screen = Screen::Player;
             }),
+            // 暂停态：中央大播放键与底部控制坞同时可见。
+            ("player-paused", |s: &mut AppState| {
+                s.ensure_media();
+                if let Some(clip) = s.media.as_ref() {
+                    clip.pause();
+                }
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+            }),
             // 播放页「更多设置」展开态：验收高级控制按钮的换行与高度。
             ("player-more", |s: &mut AppState| {
                 s.ensure_media();

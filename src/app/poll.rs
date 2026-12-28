@@ -5,6 +5,28 @@
 use super::*;
 
 pub(super) fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    // 单帧轮询出错不能把宿主进程带走：Android JNI 入口与桌面事件循环都没有兜底。
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll_frame(state, now, tx))) {
+        Ok(dirty) => dirty,
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            eprintln!("pholix: poll panicked: {message}");
+            state.push_log(pholix_ui::tf!("log.poll_panic", ("message", &message)));
+            state.error = Some(pholix_ui::t!("app.error_hint").to_owned());
+            true
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
+}
+
+fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
     dirty |= poll_services(state, tx);
     dirty |= poll_web_page(state);
