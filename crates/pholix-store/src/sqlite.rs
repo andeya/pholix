@@ -338,6 +338,32 @@ impl Database {
         Ok(records)
     }
 
+    /// 用导入的数据源数据替换 `Config`/`Site`/`Live` 三张表；历史、收藏等其它表不动。
+    ///
+    /// # Errors
+    /// 清表或任一写入失败；失败时源数据可能处于部分替换状态。
+    pub fn replace_sources(
+        &self,
+        configs: &[ConfigRecord],
+        sites: &[SiteRecord],
+        live: &[LiveRecord],
+    ) -> Result<()> {
+        self.conn
+            .execute_batch("DELETE FROM Config; DELETE FROM Site; DELETE FROM Live;")?;
+        for record in configs {
+            let mut record = record.clone();
+            record.id = 0;
+            self.save_config(&record)?;
+        }
+        for record in sites {
+            self.save_site(record)?;
+        }
+        for record in live {
+            self.save_live(record)?;
+        }
+        Ok(())
+    }
+
     /// 清空所有表；恢复备份前调用。
     ///
     /// # Errors
@@ -1135,6 +1161,76 @@ mod tests {
         database.sync_keeps(&[other], true).unwrap();
         assert!(database.keep("k").unwrap().is_none());
         assert!(database.keep("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn replace_sources_swaps_only_source_tables() {
+        let database = database();
+        database
+            .save_history(&HistoryRecord {
+                key: "h".into(),
+                vod_name: Some("历史".into()),
+                create_time: 1,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        database
+            .save_keep(&KeepRecord {
+                key: "k".into(),
+                vod_name: Some("收藏".into()),
+                create_time: 1,
+                ..KeepRecord::default()
+            })
+            .unwrap();
+        database
+            .save_config(&ConfigRecord {
+                url: Some("https://old.example/c.json".into()),
+                ..ConfigRecord::default()
+            })
+            .unwrap();
+        database
+            .save_site(&SiteRecord {
+                key: "old".into(),
+                ..SiteRecord::default()
+            })
+            .unwrap();
+        database
+            .save_live(&LiveRecord {
+                name: "旧直播".into(),
+                ..LiveRecord::default()
+            })
+            .unwrap();
+
+        database
+            .replace_sources(
+                &[ConfigRecord {
+                    id: 99,
+                    url: Some("https://new.example/c.json".into()),
+                    json: Some("{}".into()),
+                    ..ConfigRecord::default()
+                }],
+                &[SiteRecord {
+                    key: "new".into(),
+                    ..SiteRecord::default()
+                }],
+                &[LiveRecord {
+                    name: "新直播".into(),
+                    ..LiveRecord::default()
+                }],
+            )
+            .unwrap();
+
+        let configs = database.all_configs().unwrap();
+        assert_eq!(configs.len(), 1);
+        assert_eq!(
+            configs[0].url.as_deref(),
+            Some("https://new.example/c.json")
+        );
+        assert_ne!(configs[0].id, 99, "导入的 Config 重新分配自增 id");
+        assert_eq!(database.all_sites().unwrap()[0].key, "new");
+        assert_eq!(database.all_live().unwrap()[0].name, "新直播");
+        assert!(database.history("h").unwrap().is_some(), "历史不受影响");
+        assert!(database.keep("k").unwrap().is_some(), "收藏不受影响");
     }
 
     #[test]

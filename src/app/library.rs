@@ -67,6 +67,24 @@ impl Default for LibraryFilter {
 }
 
 impl LibraryFilter {
+    /// 从应用配置恢复分组与排序偏好（搜索词不跨会话保留）。
+    pub(crate) fn from_settings(settings: &Settings) -> Self {
+        Self {
+            query: TextEdit::default(),
+            sort_desc: settings.library_sort_desc,
+            group: if settings.library_group_month {
+                LibraryGroup::Month
+            } else {
+                LibraryGroup::Day
+            },
+        }
+    }
+
+    /// 是否按月分组。
+    pub(crate) fn group_month(&self) -> bool {
+        self.group == LibraryGroup::Month
+    }
+
     /// 查询词按空白拆 token，大小写不敏感，每个 token 都要落在某个字段里。
     fn matches(&self, fields: &[String]) -> bool {
         let query = self.query.text.trim().to_lowercase();

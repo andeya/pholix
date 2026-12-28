@@ -372,6 +372,26 @@ impl LocalDb {
             .unwrap_or_default()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn all_histories(&self) -> Vec<pholix_store::model::HistoryRecord> {
+        web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+    }
+
+    /// 全部收藏（点播与直播），数据导出用。
+    pub(crate) fn all_keeps(&self) -> Vec<pholix_store::model::KeepRecord> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.0
+                .as_ref()
+                .and_then(|database| database.keeps().ok())
+                .unwrap_or_default()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn all_vod_keeps(&self) -> Vec<pholix_store::model::KeepRecord> {
         self.0
@@ -499,6 +519,110 @@ impl LocalDb {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn clear_favorites(&self) {
         web_store_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY, &[]);
+    }
+
+    /// 用导入的数据整体替换播放历史（含年份/类别元数据）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_histories(&self, records: &[pholix_store::model::HistoryRecord]) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_history();
+        for record in records {
+            let _ = database.save_history(record);
+        }
+    }
+
+    /// 用导入的数据整体替换播放历史（含年份/类别元数据）。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn replace_histories(&self, records: &[pholix_store::model::HistoryRecord]) {
+        web_store_records(WEB_HISTORY_KEY, records);
+    }
+
+    /// 用导入的数据整体替换收藏（含年份/类别元数据）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_keeps(&self, records: &[pholix_store::model::KeepRecord]) {
+        let Some(database) = self.0.as_ref() else {
+            return;
+        };
+        let _ = database.clear_keeps();
+        for record in records {
+            let _ = database.save_keep(record);
+        }
+    }
+
+    /// 用导入的数据整体替换收藏（含年份/类别元数据）。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn replace_keeps(&self, records: &[pholix_store::model::KeepRecord]) {
+        web_store_records(WEB_KEEPS_KEY, records);
+    }
+
+    /// 全部订阅配置（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn all_configs(&self) -> Vec<pholix_store::model::ConfigRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.all_configs().ok())
+            .unwrap_or_default()
+    }
+
+    /// 全部订阅配置（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn all_configs(&self) -> Vec<pholix_store::model::ConfigRecord> {
+        Vec::new()
+    }
+
+    /// 全部站点记录（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn all_sites(&self) -> Vec<pholix_store::model::SiteRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.all_sites().ok())
+            .unwrap_or_default()
+    }
+
+    /// 全部站点记录（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn all_sites(&self) -> Vec<pholix_store::model::SiteRecord> {
+        Vec::new()
+    }
+
+    /// 全部直播源记录（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn all_live(&self) -> Vec<pholix_store::model::LiveRecord> {
+        self.0
+            .as_ref()
+            .and_then(|database| database.all_live().ok())
+            .unwrap_or_default()
+    }
+
+    /// 全部直播源记录（数据源导出用）；Web 端没有 SQLite 源缓存。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn all_live(&self) -> Vec<pholix_store::model::LiveRecord> {
+        Vec::new()
+    }
+
+    /// 用导入的数据替换 `Config`/`Site`/`Live` 三张数据源表；Web 端没有这些表。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_sources(
+        &self,
+        configs: &[pholix_store::model::ConfigRecord],
+        sites: &[pholix_store::model::SiteRecord],
+        live: &[pholix_store::model::LiveRecord],
+    ) {
+        if let Some(database) = self.0.as_ref() {
+            let _ = database.replace_sources(configs, sites, live);
+        }
+    }
+
+    /// 用导入的数据替换 `Config`/`Site`/`Live` 三张数据源表；Web 端没有这些表。
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn replace_sources(
+        &self,
+        _configs: &[pholix_store::model::ConfigRecord],
+        _sites: &[pholix_store::model::SiteRecord],
+        _live: &[pholix_store::model::LiveRecord],
+    ) {
     }
 
     #[cfg(not(target_arch = "wasm32"))]

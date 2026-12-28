@@ -19,6 +19,7 @@ mod config;
 mod core;
 mod covers;
 mod danmaku;
+mod data_transfer;
 mod dialog;
 mod dialog_session;
 mod dialog_state;
@@ -49,6 +50,7 @@ pub(crate) use cast::*;
 pub(crate) use chatgpt::*;
 pub(crate) use config::*;
 pub(crate) use covers::*;
+pub(crate) use data_transfer::*;
 pub(crate) use dialog_state::*;
 pub(crate) use fonts::*;
 pub(crate) use live::*;
@@ -500,6 +502,8 @@ pub struct AppState {
     pending_danmaku_font: Option<Vec<u8>>,
     /// 设置页请求选择字体文件；`poll` 拿到 `Tx` 后弹出选择器。
     pending_font_pick: Option<FontSlot>,
+    /// 设置页请求导入导出数据；`poll` 拿到 `Tx` 后弹出保存/选择文件对话框。
+    pending_data_transfer: Option<PendingDataTransfer>,
     playback_report: Option<report::Reporter>,
     report_item: Option<serde_json::Value>,
     report_site: Option<Site>,
@@ -1712,6 +1716,11 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("settings-group", |s: &mut AppState| {
                 s.open_settings();
                 s.settings.open_group(0);
+            }),
+            // 数据与备份组：分范围导入导出、备份、清空与无痕。
+            ("settings-data", |s: &mut AppState| {
+                s.open_settings();
+                s.settings.open_group(4);
             }),
             // 字幕与弹幕子页：字体、翻译、弹幕匹配与字幕/弹幕源。
             ("settings-subtitles", |s: &mut AppState| {

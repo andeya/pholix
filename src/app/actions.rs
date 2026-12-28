@@ -149,7 +149,7 @@ impl AppState {
 
     /// 历史/收藏工具栏：切换倒序/正序。
     pub(crate) fn toggle_library_sort(&mut self) -> bool {
-        match self.screen {
+        let toggled = match self.screen {
             Screen::History => self
                 .history_state
                 .as_mut()
@@ -159,11 +159,15 @@ impl AppState {
                 .as_mut()
                 .is_some_and(FavoritesState::toggle_sort),
             _ => false,
+        };
+        if toggled {
+            self.persist_library_filter();
         }
+        toggled
     }
     /// 历史/收藏工具栏：切换按天/按月分组。
     pub(crate) fn toggle_library_group(&mut self) -> bool {
-        match self.screen {
+        let toggled = match self.screen {
             Screen::History => self
                 .history_state
                 .as_mut()
@@ -173,7 +177,37 @@ impl AppState {
                 .as_mut()
                 .is_some_and(FavoritesState::toggle_group),
             _ => false,
+        };
+        if toggled {
+            self.persist_library_filter();
         }
+        toggled
+    }
+
+    /// 把当前历史/收藏的分组与排序偏好写回应用配置（settings.json）。
+    fn persist_library_filter(&mut self) {
+        let prefs = match self.screen {
+            Screen::History => self
+                .history_state
+                .as_ref()
+                .map(|state| (state.filter.group_month(), state.filter.sort_desc)),
+            Screen::Favorites => self
+                .favorites_state
+                .as_ref()
+                .map(|state| (state.filter.group_month(), state.filter.sort_desc)),
+            _ => None,
+        };
+        let Some((month, sort_desc)) = prefs else {
+            return;
+        };
+        let mut settings = self.settings.settings();
+        if settings.library_group_month == month && settings.library_sort_desc == sort_desc {
+            return;
+        }
+        settings.library_group_month = month;
+        settings.library_sort_desc = sort_desc;
+        self.settings.replace_settings(settings.clone());
+        save_settings(settings);
     }
     /// 历史/收藏工具栏：清除搜索关键词并把光标移回第一项。
     pub(crate) fn clear_library_query(&mut self) -> bool {
@@ -1241,7 +1275,9 @@ impl AppState {
             .iter()
             .map(|record| record.vod_pic.clone().unwrap_or_default())
             .collect();
-        self.history_state = Some(HistoryState::new(records, self.home.sites().to_vec()));
+        let mut history = HistoryState::new(records, self.home.sites().to_vec());
+        history.filter = super::library::LibraryFilter::from_settings(&self.settings.settings());
+        self.history_state = Some(history);
         self.screen = Screen::History;
         self.reset_covers();
         let headers = std::collections::BTreeMap::new();
@@ -1415,7 +1451,9 @@ impl AppState {
             .iter()
             .map(|record| record.vod_pic.clone().unwrap_or_default())
             .collect();
-        self.favorites_state = Some(FavoritesState::new(records));
+        let mut favorites = FavoritesState::new(records);
+        favorites.filter = super::library::LibraryFilter::from_settings(&self.settings.settings());
+        self.favorites_state = Some(favorites);
         self.screen = Screen::Favorites;
         self.reset_covers();
         let headers = std::collections::BTreeMap::new();

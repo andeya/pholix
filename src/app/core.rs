@@ -1189,6 +1189,12 @@ impl AppState {
             SettingsAction::ReloadConfig
             | SettingsAction::ClearHistory
             | SettingsAction::ClearFavorites
+            | SettingsAction::ExportAppData
+            | SettingsAction::ImportAppData
+            | SettingsAction::ExportSourceData
+            | SettingsAction::ImportSourceData
+            | SettingsAction::ExportAllData
+            | SettingsAction::ImportAllData
             | SettingsAction::ExportBackup
             | SettingsAction::ImportBackup => self.handle_settings_maintenance(action),
             SettingsAction::ConfigUrl
@@ -1237,6 +1243,24 @@ impl AppState {
             SettingsAction::ClearFavorites => {
                 self.history_db.clear_favorites();
                 self.favorites_state = None;
+            }
+            SettingsAction::ExportAppData => {
+                self.queue_data_transfer(DataScope::App, false);
+            }
+            SettingsAction::ImportAppData => {
+                self.queue_data_transfer(DataScope::App, true);
+            }
+            SettingsAction::ExportSourceData => {
+                self.queue_data_transfer(DataScope::Sources, false);
+            }
+            SettingsAction::ImportSourceData => {
+                self.queue_data_transfer(DataScope::Sources, true);
+            }
+            SettingsAction::ExportAllData => {
+                self.queue_data_transfer(DataScope::All, false);
+            }
+            SettingsAction::ImportAllData => {
+                self.queue_data_transfer(DataScope::All, true);
             }
             SettingsAction::ExportBackup => {
                 self.export_backup();

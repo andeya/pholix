@@ -114,6 +114,10 @@ pub struct Settings {
     pub hot_words: Vec<String>,
     /// 搜索软键盘注音模式。
     pub search_zhuyin: bool,
+    /// 历史/收藏分组：true 按月，false 按天（默认）。
+    pub library_group_month: bool,
+    /// 历史/收藏排序：true 倒序（最新在前，默认），false 正序。
+    pub library_sort_desc: bool,
     /// 用户在「管理片源」里停用的点播源 key。
     pub disabled_sites: Vec<String>,
     /// 点播源最近一次请求结果（key → 是否可达）；未出现的源尚未探测。
@@ -515,6 +519,8 @@ impl Default for Settings {
             search_records: Vec::new(),
             hot_words: Vec::new(),
             search_zhuyin: false,
+            library_group_month: false,
+            library_sort_desc: true,
             disabled_sites: Vec::new(),
             site_health: std::collections::BTreeMap::new(),
         }
@@ -531,6 +537,18 @@ pub enum SettingsAction {
     ClearFavorites,
     /// 投屏到局域网内的 DLNA 渲染器。
     Cast,
+    /// 导出应用数据（应用设置、播放历史与收藏）。
+    ExportAppData,
+    /// 导入应用数据。
+    ImportAppData,
+    /// 导出数据源数据（配置地址、停用片源与缓存的源配置）。
+    ExportSourceData,
+    /// 导入数据源数据。
+    ImportSourceData,
+    /// 导出全部数据（应用数据 + 数据源数据）。
+    ExportAllData,
+    /// 导入全部数据。
+    ImportAllData,
     /// 导出整库备份。
     ExportBackup,
     /// 从最新备份恢复。
@@ -612,6 +630,12 @@ const ROW_AUTO_UPDATE: usize = 43;
 const ROW_CHECK_UPDATE: usize = 44;
 const ROW_SOURCES: usize = 45;
 const ROW_LICENSE: usize = 46;
+const ROW_EXPORT_APP_DATA: usize = 47;
+const ROW_IMPORT_APP_DATA: usize = 48;
+const ROW_EXPORT_SOURCE_DATA: usize = 49;
+const ROW_IMPORT_SOURCE_DATA: usize = 50;
+const ROW_EXPORT_ALL_DATA: usize = 51;
+const ROW_IMPORT_ALL_DATA: usize = 52;
 
 /// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -692,8 +716,14 @@ const PAGE_LIVE: [usize; 4] = [
     ROW_BOOT_LIVE,
 ];
 
-/// 数据与备份组：只有数据本身（备份、清空、无痕）。
-const PAGE_DATA: [usize; 5] = [
+/// 数据与备份组：分范围导入导出（应用 / 数据源 / 全部）、备份、清空与无痕。
+const PAGE_DATA: [usize; 11] = [
+    ROW_EXPORT_APP_DATA,
+    ROW_IMPORT_APP_DATA,
+    ROW_EXPORT_SOURCE_DATA,
+    ROW_IMPORT_SOURCE_DATA,
+    ROW_EXPORT_ALL_DATA,
+    ROW_IMPORT_ALL_DATA,
     ROW_EXPORT_BACKUP,
     ROW_IMPORT_BACKUP,
     ROW_CLEAR_HISTORY,
@@ -1180,12 +1210,15 @@ impl SettingsState {
         let Some(position) = rows_of(page).iter().position(|row| *row == index) else {
             return false;
         };
+        let same_row = self.page == page && self.cursor_row() == Some(index);
         self.page = page;
         self.cursor.reset(rows_of(page).len());
         if !self.cursor.select(position) {
             return false;
         }
-        self.armed = None;
+        if !same_row {
+            self.armed = None;
+        }
         true
     }
 
@@ -1326,6 +1359,30 @@ impl SettingsState {
             ROW_REMOTE => {
                 self.settings.remote_enabled = !self.settings.remote_enabled;
                 self.action = Some(SettingsAction::Changed);
+                true
+            }
+            ROW_EXPORT_APP_DATA => {
+                self.action = Some(SettingsAction::ExportAppData);
+                true
+            }
+            ROW_IMPORT_APP_DATA => {
+                self.action = Some(SettingsAction::ImportAppData);
+                true
+            }
+            ROW_EXPORT_SOURCE_DATA => {
+                self.action = Some(SettingsAction::ExportSourceData);
+                true
+            }
+            ROW_IMPORT_SOURCE_DATA => {
+                self.action = Some(SettingsAction::ImportSourceData);
+                true
+            }
+            ROW_EXPORT_ALL_DATA => {
+                self.action = Some(SettingsAction::ExportAllData);
+                true
+            }
+            ROW_IMPORT_ALL_DATA => {
+                self.action = Some(SettingsAction::ImportAllData);
                 true
             }
             ROW_EXPORT_BACKUP => {
@@ -1706,8 +1763,13 @@ impl SettingsState {
             ),
             (pholix_ui::t!("settings.check_update"), String::new()),
             (pholix_ui::t!("settings.manage_sources"), String::new()),
-            (pholix_ui::t!("settings.advanced"), String::new()),
             (pholix_ui::t!("settings.license"), String::new()),
+            (pholix_ui::t!("settings.export_app_data"), String::new()),
+            (pholix_ui::t!("settings.import_app_data"), String::new()),
+            (pholix_ui::t!("settings.export_source_data"), String::new()),
+            (pholix_ui::t!("settings.import_source_data"), String::new()),
+            (pholix_ui::t!("settings.export_all_data"), String::new()),
+            (pholix_ui::t!("settings.import_all_data"), String::new()),
         ];
         let selected = self.cursor_row();
         let mut body = col().w_full().gap(2.0);
@@ -1788,7 +1850,12 @@ impl SettingsState {
 fn is_destructive(row: usize) -> bool {
     matches!(
         row,
-        ROW_IMPORT_BACKUP | ROW_CLEAR_HISTORY | ROW_CLEAR_FAVORITES
+        ROW_IMPORT_APP_DATA
+            | ROW_IMPORT_SOURCE_DATA
+            | ROW_IMPORT_ALL_DATA
+            | ROW_IMPORT_BACKUP
+            | ROW_CLEAR_HISTORY
+            | ROW_CLEAR_FAVORITES
     )
 }
 
@@ -3371,7 +3438,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(47), "越界选择被拒绝");
+        assert!(!state.select(53), "越界选择被拒绝");
     }
 
     #[test]
@@ -3700,8 +3767,14 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::Live), "row {row}");
         }
-        // 数据与备份：只有数据。
+        // 数据与备份：分范围导入导出、备份、清空与无痕。
         for row in [
+            ROW_EXPORT_APP_DATA,
+            ROW_IMPORT_APP_DATA,
+            ROW_EXPORT_SOURCE_DATA,
+            ROW_IMPORT_SOURCE_DATA,
+            ROW_EXPORT_ALL_DATA,
+            ROW_IMPORT_ALL_DATA,
             ROW_EXPORT_BACKUP,
             ROW_IMPORT_BACKUP,
             ROW_CLEAR_HISTORY,
@@ -3730,7 +3803,7 @@ mod tests {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 47, "应覆盖 0..=46 共 47 行");
+        assert_eq!(seen.len(), 53, "应覆盖 0..=52 共 53 行");
     }
 
     #[test]
@@ -3790,6 +3863,53 @@ mod tests {
         assert!(state.activate());
         assert!(!state.confirms(ROW_IMPORT_BACKUP));
         assert_eq!(state.take_action(), Some(SettingsAction::ImportBackup));
+    }
+
+    #[test]
+    fn data_transfer_rows_report_actions_and_imports_need_confirmation() {
+        let mut state = SettingsState::new(Settings::default());
+        for (row, action) in [
+            (ROW_EXPORT_APP_DATA, SettingsAction::ExportAppData),
+            (ROW_EXPORT_SOURCE_DATA, SettingsAction::ExportSourceData),
+            (ROW_EXPORT_ALL_DATA, SettingsAction::ExportAllData),
+        ] {
+            assert!(state.select(row));
+            assert!(state.activate());
+            assert_eq!(state.take_action(), Some(action));
+        }
+        for (row, action) in [
+            (ROW_IMPORT_APP_DATA, SettingsAction::ImportAppData),
+            (ROW_IMPORT_SOURCE_DATA, SettingsAction::ImportSourceData),
+            (ROW_IMPORT_ALL_DATA, SettingsAction::ImportAllData),
+        ] {
+            assert!(state.select(row));
+            assert!(state.activate());
+            assert!(
+                state.confirms(row),
+                "导入会覆盖本机数据，第一次只进入确认态"
+            );
+            assert_eq!(state.take_action(), None);
+            assert!(!state.cycle(1), "导入行不响应左右键");
+            assert!(state.activate());
+            assert!(!state.confirms(row));
+            assert_eq!(state.take_action(), Some(action));
+        }
+    }
+
+    #[test]
+    fn library_preferences_default_to_newest_first_by_day() {
+        let settings = Settings::default();
+        assert!(!settings.library_group_month, "默认按天分组");
+        assert!(settings.library_sort_desc, "默认倒序（最新在前）");
+        let settings = Settings {
+            library_group_month: true,
+            library_sort_desc: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert!(back.library_group_month);
+        assert!(!back.library_sort_desc);
     }
 
     #[test]

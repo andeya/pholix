@@ -29,6 +29,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
     dirty |= poll_library_undo(state);
+    dirty |= poll_data_transfer(state, tx);
     if state.screen != Screen::Player && state.player_fullscreen {
         state.player_fullscreen = false;
         state.player_dock_hover = false;
@@ -53,6 +54,14 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_playback(state, now, tx);
     dirty |= poll_live_wait(state);
     dirty
+}
+/// 设置页请求的数据导入导出：拿到 `Tx` 后弹出保存/选择文件对话框。
+fn poll_data_transfer(state: &mut AppState, tx: &mut Tx) -> bool {
+    let Some(pending) = state.pending_data_transfer.take() else {
+        return false;
+    };
+    state.start_data_transfer(pending, tx);
+    true
 }
 /// 删除后的撤销提示超过保留时长就清掉，避免过期的「撤销」按钮被误点。
 fn poll_library_undo(state: &mut AppState) -> bool {

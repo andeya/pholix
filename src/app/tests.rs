@@ -10132,3 +10132,120 @@ fn favorites_toolbar_sorts_groups_and_fuzzy_searches() {
     rt.frame(0.4);
     assert!(rt.find("favorite-3").is_some());
 }
+
+#[test]
+fn library_filter_preferences_are_saved_in_settings_and_reopened() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "a".into(),
+            vod_name: Some("影片".into()),
+            create_time: now_millis(),
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_history());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("history-sort");
+    rt.frame(0.1);
+    rt.click("history-group");
+    rt.frame(0.2);
+    let prefs = rt.state.settings.settings();
+    assert!(!prefs.library_sort_desc, "正序偏好写入应用配置");
+    assert!(prefs.library_group_month, "按月分组偏好写入应用配置");
+
+    // 退出历史页再打开：恢复上次的分组与排序。
+    rt.state.history_state = None;
+    rt.state.screen = Screen::Home;
+    assert!(rt.state.open_history());
+    let filter = &rt.state.history_state.as_ref().unwrap().filter;
+    assert!(!filter.sort_desc);
+    assert_eq!(filter.group, super::library::LibraryGroup::Month);
+
+    // 收藏页同样读取应用配置。
+    rt.state.favorites_state = None;
+    assert!(rt.state.open_favorites());
+    let filter = &rt.state.favorites_state.as_ref().unwrap().filter;
+    assert!(!filter.sort_desc);
+    assert_eq!(filter.group, super::library::LibraryGroup::Month);
+}
+
+#[test]
+fn data_transfer_rows_open_save_and_open_dialogs() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "a".into(),
+            vod_name: Some("影片".into()),
+            create_time: now_millis(),
+            vod_year: Some("2025".into()),
+            type_name: Some("剧情".into()),
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        screen: Screen::Settings,
+        settings: SettingsState::new(Settings::default()),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    state.settings.open_group(4);
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for row in 47..=52 {
+        assert!(
+            rt.find(&format!("setting-{row}")).is_some(),
+            "数据与备份组应显示第 {row} 行"
+        );
+    }
+
+    // 导出应用数据：保存对话框写出 JSON 文件并记日志。
+    rt.click("setting-47");
+    rt.frame(0.1);
+    assert!(rt.file_dialog_handles(), "导出应用数据应弹出保存对话框");
+    let (kind, options) = rt.file_dialog().unwrap();
+    assert_eq!(kind, rune::FileDialogKind::Save);
+    let file_name = options.file_name.clone().unwrap();
+    assert!(file_name.starts_with("pholix-app-"), "{file_name}");
+    assert!(file_name.ends_with(".json"), "{file_name}");
+    let sink = rune::FileHandle::from_bytes(&file_name, Vec::new());
+    rt.resolve_file_dialog_handle(Some(sink.clone())).unwrap();
+    rt.frame(0.2);
+    let exported = sink.read_bytes().unwrap();
+    let text = String::from_utf8(exported.clone()).unwrap();
+    assert!(text.contains("pholix-data"), "导出文件带格式标识");
+    assert!(text.contains("2025"), "导出包含历史年份");
+    assert!(
+        rt.state.logs.iter().any(|line| line.contains(&file_name)),
+        "导出成功写日志"
+    );
+
+    // 导入应用数据：第一次点击只进入确认态，第二次才弹选择文件对话框。
+    rt.click("setting-48");
+    rt.frame(0.3);
+    assert!(!rt.file_dialog_handles(), "第一次点击只进入确认态");
+    rt.click("setting-48");
+    rt.frame(0.4);
+    assert!(rt.file_dialog_handles(), "导入应用数据应弹出文件选择器");
+    let (kind, _) = rt.file_dialog().unwrap();
+    assert_eq!(kind, rune::FileDialogKind::Open);
+    let handle = rune::FileHandle::from_bytes("pholix-app.json", exported);
+    rt.resolve_file_dialog_handle(Some(handle)).unwrap();
+    rt.frame(0.5);
+    assert!(
+        rt.state
+            .logs
+            .iter()
+            .any(|line| line.contains("pholix-app.json")),
+        "导入成功写日志"
+    );
+}

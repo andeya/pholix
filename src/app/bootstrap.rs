@@ -123,6 +123,7 @@ impl AppState {
             pending_subtitle_font,
             pending_danmaku_font,
             pending_font_pick: None,
+            pending_data_transfer: None,
             local_subtitles: std::collections::BTreeMap::new(),
             resolved_subtitles: std::collections::BTreeMap::new(),
             subtitle_delay: 0.0,
