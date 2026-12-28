@@ -3364,6 +3364,157 @@ fn history_delete_row_removes_the_selected_record() {
 }
 
 #[test]
+fn history_card_delete_can_be_undone() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    for (key, name) in [("site@@@1@@@0", "第一部"), ("site@@@2@@@0", "第二部")] {
+        database
+            .save_history(&HistoryRecord {
+                key: key.to_owned(),
+                vod_name: Some(name.to_owned()),
+                create_time: now_millis(),
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+    }
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_history());
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDeleteAt(0)));
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(1),
+        "行内删除立即生效"
+    );
+    assert!(
+        state
+            .history_state
+            .as_ref()
+            .is_some_and(|history| history.undo.is_some()),
+        "删除后保留撤销槽"
+    );
+    assert!(state.apply_tap(pholix_ui::Tap::LibraryUndo));
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(2),
+        "撤销后恢复原记录"
+    );
+    assert!(
+        state
+            .history_state
+            .as_ref()
+            .is_some_and(|history| history.undo.is_none()),
+        "撤销后清空撤销槽"
+    );
+    state.history_state = None;
+    assert!(state.open_history());
+    assert_eq!(
+        state
+            .history_state
+            .as_ref()
+            .map(|history| history.records.len()),
+        Some(2),
+        "数据库同样恢复"
+    );
+}
+
+#[test]
+fn favorite_card_delete_can_be_undone() {
+    use pholix_store::model::KeepRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    for (key, name) in [("site@@@1@@@0", "第一部"), ("site@@@2@@@0", "第二部")] {
+        database
+            .save_keep(&KeepRecord {
+                key: key.to_owned(),
+                vod_name: Some(name.to_owned()),
+                create_time: now_millis(),
+                ..KeepRecord::default()
+            })
+            .unwrap();
+    }
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_favorites());
+    assert!(state.apply_tap(pholix_ui::Tap::FavoriteDeleteAt(0)));
+    assert_eq!(
+        state
+            .favorites_state
+            .as_ref()
+            .map(|favorites| favorites.records.len()),
+        Some(1)
+    );
+    assert!(
+        state
+            .favorites_state
+            .as_ref()
+            .is_some_and(|favorites| favorites.undo.is_some())
+    );
+    assert!(state.apply_tap(pholix_ui::Tap::LibraryUndo));
+    assert_eq!(
+        state
+            .favorites_state
+            .as_ref()
+            .map(|favorites| favorites.records.len()),
+        Some(2)
+    );
+    assert!(
+        state
+            .favorites_state
+            .as_ref()
+            .is_some_and(|favorites| favorites.undo.is_none())
+    );
+}
+
+#[test]
+fn library_undo_bar_shows_and_expires() {
+    use pholix_store::model::HistoryRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    database
+        .save_history(&HistoryRecord {
+            key: "site@@@1@@@0".to_owned(),
+            vod_name: Some("唯一".to_owned()),
+            create_time: now_millis(),
+            ..HistoryRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_history());
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("history-0-delete");
+    rt.frame(0.1);
+    assert!(rt.find("history-empty").is_some(), "删掉最后一条进入空态");
+    assert!(rt.find("library-undo").is_some(), "空态仍保留撤销条");
+    assert!(rt.find("library-undo-action").is_some());
+    rt.update(|state: &mut AppState, _tx: &mut Tx| {
+        if let Some(undo) = state
+            .history_state
+            .as_mut()
+            .and_then(|history| history.undo.as_mut())
+        {
+            undo.at_ms = now_millis() - LIBRARY_UNDO_MS - 1;
+        }
+    });
+    rt.frame(0.2);
+    assert!(rt.find("library-undo").is_none(), "超时后撤销条消失");
+    assert!(rt.find("history-empty").is_some());
+}
+
+#[test]
 fn live_group_tap_switches_the_group() {
     let live = pholix_live::model::Live {
         groups: vec![

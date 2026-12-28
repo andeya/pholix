@@ -25,18 +25,14 @@ impl AppState {
                     }
                     return true;
                 }
-                let Some(key) = self
+                let Some(index) = self
                     .history_state
-                    .as_mut()
-                    .and_then(HistoryState::remove_selected)
+                    .as_ref()
+                    .and_then(|state| state.cursor.selected())
                 else {
                     return false;
                 };
-                if let Some(state) = self.history_state.as_mut() {
-                    state.delete_pending = None;
-                }
-                self.history_db.delete_history(&key);
-                true
+                self.delete_history_at(index)
             }
             Screen::Favorites => {
                 let Some(key) = self
@@ -57,20 +53,160 @@ impl AppState {
                     }
                     return true;
                 }
-                let Some(key) = self
+                let Some(index) = self
                     .favorites_state
-                    .as_mut()
-                    .and_then(FavoritesState::remove_selected)
+                    .as_ref()
+                    .and_then(|state| state.cursor.selected())
                 else {
                     return false;
                 };
-                if let Some(state) = self.favorites_state.as_mut() {
+                self.delete_favorite_at(index)
+            }
+            _ => false,
+        }
+    }
+
+    /// 行内删除第 `index` 条历史：立即生效，保留最近一次删除供撤销。
+    pub(crate) fn delete_history_at(&mut self, index: usize) -> bool {
+        let Some((record, index)) = self
+            .history_state
+            .as_mut()
+            .and_then(|state| state.remove_at(index))
+        else {
+            return false;
+        };
+        let key = record.key.clone();
+        if let Some(state) = self.history_state.as_mut() {
+            state.undo = Some(HistoryUndo {
+                record,
+                index,
+                at_ms: now_millis(),
+            });
+        }
+        self.history_db.delete_history(&key);
+        self.reset_library_covers();
+        true
+    }
+
+    /// 行内删除第 `index` 条收藏：立即生效，保留最近一次删除供撤销。
+    pub(crate) fn delete_favorite_at(&mut self, index: usize) -> bool {
+        let Some((record, index)) = self
+            .favorites_state
+            .as_mut()
+            .and_then(|state| state.remove_at(index))
+        else {
+            return false;
+        };
+        let key = record.key.clone();
+        if let Some(state) = self.favorites_state.as_mut() {
+            state.undo = Some(FavoriteUndo {
+                record,
+                index,
+                at_ms: now_millis(),
+            });
+        }
+        self.history_db.delete_keep(&key);
+        self.reset_library_covers();
+        true
+    }
+
+    /// 撤销最近一次历史/收藏删除：写回数据库并恢复到原位置。
+    pub(crate) fn undo_library_delete(&mut self) -> bool {
+        match self.screen {
+            Screen::History => {
+                let Some(undo) = self
+                    .history_state
+                    .as_mut()
+                    .and_then(|state| state.undo.take())
+                else {
+                    return false;
+                };
+                self.history_db.save(&undo.record);
+                if let Some(state) = self.history_state.as_mut() {
+                    let index = undo.index.min(state.records.len());
+                    state.records.insert(index, undo.record);
+                    state.covers.insert(index.min(state.covers.len()), None);
+                    state.cursor.reset(state.records.len());
+                    let _ = state.cursor.select(index);
                     state.delete_pending = None;
                 }
-                self.history_db.delete_keep(&key);
+                self.reset_library_covers();
+                true
+            }
+            Screen::Favorites => {
+                let Some(undo) = self
+                    .favorites_state
+                    .as_mut()
+                    .and_then(|state| state.undo.take())
+                else {
+                    return false;
+                };
+                self.history_db.set_favorite(&undo.record);
+                if let Some(state) = self.favorites_state.as_mut() {
+                    let index = undo.index.min(state.records.len());
+                    state.records.insert(index, undo.record);
+                    state.covers.insert(index.min(state.covers.len()), None);
+                    state.cursor.reset(state.records.len());
+                    let _ = state.cursor.select(index);
+                    state.delete_pending = None;
+                }
+                self.reset_library_covers();
                 true
             }
             _ => false,
+        }
+    }
+
+    /// 删除/撤销后封面下标已移位：清掉在途任务，只补缺图槽位。
+    pub(crate) fn reset_library_covers(&mut self) {
+        self.reset_covers();
+        let headers = std::collections::BTreeMap::new();
+        match self.screen {
+            Screen::History => {
+                let pending: Vec<(usize, String)> = self
+                    .history_state
+                    .as_ref()
+                    .map(|state| {
+                        state
+                            .records
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| {
+                                state.covers.get(*index).is_none_or(|slot| slot.is_none())
+                            })
+                            .map(|(index, record)| {
+                                (index, record.vod_pic.clone().unwrap_or_default())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (index, pic) in pending {
+                    self.enqueue_cover(CoverSlot::History(index), &pic, &headers);
+                }
+            }
+            Screen::Favorites => {
+                let pending: Vec<(usize, String)> = self
+                    .favorites_state
+                    .as_ref()
+                    .map(|state| {
+                        state
+                            .records
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| {
+                                state.covers.get(*index).is_none_or(|slot| slot.is_none())
+                            })
+                            .map(|(index, record)| {
+                                (index, record.vod_pic.clone().unwrap_or_default())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (index, pic) in pending {
+                    self.enqueue_cover(CoverSlot::Favorite(index), &pic, &headers);
+                }
+            }
+            _ => {}
         }
     }
     pub(crate) fn open_sources(&mut self) -> bool {

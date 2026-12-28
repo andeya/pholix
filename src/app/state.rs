@@ -40,6 +40,25 @@ pub(crate) struct UpdateState {
     pub(crate) dismissed: bool,
 }
 
+/// 删除后撤销提示保留的时长（毫秒）。
+pub(crate) const LIBRARY_UNDO_MS: i64 = 6_000;
+
+/// 最近一次删除的历史记录，供撤销恢复。
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryUndo {
+    pub(crate) record: pholix_store::model::HistoryRecord,
+    pub(crate) index: usize,
+    pub(crate) at_ms: i64,
+}
+
+/// 最近一次删除的收藏记录，供撤销恢复。
+#[derive(Debug, Clone)]
+pub(crate) struct FavoriteUndo {
+    pub(crate) record: pholix_store::model::KeepRecord,
+    pub(crate) index: usize,
+    pub(crate) at_ms: i64,
+}
+
 /// 播放历史列表。
 #[derive(Debug, Default)]
 pub(crate) struct HistoryState {
@@ -48,6 +67,8 @@ pub(crate) struct HistoryState {
     pub(crate) cursor: pholix_ui::ListCursor,
     /// 已进入「再次点击确认」状态的记录 key；换选或删除后失效。
     pub(crate) delete_pending: Option<String>,
+    /// 最近一次删除的记录；超时或撤销后清空。
+    pub(crate) undo: Option<HistoryUndo>,
 }
 
 /// 收藏列表。
@@ -58,6 +79,8 @@ pub(crate) struct FavoritesState {
     pub(crate) cursor: pholix_ui::ListCursor,
     /// 已进入「再次点击确认」状态的收藏 key。
     pub(crate) delete_pending: Option<String>,
+    /// 最近一次删除的收藏；超时或撤销后清空。
+    pub(crate) undo: Option<FavoriteUndo>,
 }
 
 /// 直播节目单；`channel` 保留起播需要的地址/请求头，`catchup` 决定能否回看。

@@ -756,6 +756,7 @@ mod tests {
                         year: Some("2026"),
                         site: Some("站点甲"),
                         cover: None,
+                        delete: None,
                     },
                     true,
                     "vod-0".to_owned(),
@@ -791,6 +792,7 @@ mod tests {
                         progress: 0.4,
                         cover: None,
                         width: None,
+                        delete: None,
                     },
                     false,
                     "resume-0".to_owned(),
@@ -823,6 +825,7 @@ mod tests {
                         progress: 0.0,
                         cover: None,
                         width: None,
+                        delete: None,
                     },
                     true,
                     "resume-1".to_owned(),
@@ -837,6 +840,69 @@ mod tests {
         assert!(rt.find("resume-1").is_some());
         assert!(rt.find("resume-1-subtitle").is_none());
         assert!(rt.find("resume-1-progress").is_none(), "无进度不画进度条");
+    }
+
+    #[test]
+    fn card_delete_action_emits_only_delete() {
+        use rune::{Env, Runtime};
+        struct Card {
+            taps: Taps,
+        }
+        fn view(state: &Card, _cx: &mut rune::Cx<Card>) -> El {
+            let theme = Theme::new(true, &state.taps);
+            col()
+                .w_full()
+                .child(resume_card(
+                    ResumeCard {
+                        title: "示例影片",
+                        subtitle: "第2集",
+                        progress: 0.4,
+                        cover: None,
+                        width: None,
+                        delete: Some(CardAction {
+                            tap: Tap::HistoryDeleteAt(0),
+                            label: "移除",
+                        }),
+                    },
+                    false,
+                    "resume-0".to_owned(),
+                    &theme,
+                    Tap::HomeHistory(0),
+                ))
+                .child(vod_card(
+                    PosterCard {
+                        title: "示例影片",
+                        remark: None,
+                        year: None,
+                        site: None,
+                        cover: None,
+                        delete: Some(CardAction {
+                            tap: Tap::FavoriteDeleteAt(0),
+                            label: "移除",
+                        }),
+                    },
+                    false,
+                    "fav-0".to_owned(),
+                    &theme,
+                    Tap::Favorite(0),
+                ))
+        }
+        let mut rt = Runtime::new(
+            Card { taps: Taps::new() },
+            view,
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("resume-0-delete").is_some());
+        assert!(rt.find("fav-0-delete").is_some());
+        rt.click("resume-0-delete");
+        rt.click("fav-0-delete");
+        assert_eq!(
+            rt.state.taps.drain(),
+            vec![Tap::HistoryDeleteAt(0), Tap::FavoriteDeleteAt(0)],
+            "点行内删除只发删除动作，不打开卡片"
+        );
     }
 }
 
@@ -1233,9 +1299,15 @@ pub enum Tap {
     History(usize),
     /// 历史页底部的「删除当前项」。
     HistoryDelete,
+    /// 历史卡片右上角的行内删除：移除第几条并进入可撤销状态。
+    HistoryDeleteAt(usize),
     Favorite(usize),
     /// 收藏页底部的「删除当前项」。
     FavoriteDelete,
+    /// 收藏卡片右上角的行内删除。
+    FavoriteDeleteAt(usize),
+    /// 撤销最近一次历史/收藏删除。
+    LibraryUndo,
     /// 节目单行。
     Epg(usize),
     Settings(usize),
@@ -1656,6 +1728,45 @@ fn poster_metrics() -> (f32, f32) {
     (card_w, cover_h)
 }
 
+/// 卡片上的行内操作（如右上角移除单条）：动作与无障碍名称。
+#[derive(Debug, Clone, Copy)]
+pub struct CardAction<'a> {
+    /// 点击后入队的动作。
+    pub tap: Tap,
+    /// 无障碍名称（如「从列表移除」）。
+    pub label: &'a str,
+}
+
+/// 卡片右上角的行内操作按钮（如移除单条历史/收藏）。
+fn card_delete_button(key: String, action: CardAction<'_>, theme: &Theme) -> El {
+    el().key(key)
+        .w(28.0)
+        .h(28.0)
+        .radius(14.0)
+        .fill(Color::BLACK.alpha(0.62))
+        .hover(Color::BLACK.alpha(0.86))
+        .center()
+        .role("button")
+        .label(action.label.to_owned())
+        .child(
+            text("✕".to_owned())
+                .font(rune::TextStyle::new(13.0, 700.0))
+                .color(Color::WHITE.alpha(0.92)),
+        )
+        .on_press(theme.press(action.tap))
+}
+
+/// 把行内操作按钮固定在卡片右上角，不挡住标题与进度条。
+fn card_delete_row(key: String, action: CardAction<'_>, theme: &Theme) -> El {
+    row()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .justify_end()
+        .pt(6.0)
+        .pr(6.0)
+        .child(card_delete_button(key, action, theme))
+}
+
 /// TV 海报卡字段：标题、备注角标、年份/站点角标与封面。
 #[derive(Debug, Clone, Copy)]
 pub struct PosterCard<'a> {
@@ -1669,6 +1780,8 @@ pub struct PosterCard<'a> {
     pub site: Option<&'a str>,
     /// 封面图；缺失时留同尺寸底色块。
     pub cover: Option<&'a rune::Image>,
+    /// 右上角行内操作（如移除单条收藏）；`None` 时不画按钮。
+    pub delete: Option<CardAction<'a>>,
 }
 
 /// TV 海报卡（``）：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
@@ -1742,6 +1855,9 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                 .child(badge),
         );
     }
+    if let Some(delete) = card.delete {
+        stack = stack.child(card_delete_row(format!("{key}-delete"), delete, theme));
+    }
     let name = el()
         .w_full()
         .px(8.0)
@@ -1789,6 +1905,7 @@ pub fn poster_card(
             year: None,
             site: None,
             cover,
+            delete: None,
         },
         selected,
         key,
@@ -1810,6 +1927,8 @@ pub struct ResumeCard<'a> {
     pub cover: Option<&'a rune::Image>,
     /// 卡片宽度；缺省按设备档位（手机 248 / 桌面 300）。
     pub width: Option<f32>,
+    /// 右上角行内操作（如移除单条历史）；`None` 时不画按钮。
+    pub delete: Option<CardAction<'a>>,
 }
 
 /// 续播卡片：16:9 横图铺满，底部渐变压暗放标题与副标题，底边一条观看进度条。
@@ -1905,6 +2024,25 @@ pub fn resume_card(
     } else {
         format!("{} {}", card.title, card.subtitle)
     };
+    let mut frame = el()
+        .key(format!("{key}-frame"))
+        .w_full()
+        .h(height)
+        .radius(tv::RADIUS_CARD)
+        .fill(pal.fill_normal)
+        .child(cover)
+        .child(
+            el().key(format!("{key}-scrim"))
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(tv::RADIUS_CARD)
+                .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
+        )
+        .child(footer);
+    if let Some(delete) = card.delete {
+        frame = frame.child(card_delete_row(format!("{key}-delete"), delete, theme));
+    }
     el().key(key.clone())
         .w(width)
         .radius(tv::RADIUS_CARD)
@@ -1913,23 +2051,7 @@ pub fn resume_card(
         .role("button")
         .label(label)
         .on_press(theme.press(tap))
-        .child(
-            el().key(format!("{key}-frame"))
-                .w_full()
-                .h(height)
-                .radius(tv::RADIUS_CARD)
-                .fill(pal.fill_normal)
-                .child(cover)
-                .child(
-                    el().key(format!("{key}-scrim"))
-                        .absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .radius(tv::RADIUS_CARD)
-                        .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
-                )
-                .child(footer),
-        )
+        .child(frame)
 }
 
 /// 封面角标：半透明底 + 白字单行。

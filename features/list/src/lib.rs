@@ -250,6 +250,7 @@ impl ListState {
                         year: Some(&vod.vod_year),
                         site: source_label.as_deref(),
                         cover: self.covers.get(index).and_then(Option::as_ref),
+                        delete: None,
                     },
                     Some(index) == self.cursor.selected(),
                     key,

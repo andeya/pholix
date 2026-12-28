@@ -747,6 +747,7 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
                 progress: item.progress,
                 cover: state.history_covers.get(index).and_then(Option::as_ref),
                 width: None,
+                delete: None,
             },
             false,
             format!("home-history-{index}"),
@@ -791,6 +792,7 @@ fn shelf_row(
                     .get(shelf_index)
                     .and_then(|covers| covers.get(item_index))
                     .and_then(Option::as_ref),
+                delete: None,
             },
             show_selection && Some(flat) == state.cursor.selected(),
             format!("home-poster-{flat}"),

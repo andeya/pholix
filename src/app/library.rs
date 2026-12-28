@@ -44,6 +44,7 @@ impl HistoryState {
             covers,
             cursor,
             delete_pending: None,
+            undo: None,
         }
     }
 
@@ -75,15 +76,31 @@ impl HistoryState {
             .map(|index| format!("history-{index}"))
     }
 
-    /// 删除当前项并返回其 key。
-    pub(crate) fn remove_selected(&mut self) -> Option<String> {
-        let index = self.cursor.selected()?;
+    /// 删除第 `index` 条并返回被删记录与原下标；光标落在原位（末项则退到最后一项）。
+    pub(crate) fn remove_at(
+        &mut self,
+        index: usize,
+    ) -> Option<(pholix_store::model::HistoryRecord, usize)> {
         if index >= self.records.len() {
             return None;
         }
         let record = self.records.remove(index);
+        if index < self.covers.len() {
+            self.covers.remove(index);
+        }
         self.cursor.reset(self.records.len());
-        Some(record.key)
+        if !self.records.is_empty() {
+            let _ = self.cursor.select(index.min(self.records.len() - 1));
+        }
+        self.delete_pending = None;
+        Some((record, index))
+    }
+
+    /// 删除当前项并返回其 key（测试辅助）。
+    #[cfg(test)]
+    pub(crate) fn remove_selected(&mut self) -> Option<String> {
+        let index = self.cursor.selected()?;
+        self.remove_at(index).map(|(record, _)| record.key)
     }
 
     pub(crate) fn select(&mut self, index: usize) -> bool {
@@ -92,22 +109,29 @@ impl HistoryState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return pholix_ui::tab_page(
-                pholix_ui::t!("history.title"),
+            let empty = pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "history-empty",
+                    icon: "▶",
+                    title: pholix_ui::t!("history.empty_title"),
+                    description: pholix_ui::t!("history.empty_desc"),
+                    hint: pholix_ui::t!("history.empty"),
+                    danger: false,
+                },
+                Vec::new(),
                 theme,
-                pholix_ui::empty_state(
-                    pholix_ui::EmptyState {
-                        key: "history-empty",
-                        icon: "▶",
-                        title: pholix_ui::t!("history.empty_title"),
-                        description: pholix_ui::t!("history.empty_desc"),
-                        hint: pholix_ui::t!("history.empty"),
-                        danger: false,
-                    },
-                    Vec::new(),
-                    theme,
-                ),
             );
+            let body = if let Some(undo) = &self.undo {
+                col()
+                    .key("history-empty-wrap")
+                    .w_full()
+                    .gap(16.0)
+                    .child(library_undo_bar(history_undo_message(undo), theme))
+                    .child(empty)
+            } else {
+                empty
+            };
+            return pholix_ui::tab_page(pholix_ui::t!("history.title"), theme, body);
         }
         let pal = theme.tv();
         // 删除按钮放在海报墙上方：海报墙一长，底部按钮就滚出首屏、找不到。
@@ -126,7 +150,11 @@ impl HistoryState {
                 theme,
                 pholix_ui::Tap::HistoryDelete,
             ));
-        let mut body = col().key("history").gap(16.0).child(delete);
+        let mut body = col().key("history").gap(16.0);
+        if let Some(undo) = &self.undo {
+            body = body.child(library_undo_bar(history_undo_message(undo), theme));
+        }
+        body = body.child(delete);
         // 手机历史页一张卡占满内容宽；桌面用默认 300pt 横排。
         let card_width = pholix_ui::responsive::current().uses_bottom_nav().then(|| {
             rune::memo::window_size().map_or(358.0, |(width, _)| {
@@ -150,6 +178,10 @@ impl HistoryState {
                         progress: history_progress(record),
                         cover: self.covers.get(index).and_then(Option::as_ref),
                         width: card_width,
+                        delete: Some(pholix_ui::CardAction {
+                            tap: pholix_ui::Tap::HistoryDeleteAt(index),
+                            label: pholix_ui::t!("library.delete_item"),
+                        }),
                     },
                     self.cursor.selected() == Some(index),
                     format!("history-{index}"),
@@ -187,6 +219,7 @@ impl FavoritesState {
             covers,
             cursor,
             delete_pending: None,
+            undo: None,
         }
     }
 
@@ -212,15 +245,24 @@ impl FavoritesState {
             .and_then(|index| self.records.get(index))
     }
 
-    /// 删除当前项并返回其 key。
-    pub(crate) fn remove_selected(&mut self) -> Option<String> {
-        let index = self.cursor.selected()?;
+    /// 删除第 `index` 条并返回被删记录与原下标；光标落在原位（末项则退到最后一项）。
+    pub(crate) fn remove_at(
+        &mut self,
+        index: usize,
+    ) -> Option<(pholix_store::model::KeepRecord, usize)> {
         if index >= self.records.len() {
             return None;
         }
         let record = self.records.remove(index);
+        if index < self.covers.len() {
+            self.covers.remove(index);
+        }
         self.cursor.reset(self.records.len());
-        Some(record.key)
+        if !self.records.is_empty() {
+            let _ = self.cursor.select(index.min(self.records.len() - 1));
+        }
+        self.delete_pending = None;
+        Some((record, index))
     }
 
     pub(crate) fn select(&mut self, index: usize) -> bool {
@@ -229,22 +271,29 @@ impl FavoritesState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         if self.records.is_empty() {
-            return pholix_ui::tab_page(
-                pholix_ui::t!("favorites.title"),
+            let empty = pholix_ui::empty_state(
+                pholix_ui::EmptyState {
+                    key: "favorites-empty",
+                    icon: "★",
+                    title: pholix_ui::t!("favorites.empty_title"),
+                    description: pholix_ui::t!("favorites.empty_desc"),
+                    hint: pholix_ui::t!("favorites.empty"),
+                    danger: false,
+                },
+                Vec::new(),
                 theme,
-                pholix_ui::empty_state(
-                    pholix_ui::EmptyState {
-                        key: "favorites-empty",
-                        icon: "★",
-                        title: pholix_ui::t!("favorites.empty_title"),
-                        description: pholix_ui::t!("favorites.empty_desc"),
-                        hint: pholix_ui::t!("favorites.empty"),
-                        danger: false,
-                    },
-                    Vec::new(),
-                    theme,
-                ),
             );
+            let body = if let Some(undo) = &self.undo {
+                col()
+                    .key("favorites-empty-wrap")
+                    .w_full()
+                    .gap(16.0)
+                    .child(library_undo_bar(favorite_undo_message(undo), theme))
+                    .child(empty)
+            } else {
+                empty
+            };
+            return pholix_ui::tab_page(pholix_ui::t!("favorites.title"), theme, body);
         }
         let pal = theme.tv();
         // 删除按钮放在海报墙上方：收藏一多，底部按钮就滚出首屏、找不到。
@@ -263,7 +312,11 @@ impl FavoritesState {
                 theme,
                 pholix_ui::Tap::FavoriteDelete,
             ));
-        let mut body = col().key("favorites").gap(16.0).child(delete);
+        let mut body = col().key("favorites").gap(16.0);
+        if let Some(undo) = &self.undo {
+            body = body.child(library_undo_bar(favorite_undo_message(undo), theme));
+        }
+        body = body.child(delete);
         let mut section = None;
         let mut section_cards = Vec::new();
         let columns = pholix_ui::responsive::current_columns();
@@ -299,6 +352,10 @@ impl FavoritesState {
                     year: None,
                     site: None,
                     cover: self.covers.get(index).and_then(Option::as_ref),
+                    delete: Some(pholix_ui::CardAction {
+                        tap: pholix_ui::Tap::FavoriteDeleteAt(index),
+                        label: pholix_ui::t!("library.delete_item"),
+                    }),
                 },
                 self.cursor.selected() == Some(index),
                 format!("favorite-{index}"),
@@ -320,6 +377,57 @@ impl FavoritesState {
         pholix_ui::tab_page(pholix_ui::t!("favorites.title"), theme, body)
     }
 }
+/// 撤销条：左文右「撤销」按钮；删除后 6 秒内有效。
+fn library_undo_bar(message: String, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    row()
+        .key("library-undo")
+        .w_full()
+        .h(44.0)
+        .px(14.0)
+        .gap(12.0)
+        .items_center()
+        .radius(pholix_ui::tv::RADIUS_ITEM)
+        .fill(pal.fill_normal)
+        .child(
+            text(message)
+                .key("library-undo-text")
+                .grow(1.0)
+                .min_w(0.0)
+                .font(pholix_ui::tv::body_style())
+                .color(pal.ink)
+                .max_lines(1),
+        )
+        .child(pholix_ui::tap_button(
+            pholix_ui::t!("library.undo"),
+            "library-undo-action".to_owned(),
+            theme,
+            pholix_ui::Tap::LibraryUndo,
+        ))
+}
+
+fn history_undo_message(undo: &HistoryUndo) -> String {
+    let title = undo
+        .record
+        .vod_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(pholix_ui::t!("history.unknown"));
+    pholix_ui::tf!("library.undo_deleted", ("title", &title))
+}
+
+fn favorite_undo_message(undo: &FavoriteUndo) -> String {
+    let title = undo
+        .record
+        .vod_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(pholix_ui::t!("history.unknown"));
+    pholix_ui::tf!("library.undo_deleted", ("title", &title))
+}
+
 /// 收藏页的分组小标题：比页标题低一级，只做分类提示，不与「收藏」争层级。
 fn favorites_section_label(key: String, title: &str, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();

@@ -28,6 +28,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
+    dirty |= poll_library_undo(state);
     if state.screen != Screen::Player && state.player_fullscreen {
         state.player_fullscreen = false;
         state.player_dock_hover = false;
@@ -51,6 +52,30 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_tick(state, now);
     dirty |= poll_playback(state, now, tx);
     dirty |= poll_live_wait(state);
+    dirty
+}
+/// 删除后的撤销提示超过保留时长就清掉，避免过期的「撤销」按钮被误点。
+fn poll_library_undo(state: &mut AppState) -> bool {
+    let now = now_millis();
+    let mut dirty = false;
+    if let Some(history) = state.history_state.as_mut()
+        && history
+            .undo
+            .as_ref()
+            .is_some_and(|undo| now.saturating_sub(undo.at_ms) >= LIBRARY_UNDO_MS)
+    {
+        history.undo = None;
+        dirty = true;
+    }
+    if let Some(favorites) = state.favorites_state.as_mut()
+        && favorites
+            .undo
+            .as_ref()
+            .is_some_and(|undo| now.saturating_sub(undo.at_ms) >= LIBRARY_UNDO_MS)
+    {
+        favorites.undo = None;
+        dirty = true;
+    }
     dirty
 }
 /// 每帧先处理外部起播请求、点击队列与字体注册；它们是用户动作的直接后果。

@@ -618,6 +618,7 @@ impl SearchState {
                     year: Some(&hit.vod.vod_year),
                     site: source_label.as_deref(),
                     cover: self.cover_for(name),
+                    delete: None,
                 },
                 self.cursor.selected() == Some(index),
                 format!("search-{index}"),

@@ -1672,6 +1672,25 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 ]));
                 s.screen = Screen::History;
             }),
+            // 删除一条历史后的撤销条：删除立即生效，6 秒内可撤销。
+            ("history-undo", |s: &mut AppState| {
+                let record =
+                    |name: &str, position: i64, episode: &str| pholix_store::model::HistoryRecord {
+                        key: format!("https://example.com/{name}"),
+                        vod_name: Some(name.to_owned()),
+                        episode_name: Some(episode.to_owned()),
+                        position,
+                        duration: 3_600_000,
+                        ..pholix_store::model::HistoryRecord::default()
+                    };
+                s.history_state = Some(HistoryState::new(vec![
+                    record("示例影片一", 1_840_000, "第3集"),
+                    record("示例影片二", 30_000, "第1集"),
+                    record("示例影片三", 0, "第1集"),
+                ]));
+                s.screen = Screen::History;
+                s.delete_history_at(0);
+            }),
             ("favorites", |s: &mut AppState| {
                 let keep = |kind: i32, site: &str, name: &str| pholix_store::model::KeepRecord {
                     key: format!("{site}/{name}"),
