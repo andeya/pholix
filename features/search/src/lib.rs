@@ -413,32 +413,8 @@ impl SearchState {
     ) -> El {
         let pal = theme.tv();
         let compact = pholix_ui::responsive::current().uses_bottom_nav();
-        let field = text_input(&self.input, pholix_ui::tv::setting_style().lh(26.0))
-            .key("search-input")
-            .single_line()
-            .grow(1.0)
-            .color(pal.ink)
-            .placeholder(pholix_ui::t!("search.placeholder"), pal.ink_faint)
-            .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.input))
-            .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
-                let Some(state) = access(root) else {
-                    return false;
-                };
-                match event.key {
-                    Key::Down => state.move_down(),
-                    Key::Up => state.move_up(),
-                    Key::Enter => {
-                        state.submit();
-                        true
-                    }
-                    _ => false,
-                }
-            })
-            .on_submit(move |root: &mut S, _tx: &mut Tx| {
-                if let Some(state) = access(root) {
-                    state.submit();
-                }
-            });
+        let in_app_keyboard = pholix_ui::responsive::needs_soft_keyboard();
+        let field = self.input_field::<S>(pal, access, in_app_keyboard);
         let submit = el()
             .key("search-submit")
             .h(36.0)
@@ -481,7 +457,7 @@ impl SearchState {
                 col().w_full().gap(12.0).child(search_bar).child(results),
             );
         }
-        if pholix_ui::responsive::needs_soft_keyboard() {
+        if in_app_keyboard {
             let left = col()
                 .w(316.0)
                 .gap(12.0)
@@ -505,6 +481,59 @@ impl SearchState {
             theme,
             col().w_full().gap(16.0).child(search_bar).child(results),
         )
+    }
+
+    /// 搜索输入框：有系统输入法的端用可编辑的 `text_input`；
+    /// 电视大屏没有系统输入法，输入框只负责展示文字（文字由页面内软键盘写入），
+    /// 避免点按聚焦时触发 Android 系统 IME 盖住自绘软键盘。
+    fn input_field<S: 'static>(
+        &self,
+        pal: pholix_ui::tv::Palette,
+        access: fn(&mut S) -> Option<&mut Self>,
+        in_app_keyboard: bool,
+    ) -> El {
+        let style = pholix_ui::tv::setting_style().lh(26.0);
+        if in_app_keyboard {
+            let empty = self.input.text.is_empty();
+            let label = if empty {
+                pholix_ui::t!("search.placeholder").to_owned()
+            } else {
+                self.input.text.clone()
+            };
+            return text(label)
+                .key("search-input")
+                .grow(1.0)
+                .min_w(0.0)
+                .font(style)
+                .color(if empty { pal.ink_faint } else { pal.ink })
+                .max_lines(1);
+        }
+        text_input(&self.input, style)
+            .key("search-input")
+            .single_line()
+            .grow(1.0)
+            .color(pal.ink)
+            .placeholder(pholix_ui::t!("search.placeholder"), pal.ink_faint)
+            .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.input))
+            .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
+                let Some(state) = access(root) else {
+                    return false;
+                };
+                match event.key {
+                    Key::Down => state.move_down(),
+                    Key::Up => state.move_up(),
+                    Key::Enter => {
+                        state.submit();
+                        true
+                    }
+                    _ => false,
+                }
+            })
+            .on_submit(move |root: &mut S, _tx: &mut Tx| {
+                if let Some(state) = access(root) {
+                    state.submit();
+                }
+            })
     }
 
     /// 右侧内容：加载中 / 当前结果 / 搜索记录与提示。
@@ -691,7 +720,9 @@ impl SearchState {
         theme: &pholix_ui::Theme,
         access: fn(&mut S) -> Option<&mut Self>,
     ) -> El {
-        let mut controls = row().w_full().flex_wrap().gap(6.0);
+        // 电视 1080p 横屏可用高度有限：控制键压成一行、字符网格 8 列 5 行，
+        // 整块软键盘（228dp）能放进搜索栏下方，底行字符不会被截在屏外。
+        let mut controls = row().w_full().flex_wrap().gap(4.0);
         controls = controls
             .child(search_key(
                 "←",
@@ -778,7 +809,7 @@ impl SearchState {
             .w_full()
             .gap(8.0)
             .child(controls)
-            .child(pholix_ui::grid_of(keys, 7, 6.0))
+            .child(pholix_ui::grid_of(keys, 8, 4.0))
     }
 }
 
@@ -801,7 +832,7 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
         )
 }
 
-/// 软键盘单键：40×40，的 4dp 圆角与 `black_20` 底色。
+/// 软键盘单键：34dp 高，的圆角与底色。
 fn search_key<S: 'static>(
     label: &str,
     key: String,
@@ -811,9 +842,9 @@ fn search_key<S: 'static>(
 ) -> El {
     let pal = theme.tv();
     el().key(key)
-        .h(40.0)
-        .min_w(40.0)
-        .px(if label.chars().count() > 1 { 10.0 } else { 0.0 })
+        .h(34.0)
+        .min_w(34.0)
+        .px(if label.chars().count() > 1 { 8.0 } else { 0.0 })
         .radius(pholix_ui::tv::RADIUS_ITEM)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
@@ -1258,6 +1289,39 @@ mod tests {
     }
 
     #[test]
+    fn tv_input_field_is_display_only_so_system_ime_stays_closed() {
+        fn tv_field_view(state: &SearchState, _cx: &mut rune::Cx<SearchState>) -> El {
+            let theme = pholix_ui::Theme::new(true, &pholix_ui::Taps::new());
+            state.input_field::<SearchState>(theme.tv(), |state| Some(state), true)
+        }
+        let state = SearchState::default();
+        let mut rt = rune::Runtime::new(
+            state,
+            tv_field_view,
+            (300.0, 48.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("search-input").is_some());
+        // 只读展示框不接收系统键盘输入，避免 Android 在电视模式弹出系统 IME。
+        rt.click("search-input");
+        rt.frame(0.1);
+        rt.key(KeyEvent {
+            key: Key::Text("x".to_owned()),
+            mods: Default::default(),
+        });
+        rt.frame(0.2);
+        assert!(
+            rt.state.input.text.is_empty(),
+            "只读展示框不应被系统键盘改写"
+        );
+        // 页面内软键盘写入的文字照常显示。
+        rt.state.type_char('A');
+        rt.frame(0.3);
+        assert_eq!(rt.state.input.text, "A");
+    }
+
+    #[test]
     fn desktop_view_hides_the_tv_keyboard_and_shows_result_count() {
         let mut state = SearchState::default();
         state.set_hits(vec![hit("A"), hit("B")]);
@@ -1277,6 +1341,26 @@ mod tests {
         );
         assert!(rt.find("search-results-count").is_some());
         assert!(rt.find("search-0").is_some());
+    }
+
+    #[test]
+    fn tv_keyboard_fits_a_1080p_tv_without_clipping_the_last_rows() {
+        // 电视横屏（411dp 高）里搜索栏下方可用约 244dp；软键盘整体必须放得下。
+        let state = SearchState::default();
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &SearchState, _cx: &mut rune::Cx<SearchState>| {
+                let theme = pholix_ui::Theme::new(true, &pholix_ui::Taps::new());
+                state.keyboard_view::<SearchState>(&theme, |state| Some(state))
+            },
+            (316.0, 244.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in ["search-key-submit", "search-key-A", "search-key-9"] {
+            let (_, y) = rt.find(key).unwrap_or_else(|| panic!("软键盘应渲染 {key}"));
+            assert!(y < 244.0, "{key} 应完整落在 244dp 可用高度内，实际 y={y}");
+        }
     }
 
     #[test]

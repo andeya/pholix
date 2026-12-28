@@ -104,8 +104,16 @@ fn has_physical_keyboard() -> bool {
 /// - 桌面/Web：实体键盘，直接键入。
 /// - 手机竖屏（Compact）：系统输入法（Rune 集成 IME）。
 /// - Android 电视/大屏：没有系统输入法，必须用自绘软键盘。
+///
+/// 桌面/无头取证可用 `PHOLIX_TV_KEYBOARD=1` 强制走自绘软键盘（配合 `PHOLIX_LEANBACK=1`）。
 #[must_use]
 pub fn needs_soft_keyboard() -> bool {
+    if std::env::var("PHOLIX_TV_KEYBOARD").is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0"
+    }) {
+        return true;
+    }
     !current().uses_bottom_nav() && cfg!(target_os = "android")
 }
 
