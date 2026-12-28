@@ -1600,6 +1600,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     ),
                     ..pholix_core::model::Vod::default()
                 });
+                detail.set_primary_source("示例站点甲");
                 assert!(detail.restore_resume(
                     Some("线路A"),
                     "https://example.com/3.m3u8",
@@ -1609,7 +1610,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.player_back = Screen::Detail;
                 assert!(s.open_picker(PickerKind::Episode));
             }),
-            // 线路浮层：多条线路以标签展示。
+            // 线路浮层：多来源同名簇 + 各自来源标签，以线路表格展示。
             ("picker-lines", |s: &mut AppState| {
                 let mut detail = DetailState::new(pholix_core::model::Vod {
                     vod_name: "示例影片".to_owned(),
@@ -1619,6 +1620,26 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                             .to_owned(),
                     ..pholix_core::model::Vod::default()
                 });
+                detail.set_primary_source("示例站点甲");
+                assert!(detail.add_source(
+                    &pholix_core::work::SourceRef {
+                        site: Site {
+                            key: "b".to_owned(),
+                            name: "示例站点乙".to_owned(),
+                            ..Site::default()
+                        },
+                        vod_id: "picker-b".to_owned(),
+                    },
+                    &pholix_core::model::Vod {
+                        vod_id: "picker-b".to_owned(),
+                        vod_name: "示例影片".to_owned(),
+                        vod_play_from: "线路A$$$线路D".to_owned(),
+                        vod_play_url:
+                            "第1集$https://example.com/a2.m3u8$$$第1集$https://example.com/d1.m3u8"
+                                .to_owned(),
+                        ..pholix_core::model::Vod::default()
+                    },
+                ));
                 assert!(detail.select_flag(1));
                 s.detail = Some(detail);
                 s.player_back = Screen::Detail;
