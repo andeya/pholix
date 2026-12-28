@@ -265,6 +265,10 @@ impl AppState {
                 self.sync_detail_line_site();
                 true
             }
+            pholix_ui::Tap::LineGroup(index) => self
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.toggle_line_group(index)),
             pholix_ui::Tap::Episode(index) => {
                 self.detail
                     .as_mut()
@@ -405,6 +409,12 @@ impl AppState {
                 if self.picker == Some(PickerKind::Episode) {
                     return true;
                 }
+            }
+            pholix_ui::Tap::LineGroup(index) => {
+                return self
+                    .detail
+                    .as_mut()
+                    .is_some_and(|detail| detail.toggle_line_group(index));
             }
             pholix_ui::Tap::Episode(index) => {
                 let Some(detail) = self.detail.as_mut() else {

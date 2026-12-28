@@ -1154,6 +1154,8 @@ pub enum Tap {
     /// 更新页的「稍后 / 取消下载」按钮。
     UpdateCancel,
     Flag(usize),
+    /// 详情页线路分组标题：折叠/展开第几个同名线路簇。
+    LineGroup(usize),
     Episode(usize),
     /// 选集浮层的剧集范围页（每页 30 集）：只切换展示页，不改变当前选中集。
     EpisodeRange(usize),

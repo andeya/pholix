@@ -53,6 +53,8 @@ pub struct DetailState {
     plot_expanded: bool,
     /// 上次观看的剧集与进度；有值时主按钮改为「继续播放」。
     resume: Option<ResumePoint>,
+    /// 已折叠的线路簇（按 `line_key`）；默认全部展开。
+    collapsed_groups: Vec<String>,
 }
 
 /// 续播定位：剧集展示名 + 毫秒进度。
@@ -86,6 +88,7 @@ impl DetailState {
             cover: None,
             plot_expanded: false,
             resume: None,
+            collapsed_groups: Vec::new(),
         }
     }
 
@@ -197,22 +200,86 @@ impl DetailState {
         }
     }
 
-    /// 线路聚类渲染：同名多条来源时先出组标题「线路A · 2 个来源」，组内标签用来源名。
+    /// 第 `index` 个线路簇是否折叠；单来源簇不可折叠。
+    #[must_use]
+    pub fn line_group_collapsed(&self, index: usize) -> bool {
+        self.line_groups().get(index).is_some_and(|group| {
+            group.sources.len() > 1
+                && self
+                    .collapsed_groups
+                    .iter()
+                    .any(|key| *key == line_key(&group.name))
+        })
+    }
+
+    /// 折叠/展开第 `index` 个线路簇；折叠时若选中线路在簇内，焦点落到簇内第一条。
+    pub fn toggle_line_group(&mut self, index: usize) -> bool {
+        let Some(group) = self.line_groups().get(index).cloned() else {
+            return false;
+        };
+        if group.sources.len() < 2 {
+            return false;
+        }
+        let key = line_key(&group.name);
+        if let Some(position) = self.collapsed_groups.iter().position(|item| *item == key) {
+            self.collapsed_groups.remove(position);
+            return true;
+        }
+        self.collapsed_groups.push(key);
+        if let Some(selected) = self.flag_cursor.selected()
+            && group.sources.contains(&selected)
+            && let Some(&first) = group.sources.first()
+        {
+            let _ = self.flag_cursor.select(first);
+            self.episode_cursor =
+                ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
+            self.episode_range = 0;
+        }
+        true
+    }
+
+    /// 选中线路所在簇若被折叠则展开（键盘进入折叠簇时自动展开）。
+    fn reveal_flag_group(&mut self, index: usize) {
+        let Some(name) = self.flags.get(index).map(|flag| flag.flag.clone()) else {
+            return;
+        };
+        let key = line_key(&name);
+        self.collapsed_groups.retain(|item| *item != key);
+    }
+
+    /// 线路聚类渲染：同名多条来源时先出组标题「线路A · 2 个来源」，组内标签用来源名；
+    /// 点组标题可折叠/展开该簇。
     fn flag_cluster_view(&self, theme: &pholix_ui::Theme, picker: bool) -> El {
         let pal = theme.tv();
         let mut view = col().w_full().gap(8.0);
         for (group_index, group) in self.line_groups().iter().enumerate() {
-            if group.sources.len() > 1 {
-                view = view.child(
-                    text(pholix_ui::tf!(
+            let clustered = group.sources.len() > 1;
+            let collapsed = clustered && self.line_group_collapsed(group_index);
+            if clustered {
+                let label = if collapsed {
+                    pholix_ui::tf!(
+                        "detail.line_group_collapsed",
+                        ("name", &group.name),
+                        ("count", &group.sources.len())
+                    )
+                } else {
+                    pholix_ui::tf!(
                         "detail.line_group_sources",
                         ("name", &group.name),
                         ("count", &group.sources.len())
-                    ))
-                    .key(format!("flag-group-{group_index}"))
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
+                    )
+                };
+                view = view.child(
+                    text(label)
+                        .key(format!("flag-group-{group_index}"))
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink_muted)
+                        .role("button")
+                        .on_press(theme.press(pholix_ui::Tap::LineGroup(group_index))),
                 );
+            }
+            if collapsed {
+                continue;
             }
             let chips: Vec<El> = group
                 .sources
@@ -365,6 +432,7 @@ impl DetailState {
         self.episode_cursor =
             ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
         self.episode_range = 0;
+        self.reveal_flag_group(index);
         true
     }
 
@@ -440,6 +508,9 @@ impl DetailState {
             self.episode_cursor =
                 ListCursor::new(self.selected_flag().map_or(0, |flag| flag.episodes.len()));
             self.episode_range = 0;
+            if let Some(index) = self.flag_cursor.selected() {
+                self.reveal_flag_group(index);
+            }
         }
         moved
     }
@@ -1753,5 +1824,24 @@ mod tests {
         assert!(rt.find("flag-0").is_some());
         assert!(rt.find("flag-1").is_some());
         assert!(rt.find("flag-2").is_some());
+        // 折叠多来源簇：组内 chip 隐藏、选中线路落到簇内第一条；单来源簇不可折叠。
+        assert!(!rt.state.toggle_line_group(1), "单来源线路不可折叠");
+        assert!(rt.state.toggle_line_group(0));
+        assert!(rt.state.line_group_collapsed(0));
+        assert_eq!(rt.state.selected_flag_index(), Some(0));
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.find("flag-group-0").is_some(), "折叠后仍保留组标题");
+        assert!(rt.find("flag-0").is_none(), "折叠后簇内线路隐藏");
+        assert!(rt.find("flag-2").is_some(), "其它线路仍显示");
+        // 键盘进入折叠簇内线路时自动展开。
+        assert!(rt.state.move_flag(true));
+        assert!(!rt.state.line_group_collapsed(0), "进入折叠簇自动展开");
+        rt.invalidate();
+        rt.frame(0.2);
+        assert!(rt.find("flag-1").is_some());
+        assert!(rt.state.toggle_line_group(0));
+        assert!(rt.state.toggle_line_group(0));
+        assert!(!rt.state.line_group_collapsed(0), "再点一次恢复展开");
     }
 }
