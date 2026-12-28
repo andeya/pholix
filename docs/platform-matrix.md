@@ -12,10 +12,12 @@
 |---|---|---|---|---|
 | iOS 后台音频 | 发布模板已具备条件，真机待验 | Rune 已激活 `AVAudioSessionCategoryPlayback`；`packaging/ios/Info.plist` 补 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `dist/ios/Template` 直接复制该 plist）。`rune-pkg ios run` 的模拟器调试包由工具另行生成 plist，不读本文件 | 调试包仅前台播放 | 真机验收；`ios run` 调试 plist 由 rune-pkg 侧同步 |
 | Android 后台播放 | 不支持 | 需要前台 `Service`（`foregroundServiceType=mediaPlayback`）+ 清单声明 + Java/Kotlin 类；按 §1 不得自写平台胶水 | 前台播放（锁屏后音频中断） | Rune 提供 Service 宿主 API |
-| 媒体会话：macOS / iOS | 已接 | `pholix-platform::media_session`：`MPNowPlayingInfoCenter` 写标题/剧集/时长/进度/速率（macOS 同步 `playbackState`），`MPRemoteCommandCenter` 注册播放/暂停/切换/停止/上一集/下一集/拖动进度并回传应用（媒体键与锁屏/控制中心按钮可用）；封面图片未上（需解码后的 `MPMediaItemArtwork`） | — | — |
+| 媒体会话：macOS / iOS | 已接 | `pholix-platform::media_session` 经 `souvlaki 0.9`：`MPNowPlayingInfoCenter` 写标题/剧集/专辑/时长/进度/封面（macOS 后台加载远程封面，iOS 仅本地文件）并同步 `playbackState`，`MPRemoteCommandCenter` 回传播放/暂停/切换/上一集/下一集/拖动进度（媒体键与锁屏/控制中心按钮可用） | 远程命令始终全部启用（不能按上下集可用性关闭按钮）；无 Stop 命令；不写 `MPNowPlayingInfoPropertyPlaybackRate` | — |
+| 媒体会话：Windows | 已接（交叉编译验证） | 经 `souvlaki` 接 SMTC：标题/剧集/专辑/时长/封面（URI）、播放状态与时间线；按钮回传 Play/Pause/Stop/Next/Previous、快进/快退（→`SeekBy(±10s)`）与时间线拖动（→`SeekTo`）；HWND 由 `EnumWindows` 取本进程首个可见顶层窗口，拿不到时跳过同步 | 应用内控件 | 真机交互验收 |
+| 媒体会话：Linux | 已接（交叉编译验证） | 经 `souvlaki`（`use_zbus` 纯 Rust 后端）提供 MPRIS `org.mpris.MediaPlayer2.pholix`：元数据/封面 URL、`PlaybackStatus`、位置，回传 Play/Pause/Toggle/Stop/Next/Previous/SeekBy/SetPosition/SetVolume（音量命令写到播放器并落盘） | 无会话总线时 MPRIS 线程自行退出，应用内控件仍可用 | 真机交互验收 |
 | 媒体会话：Web | 已接 | `navigator.mediaSession`：`MediaMetadata`（标题/剧集/封面 URL）、`playbackState`、`setPositionState`、`setActionHandler`（play/pause/stop/nexttrack/previoustrack/seekto） | — | — |
 | 媒体会话：Android 通知栏/锁屏 | 状态播报 | 经 JNI 调 `android.media.session.MediaSession` 写 `PlaybackState`（状态/进度/可用动作）与 `MediaMetadata`（标题/剧集/封面 URI/时长）；`setCallback` 需要 `MediaSession.Callback` 的 Java 子类，JNI 无法凭空创建类 | 应用内控件与前台媒体键（`Key::Media`） | 上游提供带回调的会话宿主 |
-| 媒体会话：Windows / Linux | 未接 | 未实现 SMTC / MPRIS | 应用内控件 | 后续按平台补 |
+
 | Android Auto / Car App | 不支持 | 需 Car App Service + 清单声明（同上，平台胶水） | 手机/平板直连 | 上游 |
 | 多音轨切换（`AVMediaSelectionGroup` / `TrackSelectionOverride`） | 不支持 | Rune `Player` 未暴露音轨枚举与选择 | 使用默认音轨；文档记"多音轨不可用" | 上游 |
 | DRM（Widevine/PlayReady） | 不支持 | 需商业 SDK 与平台集成 | 只播无 DRM 内容 | 上游 / 商业授权 |
