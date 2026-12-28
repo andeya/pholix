@@ -16,6 +16,8 @@
 | 媒体会话：Windows | 已接（交叉编译验证） | 经 `souvlaki` 接 SMTC：标题/剧集/专辑/时长/封面（URI）、播放状态与时间线；按钮回传 Play/Pause/Stop/Next/Previous、快进/快退（→`SeekBy(±10s)`）与时间线拖动（→`SeekTo`）；HWND 由 `EnumWindows` 取本进程首个可见顶层窗口，拿不到时跳过同步 | 应用内控件 | 真机交互验收 |
 | 媒体会话：Linux | 已接（交叉编译验证） | 经 `souvlaki`（`use_zbus` 纯 Rust 后端）提供 MPRIS `org.mpris.MediaPlayer2.pholix`：元数据/封面 URL、`PlaybackStatus`、位置，回传 Play/Pause/Toggle/Stop/Next/Previous/SeekBy/SetPosition/SetVolume（音量命令写到播放器并落盘） | 无会话总线时 MPRIS 线程自行退出，应用内控件仍可用 | 真机交互验收 |
 | 媒体会话：Web | 已接 | `navigator.mediaSession`：`MediaMetadata`（标题/剧集/封面 URL）、`playbackState`、`setPositionState`、`setActionHandler`（play/pause/stop/nexttrack/previoustrack/seekto） | — | — |
+| 播放页屏幕方向（旋转） | Android / iOS 已接，Android 编译待验 | `pholix-platform::orientation::set_landscape`：Android 经 JNI 调 `PholixActivity.current.setRequestedOrientation`（`SENSOR_LANDSCAPE=6` / `SENSOR_PORTRAIT=7` / `UNSPECIFIED=-1`）；iOS 用 Rune `Tx::set_system_chrome(SystemChrome::new().orientations(...))`；桌面/Web 没有系统方向 API，改为把画面旋转 90°（`El::rotate` + 按窗口比例缩放） | 桌面/Web 只旋转画面，不改窗口 | 本机未装 Android NDK，`aarch64-linux-android` 目标未能编译验证 |
+| 画面亮度 | 已接（遮罩降级） | 跨平台没有统一的屏幕亮度 API；播放页左半屏上下滑改 `player_brightness`，舞台盖一层 `BLACK.alpha((1 - brightness) * 0.85)` 遮罩 | 只压暗应用内画面，不改系统亮度 | 系统亮度 API（Rune 宿主） |
 | 媒体会话：Android 通知栏/锁屏 | 状态播报 | 经 JNI 调 `android.media.session.MediaSession` 写 `PlaybackState`（状态/进度/可用动作）与 `MediaMetadata`（标题/剧集/封面 URI/时长）；`setCallback` 需要 `MediaSession.Callback` 的 Java 子类，JNI 无法凭空创建类 | 应用内控件与前台媒体键（`Key::Media`） | 上游提供带回调的会话宿主 |
 
 | Android Auto / Car App | 不支持 | 需 Car App Service + 清单声明（同上，平台胶水） | 手机/平板直连 | 上游 |
