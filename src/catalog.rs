@@ -2150,6 +2150,7 @@ mod js_spider {
                     &source,
                     pholix_py::PySpiderOptions {
                         api: super::convert_url(&site.api),
+                        site_key: key.clone(),
                         init: Some(super::convert_url(&site.ext)),
                     },
                 )

@@ -1,41 +1,31 @@
 //! Python 插件的导入面：`base.spider` 里的 `Spider` 基类。
 //!
-//! 把 `base/spider.py` 作为应用资产打包，插件据此 `from base.spider import Spider`
-//! 并继承。这里用 Rust 直接构造一个可继承的空基类并注入 `sys.modules`，不引入
-//! Python 源码（AGENTS §1：自有代码一律 Rust）。
+//! 基类由 `py/base_spider.py` 垫片提供（默认方法面与 `link`/`page`/`log`/`getDependence`
+//! 等辅助方法）；依赖 Android/Java 桥的 `getActivity`/`proxyUrl`/`danmakuUrl` 不提供。
 
 use rustpython_vm::builtins::{PyDict, PyType, PyTypeRef};
-use rustpython_vm::types::{PyTypeFlags, PyTypeSlots};
-use rustpython_vm::{PyObjectRef, PyPayload as _, PyResult, VirtualMachine};
+use rustpython_vm::{PyResult, VirtualMachine};
 
-/// 注册 `base` 与 `base.spider` 两个模块；`base.spider.Spider` 为可继承基类。
+/// 注册 `base` 与 `base.spider` 两个模块并装载基类；返回 `base.spider.Spider`。
 pub(crate) fn install(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
-    let spider = spider_type(vm)?;
-    let spider_module = vm.new_module("base.spider", PyDict::default().into_ref(&vm.ctx), None);
-    spider_module.set_attr("Spider", PyObjectRef::from(spider.clone()), vm)?;
-    let base_module = vm.new_module("base", PyDict::default().into_ref(&vm.ctx), None);
-    base_module.set_attr("spider", PyObjectRef::from(spider_module.clone()), vm)?;
-
-    let modules = vm.sys_module.get_attr("modules", vm)?;
-    if let Some(dict) = modules.downcast_ref::<PyDict>() {
-        dict.set_item("base", PyObjectRef::from(base_module), vm)?;
-        dict.set_item("base.spider", PyObjectRef::from(spider_module), vm)?;
-    }
-    Ok(spider)
+    crate::shims::ensure(vm, "base", true)?;
+    crate::shims::ensure(vm, "base.spider", false)?;
+    crate::shims::load(vm, "base.spider", include_str!("../py/base_spider.py"))?;
+    spider_type(vm)
 }
 
-/// 取 `base.spider.Spider`；插件类的判定也用它。
+/// 取 `base.spider.Spider`；插件类的判定与 `loadSpider` 也用它。
 pub(crate) fn spider_type(vm: &VirtualMachine) -> PyResult<PyTypeRef> {
-    let slots = PyTypeSlots::default();
-    // 没有 BASETYPE 就不允许被继承（`new_heap` 只置 HEAPTYPE）。
-    slots.flags.insert(PyTypeFlags::BASETYPE);
-    PyType::new_heap(
-        "Spider",
-        vec![vm.ctx.types.object_type.to_owned()],
-        Default::default(),
-        slots,
-        vm.ctx.types.type_type.to_owned(),
-        &vm.ctx,
-    )
-    .map_err(|error| vm.new_runtime_error(error))
+    let modules = vm.sys_module.get_attr("modules", vm)?;
+    let Some(modules) = modules.downcast_ref::<PyDict>() else {
+        return Err(vm.new_runtime_error("sys.modules 不可用".to_owned()));
+    };
+    let Some(module) = modules.get_item_opt("base.spider", vm)? else {
+        return Err(vm.new_runtime_error("base.spider 尚未加载".to_owned()));
+    };
+    let value = module.get_attr("Spider", vm)?;
+    let Some(class) = value.downcast_ref::<PyType>() else {
+        return Err(vm.new_runtime_error("base.spider.Spider 不是类".to_owned()));
+    };
+    Ok(class.to_owned())
 }

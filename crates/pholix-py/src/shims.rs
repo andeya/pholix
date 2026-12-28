@@ -26,6 +26,22 @@ pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
         ensure(vm, name, true)?;
     }
 
+    ensure(vm, "runtime", true)?;
+    ensure(vm, "runtime.net", false)?;
+    load(vm, "runtime.net", include_str!("../py/runtime_net.py"))?;
+    ensure(vm, "runtime.dialog", false)?;
+    load(
+        vm,
+        "runtime.dialog",
+        include_str!("../py/runtime_dialog.py"),
+    )?;
+    ensure(vm, "runtime.format", false)?;
+    load(
+        vm,
+        "runtime.format",
+        include_str!("../py/runtime_format.py"),
+    )?;
+
     ensure(vm, "requests.exceptions", false)?;
     load(
         vm,
@@ -87,11 +103,38 @@ pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
     Ok(())
 }
 
+/// 取 `sys.modules` 里已有的模块对象。
+pub(crate) fn loaded_module(vm: &VirtualMachine, name: &str) -> PyResult<Option<PyObjectRef>> {
+    let modules = modules(vm)?;
+    let Some(modules_dict) = modules.downcast_ref::<PyDict>() else {
+        return Err(vm.new_runtime_error("sys.modules 不可用".to_owned()));
+    };
+    modules_dict.get_item_opt(name, vm)
+}
+
+/// 把源码注册成模块（父包按需创建为空包）；已存在同名模块时直接返回它。
+pub(crate) fn register_module(
+    vm: &VirtualMachine,
+    name: &str,
+    source: &str,
+) -> PyResult<PyObjectRef> {
+    let parts: Vec<&str> = name.split('.').collect();
+    for index in 1..parts.len() {
+        ensure(vm, &parts[..index].join("."), true)?;
+    }
+    if let Some(existing) = loaded_module(vm, name)? {
+        return Ok(existing);
+    }
+    let module = ensure(vm, name, false)?;
+    load(vm, name, source)?;
+    Ok(module)
+}
+
 fn modules(vm: &VirtualMachine) -> PyResult<PyObjectRef> {
     vm.sys_module.get_attr("modules", vm)
 }
 
-fn ensure(vm: &VirtualMachine, name: &str, package: bool) -> PyResult<PyObjectRef> {
+pub(crate) fn ensure(vm: &VirtualMachine, name: &str, package: bool) -> PyResult<PyObjectRef> {
     let modules = modules(vm)?;
     let Some(modules_dict) = modules.downcast_ref::<PyDict>() else {
         return Err(vm.new_runtime_error("sys.modules 不可用".to_owned()));
@@ -118,7 +161,7 @@ fn ensure(vm: &VirtualMachine, name: &str, package: bool) -> PyResult<PyObjectRe
     Ok(module_obj)
 }
 
-fn load(vm: &VirtualMachine, name: &str, source: &str) -> PyResult<()> {
+pub(crate) fn load(vm: &VirtualMachine, name: &str, source: &str) -> PyResult<()> {
     let modules = modules(vm)?;
     let Some(modules_dict) = modules.downcast_ref::<PyDict>() else {
         return Err(vm.new_runtime_error("sys.modules 不可用".to_owned()));

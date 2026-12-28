@@ -28,3 +28,4 @@ rustpython-pylib = { version = "0.6", features = ["freeze-stdlib"] }
 rustpython-stdlib = { version = "0.6", default-features = false, features = ["compiler"] }
 rustpython-vm = { version = "0.6", default-features = false, features = ["compiler", "freeze-stdlib"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"

@@ -188,6 +188,7 @@ impl pholix_server::spider::SpiderHost for SpiderDebugHost {
                 &source,
                 pholix_py::PySpiderOptions {
                     api: api.to_owned(),
+                    site_key: String::new(),
                     init: Some(catalog::convert_url(ext)),
                 },
             )
