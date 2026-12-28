@@ -4233,7 +4233,6 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-next",
         "player-dock-actions",
         "player-mute",
-        "player-volume",
         "player-speed",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
@@ -4241,6 +4240,10 @@ fn player_controls_sit_inside_the_first_viewport() {
     ] {
         assert!(rt.find(key).is_some(), "{key} 必须可定位");
     }
+    assert!(
+        rt.find("player-volume").is_none(),
+        "首屏只留一条进度条：音量滑块收进「更多设置」"
+    );
     for key in [
         "player-share",
         "player-audio-effect",
@@ -4258,7 +4261,6 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-forward",
         "player-next",
         "player-mute",
-        "player-volume",
         "player-speed",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
@@ -4281,6 +4283,8 @@ fn player_controls_sit_inside_the_first_viewport() {
     for key in [
         "player-more-drawer",
         "player-advanced-controls",
+        "player-volume-row",
+        "player-volume",
         "player-subtitle-track",
         "player-audio-effect",
         "player-scale-toggle",
@@ -4341,6 +4345,10 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
     assert!(rt.state.player_more);
     assert!(rt.find("player-more-panel").is_some());
     assert!(rt.find("player-mute").is_some(), "手机静音入口在设置面板里");
+    assert!(
+        rt.find("player-volume").is_some(),
+        "音量滑块在手机设置面板里也能拖"
+    );
 }
 
 #[test]

@@ -1641,15 +1641,16 @@ fn stage_icon_button(
         )
         .on_press(theme.press(tap))
 }
-/// 桌面底栏音量滑块：紧贴静音按钮，静音时显示为空，拖动即解除静音。
-fn player_volume_control(clip: &Player) -> El {
+/// 音量滑块：只出现在「更多设置」抽屉里，静音时显示为空，拖动即解除静音。
+/// 播放页同一时刻只有一条进度条——音量不常驻底栏，免得看起来像第二条进度条。
+fn player_volume_control(clip: &Player, width: f32) -> El {
     let volume = if clip.muted() {
         0.0
     } else {
         clip.volume().clamp(0.0, 1.0)
     };
     el().key("player-volume")
-        .w(88.0)
+        .w(width)
         .h(28.0)
         .center_y()
         .role("slider")
@@ -2467,16 +2468,15 @@ fn player_view(state: &AppState, _dark: bool) -> El {
             );
     }
 
-    // 右侧快捷区：桌面 = 静音 + 音量滑块 + 倍速 + 字幕/弹幕 + 选集/线路 + 设置；
-    // 手机只留字幕/弹幕/设置，静音与选集/线路进设置面板。
+    // 右侧快捷区：桌面 = 静音 + 倍速 + 字幕/弹幕 + 选集/线路 + 设置；
+    // 手机只留字幕/弹幕/设置，静音与选集/线路进设置面板；音量滑块统一收进「更多设置」。
     let muted = state.media.as_ref().is_some_and(rune::Player::muted);
-    let leanback = pholix_ui::responsive::uses_leanback_nav();
     let mut dock_actions = row()
         .key("player-dock-actions")
         .items_center()
         .gap(if compact { 4.0 } else { 8.0 });
     if !compact {
-        let mut sound = row().items_center().gap(4.0).child(dock_button(
+        dock_actions = dock_actions.child(dock_button(
             if muted {
                 pholix_ui::t!("player.unmute")
             } else {
@@ -2487,10 +2487,6 @@ fn player_view(state: &AppState, _dark: bool) -> El {
             pholix_ui::Tap::PlayerMute,
             muted,
         ));
-        if !leanback {
-            sound = sound.child(player_volume_control(clip));
-        }
-        dock_actions = dock_actions.child(sound);
     }
     if !state.player_from_live {
         if !compact {
@@ -2636,6 +2632,20 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 pholix_ui::Tap::PlayerMute,
             ));
         }
+        picture_controls = picture_controls.child(
+            row()
+                .key("player-volume-row")
+                .items_center()
+                .gap(10.0)
+                .h(44.0)
+                .child(
+                    text(pholix_ui::t!("player.volume_label"))
+                        .key("player-volume-label")
+                        .font(pholix_ui::tv::label_style())
+                        .color(Color::WHITE.alpha(0.72)),
+                )
+                .child(player_volume_control(clip, 200.0)),
+        );
         // 音轨翻译要等自解码 PCM 接进播放页后才出声；那之前不放一个点了没反应的入口。
         if state.audio_pcm_available() {
             picture_controls = picture_controls.child(player_chip(
