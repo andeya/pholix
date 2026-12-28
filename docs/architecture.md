@@ -128,7 +128,9 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 `Cargo.toml` 的发布档设计（详见文件内注释）：
 
 - `release`：性能优先。`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、
-  `strip = "symbols"`、`panic = "abort"`、`incremental = false`。桌面/移动默认用它。
+  `strip = "symbols"`、`panic = "unwind"`、`incremental = false`。桌面/移动默认用它。
+  panic 用 unwind 而非 abort：Rune 的 Android JNI 入口（`jni_guard`）和后台站点线程靠
+  `catch_unwind` 把单帧/单站点异常收住，abort 会让一次解析异常直接杀掉进程。
 - `release-size`：体积优先。继承 `release` 并降到 `opt-level = "s"`，
   `rune-text`/`rune-paint`/`rune-layout`/`rustpython-vm`/`rquickjs` 按包提回 `3`（热路径）。
   适合 `cargo build --profile release-size`（工具链允许选 profile 的目标）。
