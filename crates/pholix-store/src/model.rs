@@ -18,6 +18,10 @@ pub struct KeepRecord {
     pub site_key: Option<String>,
     /// 来源站点内的影片 id。
     pub vod_id: Option<String>,
+    /// 影片年份。
+    pub vod_year: Option<String>,
+    /// 影片类别（如「电影」「国产动漫」；搜索用，同上）。
+    pub type_name: Option<String>,
 }
 
 /// `Site`：站点开关覆盖。
@@ -113,6 +117,10 @@ pub struct HistoryRecord {
     pub site_key: Option<String>,
     /// 来源站点内的影片 id。
     pub vod_id: Option<String>,
+    /// 影片年份。
+    pub vod_year: Option<String>,
+    /// 影片类别（如「电影」「国产动漫」；搜索用，同上）。
+    pub type_name: Option<String>,
 }
 
 impl Default for HistoryRecord {
@@ -137,6 +145,8 @@ impl Default for HistoryRecord {
             cid: 0,
             site_key: None,
             vod_id: None,
+            vod_year: None,
+            type_name: None,
         }
     }
 }

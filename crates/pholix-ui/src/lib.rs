@@ -754,6 +754,7 @@ mod tests {
                         remark: Some("已完结"),
                         year: Some("2026"),
                         site: Some("站点甲"),
+                        time: Some("12-28 14:30"),
                         cover: None,
                         delete: None,
                     },
@@ -767,7 +768,13 @@ mod tests {
             Env::new(true, 2.0),
         );
         rt.frame(0.0);
-        for key in ["vod-0", "vod-0-year", "vod-0-site", "vod-0-remark"] {
+        for key in [
+            "vod-0",
+            "vod-0-year",
+            "vod-0-site",
+            "vod-0-time",
+            "vod-0-remark",
+        ] {
             assert!(rt.find(key).is_some(), "TV 海报卡应渲染 {key}");
         }
         assert!(
@@ -790,6 +797,7 @@ mod tests {
                         subtitle: "第2集 · 剩余 12 分钟",
                         progress: 0.4,
                         site: None,
+                        time: None,
                         cover: None,
                         width: None,
                         delete: None,
@@ -824,6 +832,7 @@ mod tests {
                         subtitle: "",
                         progress: 0.0,
                         site: None,
+                        time: None,
                         cover: None,
                         width: None,
                         delete: None,
@@ -857,6 +866,7 @@ mod tests {
                     subtitle: "第2集",
                     progress: 0.4,
                     site: state.site,
+                    time: None,
                     cover: None,
                     width: None,
                     delete: None,
@@ -878,6 +888,41 @@ mod tests {
     }
 
     #[test]
+    fn resume_card_shows_the_time_badge_only_when_present() {
+        use rune::{Env, Runtime};
+        struct Card {
+            time: Option<&'static str>,
+        }
+        fn view(state: &Card, _cx: &mut rune::Cx<Card>) -> El {
+            let theme = pholix_ui_theme(true);
+            col().w_full().child(resume_card(
+                ResumeCard {
+                    title: "示例影片",
+                    subtitle: "第2集",
+                    progress: 0.4,
+                    site: None,
+                    time: state.time,
+                    cover: None,
+                    width: None,
+                    delete: None,
+                },
+                false,
+                "resume-0".to_owned(),
+                &theme,
+                Tap::HomeHistory(0),
+            ))
+        }
+        let render = |time: Option<&'static str>| {
+            let mut rt = Runtime::new(Card { time }, view, (960.0, 600.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.find("resume-0-time").is_some()
+        };
+        assert!(render(Some("12-28 14:30")), "有记录时间时画时间角标");
+        assert!(!render(None), "无记录时间时不画角标");
+        assert!(!render(Some("")), "空记录时间不画角标");
+    }
+
+    #[test]
     fn card_delete_action_emits_only_delete() {
         use rune::{Env, Runtime};
         struct Card {
@@ -893,6 +938,7 @@ mod tests {
                         subtitle: "第2集",
                         progress: 0.4,
                         site: None,
+                        time: None,
                         cover: None,
                         width: None,
                         delete: Some(CardAction {
@@ -911,6 +957,7 @@ mod tests {
                         remark: None,
                         year: None,
                         site: None,
+                        time: None,
                         cover: None,
                         delete: Some(CardAction {
                             tap: Tap::FavoriteDeleteAt(0),
@@ -990,12 +1037,12 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
             .key("nav-brand-icon")
             .w(38.0)
             .h(38.0)
-            .radius(8.0)
+            .radius(tv::RADIUS_CARD)
             .pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => el()
             .w(38.0)
             .h(38.0)
-            .radius(12.0)
+            .radius(tv::RADIUS_CARD)
             .fill(pal.fill_focus)
             .center()
             .child(
@@ -1346,6 +1393,12 @@ pub enum Tap {
     FavoriteDeleteAt(usize),
     /// 撤销最近一次历史/收藏删除。
     LibraryUndo,
+    /// 历史/收藏工具栏：切换正序/倒序。
+    LibrarySort,
+    /// 历史/收藏工具栏：切换按天/按月分组。
+    LibraryGroup,
+    /// 历史/收藏工具栏：清除搜索关键词。
+    LibraryClearQuery,
     /// 节目单行。
     Epg(usize),
     Settings(usize),
@@ -1808,6 +1861,8 @@ pub struct PosterCard<'a> {
     pub year: Option<&'a str>,
     /// 封面左上角站点角标（的 `site`）。
     pub site: Option<&'a str>,
+    /// 封面左下角记录时间角标（历史/收藏页用）；`None` 或不显示。
+    pub time: Option<&'a str>,
     /// 封面图；缺失时留同尺寸底色块。
     pub cover: Option<&'a rune::Image>,
     /// 右上角行内操作（如移除单条收藏）；`None` 时不画按钮。
@@ -1885,6 +1940,20 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                 .child(badge),
         );
     }
+    if let Some(time) = card.time.filter(|value| !value.is_empty()) {
+        let badge = card_badge(format!("{key}-time"), time, pal.badge, pal);
+        stack = stack.child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .justify_end()
+                .items_start()
+                .pl(6.0)
+                .pb(6.0)
+                .child(badge),
+        );
+    }
     if let Some(delete) = card.delete {
         stack = stack.child(card_delete_row(format!("{key}-delete"), delete, theme));
     }
@@ -1935,6 +2004,7 @@ pub fn poster_card(
             remark: subtitle,
             year: None,
             site: None,
+            time: None,
             cover,
             delete: None,
         },
@@ -1958,6 +2028,8 @@ pub struct ResumeCard<'a> {
     pub cover: Option<&'a rune::Image>,
     /// 内容源（站点名）角标，显示在封面左上角；`None` 或不显示。
     pub site: Option<&'a str>,
+    /// 记录时间角标，与内容源并排显示在封面左上角；`None` 或不显示。
+    pub time: Option<&'a str>,
     /// 卡片宽度；缺省按设备档位（手机 248 / 桌面 300）。
     pub width: Option<f32>,
     /// 右上角行内操作（如移除单条历史）；`None` 时不画按钮。
@@ -2073,13 +2145,18 @@ pub fn resume_card(
                 .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
         )
         .child(footer);
+    let mut tags = row().absolute(6.0, 6.0).gap(4.0);
+    let mut has_tags = false;
     if let Some(site) = card.site.filter(|value| !value.is_empty()) {
-        frame = frame.child(row().absolute(6.0, 6.0).child(card_badge(
-            format!("{key}-site"),
-            site,
-            pal.badge_site,
-            pal,
-        )));
+        tags = tags.child(card_badge(format!("{key}-site"), site, pal.badge_site, pal));
+        has_tags = true;
+    }
+    if let Some(time) = card.time.filter(|value| !value.is_empty()) {
+        tags = tags.child(card_badge(format!("{key}-time"), time, pal.badge, pal));
+        has_tags = true;
+    }
+    if has_tags {
+        frame = frame.child(tags);
     }
     if let Some(delete) = card.delete {
         frame = frame.child(card_delete_row(format!("{key}-delete"), delete, theme));

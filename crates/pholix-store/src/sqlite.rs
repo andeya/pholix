@@ -1,5 +1,7 @@
 //! SQLite 实现，schema 与 Room v36 逐列一致。
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::model::{
@@ -57,6 +59,13 @@ CREATE TABLE IF NOT EXISTS Device (`id` INTEGER PRIMARY KEY AUTOINCREMENT, uuid 
 CREATE TABLE IF NOT EXISTS History (`key` TEXT NOT NULL, vodPic TEXT, vodName TEXT, vodFlag TEXT, vodRemarks TEXT, episodeName TEXT, episodeUrl TEXT, revSort INTEGER NOT NULL, revPlay INTEGER NOT NULL, createTime INTEGER NOT NULL, opening INTEGER NOT NULL, ending INTEGER NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL, speed REAL NOT NULL, scale INTEGER NOT NULL, cid INTEGER NOT NULL, siteKey TEXT, vodId TEXT, PRIMARY KEY(`key`));
 ";
 
+/// pholix 私有元数据表：年份/类别等 v36 表里没有的搜索字段，按作品键存放。
+/// 不改的表结构，导出的库也能直接打开（打开时补建此表）。
+const META_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS WorkMeta (`key` TEXT NOT NULL, vodYear TEXT, typeName TEXT, PRIMARY KEY(`key`));";
+
+/// 作品元数据：(年份, 类别)。
+type WorkMeta = (Option<String>, Option<String>);
+
 /// 单写连接的 SQLite 库。
 pub struct Database {
     conn: Connection,
@@ -101,6 +110,7 @@ impl Database {
         } else if version > SCHEMA_VERSION {
             return Err(StoreError::UnsupportedVersion(version));
         }
+        conn.execute_batch(META_SCHEMA)?;
         Ok(Self { conn })
     }
 
@@ -205,7 +215,89 @@ impl Database {
     ) -> Result<Vec<HistoryRecord>> {
         let mut statement = self.conn.prepare(sql)?;
         let rows = statement.query_map(params, history_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.attach_history_meta(&mut records)?;
+        Ok(records)
+    }
+
+    /// 年份/类别元数据表（按作品键）：`HashMap<key, (vodYear, typeName)>`。
+    fn meta_map(&self) -> Result<HashMap<String, WorkMeta>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT `key`,vodYear,typeName FROM WorkMeta")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ),
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (key, value) = row?;
+            map.insert(key, value);
+        }
+        Ok(map)
+    }
+
+    fn attach_history_meta(&self, records: &mut [HistoryRecord]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let map = self.meta_map()?;
+        for record in records {
+            if let Some((year, kind)) = map.get(&record.key) {
+                if record.vod_year.is_none() {
+                    record.vod_year = year.clone();
+                }
+                if record.type_name.is_none() {
+                    record.type_name = kind.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn attach_keep_meta(&self, records: &mut [KeepRecord]) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let map = self.meta_map()?;
+        for record in records {
+            if let Some((year, kind)) = map.get(&record.key) {
+                if record.vod_year.is_none() {
+                    record.vod_year = year.clone();
+                }
+                if record.type_name.is_none() {
+                    record.type_name = kind.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn save_meta(&self, key: &str, vod_year: Option<&str>, type_name: Option<&str>) -> Result<()> {
+        let year = clean_meta(vod_year);
+        let kind = clean_meta(type_name);
+        if year.is_none() && kind.is_none() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO WorkMeta (`key`,vodYear,typeName) VALUES (?1,?2,?3) ON CONFLICT(`key`) DO UPDATE SET vodYear=COALESCE(excluded.vodYear, WorkMeta.vodYear), typeName=COALESCE(excluded.typeName, WorkMeta.typeName)",
+            params![key, year, kind],
+        )?;
+        Ok(())
+    }
+
+    /// 清掉既不在历史也不在收藏里的元数据行。
+    fn prune_meta(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM WorkMeta WHERE `key` NOT IN (SELECT `key` FROM History) AND `key` NOT IN (SELECT `key` FROM Keep)",
+            [],
+        )?;
+        Ok(())
     }
 
     // History
@@ -241,7 +333,9 @@ impl Database {
             .conn
             .prepare(history_select!("ORDER BY createTime DESC"))?;
         let rows = statement.query_map([], history_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.attach_history_meta(&mut records)?;
+        Ok(records)
     }
 
     /// 清空所有表；恢复备份前调用。
@@ -250,7 +344,7 @@ impl Database {
     /// 删除失败。
     pub fn clear_all(&self) -> Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM Keep; DELETE FROM Site; DELETE FROM Live; DELETE FROM Track; DELETE FROM Config; DELETE FROM Device; DELETE FROM History;",
+            "DELETE FROM Keep; DELETE FROM Site; DELETE FROM Live; DELETE FROM Track; DELETE FROM Config; DELETE FROM Device; DELETE FROM History; DELETE FROM WorkMeta;",
         )?;
         Ok(())
     }
@@ -260,10 +354,13 @@ impl Database {
     /// # Errors
     /// 查询失败。
     pub fn history(&self, key: &str) -> Result<Option<HistoryRecord>> {
-        Ok(self
+        let record = self
             .conn
             .query_row(history_select!("WHERE `key`=?1"), [key], history_row)
-            .optional()?)
+            .optional()?;
+        let mut records: Vec<HistoryRecord> = record.into_iter().collect();
+        self.attach_history_meta(&mut records)?;
+        Ok(records.pop())
     }
 
     /// 按主键 upsert。
@@ -281,6 +378,11 @@ impl Database {
                 record.vod_id
             ],
         )?;
+        self.save_meta(
+            &record.key,
+            record.vod_year.as_deref(),
+            record.type_name.as_deref(),
+        )?;
         Ok(())
     }
 
@@ -290,7 +392,8 @@ impl Database {
         self.run(
             "DELETE FROM History WHERE cid=?1 AND `key`=?2",
             params![cid, key],
-        )
+        )?;
+        self.prune_meta()
     }
 
     /// 局域网同步历史：按主键 upsert，保留 `createTime` 较新的记录；`force` 先清空全部。
@@ -342,7 +445,7 @@ impl Database {
     /// 删除失败。
     pub fn clear_history(&self) -> Result<()> {
         self.conn.execute("DELETE FROM History", [])?;
-        Ok(())
+        self.prune_meta()
     }
 
     /// 清空全部收藏（点播与直播）。
@@ -351,7 +454,7 @@ impl Database {
     /// 删除失败。
     pub fn clear_keeps(&self) -> Result<()> {
         self.conn.execute("DELETE FROM Keep", [])?;
-        Ok(())
+        self.prune_meta()
     }
 
     // Site
@@ -422,9 +525,13 @@ impl Database {
                 cid: row.get(6)?,
                 site_key: row.get(7)?,
                 vod_id: row.get(8)?,
+                vod_year: None,
+                type_name: None,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let mut records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.attach_keep_meta(&mut records)?;
+        Ok(records)
     }
 
     /// 按主键查收藏；不存在返回 `None`。
@@ -446,9 +553,14 @@ impl Database {
                 cid: row.get(6)?,
                 site_key: row.get(7)?,
                 vod_id: row.get(8)?,
+                vod_year: None,
+                type_name: None,
             })
         })?;
-        rows.next().transpose().map_err(Into::into)
+        let record = rows.next().transpose()?;
+        let mut records: Vec<KeepRecord> = record.into_iter().collect();
+        self.attach_keep_meta(&mut records)?;
+        Ok(records.pop())
     }
 
     /// # Errors
@@ -456,7 +568,7 @@ impl Database {
     pub fn delete_keep(&self, key: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM Keep WHERE `key` = ?1", params![key])?;
-        Ok(())
+        self.prune_meta()
     }
 
     /// # Errors
@@ -465,6 +577,11 @@ impl Database {
         self.conn.execute(
             "INSERT INTO Keep (`key`,siteName,vodName,vodPic,createTime,type,cid,siteKey,vodId) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(`key`) DO UPDATE SET siteName=?2,vodName=?3,vodPic=?4,createTime=?5,type=?6,cid=?7,siteKey=?8,vodId=?9",
             params![record.key, record.site_name, record.vod_name, record.vod_pic, record.create_time, record.kind, record.cid, record.site_key, record.vod_id],
+        )?;
+        self.save_meta(
+            &record.key,
+            record.vod_year.as_deref(),
+            record.type_name.as_deref(),
         )?;
         Ok(())
     }
@@ -597,6 +714,10 @@ impl Database {
     }
 }
 
+fn clean_meta(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
 fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryRecord> {
     Ok(HistoryRecord {
         key: row.get(0)?,
@@ -618,6 +739,8 @@ fn history_row(row: &Row<'_>) -> rusqlite::Result<HistoryRecord> {
         cid: row.get(16)?,
         site_key: row.get(17)?,
         vod_id: row.get(18)?,
+        vod_year: None,
+        type_name: None,
     })
 }
 
@@ -662,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_is_v36_with_all_seven_tables() {
+    fn fresh_database_is_v36_with_all_eight_tables() {
         let database = database();
         assert_eq!(database.version().unwrap(), SCHEMA_VERSION);
         let mut statement = database
@@ -677,9 +800,103 @@ mod tests {
         assert_eq!(
             tables,
             [
-                "Config", "Device", "History", "Keep", "Live", "Site", "Track"
+                "Config", "Device", "History", "Keep", "Live", "Site", "Track", "WorkMeta"
             ]
         );
+    }
+
+    #[test]
+    fn history_and_keep_carry_year_and_type_metadata() {
+        let database = database();
+        database
+            .save_history(&HistoryRecord {
+                key: "a".into(),
+                vod_name: Some("影片".into()),
+                create_time: 1,
+                vod_year: Some("2025".into()),
+                type_name: Some("剧情".into()),
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        database
+            .save_keep(&KeepRecord {
+                key: "k".into(),
+                vod_name: Some("收藏".into()),
+                create_time: 1,
+                vod_year: Some("2024".into()),
+                type_name: Some("喜剧".into()),
+                ..KeepRecord::default()
+            })
+            .unwrap();
+        let history = database.history("a").unwrap().unwrap();
+        assert_eq!(history.vod_year.as_deref(), Some("2025"));
+        assert_eq!(history.type_name.as_deref(), Some("剧情"));
+        let history_list = database.histories(0, 0).unwrap();
+        assert_eq!(history_list[0].vod_year.as_deref(), Some("2025"));
+        let keep = database.keep("k").unwrap().unwrap();
+        assert_eq!(keep.vod_year.as_deref(), Some("2024"));
+        assert_eq!(keep.type_name.as_deref(), Some("喜剧"));
+        let keep_list = database.keeps().unwrap();
+        assert_eq!(keep_list[0].type_name.as_deref(), Some("喜剧"));
+
+        // 再次保存不带元数据的记录时，保留已有的年份/类别。
+        database
+            .save_history(&HistoryRecord {
+                key: "a".into(),
+                vod_name: Some("影片".into()),
+                create_time: 2,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        let history = database.history("a").unwrap().unwrap();
+        assert_eq!(history.vod_year.as_deref(), Some("2025"));
+        assert_eq!(history.type_name.as_deref(), Some("剧情"));
+
+        // 删掉记录后，不再被任何记录引用的元数据行一并清理。
+        database.delete_history(0, "a").unwrap();
+        let meta: i64 = database
+            .conn
+            .query_row("SELECT COUNT(*) FROM WorkMeta WHERE `key`='a'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(meta, 0);
+        // 收藏里的元数据不受影响。
+        assert_eq!(
+            database.keep("k").unwrap().unwrap().vod_year.as_deref(),
+            Some("2024")
+        );
+    }
+
+    #[test]
+    fn tv_export_database_without_work_meta_opens_and_stores_metadata() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        let database = Database::init(conn).unwrap();
+        let tables: i64 = database
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='WorkMeta'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1, "打开  导出的库时补建 WorkMeta");
+        database
+            .save_keep(&KeepRecord {
+                key: "k".into(),
+                vod_name: Some("收藏".into()),
+                create_time: 1,
+                vod_year: Some("2024".into()),
+                type_name: Some("喜剧".into()),
+                ..KeepRecord::default()
+            })
+            .unwrap();
+        let keep = database.keep("k").unwrap().unwrap();
+        assert_eq!(keep.vod_year.as_deref(), Some("2024"));
+        assert_eq!(keep.type_name.as_deref(), Some("喜剧"));
     }
 
     #[test]

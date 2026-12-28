@@ -28,7 +28,7 @@ impl AppState {
                 let Some(index) = self
                     .history_state
                     .as_ref()
-                    .and_then(|state| state.cursor.selected())
+                    .and_then(HistoryState::selected_position)
                 else {
                     return false;
                 };
@@ -56,7 +56,7 @@ impl AppState {
                 let Some(index) = self
                     .favorites_state
                     .as_ref()
-                    .and_then(|state| state.cursor.selected())
+                    .and_then(FavoritesState::selected_position)
                 else {
                     return false;
                 };
@@ -123,12 +123,7 @@ impl AppState {
                 };
                 self.history_db.save(&undo.record);
                 if let Some(state) = self.history_state.as_mut() {
-                    let index = undo.index.min(state.records.len());
-                    state.records.insert(index, undo.record);
-                    state.covers.insert(index.min(state.covers.len()), None);
-                    state.cursor.reset(state.records.len());
-                    let _ = state.cursor.select(index);
-                    state.delete_pending = None;
+                    state.restore(undo.record, undo.index);
                 }
                 self.reset_library_covers();
                 true
@@ -143,12 +138,7 @@ impl AppState {
                 };
                 self.history_db.set_favorite(&undo.record);
                 if let Some(state) = self.favorites_state.as_mut() {
-                    let index = undo.index.min(state.records.len());
-                    state.records.insert(index, undo.record);
-                    state.covers.insert(index.min(state.covers.len()), None);
-                    state.cursor.reset(state.records.len());
-                    let _ = state.cursor.select(index);
-                    state.delete_pending = None;
+                    state.restore(undo.record, undo.index);
                 }
                 self.reset_library_covers();
                 true
@@ -157,6 +147,48 @@ impl AppState {
         }
     }
 
+    /// 历史/收藏工具栏：切换倒序/正序。
+    pub(crate) fn toggle_library_sort(&mut self) -> bool {
+        match self.screen {
+            Screen::History => self
+                .history_state
+                .as_mut()
+                .is_some_and(HistoryState::toggle_sort),
+            Screen::Favorites => self
+                .favorites_state
+                .as_mut()
+                .is_some_and(FavoritesState::toggle_sort),
+            _ => false,
+        }
+    }
+    /// 历史/收藏工具栏：切换按天/按月分组。
+    pub(crate) fn toggle_library_group(&mut self) -> bool {
+        match self.screen {
+            Screen::History => self
+                .history_state
+                .as_mut()
+                .is_some_and(HistoryState::toggle_group),
+            Screen::Favorites => self
+                .favorites_state
+                .as_mut()
+                .is_some_and(FavoritesState::toggle_group),
+            _ => false,
+        }
+    }
+    /// 历史/收藏工具栏：清除搜索关键词并把光标移回第一项。
+    pub(crate) fn clear_library_query(&mut self) -> bool {
+        match self.screen {
+            Screen::History => self
+                .history_state
+                .as_mut()
+                .is_some_and(HistoryState::clear_query),
+            Screen::Favorites => self
+                .favorites_state
+                .as_mut()
+                .is_some_and(FavoritesState::clear_query),
+            _ => false,
+        }
+    }
     /// 删除/撤销后封面下标已移位：清掉在途任务，只补缺图槽位。
     pub(crate) fn reset_library_covers(&mut self) {
         self.reset_covers();
@@ -1209,7 +1241,7 @@ impl AppState {
             .iter()
             .map(|record| record.vod_pic.clone().unwrap_or_default())
             .collect();
-        self.history_state = Some(HistoryState::new(records));
+        self.history_state = Some(HistoryState::new(records, self.home.sites().to_vec()));
         self.screen = Screen::History;
         self.reset_covers();
         let headers = std::collections::BTreeMap::new();
@@ -1378,7 +1410,7 @@ impl AppState {
         self.cancel_request();
         let mut records = self.history_db.keeps(0).unwrap_or_default();
         records.extend(self.history_db.keeps(1).unwrap_or_default());
-        records.sort_by_key(|record| (record.kind, std::cmp::Reverse(record.create_time)));
+        records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
         let pics: Vec<String> = records
             .iter()
             .map(|record| record.vod_pic.clone().unwrap_or_default())
@@ -1415,6 +1447,8 @@ impl AppState {
                     cid: 0,
                     site_key: Some(site.key.clone()),
                     vod_id: Some(vod.vod_id.clone()),
+                    vod_year: Some(vod.vod_year.clone()),
+                    type_name: Some(vod.type_name.clone()),
                 });
         } else {
             self.history_db.clear_favorite(&key);

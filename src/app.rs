@@ -1752,7 +1752,15 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                         ..Site::default()
                     },
                 ]);
-                let record = |name: &str, site: Option<&str>, position: i64, episode: &str| {
+                let now = now_millis();
+                let day = 86_400_000_i64;
+                let record = |name: &str,
+                              site: Option<&str>,
+                              position: i64,
+                              episode: &str,
+                              at: i64,
+                              year: &str,
+                              type_name: &str| {
                     pholix_store::model::HistoryRecord {
                         key: format!("https://example.com/{name}"),
                         vod_name: Some(name.to_owned()),
@@ -1760,48 +1768,93 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                         episode_name: Some(episode.to_owned()),
                         position,
                         duration: 3_600_000,
+                        create_time: at,
+                        vod_year: Some(year.to_owned()),
+                        type_name: Some(type_name.to_owned()),
                         ..pholix_store::model::HistoryRecord::default()
                     }
                 };
-                s.history_state = Some(HistoryState::new(vec![
-                    record("示例影片一", Some("a"), 1_840_000, "第3集"),
-                    record("示例影片二", Some("b"), 30_000, "第1集"),
-                    record("示例影片三", None, 0, "第1集"),
-                ]));
+                s.history_state = Some(HistoryState::new(
+                    vec![
+                        record(
+                            "示例影片一",
+                            Some("a"),
+                            1_840_000,
+                            "第3集",
+                            now,
+                            "2026",
+                            "剧情",
+                        ),
+                        record(
+                            "示例影片二",
+                            Some("b"),
+                            30_000,
+                            "第1集",
+                            now - day,
+                            "2025",
+                            "喜剧",
+                        ),
+                        record(
+                            "示例影片三",
+                            None,
+                            0,
+                            "第1集",
+                            now - 40 * day,
+                            "2024",
+                            "纪录片",
+                        ),
+                    ],
+                    s.home.sites().to_vec(),
+                ));
                 s.screen = Screen::History;
             }),
             // 删除一条历史后的撤销条：删除立即生效，6 秒内可撤销。
             ("history-undo", |s: &mut AppState| {
-                let record =
-                    |name: &str, position: i64, episode: &str| pholix_store::model::HistoryRecord {
+                let now = now_millis();
+                let day = 86_400_000_i64;
+                let record = |name: &str, position: i64, episode: &str, at: i64| {
+                    pholix_store::model::HistoryRecord {
                         key: format!("https://example.com/{name}"),
                         vod_name: Some(name.to_owned()),
                         episode_name: Some(episode.to_owned()),
                         position,
                         duration: 3_600_000,
+                        create_time: at,
                         ..pholix_store::model::HistoryRecord::default()
-                    };
-                s.history_state = Some(HistoryState::new(vec![
-                    record("示例影片一", 1_840_000, "第3集"),
-                    record("示例影片二", 30_000, "第1集"),
-                    record("示例影片三", 0, "第1集"),
-                ]));
+                    }
+                };
+                s.history_state = Some(HistoryState::new(
+                    vec![
+                        record("示例影片一", 1_840_000, "第3集", now),
+                        record("示例影片二", 30_000, "第1集", now - day),
+                        record("示例影片三", 0, "第1集", now - 40 * day),
+                    ],
+                    Vec::new(),
+                ));
                 s.screen = Screen::History;
                 s.delete_history_at(0);
             }),
             ("favorites", |s: &mut AppState| {
-                let keep = |kind: i32, site: &str, name: &str| pholix_store::model::KeepRecord {
-                    key: format!("{site}/{name}"),
-                    site_name: Some(site.to_owned()),
-                    vod_name: Some(name.to_owned()),
-                    kind,
-                    ..pholix_store::model::KeepRecord::default()
-                };
+                let now = now_millis();
+                let day = 86_400_000_i64;
+                let keep =
+                    |kind: i32, site: &str, name: &str, at: i64, year: &str, type_name: &str| {
+                        pholix_store::model::KeepRecord {
+                            key: format!("{site}/{name}"),
+                            site_name: Some(site.to_owned()),
+                            vod_name: Some(name.to_owned()),
+                            kind,
+                            create_time: at,
+                            vod_year: Some(year.to_owned()),
+                            type_name: Some(type_name.to_owned()),
+                            ..pholix_store::model::KeepRecord::default()
+                        }
+                    };
                 s.favorites_state = Some(FavoritesState::new(vec![
-                    keep(0, "站点甲", "示例影片一"),
-                    keep(0, "站点乙", "示例影片二"),
-                    keep(1, "", "CCTV1"),
-                    keep(1, "", "CCTV2"),
+                    keep(0, "站点甲", "示例影片一", now, "2026", "剧情"),
+                    keep(0, "站点乙", "示例影片二", now - day, "2025", "喜剧"),
+                    keep(1, "", "CCTV1", now - 40 * day, "2024", "纪录片"),
+                    keep(1, "", "CCTV2", now - 400 * day, "2023", "新闻"),
                 ]));
                 s.screen = Screen::Favorites;
             }),

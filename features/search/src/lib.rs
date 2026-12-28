@@ -419,7 +419,7 @@ impl SearchState {
             .key("search-submit")
             .h(36.0)
             .px(14.0)
-            .radius(pholix_ui::tv::RADIUS_SHEET)
+            .radius(pholix_ui::tv::RADIUS_PILL)
             .fill(pal.fill_focus)
             .border(1.0, pal.stroke_soft)
             .center()
@@ -646,6 +646,7 @@ impl SearchState {
                     remark: Some(&hit.vod.vod_remarks),
                     year: Some(&hit.vod.vod_year),
                     site: source_label.as_deref(),
+                    time: None,
                     cover: self.cover_for(name),
                     delete: None,
                 },
@@ -819,7 +820,7 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
     el().key(key)
         .h(36.0)
         .px(14.0)
-        .radius(pholix_ui::tv::RADIUS_SHEET)
+        .radius(pholix_ui::tv::RADIUS_PILL)
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
         .border(1.0, pal.stroke_soft)

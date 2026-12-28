@@ -128,7 +128,7 @@ fn icon_button<S: PlayerHost>(
         .key(key.to_owned())
         .w(40.0)
         .h(40.0)
-        .radius(20.0)
+        .radius(crate::tv::RADIUS_PILL)
         .fill(Color::TRANSPARENT)
         .center()
         .role("button")
@@ -179,7 +179,7 @@ fn skip_button<S: PlayerHost>(label: &str, glyph: &str, key: &str, action: Playe
     el().key(key.to_owned())
         .w(40.0)
         .h(40.0)
-        .radius(20.0)
+        .radius(crate::tv::RADIUS_PILL)
         .fill(Color::TRANSPARENT)
         .hover(Color::WHITE.alpha(0.16))
         .center()
@@ -216,7 +216,7 @@ fn text_button<S: PlayerHost>(
     el().key(key.to_owned())
         .h(40.0)
         .px(if compact { 10.0 } else { 12.0 })
-        .radius(20.0)
+        .radius(crate::tv::RADIUS_PILL)
         .fill(if active {
             Color::WHITE.alpha(0.16)
         } else {

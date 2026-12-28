@@ -731,7 +731,7 @@ impl DialogState {
                 el().key("dialog-image")
                     .w_full()
                     .h(220.0)
-                    .radius(8.0)
+                    .radius(pholix_ui::tv::RADIUS_CARD)
                     .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
             );
         }

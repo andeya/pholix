@@ -545,8 +545,12 @@ impl AppState {
         }
     }
     pub(crate) fn tap_library(&mut self, tap: pholix_ui::Tap) -> bool {
-        if matches!(tap, pholix_ui::Tap::LibraryUndo) {
-            return self.undo_library_delete();
+        match tap {
+            pholix_ui::Tap::LibraryUndo => return self.undo_library_delete(),
+            pholix_ui::Tap::LibrarySort => return self.toggle_library_sort(),
+            pholix_ui::Tap::LibraryGroup => return self.toggle_library_group(),
+            pholix_ui::Tap::LibraryClearQuery => return self.clear_library_query(),
+            _ => {}
         }
         match self.screen {
             Screen::Favorites => self.tap_favorites(tap),

@@ -79,7 +79,7 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
                 el().key("web-login-host")
                     .w_full()
                     .h(height)
-                    .radius(12.0)
+                    .radius(pholix_ui::tv::RADIUS_CARD)
                     .child(overlay),
             );
         return page;
@@ -139,7 +139,7 @@ fn license_view(theme: &pholix_ui::Theme) -> El {
         .child(
             text(pholix_ui::tf!("license.version", ("version", &version)))
                 .key("license-version")
-                .font(rune::TextStyle::new(18.0, 600.0))
+                .font(pholix_ui::tv::section_style())
                 .color(pal.ink),
         )
         .child(line(
@@ -555,7 +555,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 el().key("media-video")
                     .w_full()
                     .h(320.0)
-                    .radius(8.0)
+                    .radius(pholix_ui::tv::RADIUS_CARD)
                     .video(clip, SurfaceFit::Fit),
             );
         }
@@ -738,8 +738,8 @@ fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
 fn library_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     match state.screen {
         Screen::History => state.history_state.as_ref().map_or_else(
-            || HistoryState::default().view(theme, &[]),
-            |history| history.view(theme, state.home.sites()),
+            || HistoryState::default().view(theme),
+            |history| history.view(theme),
         ),
         Screen::Favorites => state.favorites_state.as_ref().map_or_else(
             || FavoritesState::default().view(theme),
@@ -1704,7 +1704,7 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             .max_w(520.0)
             .px(14.0)
             .py(10.0)
-            .radius(12.0)
+            .radius(pholix_ui::tv::RADIUS_CARD)
             .fill(pal.fill_normal)
             .child(
                 text(status)
@@ -1987,7 +1987,7 @@ fn player_no_picture_notice(buffering: bool, theme: &pholix_ui::Theme) -> El {
         .child(
             text(pholix_ui::t!("player.no_picture_title"))
                 .key("player-no-picture-title")
-                .font(rune::TextStyle::new(18.0, 600.0))
+                .font(pholix_ui::tv::section_style())
                 .color(Color::WHITE)
                 .align(Align::Center)
                 .wrap(),
@@ -2641,7 +2641,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .max_lines(1)
-                            .font(rune::TextStyle::new(18.0, 600.0))
+                            .font(pholix_ui::tv::section_style())
                             .color(Color::WHITE),
                     ),
             );
@@ -2702,7 +2702,7 @@ fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, g
                         .grow(1.0)
                         .min_w(0.0)
                         .max_lines(1)
-                        .font(rune::TextStyle::new(18.0, 600.0))
+                        .font(pholix_ui::tv::section_style())
                         .color(pal.ink),
                 ),
         );

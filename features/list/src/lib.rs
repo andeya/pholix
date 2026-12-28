@@ -249,6 +249,7 @@ impl ListState {
                         remark: Some(&vod.vod_remarks),
                         year: Some(&vod.vod_year),
                         site: source_label.as_deref(),
+                        time: None,
                         cover: self.covers.get(index).and_then(Option::as_ref),
                         delete: None,
                     },

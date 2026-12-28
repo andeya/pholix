@@ -597,6 +597,8 @@ impl AppState {
             .map(|episode| episode.name.clone());
         record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
         record.vod_remarks = Some(vod.vod_remarks.clone());
+        record.vod_year = Some(vod.vod_year.clone());
+        record.type_name = Some(vod.type_name.clone());
         record.episode_url = Some(self.episode_url.clone());
         record.create_time = now_millis();
         record.position = position;
@@ -680,6 +682,8 @@ impl AppState {
                     .map(|episode| episode.name.clone());
                 record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
                 record.vod_remarks = Some(vod.vod_remarks.clone());
+                record.vod_year = Some(vod.vod_year.clone());
+                record.type_name = Some(vod.type_name.clone());
                 record.episode_url = Some(self.episode_url.clone());
             }
         }

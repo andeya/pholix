@@ -3653,20 +3653,23 @@ fn library_undo_bar_shows_and_expires() {
 fn history_and_favorites_label_the_content_source() {
     use pholix_store::model::{HistoryRecord, KeepRecord};
     let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
-    state.history_state = Some(HistoryState::new(vec![
-        HistoryRecord {
-            key: "a@@@1".to_owned(),
-            vod_name: Some("影片一".to_owned()),
-            site_key: Some("a".to_owned()),
-            ..HistoryRecord::default()
-        },
-        HistoryRecord {
-            key: "gone@@@2".to_owned(),
-            vod_name: Some("影片二".to_owned()),
-            site_key: Some("gone".to_owned()),
-            ..HistoryRecord::default()
-        },
-    ]));
+    state.history_state = Some(HistoryState::new(
+        vec![
+            HistoryRecord {
+                key: "a@@@1".to_owned(),
+                vod_name: Some("影片一".to_owned()),
+                site_key: Some("a".to_owned()),
+                ..HistoryRecord::default()
+            },
+            HistoryRecord {
+                key: "gone@@@2".to_owned(),
+                vod_name: Some("影片二".to_owned()),
+                site_key: Some("gone".to_owned()),
+                ..HistoryRecord::default()
+            },
+        ],
+        state.home.sites().to_vec(),
+    ));
     state.screen = Screen::History;
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
@@ -4454,6 +4457,7 @@ fn favorite_and_history_are_shared_across_sources_of_the_same_work() {
         cid: 0,
         site_key: Some("a".to_owned()),
         vod_id: Some("100".to_owned()),
+        ..KeepRecord::default()
     });
     state.history_db.save(&HistoryRecord {
         key: "同名电影@@@2024@@@0".to_owned(),
@@ -6268,7 +6272,7 @@ fn removing_a_history_entry_clamps_the_cursor() {
         key: key.to_owned(),
         ..pholix_store::model::HistoryRecord::default()
     };
-    let mut state = HistoryState::new(vec![record("a"), record("b")]);
+    let mut state = HistoryState::new(vec![record("a"), record("b")], Vec::new());
     assert!(state.move_down());
     assert_eq!(state.remove_selected().as_deref(), Some("b"));
     assert_eq!(state.selected().unwrap().key, "a");
@@ -9872,4 +9876,259 @@ fn browse_without_sources_offers_manage_sources() {
     assert!(rt.find("browse-no-sites").is_some());
     rt.click("browse-no-sites-sources");
     assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::OpenSources]);
+}
+
+#[test]
+fn history_toolbar_sorts_groups_and_fuzzy_searches() {
+    use pholix_store::model::HistoryRecord;
+    let now = now_millis();
+    let day = 86_400_000_i64;
+    let record =
+        |key: &str, name: &str, at: i64, year: &str, type_name: &str, site_key: Option<&str>| {
+            HistoryRecord {
+                key: key.to_owned(),
+                vod_name: Some(name.to_owned()),
+                site_key: site_key.map(str::to_owned),
+                create_time: at,
+                vod_year: Some(year.to_owned()),
+                type_name: Some(type_name.to_owned()),
+                ..HistoryRecord::default()
+            }
+        };
+    let mut state = AppState {
+        home: HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]),
+        ..AppState::default()
+    };
+    state.history_state = Some(HistoryState::new(
+        vec![
+            record("a@@@1", "示例影片一", now, "2026", "剧情", Some("a")),
+            record("b@@@2", "示例影片二", now - day, "2025", "喜剧", Some("b")),
+            record(
+                "c@@@3",
+                "示例影片三",
+                now - 40 * day,
+                "2024",
+                "纪录片",
+                None,
+            ),
+        ],
+        state.home.sites().to_vec(),
+    ));
+    state.screen = Screen::History;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "history-toolbar",
+        "history-search",
+        "history-group",
+        "history-sort",
+        "history-delete",
+    ] {
+        assert!(rt.find(key).is_some(), "历史页应渲染 {key}");
+    }
+    assert!(rt.find("history-group-0").is_some());
+    assert!(rt.find("history-group-1").is_some());
+    assert!(rt.find("history-group-2").is_some(), "按天分三组");
+    assert!(
+        rt.state.history_state.as_ref().unwrap().filter.sort_desc,
+        "默认倒序"
+    );
+    assert_eq!(
+        rt.state
+            .history_state
+            .as_ref()
+            .and_then(HistoryState::selected)
+            .and_then(|record| record.vod_name.as_deref()),
+        Some("示例影片一")
+    );
+
+    // 切换正序：保持选中的记录不变。
+    rt.click("history-sort");
+    rt.frame(0.1);
+    assert!(
+        !rt.state.history_state.as_ref().unwrap().filter.sort_desc,
+        "点击后切到正序"
+    );
+    assert_eq!(
+        rt.state
+            .history_state
+            .as_ref()
+            .and_then(HistoryState::selected)
+            .and_then(|record| record.vod_name.as_deref()),
+        Some("示例影片一"),
+        "切换排序后仍选中同一条记录"
+    );
+
+    // 切换按月分组：同月的今天与昨天合并成一组。
+    rt.click("history-group");
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.history_state.as_ref().unwrap().filter.group,
+        super::library::LibraryGroup::Month
+    );
+    assert!(rt.find("history-group-0").is_some());
+    assert!(rt.find("history-group-1").is_some());
+    assert!(rt.find("history-group-2").is_none(), "按月只分两组");
+
+    // 模糊搜索：按年份过滤。
+    rt.click("history-search");
+    rt.frame(0.3);
+    for ch in "2025".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Default::default(),
+        });
+        rt.frame(0.31);
+    }
+    assert_eq!(
+        rt.state.history_state.as_ref().unwrap().filter.query.text,
+        "2025"
+    );
+    assert!(rt.find("history-0").is_some(), "命中的记录仍在");
+    assert!(rt.find("history-1").is_none(), "不匹配的记录被过滤");
+    assert!(rt.find("history-clear-query").is_some());
+
+    // 清除搜索词后恢复全部记录。
+    rt.click("history-clear-query");
+    rt.frame(0.4);
+    assert!(
+        rt.state
+            .history_state
+            .as_ref()
+            .unwrap()
+            .filter
+            .query
+            .text
+            .is_empty()
+    );
+    assert!(rt.find("history-2").is_some());
+
+    // 无匹配时显示提示与清除按钮。
+    rt.click("history-search");
+    rt.frame(0.5);
+    for ch in "zzz".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Default::default(),
+        });
+        rt.frame(0.51);
+    }
+    assert!(rt.find("history-no-match").is_some());
+    assert!(rt.find("history-0").is_none());
+    rt.click("history-no-match-clear");
+    rt.frame(0.6);
+    assert!(rt.find("history-no-match").is_none());
+    assert!(rt.find("history-0").is_some());
+
+    // Esc 清空搜索词而不退出页面。
+    rt.click("history-search");
+    rt.frame(0.7);
+    for ch in "2024".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Default::default(),
+        });
+        rt.frame(0.71);
+    }
+    assert_eq!(
+        rt.state.history_state.as_ref().unwrap().filter.query.text,
+        "2024"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Default::default(),
+    });
+    rt.frame(0.8);
+    assert!(
+        rt.state
+            .history_state
+            .as_ref()
+            .unwrap()
+            .filter
+            .query
+            .text
+            .is_empty(),
+        "Esc 先清空搜索词"
+    );
+    assert_eq!(rt.state.screen, Screen::History);
+}
+
+#[test]
+fn favorites_toolbar_sorts_groups_and_fuzzy_searches() {
+    use pholix_store::model::KeepRecord;
+    let now = now_millis();
+    let day = 86_400_000_i64;
+    let keep = |key: &str, name: &str, at: i64, year: &str, type_name: &str, site: Option<&str>| {
+        KeepRecord {
+            key: key.to_owned(),
+            vod_name: Some(name.to_owned()),
+            site_name: site.map(str::to_owned),
+            create_time: at,
+            vod_year: Some(year.to_owned()),
+            type_name: Some(type_name.to_owned()),
+            ..KeepRecord::default()
+        }
+    };
+    let state = AppState {
+        favorites_state: Some(FavoritesState::new(vec![
+            keep("k1", "示例影片一", now, "2026", "剧情", Some("站点甲")),
+            keep(
+                "k2",
+                "示例影片二",
+                now - day,
+                "2025",
+                "喜剧",
+                Some("站点乙"),
+            ),
+            keep("k3", "CCTV1", now - 40 * day, "2024", "纪录片", None),
+            keep("k4", "CCTV2", now - 400 * day, "2023", "新闻", None),
+        ])),
+        screen: Screen::Favorites,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "favorites-toolbar",
+        "favorites-search",
+        "favorites-group",
+        "favorites-sort",
+        "favorites-delete",
+    ] {
+        assert!(rt.find(key).is_some(), "收藏页应渲染 {key}");
+    }
+    assert!(rt.find("favorites-group-3").is_some(), "按天分四组");
+
+    rt.click("favorites-group");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.favorites_state.as_ref().unwrap().filter.group,
+        super::library::LibraryGroup::Month
+    );
+    assert!(rt.find("favorites-group-2").is_some());
+    assert!(rt.find("favorites-group-3").is_none(), "按月只分三组");
+
+    rt.click("favorites-sort");
+    rt.frame(0.2);
+    assert!(
+        !rt.state.favorites_state.as_ref().unwrap().filter.sort_desc,
+        "点击后切到正序"
+    );
+
+    rt.click("favorites-search");
+    rt.frame(0.3);
+    for ch in "2025".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Default::default(),
+        });
+        rt.frame(0.31);
+    }
+    assert!(rt.find("favorite-0").is_some(), "命中的收藏仍在");
+    assert!(rt.find("favorite-1").is_none(), "不匹配的收藏被过滤");
+    rt.click("favorites-clear-query");
+    rt.frame(0.4);
+    assert!(rt.find("favorite-3").is_some());
 }

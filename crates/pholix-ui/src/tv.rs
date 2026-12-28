@@ -207,6 +207,12 @@ pub fn caption_style() -> TextStyle {
     TextStyle::new(13.0, 400.0)
 }
 
+/// 时间分组标题（历史/收藏按天、按月分组）：14sp 半粗。
+#[must_use]
+pub fn group_style() -> TextStyle {
+    TextStyle::new(14.0, 600.0)
+}
+
 /// 设置行标签：16sp，与正文同号、靠值弱化区分层级。
 #[must_use]
 pub fn setting_style() -> TextStyle {

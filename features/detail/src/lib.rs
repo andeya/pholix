@@ -1023,7 +1023,7 @@ impl DetailState {
                             .child(
                                 text(title.to_owned())
                                     .key("picker-title")
-                                    .font(rune::TextStyle::new(18.0, 700.0))
+                                    .font(pholix_ui::tv::section_style())
                                     .color(pal.ink),
                             )
                             .child(
@@ -1212,8 +1212,8 @@ impl DetailState {
         actions = actions.child(
             el().key("detail-favorite")
                 .h(40.0)
-                .px(14.0)
-                .radius(pholix_ui::tv::RADIUS_SHEET)
+                .px(16.0)
+                .radius(pholix_ui::tv::RADIUS_PILL)
                 .fill(pal.fill_normal)
                 .hover(pal.fill_hover)
                 .border(1.0, pal.stroke_soft)

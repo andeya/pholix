@@ -3,6 +3,7 @@
 //! 从 `app.rs` 拆出；对 `app` 内其它子模块经 `app.rs` 再导出可见。
 
 use super::*;
+use crate::app::library::LibraryFilter;
 
 /// 更新流程阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,8 +64,13 @@ pub(crate) struct FavoriteUndo {
 #[derive(Debug, Default)]
 pub(crate) struct HistoryState {
     pub(crate) records: Vec<pholix_store::model::HistoryRecord>,
+    /// 打开页面时的站点快照：把 `site_key` 解析成内容源标签，也参与模糊搜索。
+    pub(crate) sites: Vec<Site>,
     pub(crate) covers: Vec<Option<rune::Image>>,
+    /// 光标下标指向「筛选排序后的可见列表」。
     pub(crate) cursor: pholix_ui::ListCursor,
+    /// 搜索词、正倒序与按天/按月分组。
+    pub(crate) filter: LibraryFilter,
     /// 已进入「再次点击确认」状态的记录 key；换选或删除后失效。
     pub(crate) delete_pending: Option<String>,
     /// 最近一次删除的记录；超时或撤销后清空。
@@ -76,7 +82,10 @@ pub(crate) struct HistoryState {
 pub(crate) struct FavoritesState {
     pub(crate) records: Vec<pholix_store::model::KeepRecord>,
     pub(crate) covers: Vec<Option<rune::Image>>,
+    /// 光标下标指向「筛选排序后的可见列表」。
     pub(crate) cursor: pholix_ui::ListCursor,
+    /// 搜索词、正倒序与按天/按月分组。
+    pub(crate) filter: LibraryFilter,
     /// 已进入「再次点击确认」状态的收藏 key。
     pub(crate) delete_pending: Option<String>,
     /// 最近一次删除的收藏；超时或撤销后清空。

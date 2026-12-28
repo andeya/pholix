@@ -746,6 +746,7 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
                 subtitle: &item.remark,
                 progress: item.progress,
                 site: None,
+                time: None,
                 cover: state.history_covers.get(index).and_then(Option::as_ref),
                 width: None,
                 delete: None,
@@ -788,6 +789,7 @@ fn shelf_row(
                 remark: Some(&poster.remark),
                 year: None,
                 site: None,
+                time: None,
                 cover: state
                     .shelf_covers
                     .get(shelf_index)
