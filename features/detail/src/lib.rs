@@ -19,6 +19,18 @@ pub fn picker_columns() -> usize {
     }
 }
 
+/// 剧集范围分组的列数：手机 4 列、平板/电视 6 列、桌面 8 列。
+///
+/// 范围标签（如 `421-450`）比剧集名短，列数比剧集网格少，避免每格过窄。
+#[must_use]
+pub fn range_columns() -> usize {
+    match pholix_ui::responsive::current() {
+        pholix_ui::responsive::DeviceClass::Compact => 4,
+        pholix_ui::responsive::DeviceClass::Medium => 6,
+        pholix_ui::responsive::DeviceClass::Expanded => 8,
+    }
+}
+
 /// 一组同名线路：`sources` 是簇内线路在 `flags` 里的下标。
 #[derive(Debug, Clone)]
 pub struct LineGroup {
@@ -195,6 +207,16 @@ impl DetailState {
         groups
     }
 
+    /// 线路的来源站点名（用于表格「来源」列）：只认真实站点名，未记录时返回 `None`。
+    #[must_use]
+    pub fn source_tag(&self, index: usize) -> Option<String> {
+        let name = match self.flag_source(index) {
+            Some(source) => source.site.name.trim(),
+            None => self.primary_source.trim(),
+        };
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
     /// 线路的来源名：主来源用主来源站点名，其它来源用各自站点名。
     #[must_use]
     pub fn source_label(&self, index: usize) -> String {
@@ -256,9 +278,9 @@ impl DetailState {
         self.collapsed_groups.retain(|item| *item != key);
     }
 
-    /// 线路聚类渲染：同名多条来源时先出组标题「线路A · 2 个来源」，组内标签用来源名；
+    /// 选集浮层的线路簇：同名多条来源时先出组标题「线路A · 2 个来源」，组内标签用来源名；
     /// 点组标题可折叠/展开该簇。
-    fn flag_cluster_view(&self, theme: &pholix_ui::Theme, picker: bool) -> El {
+    fn flag_cluster_view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
         let mut view = col().w_full().gap(8.0);
         for (group_index, group) in self.line_groups().iter().enumerate() {
@@ -300,28 +322,246 @@ impl DetailState {
                         self.flag_label(index)
                     };
                     let selected = Some(index) == self.flag_cursor.selected();
-                    if picker {
-                        picker_chip(
-                            &label,
-                            selected,
-                            format!("flag-{index}"),
-                            theme,
-                            pholix_ui::Tap::Flag(index),
-                        )
-                    } else {
-                        pholix_ui::tap_chip(
-                            &label,
-                            selected,
-                            format!("flag-{index}"),
-                            theme,
-                            pholix_ui::Tap::Flag(index),
-                        )
-                    }
+                    picker_chip(
+                        &label,
+                        selected,
+                        format!("flag-{index}"),
+                        theme,
+                        pholix_ui::Tap::Flag(index),
+                    )
                 })
                 .collect();
             view = view.child(row().w_full().flex_wrap().gap(8.0).children(chips));
         }
         view
+    }
+
+    /// 详情页「线路与来源」表格：表头（线路 / 来源 / 集数）+ 同名线路簇标题行 + 线路行。
+    ///
+    /// 单线路也渲染，保证线路枚举与来源站点标签始终可见；同名多来源簇可点标题折叠。
+    fn line_table_view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
+        let mut table = table_frame("detail-flags", pal).child(
+            row()
+                .w_full()
+                .h(30.0)
+                .items_center()
+                .fill(pal.fill_normal)
+                .border_sides([0.0, 0.0, 1.0, 0.0], table_line(pal))
+                .child(line_header_cell(
+                    pholix_ui::t!("detail.col_line"),
+                    1.6,
+                    false,
+                    false,
+                    pal,
+                ))
+                .child(line_header_cell(
+                    pholix_ui::t!("detail.col_source"),
+                    1.4,
+                    true,
+                    false,
+                    pal,
+                ))
+                .child(line_header_cell(
+                    pholix_ui::t!("detail.col_episodes"),
+                    0.6,
+                    true,
+                    true,
+                    pal,
+                )),
+        );
+        // 先收集要渲染的行，才能知道哪一行是最后一行（最后一行不画底边线，由外框收口）。
+        enum Entry {
+            Group {
+                index: usize,
+                label: String,
+                collapsed: bool,
+            },
+            Line {
+                index: usize,
+            },
+        }
+        let mut entries: Vec<Entry> = Vec::new();
+        for (group_index, group) in self.line_groups().iter().enumerate() {
+            let clustered = group.sources.len() > 1;
+            let collapsed = clustered && self.line_group_collapsed(group_index);
+            if clustered {
+                let label = if collapsed {
+                    pholix_ui::tf!(
+                        "detail.line_group_collapsed",
+                        ("name", &group.name),
+                        ("count", &group.sources.len())
+                    )
+                } else {
+                    pholix_ui::tf!(
+                        "detail.line_group_sources",
+                        ("name", &group.name),
+                        ("count", &group.sources.len())
+                    )
+                };
+                entries.push(Entry::Group {
+                    index: group_index,
+                    label,
+                    collapsed,
+                });
+            }
+            if collapsed {
+                continue;
+            }
+            for &index in &group.sources {
+                entries.push(Entry::Line { index });
+            }
+        }
+        let last = entries.len().saturating_sub(1);
+        for (position, entry) in entries.into_iter().enumerate() {
+            let bottom = if position == last { 0.0 } else { 1.0 };
+            match entry {
+                Entry::Group {
+                    index,
+                    label,
+                    collapsed,
+                } => {
+                    let chevron = if collapsed { "▸" } else { "▾" };
+                    table = table.child(
+                        row()
+                            .key(format!("flag-group-{index}"))
+                            .w_full()
+                            .h(30.0)
+                            .items_center()
+                            .gap(8.0)
+                            .px(12.0)
+                            .fill(pal.fill_normal)
+                            .hover(pal.fill_hover)
+                            .border_sides([0.0, 0.0, bottom, 0.0], table_line(pal))
+                            .role("button")
+                            .label(label.clone())
+                            .on_press(theme.press(pholix_ui::Tap::LineGroup(index)))
+                            .child(
+                                text(label)
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .max_lines(1)
+                                    .font(rune::TextStyle::new(12.0, 600.0))
+                                    .color(pal.ink_muted),
+                            )
+                            .child(
+                                text(chevron.to_owned())
+                                    .font(rune::TextStyle::new(12.0, 600.0))
+                                    .color(pal.ink_faint),
+                            ),
+                    );
+                }
+                Entry::Line { index } => {
+                    table = table.child(self.line_row_view(index, bottom == 0.0, theme));
+                }
+            }
+        }
+        table
+    }
+
+    /// 线路表格的一行：线路名 / 来源标签 / 集数，整行可点选线路。
+    fn line_row_view(&self, index: usize, last: bool, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
+        let Some(flag) = self.flags.get(index) else {
+            return el();
+        };
+        let selected = Some(index) == self.flag_cursor.selected();
+        let ink = if selected { pal.on_primary } else { pal.ink };
+        let muted = if selected {
+            pal.on_primary.alpha(0.78)
+        } else {
+            pal.ink_muted
+        };
+        let bottom = if last { 0.0 } else { 1.0 };
+        let row_fill = if selected {
+            pal.primary
+        } else {
+            Color::TRANSPARENT
+        };
+        let row_hover = if selected {
+            pal.primary
+        } else {
+            pal.fill_hover
+        };
+        let line_name = flag.show_or_flag().to_owned();
+        let cell = |grow: f32, divider: bool| {
+            let borders = [0.0, 0.0, 0.0, if divider { 1.0 } else { 0.0 }];
+            row()
+                .grow(grow)
+                .min_w(0.0)
+                .h(38.0)
+                .items_center()
+                .px(12.0)
+                .border_sides(borders, table_line(pal))
+        };
+        row()
+            .key(format!("flag-{index}"))
+            .w_full()
+            .h(38.0)
+            .items_center()
+            .fill(row_fill)
+            .hover(row_hover)
+            .border_sides([0.0, 0.0, bottom, 0.0], table_line(pal))
+            .role("button")
+            .label(self.flag_label(index))
+            .on_press(theme.press(pholix_ui::Tap::Flag(index)))
+            .child(
+                cell(1.6, false).child(
+                    text(line_name)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .max_lines(1)
+                        .font(rune::TextStyle::new(
+                            13.0,
+                            if selected { 700.0 } else { 500.0 },
+                        ))
+                        .color(ink),
+                ),
+            )
+            .child(
+                cell(1.4, true)
+                    .px(10.0)
+                    .child(self.source_pill(index, selected, pal)),
+            )
+            .child(
+                cell(0.6, true).justify_end().child(
+                    text(flag.episodes.len().to_string())
+                        .max_lines(1)
+                        .font(rune::TextStyle::new(13.0, 500.0))
+                        .color(muted),
+                ),
+            )
+    }
+
+    /// 线路的来源站点标签：未记录站点名时显示「未知来源」占位。
+    fn source_pill(&self, index: usize, selected: bool, pal: pholix_ui::tv::Palette) -> El {
+        let tag = self.source_tag(index);
+        let known = tag.is_some();
+        let label = tag.unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
+        let fill = if selected {
+            pal.on_primary.alpha(0.16)
+        } else {
+            pal.fill_normal
+        };
+        let ink = if selected {
+            pal.on_primary
+        } else if known {
+            pal.ink_muted
+        } else {
+            pal.ink_faint
+        };
+        el().key(format!("flag-source-{index}"))
+            .h(22.0)
+            .px(8.0)
+            .radius(11.0)
+            .fill(fill)
+            .center()
+            .child(
+                text(label)
+                    .font(rune::TextStyle::new(12.0, 500.0))
+                    .color(ink)
+                    .max_lines(1),
+            )
     }
 
     /// 并入另一个来源的线路：同名线路聚类相邻排列，每条线路挂来源站点；当前选中线路保持不变。
@@ -769,12 +1009,12 @@ impl DetailState {
                 if self.flags.is_empty() {
                     body = body.child(picker_empty());
                 } else {
-                    body = body.child(self.flag_cluster_view(theme, true).key("picker-lines"));
+                    body = body.child(self.flag_cluster_view(theme).key("picker-lines"));
                 }
             }
             PickerKind::Episode => {
                 if self.flags.len() > 1 {
-                    body = body.child(self.flag_cluster_view(theme, true).key("picker-lines"));
+                    body = body.child(self.flag_cluster_view(theme).key("picker-lines"));
                 }
                 match self.selected_flag() {
                     Some(flag) if !flag.episodes.is_empty() => {
@@ -1099,8 +1339,21 @@ impl DetailState {
                 .child(info.grow(1.0).min_w(0.0))
         };
         let mut body = col().w_full().gap(16.0).child(header);
-        // 剧集是主信息；只有一条线路时完全不出现线路行，多条线路按次级信息放在剧集之后。
+        // 线路与来源：单线路也列出，来源站点标签与集数一目了然，且排在剧集之前保证首屏可见。
         body = body.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(pholix_ui::t!("detail.lines"))
+                        .key("flag-title")
+                        .font(pholix_ui::tv::section_style())
+                        .color(pal.ink),
+                )
+                .child(self.line_table_view(theme)),
+        );
+        // 剧集：范围分组与当前页剧集都用等宽紧凑表格网格，长剧集分页与选集浮层同一套 30 集范围。
+        let mut episodes = col().w_full().gap(8.0).child(
             text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
                 .font(pholix_ui::tv::section_style())
@@ -1108,7 +1361,7 @@ impl DetailState {
         );
         if let Some(flag) = self.selected_flag() {
             if flag.episodes.is_empty() {
-                body = body.child(
+                episodes = episodes.child(
                     text(pholix_ui::t!("detail.picker_empty"))
                         .key("episode-empty")
                         .font(pholix_ui::tv::body_style())
@@ -1117,61 +1370,178 @@ impl DetailState {
             } else {
                 let range_count = self.episode_range_count();
                 let active = self.episode_range();
-                // 长剧集分页：与选集浮层同一套 30 集范围，避免一堵几百个标签的墙把线路挤出首屏。
                 if range_count > 1 {
-                    let range_chips: Vec<El> = (0..range_count)
+                    let cells: Vec<TableCell> = (0..range_count)
                         .map(|range| {
                             let start = range * PICKER_RANGE_SIZE + 1;
                             let end = ((range + 1) * PICKER_RANGE_SIZE).min(flag.episodes.len());
-                            pholix_ui::tap_chip(
-                                &format!("{start}-{end}"),
-                                range == active,
-                                format!("episode-range-{range}"),
-                                theme,
-                                pholix_ui::Tap::EpisodeRange(range),
-                            )
+                            TableCell {
+                                key: format!("episode-range-{range}"),
+                                label: format!("{start}-{end}"),
+                                selected: range == active,
+                                tap: pholix_ui::Tap::EpisodeRange(range),
+                            }
                         })
                         .collect();
-                    body = body.child(
-                        row()
-                            .key("detail-ranges")
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .children(range_chips),
-                    );
+                    episodes = episodes.child(table_grid(
+                        "detail-ranges",
+                        cells,
+                        range_columns(),
+                        30.0,
+                        12.0,
+                        theme,
+                    ));
                 }
                 let start = active * PICKER_RANGE_SIZE;
                 let end = (start + PICKER_RANGE_SIZE).min(flag.episodes.len());
-                let episode_chips: Vec<El> = flag.episodes[start..end]
+                let cells: Vec<TableCell> = flag.episodes[start..end]
                     .iter()
                     .enumerate()
                     .map(|(offset, episode)| {
                         let index = start + offset;
-                        pholix_ui::tap_chip(
-                            &episode.name,
-                            Some(index) == self.episode_cursor.selected(),
-                            format!("episode-{index}"),
-                            theme,
-                            pholix_ui::Tap::Episode(index),
-                        )
+                        let label = if episode.name.is_empty() {
+                            (index + 1).to_string()
+                        } else {
+                            episode.name.clone()
+                        };
+                        TableCell {
+                            key: format!("episode-{index}"),
+                            label,
+                            selected: Some(index) == self.episode_cursor.selected(),
+                            tap: pholix_ui::Tap::Episode(index),
+                        }
                     })
                     .collect();
-                // 剧集标签按内容宽度换行：手机不挤压长剧名，电视也不会留下大片空白列。
-                body = body.child(row().w_full().flex_wrap().gap(8.0).children(episode_chips));
+                episodes = episodes.child(table_grid(
+                    "detail-episodes",
+                    cells,
+                    picker_columns(),
+                    if compact { 38.0 } else { 34.0 },
+                    13.0,
+                    theme,
+                ));
             }
         }
-        if self.flags.len() > 1 {
-            body = body.child(
-                text(pholix_ui::t!("detail.lines"))
-                    .key("flag-title")
-                    .font(pholix_ui::tv::section_style())
-                    .color(pal.ink),
-            );
-            body = body.child(self.flag_cluster_view(theme, false).key("detail-flags"));
-        }
+        body = body.child(episodes);
         pholix_ui::page_bare(theme, body)
     }
+}
+
+/// 表格细分隔线：比普通描边更轻，密集网格不显笨重。
+fn table_line(pal: pholix_ui::tv::Palette) -> Color {
+    pal.ink.alpha(if pal.dark { 0.14 } else { 0.12 })
+}
+
+/// 表格外框：圆角 + 细描边 + 圆角裁剪，内部行与单元格用细分隔线拼接。
+fn table_frame(key: &str, pal: pholix_ui::tv::Palette) -> El {
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .radius(10.0)
+        .border(1.0, pal.stroke_soft)
+        .clip_rounded(10.0)
+}
+
+/// 等宽网格表格的一格。
+struct TableCell {
+    key: String,
+    label: String,
+    selected: bool,
+    tap: pholix_ui::Tap,
+}
+
+/// 紧凑表格网格：等宽单元格、细分隔线、固定行高；末行用空格补齐，保持列对齐与外框完整。
+fn table_grid(
+    key: &str,
+    cells: Vec<TableCell>,
+    columns: usize,
+    row_height: f32,
+    font_size: f32,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let pal = theme.tv();
+    let columns = columns.max(1);
+    let row_count = cells.len().div_ceil(columns).max(1);
+    let mut table = table_frame(key, pal);
+    for row_index in 0..row_count {
+        let mut line = row().w_full().h(row_height).items_center();
+        let bottom = if row_index + 1 < row_count { 1.0 } else { 0.0 };
+        for col_index in 0..columns {
+            let borders = [0.0, 0.0, bottom, if col_index > 0 { 1.0 } else { 0.0 }];
+            let cell = match cells.get(row_index * columns + col_index) {
+                Some(cell) => {
+                    let selected = cell.selected;
+                    el().key(cell.key.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(row_height)
+                        .px(8.0)
+                        .center()
+                        .fill(if selected {
+                            pal.primary
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover(if selected {
+                            pal.primary
+                        } else {
+                            pal.fill_hover
+                        })
+                        .border_sides(borders, table_line(pal))
+                        .role("button")
+                        .label(cell.label.clone())
+                        .child(
+                            text(cell.label.clone())
+                                .font(rune::TextStyle::new(
+                                    font_size,
+                                    if selected { 700.0 } else { 500.0 },
+                                ))
+                                .color(if selected { pal.on_primary } else { pal.ink })
+                                .max_lines(1),
+                        )
+                        .on_press(theme.press(cell.tap))
+                }
+                // 空格：只画分隔线，保证末行列宽与上方对齐。
+                None => el()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(row_height)
+                    .border_sides(borders, table_line(pal)),
+            };
+            line = line.child(cell);
+        }
+        table = table.child(line);
+    }
+    table
+}
+
+/// 线路表格表头的一列：弱化字号、可指定右对齐（集数列）。
+fn line_header_cell(
+    label: &str,
+    grow: f32,
+    divider: bool,
+    align_end: bool,
+    pal: pholix_ui::tv::Palette,
+) -> El {
+    let mut cell = row()
+        .grow(grow)
+        .min_w(0.0)
+        .h(30.0)
+        .items_center()
+        .px(12.0)
+        .border_sides(
+            [0.0, 0.0, 0.0, if divider { 1.0 } else { 0.0 }],
+            table_line(pal),
+        );
+    if align_end {
+        cell = cell.justify_end();
+    }
+    cell.child(
+        text(label.to_owned())
+            .font(rune::TextStyle::new(12.0, 600.0))
+            .color(pal.ink_faint)
+            .max_lines(1),
+    )
 }
 
 /// 选集浮层右上角关闭按钮：点一下回到播放页。
@@ -1690,39 +2060,106 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("flag-0").is_some());
-        assert!(rt.find("flag-title").is_some(), "多线路时线路组有标题");
+        assert!(rt.find("flag-title").is_some(), "线路与来源表格始终有标题");
+        assert!(rt.find("detail-flags").is_some());
+        assert!(rt.find("flag-source-0").is_some(), "线路行带来源标签");
         assert!(rt.find("episode-1").is_some());
-        let (_, episode_y) = rt.find("episode-1").unwrap();
         let (_, flag_y) = rt.find("flag-0").unwrap();
+        let (_, episode_y) = rt.find("episode-1").unwrap();
         assert!(
-            episode_y < flag_y,
-            "剧集是主信息，多条线路放在剧集之后（episode y={episode_y}, flag y={flag_y}）"
+            flag_y < episode_y,
+            "线路与来源枚举排在剧集之前（flag y={flag_y}, episode y={episode_y}）"
         );
     }
 
     #[test]
-    fn single_line_detail_hides_the_line_row() {
+    fn single_line_detail_lists_the_line_and_source_tag() {
         fn view(
             state: &(DetailState, pholix_ui::Taps),
             _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
         ) -> El {
             state.0.view(&pholix_ui::Theme::new(true, &state.1))
         }
-        let state = (
-            DetailState::new(Vod {
-                vod_name: "单线剧".to_owned(),
-                vod_play_from: "线路A".to_owned(),
-                vod_play_url: "第1集$https://a/1#第2集$https://a/2".to_owned(),
-                ..Vod::default()
-            }),
-            pholix_ui::Taps::new(),
-        );
+        let mut detail = DetailState::new(Vod {
+            vod_name: "单线剧".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2".to_owned(),
+            ..Vod::default()
+        });
+        assert_eq!(detail.source_tag(0), None, "未记录站点名时来源为空");
+        detail.set_primary_source("甲站");
+        assert_eq!(detail.source_tag(0).as_deref(), Some("甲站"));
+        let state = (detail, pholix_ui::Taps::new());
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("episode-0").is_some());
-        assert!(rt.find("flag-0").is_none(), "只有一条线路时不出现线路行");
-        assert!(rt.find("flag-title").is_none());
-        assert!(rt.find("detail-flags").is_none());
+        assert!(rt.find("flag-0").is_some(), "只有一条线路时也列出线路行");
+        assert!(rt.find("flag-source-0").is_some(), "线路行带来源标签");
+        assert!(rt.find("flag-title").is_some());
+        assert!(rt.find("detail-flags").is_some());
+        rt.click("flag-0");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::Flag(0)]);
+    }
+
+    #[test]
+    fn detail_line_table_enumerates_sources_and_collapses_clusters() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        use pholix_core::model::Site;
+        let mut detail = DetailState::new(Vod {
+            vod_id: "a".to_owned(),
+            vod_name: "同名".to_owned(),
+            vod_play_from: "线路A$$$线路B".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8#第2集$https://a/2.m3u8$$$第1集$https://a/b.m3u8"
+                .to_owned(),
+            ..Vod::default()
+        });
+        detail.set_primary_source("甲站");
+        assert!(detail.add_source(
+            &SourceRef {
+                site: Site {
+                    key: "b".to_owned(),
+                    name: "乙站".to_owned(),
+                    ..Site::default()
+                },
+                vod_id: "b1".to_owned(),
+            },
+            &Vod {
+                vod_id: "b1".to_owned(),
+                vod_play_from: "线路A$$$线路C".to_owned(),
+                vod_play_url: "第1集$https://b/1.m3u8$$$第1集$https://b/c.m3u8".to_owned(),
+                ..Vod::default()
+            },
+        ));
+        assert_eq!(detail.source_tag(0).as_deref(), Some("甲站"));
+        assert_eq!(detail.source_tag(1).as_deref(), Some("乙站"));
+        let state = (detail, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "flag-group-0",
+            "flag-0",
+            "flag-source-0",
+            "flag-1",
+            "flag-source-1",
+            "flag-2",
+            "flag-3",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        assert!(rt.find("flag-group-1").is_none(), "单来源线路不出簇标题");
+        rt.click("flag-group-0");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::LineGroup(0)]);
+        assert!(rt.state.0.toggle_line_group(0));
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.find("flag-group-0").is_some(), "折叠后仍保留簇标题");
+        assert!(rt.find("flag-0").is_none(), "折叠后簇内线路隐藏");
+        assert!(rt.find("flag-2").is_some(), "其它线路仍显示");
     }
 
     fn long_vod(count: usize) -> Vod {
@@ -1967,17 +2404,45 @@ mod tests {
             rune::Env::new(true, 2.0),
         );
         rt.frame(0.0);
+        assert!(rt.find("flag-0").is_some(), "单线路也列出线路表格");
         assert!(rt.find("detail-ranges").is_some(), "长剧集出范围分页");
+        assert!(rt.find("detail-episodes").is_some());
         assert!(rt.find("episode-range-1").is_some());
         assert!(rt.find("episode-0").is_some());
         assert!(rt.find("episode-29").is_some());
         assert!(rt.find("episode-30").is_none(), "第二页剧集不在首屏铺开");
+        // 960×600 归入 Medium，剧集表 8 列：同一行等高，第 9 集换到下一行。
+        let (_, row0_y) = rt.find("episode-0").unwrap();
+        let (_, row0_last_y) = rt.find("episode-7").unwrap();
+        let (_, row1_y) = rt.find("episode-8").unwrap();
+        assert!((row0_y - row0_last_y).abs() < 0.5, "前 8 集在同一行");
+        assert!(row1_y > row0_y, "第 9 集换到下一行");
         assert!(rt.state.select_episode_range(1));
         rt.invalidate();
         rt.frame(0.1);
         assert!(rt.find("episode-30").is_some());
         assert!(rt.find("episode-39").is_some());
         assert!(rt.find("episode-0").is_none());
+    }
+
+    #[test]
+    fn episode_table_uses_compact_columns_on_phone() {
+        let detail = DetailState::new(long_vod(30));
+        let mut rt = rune::Runtime::new(
+            detail,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("episode-0").is_some());
+        let (_, first_y) = rt.find("episode-0").unwrap();
+        let (_, fifth_y) = rt.find("episode-4").unwrap();
+        let (_, sixth_y) = rt.find("episode-5").unwrap();
+        assert!((first_y - fifth_y).abs() < 0.5, "前 5 集在同一行");
+        assert!(sixth_y > first_y, "第 6 集换到下一行");
     }
 
     #[test]
