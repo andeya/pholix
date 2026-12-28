@@ -28,6 +28,12 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
+    if state.screen != Screen::Player && state.player_fullscreen {
+        state.player_fullscreen = false;
+        state.player_dock_hover = false;
+        tx.set_full_screen(false);
+        dirty = true;
+    }
     dirty |= poll_services(state, tx);
     dirty |= poll_web_page(state);
     dirty |= poll_page_actions(state);

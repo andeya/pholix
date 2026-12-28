@@ -61,6 +61,8 @@ impl AppState {
             list: None,
             detail: None,
             player_volume_open: false,
+            player_fullscreen: false,
+            player_dock_hover: false,
             detail_sources: Vec::new(),
             detail_sources_pending: None,
             picker: None,

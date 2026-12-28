@@ -59,8 +59,24 @@ impl AppState {
         }
     }
 
-    /// 每帧刷新播放页控件显隐：只有播放中且 3 秒无操作才隐藏；
-    /// 暂停、缓冲或展开「更多设置」时保持显示。返回显隐是否变化。
+    /// 设置播放页全屏状态并同步给窗口；请求失败时状态仍一致（布局与显隐用同一份状态）。
+    pub(crate) fn set_player_fullscreen(&mut self, active: bool, tx: &mut Tx) {
+        self.player_fullscreen = active;
+        tx.set_full_screen(active);
+        if self.screen == Screen::Player {
+            self.note_player_interaction();
+        }
+        tx.request_poll();
+    }
+
+    /// 播放页快捷键切换全屏。
+    pub(crate) fn toggle_player_fullscreen(&mut self, tx: &mut Tx) {
+        let next = !self.player_fullscreen;
+        self.set_player_fullscreen(next, tx);
+    }
+
+    /// 每帧刷新播放页控件显隐：非全屏常显；全屏下只有播放中且 3 秒无操作才隐藏；
+    /// 暂停、缓冲、展开「更多设置」或鼠标悬停在底栏上时保持显示。返回显隐是否变化。
     pub(crate) fn refresh_player_controls(&mut self, now: f64) -> bool {
         let playing = self
             .media
@@ -71,13 +87,17 @@ impl AppState {
 
     /// [`Self::refresh_player_controls`] 的纯判定部分，方便单测覆盖播放/暂停分支。
     pub(crate) fn refresh_player_controls_when(&mut self, now: f64, playing: bool) -> bool {
-        if self.screen != Screen::Player {
+        if self.screen != Screen::Player || !self.player_fullscreen {
             let changed = !self.player_controls_visible;
             self.player_controls_visible = true;
             self.player_controls_at = -1.0;
             return changed;
         }
-        if !playing || self.player_more || self.player_remote_menu.is_some() {
+        if !playing
+            || self.player_more
+            || self.player_remote_menu.is_some()
+            || self.player_dock_hover
+        {
             let changed = !self.player_controls_visible;
             self.player_controls_visible = true;
             self.player_controls_at = now;
@@ -94,6 +114,7 @@ impl AppState {
         {
             self.player_controls_visible = false;
             self.player_volume_open = false;
+            self.player_dock_hover = false;
             return true;
         }
         false

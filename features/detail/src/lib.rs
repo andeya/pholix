@@ -148,22 +148,27 @@ impl DetailState {
         if keys.is_empty() { 1 } else { keys.len() + 1 }
     }
 
-    /// 线路标签：多来源时在名称后挂来源站点名（内容源就是线路的来源标签）。
+    /// 线路标签：名称后挂来源站点名（内容源就是线路的来源标签）。
+    ///
+    /// 其它来源用各自站点名，主来源用 [`Self::set_primary_source`] 记录的站点名；
+    /// 站点名为空或与线路名相同（忽略大小写）时不重复追加。
     #[must_use]
     pub fn flag_label(&self, index: usize) -> String {
         let Some(flag) = self.flags.get(index) else {
             return String::new();
         };
         let name = flag.show_or_flag();
-        match self.flag_source(index) {
-            Some(source) if self.source_count() > 1 && !source.site.name.trim().is_empty() => {
-                format!("{name} · {}", source.site.name.trim())
-            }
-            _ => name.to_owned(),
+        let source = match self.flag_source(index) {
+            Some(source) => source.site.name.trim(),
+            None => self.primary_source.trim(),
+        };
+        if source.is_empty() || source.eq_ignore_ascii_case(name) {
+            return name.to_owned();
         }
+        format!("{name} · {source}")
     }
 
-    /// 设置主来源站点名，多来源时主来源线路也显示来源标签。
+    /// 设置主来源站点名，主来源线路也显示来源标签。
     pub fn set_primary_source(&mut self, name: impl Into<String>) {
         self.primary_source = name.into();
     }
@@ -530,6 +535,26 @@ impl DetailState {
         self.flag_cursor
             .selected()
             .map(|index| format!("flag-{index}"))
+    }
+
+    /// 当前选中剧集在 `forward` 方向是否还有相邻一集；首尾与空线路返回 `false`。
+    #[must_use]
+    pub fn has_adjacent_episode(&self, forward: bool) -> bool {
+        let Some(flag) = self.selected_flag() else {
+            return false;
+        };
+        let Some(current) = self.episode_cursor.selected() else {
+            return false;
+        };
+        if current >= flag.episodes.len() {
+            return false;
+        }
+        let target = if forward {
+            current.checked_add(1)
+        } else {
+            current.checked_sub(1)
+        };
+        target.is_some_and(|index| index < flag.episodes.len())
     }
 
     /// 上下换集；当前线路没有剧集时不移动。
@@ -1807,6 +1832,55 @@ mod tests {
         assert_eq!(names, ["线路A", "线路A", "线路A", "线路B", "线路C"]);
         assert_eq!(detail.flag_label(2), "线路A · 丙站");
         assert_eq!(detail.flag_label(4), "线路C · 乙站");
+        detail.set_primary_source("甲站");
+        assert_eq!(detail.flag_label(0), "线路A · 甲站");
+        assert_eq!(detail.flag_label(3), "线路B · 甲站");
+        detail.set_primary_source("线路B");
+        assert_eq!(detail.flag_label(3), "线路B", "站点名与线路名相同不重复");
+    }
+
+    #[test]
+    fn single_source_lines_show_primary_site_label() {
+        let mut detail = DetailState::new(Vod {
+            vod_name: "单源".to_owned(),
+            vod_play_from: "liangzi$$$lzm3u8".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8$$$第1集$https://b/1.m3u8".to_owned(),
+            ..Vod::default()
+        });
+        assert_eq!(
+            detail.flag_label(0),
+            "liangzi",
+            "未记录站点名时只显示线路名"
+        );
+        detail.set_primary_source("甲站");
+        assert_eq!(detail.flag_label(0), "liangzi · 甲站");
+        assert_eq!(detail.flag_label(1), "lzm3u8 · 甲站");
+        detail.set_primary_source("  ");
+        assert_eq!(detail.flag_label(0), "liangzi", "空白站点名不追加");
+        detail.set_primary_source("LIANGZI");
+        assert_eq!(detail.flag_label(0), "liangzi", "与线路名相同不重复");
+    }
+
+    #[test]
+    fn adjacent_episode_reports_direction_availability() {
+        let mut detail = DetailState::new(Vod {
+            vod_name: "多集".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1.m3u8#第2集$https://a/2.m3u8#第3集$https://a/3.m3u8"
+                .to_owned(),
+            ..Vod::default()
+        });
+        assert!(!detail.has_adjacent_episode(false), "首集没有上一集");
+        assert!(detail.has_adjacent_episode(true));
+        assert!(detail.select_episode(1));
+        assert!(detail.has_adjacent_episode(false));
+        assert!(detail.has_adjacent_episode(true));
+        assert!(detail.select_episode(2));
+        assert!(detail.has_adjacent_episode(false));
+        assert!(!detail.has_adjacent_episode(true), "末集没有下一集");
+        let empty = DetailState::new(Vod::default());
+        assert!(!empty.has_adjacent_episode(true));
+        assert!(!empty.has_adjacent_episode(false));
     }
 
     #[test]

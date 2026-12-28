@@ -496,11 +496,18 @@ fn on_key_inner(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Left => key_left(state),
         Key::Enter => state.activate(),
         Key::Delete => state.delete_selected(),
-        Key::Escape => state.back(),
+        Key::Escape => {
+            if state.screen == Screen::Player && state.player_fullscreen {
+                state.set_player_fullscreen(false, tx);
+                true
+            } else {
+                state.back()
+            }
+        }
         Key::PageDown => key_page_down(state),
         Key::PageUp => key_page_up(state),
         Key::Tab => key_tab(state),
-        Key::Text(key) => key_text(state, key),
+        Key::Text(key) => key_text(state, key, tx),
         _ => false,
     }
 }
@@ -618,9 +625,9 @@ fn key_tab(state: &mut AppState) -> bool {
     }
 }
 /// 字符键按屏幕分派；未定义字符键快捷键的屏幕返回 `false`。
-fn key_text(state: &mut AppState, key: &str) -> bool {
+fn key_text(state: &mut AppState, key: &str, tx: &mut Tx) -> bool {
     match state.screen {
-        Screen::Player => key_player_text(state, key),
+        Screen::Player => key_player_text(state, key, tx),
         Screen::Home => key_home_text(state, key),
         Screen::Detail => key.eq_ignore_ascii_case("f") && state.toggle_favorite(),
         Screen::Live => key_live_text(state, key),
@@ -644,9 +651,17 @@ fn key_live_text(state: &mut AppState, key: &str) -> bool {
         _ => false,
     }
 }
-/// 播放页字符键：节奏与跳转用符号，其余字母交给分组处理。
-fn key_player_text(state: &mut AppState, key: &str) -> bool {
+/// 播放页字符键：空格/K 播放暂停、F 全屏，节奏与跳转用符号，其余字母交给分组处理。
+fn key_player_text(state: &mut AppState, key: &str, tx: &mut Tx) -> bool {
     match key {
+        " " | "k" | "K" => {
+            toggle_playback(state);
+            true
+        }
+        "f" | "F" => {
+            state.toggle_player_fullscreen(tx);
+            true
+        }
         "[" => state.change_rate(-0.25),
         "]" => state.change_rate(0.25),
         "," => media_step(state, -1),

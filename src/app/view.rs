@@ -547,7 +547,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         | Screen::ChatGptAccount
         | Screen::License => settings_view(state, &theme),
         Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
-        _ => return special_view(state, dark, &theme),
+        _ => return special_view(state, dark, &theme, cx.is_full_screen()),
     };
     if state.media_probe
         && let Some(clip) = &state.media
@@ -852,14 +852,16 @@ fn modal_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     }
 }
 /// 播放、更新、选集浮层与弹幕搜索：这些页面自己处理外框。
-fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme) -> El {
+fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme, os_fullscreen: bool) -> El {
     match state.screen {
         Screen::Player => match &state.web_parse {
             Some(job) => parse_view(job, dark),
-            None if state.pending.is_some() && state.media.is_none() => {
+            None if (state.pending.is_some() || state.sniff_pending.is_some())
+                && state.media.is_none() =>
+            {
                 loading(theme, pholix_ui::t!("player.title"))
             }
-            None => player_view(state, dark),
+            None => player_view(state, dark, state.player_fullscreen || os_fullscreen),
         },
         Screen::Update => update_view(state, dark),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
@@ -1616,6 +1618,10 @@ impl pholix_ui::player::PlayerHost for AppState {
                 player_scrub_set(self, value, tx);
                 None
             }
+            PlayerAction::SetFullscreen(active) => {
+                self.set_player_fullscreen(active, tx);
+                None
+            }
             PlayerAction::Toggle => Some(pholix_ui::Tap::PlayerToggle),
             PlayerAction::Prev => Some(pholix_ui::Tap::PlayerPrev),
             PlayerAction::Next => Some(pholix_ui::Tap::PlayerNext),
@@ -1994,7 +2000,7 @@ pub(super) fn shows_center_play(state: &AppState, clip: &Player, buffering: bool
         )
 }
 
-fn player_view(state: &AppState, _dark: bool) -> El {
+fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     let theme = pholix_ui::Theme::new(true, &state.taps);
     let t = tok::theme(true);
     let title = player_title(state);
@@ -2002,7 +2008,10 @@ fn player_view(state: &AppState, _dark: bool) -> El {
     let window_h = rune::memo::window_size().map_or(600.0, |(_, height)| height);
     // 弹幕/底部固定弹幕仍按舞台高度定位；真实舞台由弹性布局吃掉剩余高度。
     let stage_height = (window_h - if compact { 280.0 } else { 200.0 }).max(200.0);
-    if state.pending.is_some() {
+    // 请求、嗅探或网页解析在途时还没有播放器，先给加载态，不要闪一下「没有可播放地址」。
+    if state.media.is_none()
+        && (state.pending.is_some() || state.sniff_pending.is_some() || state.web_parse.is_some())
+    {
         return loading(&theme, pholix_ui::t!("player.title"));
     }
     let Some(clip) = state.media.as_ref() else {
@@ -2157,63 +2166,6 @@ fn player_view(state: &AppState, _dark: bool) -> El {
                 ),
         );
     }
-    // 错误层画在缓冲层之上：有错误时用户先看到错误与动作。
-    if let Some(message) = state.error.as_deref() {
-        stage = stage.child(
-            el().key("player-error-layer")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(player_error_panel(state, message, &theme)),
-        );
-    }
-    // 电视遥控菜单浮在最上层：出错时也能用方向键重试/换源/返回。
-    if let Some(cursor) = state.player_remote_menu {
-        stage = stage.child(player_remote_menu_layer(
-            state,
-            cursor,
-            &theme,
-            stage_height,
-        ));
-    }
-    if state.player_controls_visible {
-        stage = stage
-            .child(
-                el().key("player-top-scrim")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h(72.0)
-                    .gradient(Color::BLACK.alpha(0.68), Color::TRANSPARENT),
-            )
-            .child(
-                row()
-                    .key("player-topbar")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .px(16.0)
-                    .pt(10.0)
-                    .gap(12.0)
-                    .items_center()
-                    .child(stage_icon_button(
-                        &back_label,
-                        "←",
-                        "back",
-                        &theme,
-                        pholix_ui::Tap::Back,
-                    ))
-                    .child(
-                        text(stage_title)
-                            .key("player-title")
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .max_lines(1)
-                            .font(rune::TextStyle::new(18.0, 600.0))
-                            .color(Color::WHITE),
-                    ),
-            );
-    }
-
     let muted = state.media.as_ref().is_some_and(rune::Player::muted);
     let mut advanced_controls = row()
         .key("player-advanced-controls")
@@ -2490,8 +2442,26 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         lines: pholix_ui::t!("player.lines"),
         more: pholix_ui::t!("player.more"),
         less: pholix_ui::t!("player.less"),
+        fullscreen: pholix_ui::t!("player.fullscreen"),
+        exit_fullscreen: pholix_ui::t!("player.exit_fullscreen"),
     };
     let has_detail = state.detail.is_some() && state.player_back == Screen::Detail;
+    let (has_prev, has_next) = if state.player_from_live {
+        (true, true)
+    } else if has_detail {
+        (
+            state
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.has_adjacent_episode(state.rev_play)),
+            state
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.has_adjacent_episode(!state.rev_play)),
+        )
+    } else {
+        (false, false)
+    };
     let props = pholix_ui::player::PlayerChrome {
         position,
         duration,
@@ -2515,11 +2485,23 @@ fn player_view(state: &AppState, _dark: bool) -> El {
         danmaku_on: state.danmaku_on,
         has_episodes: has_detail,
         has_lines: has_detail,
+        has_prev,
+        has_next,
+        fullscreen,
         more_open: state.player_more,
         compact,
         labels: &labels,
     };
     let mut dock = pholix_ui::player::chrome::<AppState>(&props, &theme);
+    dock = dock.on_hover_change(|state: &mut AppState, hovered: bool, tx: &mut Tx| {
+        if state.player_dock_hover != hovered {
+            state.player_dock_hover = hovered;
+            if hovered {
+                state.note_player_interaction();
+            }
+            tx.request_poll();
+        }
+    });
     if state.player_more && !state.player_from_live && !more_drawer {
         if let Some(picker_controls) = player_picker_controls(state, &theme) {
             dock = dock.child(picker_controls);
@@ -2548,13 +2530,90 @@ fn player_view(state: &AppState, _dark: bool) -> El {
             );
         }
     }
+    // 全屏：控制栏以半透明渐变层浮在舞台底部上层，不占舞台高度；
+    // 非全屏：控制栏常驻在舞台下方，不自动隐藏。
+    let controls_shown = state.player_controls_visible && state.error.is_none();
+    let mut dock = Some(dock);
+    if fullscreen
+        && controls_shown
+        && let Some(floating) = dock.take()
+    {
+        stage = stage.child(
+            col()
+                .key("player-controls-overlay")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .justify_end()
+                .child(floating),
+        );
+    }
+    // 错误层画在缓冲层之上：有错误时用户先看到错误与动作。
+    if let Some(message) = state.error.as_deref() {
+        stage = stage.child(
+            el().key("player-error-layer")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .center()
+                .child(player_error_panel(state, message, &theme)),
+        );
+    }
+    // 电视遥控菜单浮在最上层：出错时也能用方向键重试/换源/返回。
+    if let Some(cursor) = state.player_remote_menu {
+        stage = stage.child(player_remote_menu_layer(
+            state,
+            cursor,
+            &theme,
+            stage_height,
+        ));
+    }
+    if state.player_controls_visible {
+        stage = stage
+            .child(
+                el().key("player-top-scrim")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h(72.0)
+                    .gradient(Color::BLACK.alpha(0.68), Color::TRANSPARENT),
+            )
+            .child(
+                row()
+                    .key("player-topbar")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .px(16.0)
+                    .pt(10.0)
+                    .gap(12.0)
+                    .items_center()
+                    .child(stage_icon_button(
+                        &back_label,
+                        "←",
+                        "back",
+                        &theme,
+                        pholix_ui::Tap::Back,
+                    ))
+                    .child(
+                        text(stage_title)
+                            .key("player-title")
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .max_lines(1)
+                            .font(rune::TextStyle::new(18.0, 600.0))
+                            .color(Color::WHITE),
+                    ),
+            );
+    }
     let mut page = col()
         .key("player")
         .w_full()
         .h_full()
         .fill(Color::BLACK)
         .child(stage);
-    if state.player_controls_visible && state.error.is_none() {
+    if !fullscreen
+        && controls_shown
+        && let Some(dock) = dock.take()
+    {
         page = page.child(row().w_full().justify_center().child(dock));
     }
     if more_drawer && let Some(groups) = more_groups.take() {

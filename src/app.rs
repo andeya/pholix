@@ -393,6 +393,10 @@ pub struct AppState {
     detail: Option<DetailState>,
     /// 桌面端音量区悬停展开：鼠标进入音量区时展开原地滑块。
     player_volume_open: bool,
+    /// 播放页是否全屏：非全屏控制栏常显，全屏浮层才按空闲自动隐藏。
+    player_fullscreen: bool,
+    /// 鼠标是否悬停在播放页底栏上：全屏时悬停期间不自动隐藏。
+    player_dock_hover: bool,
     /// 当前作品除主来源外的其它来源：详情页用来聚合多来源线路。
     detail_sources: Vec<pholix_core::work::SourceRef>,
     /// 其它来源详情在途请求。
@@ -1033,14 +1037,16 @@ fn history_scale(scale: i32) -> Option<u8> {
 
 /// 播放场景带上详情与两条线路，底栏才能展示选集/线路入口（真实从详情起播即如此）。
 fn demo_player_detail(s: &mut AppState) {
-    s.detail = Some(DetailState::new(pholix_core::model::Vod {
+    let mut detail = DetailState::new(pholix_core::model::Vod {
         vod_name: "示例影片".to_owned(),
         vod_play_from: "线路A$$$线路B".to_owned(),
         vod_play_url:
             "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8$$$第1集$https://example.com/b1.m3u8"
                 .to_owned(),
         ..pholix_core::model::Vod::default()
-    }));
+    });
+    detail.set_primary_source("示例站点甲");
+    s.detail = Some(detail);
     s.player_back = Screen::Detail;
 }
 
@@ -1279,6 +1285,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 });
                 let cache = rune::ImageCache::new(Arc::new(|| {}));
                 detail.set_cover(cache.load(&include_bytes!("../assets/icon-256.png")[..]));
+                detail.set_primary_source("示例站点甲");
                 assert!(detail.restore_resume(
                     Some("线路A"),
                     "https://example.com/2.m3u8",
@@ -1493,6 +1500,15 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.player_title = "示例影片".to_owned();
                 s.player_artist = "第1集".to_owned();
                 s.screen = Screen::Player;
+            }),
+            // 全屏态：控制栏以半透明渐变层浮在舞台底部。
+            ("player-fullscreen", |s: &mut AppState| {
+                demo_player_detail(s);
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_fullscreen = true;
             }),
             // 暂停态：中央大播放键与底部控制坞同时可见。
             ("player-paused", |s: &mut AppState| {

@@ -2547,7 +2547,7 @@ fn detail_merges_other_sources_lines_with_source_tags() {
     )]));
     let detail = state.detail.as_ref().expect("详情");
     assert_eq!(detail.flags().len(), 3);
-    assert_eq!(detail.flag_label(0), "线路A");
+    assert_eq!(detail.flag_label(0), "线路A · 甲站");
     assert_eq!(detail.flag_label(1), "线路A · 乙站");
     assert_eq!(detail.flag_label(2), "线路B · 乙站");
     // 选中乙站线路：当前片源切到乙站，起播与请求头跟着走。
@@ -4650,6 +4650,13 @@ fn player_controls_hide_after_idle_while_playing() {
     };
     state.player_controls_at = 0.0;
     state.player_controls_visible = true;
+    assert!(
+        !state.refresh_player_controls_when(20.0, true),
+        "非全屏控制栏常显"
+    );
+    assert!(state.player_controls_visible);
+    state.player_fullscreen = true;
+    state.player_controls_at = 0.0;
     assert!(!state.refresh_player_controls_when(1.0, true));
     assert!(state.player_controls_visible);
     assert!(state.refresh_player_controls_when(3.5, true));
@@ -4668,18 +4675,165 @@ fn player_controls_hide_after_idle_while_playing() {
 }
 
 #[test]
+fn fullscreen_controls_stay_visible_while_hovered() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.player_fullscreen = true;
+    state.player_controls_at = 0.0;
+    state.player_controls_visible = true;
+    state.player_dock_hover = true;
+    assert!(!state.refresh_player_controls_when(30.0, true));
+    assert!(
+        state.player_controls_visible,
+        "全屏下鼠标悬停底栏不自动隐藏"
+    );
+    state.player_dock_hover = false;
+    assert!(!state.refresh_player_controls_when(31.0, true));
+    assert!(state.player_controls_visible, "刚离开底栏还在 3 秒宽限内");
+    assert!(state.refresh_player_controls_when(34.0, true));
+    assert!(!state.player_controls_visible, "离开底栏后再计时隐藏");
+}
+
+#[test]
 fn hidden_player_controls_leave_only_the_stage() {
     let mut state = AppState {
         screen: Screen::Player,
         ..AppState::default()
     };
     state.ensure_media();
+    state.player_fullscreen = true;
     state.player_controls_visible = false;
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
     assert!(rt.find("player-stage").is_some());
     assert!(rt.find("player-dock").is_none());
     assert!(rt.find("player-topbar").is_none());
+}
+
+#[test]
+fn fullscreen_floats_controls_over_the_stage() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_fullscreen = true;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-controls-overlay").is_some(),
+        "全屏控制栏浮在舞台底部"
+    );
+    assert!(rt.find("player-dock").is_some());
+    let (_, dock_y) = rt.find("player-dock").unwrap();
+    assert!(dock_y > 400.0, "控制栏贴底，实际 y={dock_y}");
+}
+
+#[test]
+fn sniffing_before_play_shows_loading_not_no_source() {
+    let (tx, rx) = mpsc::channel();
+    let state = AppState {
+        screen: Screen::Player,
+        sniff_pending: Some(rx),
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("loading-state").is_some(), "嗅探在途显示加载态");
+    assert!(rt.find("player-error").is_none(), "不能先闪没有可播放地址");
+    drop(tx);
+}
+
+#[test]
+fn player_shortcuts_toggle_playback_and_fullscreen() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    let press = |rt: &mut Runtime<AppState>, key: Key| {
+        rt.update(|state: &mut AppState, tx: &mut Tx| {
+            assert!(
+                on_key(
+                    state,
+                    &KeyEvent {
+                        key,
+                        mods: Default::default(),
+                    },
+                    tx,
+                ),
+                "快捷键应被播放页消费"
+            );
+        });
+    };
+    let playing = |rt: &Runtime<AppState>| {
+        rt.state
+            .media
+            .as_ref()
+            .is_some_and(|clip| clip.state() == rune::PlayerState::Playing)
+    };
+    assert!(playing(&rt));
+    press(&mut rt, Key::Text(" ".to_owned()));
+    rt.frame(0.1);
+    assert!(!playing(&rt), "空格暂停");
+    press(&mut rt, Key::Text("k".to_owned()));
+    rt.frame(0.2);
+    assert!(playing(&rt), "K 继续播放");
+    press(&mut rt, Key::Text("f".to_owned()));
+    rt.frame(0.3);
+    assert!(rt.state.player_fullscreen, "F 进入全屏");
+    press(&mut rt, Key::Escape);
+    rt.frame(0.4);
+    assert!(!rt.state.player_fullscreen, "Esc 先退出全屏");
+    assert_eq!(rt.state.screen, Screen::Player, "退出全屏不离开播放页");
+    press(&mut rt, Key::Escape);
+    rt.frame(0.5);
+    assert_ne!(rt.state.screen, Screen::Player, "非全屏再按 Esc 返回");
+}
+
+#[test]
+fn player_prev_next_are_disabled_at_episode_edges() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.detail = Some(DetailState::new(Vod {
+        vod_name: "单集".to_owned(),
+        vod_play_from: "线路A".to_owned(),
+        vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+        ..Vod::default()
+    }));
+    state.player_back = Screen::Detail;
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-prev").is_some());
+    assert!(rt.find("player-next").is_some());
+    rt.click("player-prev");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode_index),
+        Some(0),
+        "首集点上一集不动"
+    );
+    rt.click("player-next");
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state
+            .detail
+            .as_ref()
+            .and_then(DetailState::selected_episode_index),
+        Some(0),
+        "末集点下一集不动"
+    );
 }
 
 #[test]
@@ -4738,9 +4892,14 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-more",
+        "player-fullscreen",
     ] {
         assert!(rt.find(key).is_some(), "{key} 必须可定位");
     }
+    assert!(
+        rt.find("player-controls-overlay").is_none(),
+        "非全屏控制栏不浮在舞台上"
+    );
     assert!(
         rt.find("player-volume").is_none(),
         "首屏只留一条进度条：音量滑块收进「更多设置」"
@@ -4766,6 +4925,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-more",
+        "player-fullscreen",
     ] {
         let (_, y) = rt.find(key).unwrap();
         assert!(y < 600.0, "{key} 在首屏内可见，实际 y={y}");

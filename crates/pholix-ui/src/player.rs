@@ -31,6 +31,8 @@ pub enum PlayerAction {
     ToggleMore,
     /// 鼠标进入/离开音量区：桌面端原地展开或收起音量滑块。
     VolumeHover(bool),
+    /// 进入（`true`）或退出（`false`）全屏。
+    SetFullscreen(bool),
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -61,6 +63,8 @@ pub struct PlayerLabels<'a> {
     pub lines: &'a str,
     pub more: &'a str,
     pub less: &'a str,
+    pub fullscreen: &'a str,
+    pub exit_fullscreen: &'a str,
 }
 
 /// 控制条一帧的输入数据。
@@ -86,6 +90,12 @@ pub struct PlayerChrome<'a> {
     pub danmaku_on: bool,
     pub has_episodes: bool,
     pub has_lines: bool,
+    /// 是否有上一集（或上一台）；没有时上一集按钮置灰不可点。
+    pub has_prev: bool,
+    /// 是否有下一集（或下一台）；没有时下一集按钮置灰不可点。
+    pub has_next: bool,
+    /// 当前是否全屏，决定全屏按钮文案与动作方向。
+    pub fullscreen: bool,
     pub more_open: bool,
     pub compact: bool,
     pub labels: &'a PlayerLabels<'a>,
@@ -105,22 +115,35 @@ fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut Tx) + 'sta
 }
 
 /// 图标按钮：无常态底色，悬停出现半透明圆底（对齐主流播放器）。
-fn icon_button<S: PlayerHost>(label: &str, glyph: &str, key: &str, action: PlayerAction) -> El {
-    el().key(key.to_owned())
+///
+/// `enabled=false` 时箭头变灰且不挂点击处理（无上一集/下一集）。
+fn icon_button<S: PlayerHost>(
+    label: &str,
+    glyph: &str,
+    key: &str,
+    action: PlayerAction,
+    enabled: bool,
+) -> El {
+    let mut button = el()
+        .key(key.to_owned())
         .w(40.0)
         .h(40.0)
         .radius(20.0)
         .fill(Color::TRANSPARENT)
-        .hover(Color::WHITE.alpha(0.16))
         .center()
         .role("button")
         .label(label.to_owned())
         .child(
             text(glyph.to_owned())
                 .font(TextStyle::new(14.0, 700.0))
-                .color(Color::WHITE.alpha(0.92)),
-        )
-        .on_press(press::<S>(action))
+                .color(Color::WHITE.alpha(if enabled { 0.92 } else { 0.28 })),
+        );
+    if enabled {
+        button = button
+            .hover(Color::WHITE.alpha(0.16))
+            .on_press(press::<S>(action));
+    }
+    button
 }
 
 /// 主播放键：底栏唯一实心圆，桌面 56pt、手机 48pt。
@@ -382,6 +405,7 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             "◀◀",
             "player-prev",
             PlayerAction::Prev,
+            props.has_prev,
         ));
     if !compact {
         controls = controls.child(skip_button::<S>(
@@ -412,6 +436,7 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         "▶▶",
         "player-next",
         PlayerAction::Next,
+        props.has_next,
     ));
 
     let mut actions = row()
@@ -518,6 +543,20 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             theme,
         ));
     }
+    if !compact {
+        actions = actions.child(text_button::<S>(
+            if props.fullscreen {
+                props.labels.exit_fullscreen
+            } else {
+                props.labels.fullscreen
+            },
+            "player-fullscreen",
+            PlayerAction::SetFullscreen(!props.fullscreen),
+            props.fullscreen,
+            compact,
+            theme,
+        ));
+    }
 
     let mut dock = col()
         .key("player-dock")
@@ -591,6 +630,8 @@ mod tests {
             lines: "线路",
             more: "设置",
             less: "收起",
+            fullscreen: "全屏",
+            exit_fullscreen: "退出全屏",
         }
     }
 
@@ -612,6 +653,9 @@ mod tests {
             danmaku_on: false,
             has_episodes: true,
             has_lines: true,
+            has_prev: true,
+            has_next: true,
+            fullscreen: false,
             more_open: false,
             compact,
             labels: &labels,
@@ -648,6 +692,7 @@ mod tests {
             "player-episodes",
             "player-lines",
             "player-more",
+            "player-fullscreen",
             "player-scrub-text",
             "player-time-total",
         ] {
@@ -666,6 +711,7 @@ mod tests {
             ("player-episodes", PlayerAction::OpenEpisodes),
             ("player-lines", PlayerAction::OpenLines),
             ("player-more", PlayerAction::ToggleMore),
+            ("player-fullscreen", PlayerAction::SetFullscreen(true)),
         ] {
             rt.click(key);
             rt.frame(0.1);
@@ -709,6 +755,9 @@ mod tests {
                 danmaku_on: false,
                 has_episodes: true,
                 has_lines: true,
+                has_prev: true,
+                has_next: true,
+                fullscreen: false,
                 more_open: false,
                 compact: false,
                 labels: &labels,
@@ -752,5 +801,60 @@ mod tests {
         assert!(rt.find("player-speed").is_none(), "手机不显示倍速按钮");
         assert!(rt.find("player-rewind").is_none(), "手机不显示快退快进");
         assert!(rt.find("player-lines").is_none(), "手机线路进选集浮层");
+        assert!(
+            rt.find("player-fullscreen").is_none(),
+            "手机底栏不挤全屏按钮"
+        );
+    }
+
+    #[test]
+    fn disabled_prev_and_next_ignore_clicks() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 0.0,
+                duration: Some(120.0),
+                scrub_preview: None,
+                scrub_line: "00:00 / 02:00",
+                playing: false,
+                live: false,
+                muted: false,
+                volume: 0.8,
+                volume_open: false,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: false,
+                danmaku_on: false,
+                has_episodes: true,
+                has_lines: true,
+                has_prev: false,
+                has_next: false,
+                fullscreen: true,
+                more_open: false,
+                compact: false,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("player-prev").is_some(), "禁用时按钮仍占位");
+        assert!(rt.find("player-next").is_some(), "禁用时按钮仍占位");
+        rt.click("player-prev");
+        rt.click("player-next");
+        rt.frame(0.1);
+        assert!(
+            actions.borrow().is_empty(),
+            "没有上一集/下一集时点击不发动作"
+        );
+        rt.click("player-fullscreen");
+        rt.frame(0.2);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::SetFullscreen(false)),
+            "全屏时全屏按钮发出退出全屏"
+        );
     }
 }
