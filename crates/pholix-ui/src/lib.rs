@@ -8,6 +8,7 @@ use rune::{
 use rune_kit::Kit;
 
 pub mod i18n;
+pub mod player;
 pub mod responsive;
 pub mod theme;
 pub mod tv;
