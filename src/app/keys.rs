@@ -471,8 +471,11 @@ fn key_vertical_player(state: &mut AppState, down: bool) -> bool {
     }
     state.adjust_player_volume(if down { -0.1 } else { 0.1 })
 }
-/// 暂停时逐帧步进，播放时前后跳一分钟。
+/// 暂停时逐帧步进，播放时前后跳一分钟；遥控菜单打开时左右切换焦点组。
 fn key_horizontal_player(state: &mut AppState, dir: Dir) -> bool {
+    if state.player_remote_menu.is_some() {
+        return state.switch_player_remote_group(dir.is_next());
+    }
     state.media.as_ref().is_some_and(|clip| {
         if !clip.is_playing() && !clip.is_audio() {
             clip.step(dir.step());

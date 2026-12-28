@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
-use super::player_remote::player_remote_items;
+use super::player_remote::{PlayerRemoteGroup, player_remote_group_range, player_remote_items};
 use super::*;
 use pholix_core::model::Vod;
 use rune::{Env, Runtime};
@@ -4864,6 +4864,28 @@ fn hidden_player_controls_leave_only_the_stage() {
 }
 
 #[test]
+fn fullscreen_pointer_move_wakes_hidden_controls() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_fullscreen = true;
+    state.player_controls_visible = false;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-dock").is_none(), "全屏空闲后控制栏已隐藏");
+    let (x, y) = rt.find("player-stage").expect("舞台可定位");
+    rt.pointer_move(x + 40.0, y + 40.0);
+    rt.frame(0.1);
+    assert!(
+        rt.state.player_controls_visible,
+        "鼠标在舞台上移动后重新显示控制栏"
+    );
+    assert!(rt.find("player-dock").is_some());
+}
+
+#[test]
 fn fullscreen_floats_controls_over_the_stage() {
     let mut state = AppState {
         screen: Screen::Player,
@@ -5246,7 +5268,7 @@ fn paused_player_shows_center_play_button() {
 }
 
 #[test]
-fn tv_remote_menu_renders_every_action_and_keeps_the_first_item_in_view() {
+fn tv_remote_menu_renders_group_tabs_and_current_group_items() {
     let mut state = AppState {
         screen: Screen::Player,
         detail: Some(DetailState::new(Vod {
@@ -5269,20 +5291,123 @@ fn tv_remote_menu_renders_every_action_and_keeps_the_first_item_in_view() {
     assert!(rt.find("player-remote-layer").is_some(), "遥控菜单应渲染");
     assert!(rt.find("player-remote-panel").is_some());
     assert!(rt.find("player-remote-hint").is_some());
-    let items = player_remote_items(&rt.state);
-    assert!(items.len() >= 10, "遥控菜单应覆盖主要播放动作");
-    for index in 0..items.len() {
+    assert!(
+        rt.find("player-remote-groups").is_some(),
+        "焦点组标签应渲染"
+    );
+    for slug in ["playback", "subtitle", "picture", "other"] {
         assert!(
-            rt.find(&format!("player-remote-{index}")).is_some(),
-            "player-remote-{index} 必须可定位"
+            rt.find(&format!("player-remote-group-{slug}")).is_some(),
+            "焦点组标签 player-remote-group-{slug} 应可定位"
         );
     }
-    let (_, y) = rt.find("player-remote-0").unwrap();
+    let items = player_remote_items(&rt.state);
+    assert!(items.len() >= 10, "遥控菜单应覆盖主要播放动作");
+    let (start, end) =
+        player_remote_group_range(&items, PlayerRemoteGroup::Playback).expect("播放组");
+    assert!(end - start >= 3, "播放组应包含多个播放动作");
+    for index in start..end {
+        assert!(
+            rt.find(&format!("player-remote-{index}")).is_some(),
+            "当前组条目 player-remote-{index} 必须可定位"
+        );
+    }
+    let (_, y) = rt.find(&format!("player-remote-{start}")).unwrap();
     assert!(y < 600.0, "第一项在首屏内可见，实际 y={y}");
-    // 上下移动光标后，聚焦项高亮由 view 的 cursor 决定：不出错且可再次渲染。
-    rt.state.player_remote_menu = Some(3);
+    // 其它组条目暂不渲染，切换分组后才出现。
+    let (subtitle_start, _) =
+        player_remote_group_range(&items, PlayerRemoteGroup::Subtitle).expect("字幕组");
+    assert!(
+        rt.find(&format!("player-remote-{subtitle_start}"))
+            .is_none()
+    );
+    assert!(rt.state.switch_player_remote_group(true));
     rt.frame(0.1);
-    assert!(rt.find("player-remote-3").is_some());
+    assert_eq!(rt.state.player_remote_menu, Some(subtitle_start));
+    assert!(
+        rt.find(&format!("player-remote-{subtitle_start}"))
+            .is_some()
+    );
+    assert!(rt.find(&format!("player-remote-{start}")).is_none());
+}
+
+#[test]
+fn tv_remote_menu_left_right_switches_focus_groups() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        detail: Some(DetailState::new(Vod {
+            vod_name: "示例影片".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+            ..Vod::default()
+        })),
+        player_back: Screen::Detail,
+        detail_back: Screen::Detail,
+        subtitle_on: true,
+        danmaku_on: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.open_player_remote_menu());
+    let items = player_remote_items(&state);
+    let (subtitle_start, _) =
+        player_remote_group_range(&items, PlayerRemoteGroup::Subtitle).expect("字幕组");
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        assert!(on_key(
+            state,
+            &KeyEvent {
+                key: Key::Right,
+                mods: Default::default(),
+            },
+            tx,
+        ));
+    });
+    assert_eq!(
+        rt.state.player_remote_menu,
+        Some(subtitle_start),
+        "右键切到下一个焦点组"
+    );
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        assert!(on_key(
+            state,
+            &KeyEvent {
+                key: Key::Left,
+                mods: Default::default(),
+            },
+            tx,
+        ));
+    });
+    assert_eq!(rt.state.player_remote_menu, Some(0), "左键切回播放组");
+    // 菜单收起后左右键仍是快进/快退，不切换分组。
+    rt.state.player_remote_menu = None;
+    let before = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    rt.update(|state: &mut AppState, tx: &mut Tx| {
+        on_key(
+            state,
+            &KeyEvent {
+                key: Key::Right,
+                mods: Default::default(),
+            },
+            tx,
+        );
+    });
+    let after = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    assert!(
+        after > before,
+        "菜单收起后右键仍是播放跳转，实际 {before} -> {after}"
+    );
 }
 
 #[test]

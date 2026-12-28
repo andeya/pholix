@@ -1870,27 +1870,62 @@ fn player_remote_menu_layer(
     theme: &pholix_ui::Theme,
     stage_height: f32,
 ) -> El {
+    use super::player_remote::{
+        PlayerRemoteGroup, player_remote_active_group, player_remote_group_range,
+        player_remote_items,
+    };
     let pal = theme.tv();
-    let items = super::player_remote::player_remote_items(state);
+    let items = player_remote_items(state);
+    let active = player_remote_active_group(&items, cursor);
+    // 焦点组标签：只展示当前状态下有内容的组，当前组高亮；左右键切换。
+    let mut tabs = row()
+        .key("player-remote-groups")
+        .w_full()
+        .gap(4.0)
+        .flex_wrap();
+    for group in PlayerRemoteGroup::ALL {
+        if player_remote_group_range(&items, group).is_none() {
+            continue;
+        }
+        let selected = group == active;
+        tabs = tabs.child(
+            el().key(format!("player-remote-group-{}", group.slug()))
+                .px(10.0)
+                .py(5.0)
+                .radius(pholix_ui::tv::RADIUS_ITEM)
+                .fill(if selected {
+                    pal.fill_focus
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(
+                    text(group.tab_label())
+                        .font(pholix_ui::tv::label_style())
+                        .color(if selected { pal.ink } else { pal.ink_muted })
+                        .max_lines(1),
+                ),
+        );
+    }
     // 菜单高度对齐整行：底部不出现只露出半行的条目。
     const ROW_H: f32 = 48.0;
     const ROW_GAP: f32 = 8.0;
-    let available = (stage_height - 96.0).max(120.0);
+    let available = (stage_height - 132.0).max(120.0);
     let visible_rows = (((available + ROW_GAP) / (ROW_H + ROW_GAP)).floor() as usize).max(2);
     let list_max_h = visible_rows as f32 * ROW_H + (visible_rows - 1) as f32 * ROW_GAP;
+    let (start, end) = player_remote_group_range(&items, active).unwrap_or((0, items.len()));
     let mut list = col()
         .key("player-remote-list")
         .w_full()
         .gap(8.0)
         .max_h(list_max_h)
         .scroll(rune::ScrollSpec::default());
-    for (index, (label, tap)) in items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate().take(end).skip(start) {
         let selected = index == cursor;
         list = list.child(
             row()
                 .key(format!("player-remote-{index}"))
                 .w_full()
-                .h(48.0)
+                .h(ROW_H)
                 .px(14.0)
                 .items_center()
                 .radius(pholix_ui::tv::RADIUS_CARD)
@@ -1908,12 +1943,12 @@ fn player_remote_menu_layer(
                     pal.stroke_focus,
                 )
                 .child(
-                    text(label.clone())
+                    text(item.label.clone())
                         .font(pholix_ui::tv::label_style())
                         .color(if selected { pal.ink } else { pal.ink_muted })
                         .max_lines(1),
                 )
-                .on_press(theme.press(*tap)),
+                .on_press(theme.press(item.tap)),
         );
     }
     row()
@@ -1927,13 +1962,14 @@ fn player_remote_menu_layer(
         .child(
             col()
                 .key("player-remote-panel")
-                .w(300.0)
+                .w(320.0)
                 .gap(10.0)
                 .px(12.0)
                 .py(12.0)
                 .radius(pholix_ui::tv::RADIUS_SHEET)
                 .fill(Color::BLACK.alpha(0.72))
                 .border(1.0, Color::WHITE.alpha(0.18))
+                .child(tabs)
                 .child(list)
                 .child(
                     text(pholix_ui::t!("player.remote_hint"))
@@ -2100,6 +2136,16 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         .grow(1.0)
         .min_h(stage_min_h)
         .fill(Color::BLACK)
+        // 全屏隐藏控制栏后，鼠标在画面上移动即可重新唤醒；非全屏常显无需处理。
+        .on_pointer_move_local(|state: &mut AppState, _event, tx: &mut Tx| {
+            if state.screen == Screen::Player && state.player_fullscreen {
+                let was_hidden = !state.player_controls_visible;
+                state.note_player_interaction();
+                if was_hidden {
+                    tx.request_poll();
+                }
+            }
+        })
         .child(surface)
         .child(
             el().key("player-subtitle-layer")
