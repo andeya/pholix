@@ -1068,11 +1068,13 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.home.set_history(vec![
                     HistoryPreview {
                         name: "示例影片一".to_owned(),
-                        remark: "00:30".to_owned(),
+                        remark: "第2集 · 剩余 12 分钟".to_owned(),
+                        progress: 0.35,
                     },
                     HistoryPreview {
                         name: "示例影片二".to_owned(),
-                        remark: "12:05".to_owned(),
+                        remark: "第1集 · 剩余 23 分钟".to_owned(),
+                        progress: 0.18,
                     },
                 ]);
                 s.home.set_shelves(vec![
@@ -1236,6 +1238,11 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             // 「我的」顶层页。
             ("me", |s: &mut AppState| {
                 s.open_me();
+                s.me.set_summary(pholix_feature_me::MeSummary {
+                    history: 3,
+                    favorites: 2,
+                    sources: 2,
+                });
             }),
             ("error", |s: &mut AppState| {
                 s.set_error("网络连接失败，无法加载内容".to_owned());
@@ -1633,16 +1640,19 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.handle_settings_action();
             }),
             ("history", |s: &mut AppState| {
-                let record = |name: &str, position: i64| pholix_store::model::HistoryRecord {
-                    key: format!("https://example.com/{name}"),
-                    vod_name: Some(name.to_owned()),
-                    position,
-                    ..pholix_store::model::HistoryRecord::default()
-                };
+                let record =
+                    |name: &str, position: i64, episode: &str| pholix_store::model::HistoryRecord {
+                        key: format!("https://example.com/{name}"),
+                        vod_name: Some(name.to_owned()),
+                        episode_name: Some(episode.to_owned()),
+                        position,
+                        duration: 3_600_000,
+                        ..pholix_store::model::HistoryRecord::default()
+                    };
                 s.history_state = Some(HistoryState::new(vec![
-                    record("示例影片一", 1_840_000),
-                    record("示例影片二", 30_000),
-                    record("示例影片三", 0),
+                    record("示例影片一", 1_840_000, "第3集"),
+                    record("示例影片二", 30_000, "第1集"),
+                    record("示例影片三", 0, "第1集"),
                 ]));
                 s.screen = Screen::History;
             }),

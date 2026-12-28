@@ -269,6 +269,10 @@ impl AppState {
                 .detail
                 .as_mut()
                 .is_some_and(|detail| detail.toggle_line_group(index)),
+            pholix_ui::Tap::EpisodeRange(range) => self
+                .detail
+                .as_mut()
+                .is_some_and(|detail| detail.select_episode_range(range)),
             pholix_ui::Tap::Episode(index) => {
                 self.detail
                     .as_mut()

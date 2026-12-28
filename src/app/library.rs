@@ -4,6 +4,37 @@
 
 use super::*;
 
+/// 观看进度 0..1；没有总时长或还没开始看时为 0（不画进度条）。
+pub(crate) fn history_progress(record: &pholix_store::model::HistoryRecord) -> f32 {
+    if record.duration <= 0 || record.position <= 0 {
+        return 0.0;
+    }
+    (record.position as f32 / record.duration as f32).clamp(0.0, 1.0)
+}
+
+/// 续播卡片副标题：剧集名 + 剩余时长；都缺失时退回已看时长。
+pub(crate) fn history_subtitle(record: &pholix_store::model::HistoryRecord) -> String {
+    let episode = record
+        .episode_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let remaining = (record.duration > 0 && record.position > 0).then(|| {
+        let minutes = (record.duration - record.position).max(0) / 60_000;
+        if minutes <= 0 {
+            pholix_ui::t!("history.remaining_less").to_owned()
+        } else {
+            pholix_ui::tf!("history.remaining", ("minutes", &minutes.to_string()))
+        }
+    });
+    let parts: Vec<&str> = episode.into_iter().chain(remaining.as_deref()).collect();
+    if parts.is_empty() {
+        format_seconds(record.position / 1000)
+    } else {
+        parts.join(" · ")
+    }
+}
+
 impl HistoryState {
     pub(crate) fn new(records: Vec<pholix_store::model::HistoryRecord>) -> Self {
         let cursor = pholix_ui::ListCursor::new(records.len());
@@ -96,7 +127,13 @@ impl HistoryState {
                 pholix_ui::Tap::HistoryDelete,
             ));
         let mut body = col().key("history").gap(16.0).child(delete);
-        let cards = self
+        // 手机历史页一张卡占满内容宽；桌面用默认 300pt 横排。
+        let card_width = pholix_ui::responsive::current().uses_bottom_nav().then(|| {
+            rune::memo::window_size().map_or(358.0, |(width, _)| {
+                (width - 2.0 * pholix_ui::tv::PAGE_PAD_COMPACT).max(160.0)
+            })
+        });
+        let cards: Vec<El> = self
             .records
             .iter()
             .enumerate()
@@ -105,14 +142,14 @@ impl HistoryState {
                     .vod_name
                     .as_deref()
                     .unwrap_or(pholix_ui::t!("history.unknown"));
-                let progress = format_seconds(record.position / 1000);
-                pholix_ui::vod_card(
-                    pholix_ui::PosterCard {
+                let subtitle = history_subtitle(record);
+                pholix_ui::resume_card(
+                    pholix_ui::ResumeCard {
                         title: name,
-                        remark: Some(&progress),
-                        year: None,
-                        site: None,
+                        subtitle: &subtitle,
+                        progress: history_progress(record),
                         cover: self.covers.get(index).and_then(Option::as_ref),
+                        width: card_width,
                     },
                     self.cursor.selected() == Some(index),
                     format!("history-{index}"),
@@ -121,10 +158,7 @@ impl HistoryState {
                 )
             })
             .collect();
-        body = body.child(pholix_ui::poster_grid(
-            cards,
-            pholix_ui::responsive::current_columns(),
-        ));
+        body = body.child(row().w_full().flex_wrap().gap(16.0).children(cards));
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("history.help"))

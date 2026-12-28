@@ -576,6 +576,9 @@ impl AppState {
         record.vod_name = Some(vod.vod_name.clone());
         record.site_key = self.current_site.as_ref().map(|site| site.key.clone());
         record.vod_id = Some(vod.vod_id.clone());
+        record.episode_name = detail
+            .selected_episode()
+            .map(|episode| episode.name.clone());
         record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
         record.vod_remarks = Some(vod.vod_remarks.clone());
         record.episode_url = Some(self.episode_url.clone());
@@ -625,6 +628,9 @@ impl AppState {
                 record.vod_name = Some(vod.vod_name.clone());
                 record.site_key = self.current_site.as_ref().map(|site| site.key.clone());
                 record.vod_id = Some(vod.vod_id.clone());
+                record.episode_name = detail
+                    .selected_episode()
+                    .map(|episode| episode.name.clone());
                 record.vod_flag = detail.selected_flag().map(|flag| flag.flag.clone());
                 record.vod_remarks = Some(vod.vod_remarks.clone());
                 record.episode_url = Some(self.episode_url.clone());

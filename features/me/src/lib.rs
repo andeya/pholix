@@ -56,21 +56,73 @@ impl MeEntry {
     }
 }
 
-/// 我的页状态：只有键盘/遥控焦点。
+/// 「我的」页概览：三个入口的实时数量。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeSummary {
+    /// 近 60 天的观看记录数。
+    pub history: usize,
+    /// 收藏总数（点播 + 直播）。
+    pub favorites: usize,
+    /// 当前启用的内容源数。
+    pub sources: usize,
+}
+
+/// 我的页状态：焦点与入口摘要。
 #[derive(Debug)]
 pub struct MeState {
     cursor: ListCursor,
+    summary: MeSummary,
 }
 
 impl Default for MeState {
     fn default() -> Self {
         Self {
             cursor: ListCursor::new(ENTRIES.len()),
+            summary: MeSummary::default(),
         }
     }
 }
 
 impl MeState {
+    /// 入口行右侧的摘要文案：数量 + 进入箭头。
+    fn entry_value(&self, entry: MeEntry) -> String {
+        match entry {
+            MeEntry::History => format!(
+                "{} ›",
+                pholix_ui::tf!(
+                    "me.count_items",
+                    ("count", &self.summary.history.to_string())
+                )
+            ),
+            MeEntry::Favorites => format!(
+                "{} ›",
+                pholix_ui::tf!(
+                    "me.count_items",
+                    ("count", &self.summary.favorites.to_string())
+                )
+            ),
+            MeEntry::Sources => format!(
+                "{} ›",
+                pholix_ui::tf!(
+                    "me.count_sources",
+                    ("count", &self.summary.sources.to_string())
+                )
+            ),
+            MeEntry::Settings => "›".to_owned(),
+        }
+    }
+
+    /// 刷新入口摘要（打开「我的」或从子页返回时由 app 传入）。
+    pub fn set_summary(&mut self, summary: MeSummary) {
+        self.summary = summary;
+    }
+
+    /// 当前入口摘要。
+    #[must_use]
+    pub fn summary(&self) -> MeSummary {
+        self.summary
+    }
+
     /// 上移一行；到顶返回 `false`。
     pub fn move_up(&mut self) -> bool {
         self.cursor.move_prev()
@@ -109,7 +161,7 @@ impl MeState {
         for entry in ENTRIES {
             rows = rows.child(pholix_ui::setting_row(
                 entry.label(),
-                "›",
+                &self.entry_value(entry),
                 selected == Some(entry.index()),
                 entry.key().to_owned(),
                 theme,

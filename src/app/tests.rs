@@ -4149,6 +4149,73 @@ fn favorite_and_history_are_shared_across_sources_of_the_same_work() {
 }
 
 #[test]
+fn history_resume_subtitle_and_progress_describe_where_the_user_left_off() {
+    use pholix_store::model::HistoryRecord;
+    let record = HistoryRecord {
+        episode_name: Some("第2集".to_owned()),
+        position: 300_000,
+        duration: 1_500_000,
+        ..HistoryRecord::default()
+    };
+    assert!((super::library::history_progress(&record) - 0.2).abs() < 0.001);
+    assert_eq!(
+        super::library::history_subtitle(&record),
+        "第2集 · 剩余 20 分钟"
+    );
+    let finished = HistoryRecord {
+        episode_name: Some("第3集".to_owned()),
+        position: 1_499_000,
+        duration: 1_500_000,
+        ..HistoryRecord::default()
+    };
+    assert!(
+        super::library::history_subtitle(&finished).contains("即将播完"),
+        "最后一分钟提示即将播完"
+    );
+    let bare = HistoryRecord {
+        position: 90_000,
+        ..HistoryRecord::default()
+    };
+    assert_eq!(super::library::history_progress(&bare), 0.0);
+    assert_eq!(super::library::history_subtitle(&bare), "01:30");
+}
+
+#[test]
+fn me_summary_counts_history_favorites_and_sources() {
+    use pholix_store::model::{HistoryRecord, KeepRecord};
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    for key in ["a@@@0@@@0", "b@@@0@@@0"] {
+        database
+            .save_history(&HistoryRecord {
+                key: key.to_owned(),
+                create_time: now_millis(),
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+    }
+    database
+        .save_keep(&KeepRecord {
+            key: "c".to_owned(),
+            kind: 0,
+            ..KeepRecord::default()
+        })
+        .unwrap();
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]))
+    };
+    assert!(state.open_me());
+    assert_eq!(
+        state.me.summary(),
+        pholix_feature_me::MeSummary {
+            history: 2,
+            favorites: 1,
+            sources: 2,
+        }
+    );
+}
+
+#[test]
 fn live_enter_opens_the_player_screen() {
     use pholix_live::model::{Channel, Group, Live};
     let live = Live {

@@ -1048,23 +1048,52 @@ impl DetailState {
                         .font(pholix_ui::tv::body_style())
                         .color(pal.ink_muted),
                 );
+            } else {
+                let range_count = self.episode_range_count();
+                let active = self.episode_range();
+                // 长剧集分页：与选集浮层同一套 30 集范围，避免一堵几百个标签的墙把线路挤出首屏。
+                if range_count > 1 {
+                    let range_chips: Vec<El> = (0..range_count)
+                        .map(|range| {
+                            let start = range * PICKER_RANGE_SIZE + 1;
+                            let end = ((range + 1) * PICKER_RANGE_SIZE).min(flag.episodes.len());
+                            pholix_ui::tap_chip(
+                                &format!("{start}-{end}"),
+                                range == active,
+                                format!("episode-range-{range}"),
+                                theme,
+                                pholix_ui::Tap::EpisodeRange(range),
+                            )
+                        })
+                        .collect();
+                    body = body.child(
+                        row()
+                            .key("detail-ranges")
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .children(range_chips),
+                    );
+                }
+                let start = active * PICKER_RANGE_SIZE;
+                let end = (start + PICKER_RANGE_SIZE).min(flag.episodes.len());
+                let episode_chips: Vec<El> = flag.episodes[start..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, episode)| {
+                        let index = start + offset;
+                        pholix_ui::tap_chip(
+                            &episode.name,
+                            Some(index) == self.episode_cursor.selected(),
+                            format!("episode-{index}"),
+                            theme,
+                            pholix_ui::Tap::Episode(index),
+                        )
+                    })
+                    .collect();
+                // 剧集标签按内容宽度换行：手机不挤压长剧名，电视也不会留下大片空白列。
+                body = body.child(row().w_full().flex_wrap().gap(8.0).children(episode_chips));
             }
-            let episode_chips: Vec<El> = flag
-                .episodes
-                .iter()
-                .enumerate()
-                .map(|(index, episode)| {
-                    pholix_ui::tap_chip(
-                        &episode.name,
-                        Some(index) == self.episode_cursor.selected(),
-                        format!("episode-{index}"),
-                        theme,
-                        pholix_ui::Tap::Episode(index),
-                    )
-                })
-                .collect();
-            // 剧集标签按内容宽度换行：手机不挤压长剧名，电视也不会留下大片空白列。
-            body = body.child(row().w_full().flex_wrap().gap(8.0).children(episode_chips));
         }
         if self.flags.len() > 1 {
             body = body.child(
@@ -1778,6 +1807,40 @@ mod tests {
         assert_eq!(names, ["线路A", "线路A", "线路A", "线路B", "线路C"]);
         assert_eq!(detail.flag_label(2), "线路A · 丙站");
         assert_eq!(detail.flag_label(4), "线路C · 乙站");
+    }
+
+    #[test]
+    fn long_series_pages_episodes_on_the_detail_page() {
+        let episodes: Vec<String> = (1..=40)
+            .map(|index| format!("第{index}集$https://a/{index}.m3u8"))
+            .collect();
+        let detail = DetailState::new(Vod {
+            vod_id: "a".to_owned(),
+            vod_name: "长剧".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: episodes.join("#"),
+            ..Vod::default()
+        });
+        let mut rt = rune::Runtime::new(
+            detail,
+            |state: &DetailState, _cx: &mut rune::Cx<DetailState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("detail-ranges").is_some(), "长剧集出范围分页");
+        assert!(rt.find("episode-range-1").is_some());
+        assert!(rt.find("episode-0").is_some());
+        assert!(rt.find("episode-29").is_some());
+        assert!(rt.find("episode-30").is_none(), "第二页剧集不在首屏铺开");
+        assert!(rt.state.select_episode_range(1));
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.find("episode-30").is_some());
+        assert!(rt.find("episode-39").is_some());
+        assert!(rt.find("episode-0").is_none());
     }
 
     #[test]

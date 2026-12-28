@@ -96,6 +96,8 @@ pub struct HistoryRecord {
     pub vod_name: Option<String>,
     pub vod_flag: Option<String>,
     pub vod_remarks: Option<String>,
+    /// 上次看到的剧集名（如「第2集」）；续播卡片副标题用。
+    pub episode_name: Option<String>,
     pub episode_url: Option<String>,
     pub rev_sort: bool,
     pub rev_play: bool,
@@ -121,6 +123,7 @@ impl Default for HistoryRecord {
             vod_name: None,
             vod_flag: None,
             vod_remarks: None,
+            episode_name: None,
             episode_url: None,
             rev_sort: false,
             rev_play: false,

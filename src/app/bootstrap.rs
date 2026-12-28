@@ -1211,6 +1211,9 @@ impl AppState {
             _ => Screen::Home,
         };
         self.screen = next;
+        if self.screen == Screen::Me {
+            self.sync_me_summary();
+        }
         if self.screen == Screen::Home {
             if pholix_ui::responsive::uses_leanback_nav() {
                 self.home_menu = Some(0);

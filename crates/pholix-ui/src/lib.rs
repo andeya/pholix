@@ -775,6 +775,69 @@ mod tests {
             "无封面时不生成封面节点（沿用列表测试的约定）"
         );
     }
+
+    #[test]
+    fn resume_card_shows_progress_and_subtitle() {
+        use rune::{Env, Runtime};
+        struct Card;
+        let mut rt = Runtime::new(
+            Card,
+            |_: &Card, _cx: &mut rune::Cx<Card>| {
+                let theme = pholix_ui_theme(true);
+                col().w_full().child(resume_card(
+                    ResumeCard {
+                        title: "示例影片",
+                        subtitle: "第2集 · 剩余 12 分钟",
+                        progress: 0.4,
+                        cover: None,
+                        width: None,
+                    },
+                    false,
+                    "resume-0".to_owned(),
+                    &theme,
+                    Tap::HomeHistory(0),
+                ))
+            },
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in [
+            "resume-0",
+            "resume-0-title",
+            "resume-0-subtitle",
+            "resume-0-progress",
+        ] {
+            assert!(rt.find(key).is_some(), "续播卡片应渲染 {key}");
+        }
+        assert!(rt.find("resume-0-cover").is_none(), "无封面时不留封面节点");
+        // 没有进度时不画进度条。
+        let mut rt = Runtime::new(
+            Card,
+            |_: &Card, _cx: &mut rune::Cx<Card>| {
+                let theme = pholix_ui_theme(true);
+                col().w_full().child(resume_card(
+                    ResumeCard {
+                        title: "示例影片",
+                        subtitle: "",
+                        progress: 0.0,
+                        cover: None,
+                        width: None,
+                    },
+                    true,
+                    "resume-1".to_owned(),
+                    &theme,
+                    Tap::HomeHistory(1),
+                ))
+            },
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("resume-1").is_some());
+        assert!(rt.find("resume-1-subtitle").is_none());
+        assert!(rt.find("resume-1-progress").is_none(), "无进度不画进度条");
+    }
 }
 
 /// 非 TV 平台主导航目标（桌面侧栏/手机底部导航共用）。
@@ -1732,6 +1795,141 @@ pub fn poster_card(
         theme,
         tap,
     )
+}
+
+/// 续播卡片字段：16:9 横图、标题、剧集/剩余时长副标题与观看进度。
+#[derive(Debug, Clone, Copy)]
+pub struct ResumeCard<'a> {
+    /// 片名。
+    pub title: &'a str,
+    /// 副标题（剧集与剩余时长，如「第2集 · 剩余 12 分钟」）。
+    pub subtitle: &'a str,
+    /// 观看进度 0..1；不大于 0 时不画进度条。
+    pub progress: f32,
+    /// 封面图；缺失时用渐变占位。
+    pub cover: Option<&'a rune::Image>,
+    /// 卡片宽度；缺省按设备档位（手机 248 / 桌面 300）。
+    pub width: Option<f32>,
+}
+
+/// 续播卡片：16:9 横图铺满，底部渐变压暗放标题与副标题，底边一条观看进度条。
+///
+/// 与竖版海报卡区分开：首页「继续观看」和历史页都用它，一眼知道看到哪儿、还差多久。
+#[must_use]
+pub fn resume_card(
+    card: ResumeCard<'_>,
+    selected: bool,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let pal = theme.tv();
+    let width = card
+        .width
+        .unwrap_or(if responsive::current().uses_bottom_nav() {
+            248.0
+        } else {
+            300.0
+        });
+    let height = width * 9.0 / 16.0;
+    let cover = match card.cover {
+        Some(image) => el()
+            .key(format!("{key}-cover"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .radius(tv::RADIUS_CARD)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        None => el()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .radius(tv::RADIUS_CARD)
+            .gradient(
+                Color::srgb_u8(0x36, 0x3d, 0x4d),
+                Color::srgb_u8(0x14, 0x17, 0x20),
+            )
+            .center()
+            .child(
+                text("▶".to_owned())
+                    .font(rune::TextStyle::new(32.0, 600.0))
+                    .color(Color::WHITE.alpha(0.82)),
+            ),
+    };
+    let mut footer = col()
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .justify_end()
+        .px(12.0)
+        .pb(10.0)
+        .gap(2.0)
+        .child(
+            text(card.title.to_owned())
+                .key(format!("{key}-title"))
+                .w_full()
+                .font(rune::TextStyle::new(15.0, 700.0))
+                .color(Color::WHITE)
+                .max_lines(1),
+        );
+    if !card.subtitle.is_empty() {
+        footer = footer.child(
+            text(card.subtitle.to_owned())
+                .key(format!("{key}-subtitle"))
+                .w_full()
+                .font(tv::label_style())
+                .color(Color::WHITE.alpha(0.78))
+                .max_lines(1),
+        );
+    }
+    if card.progress > 0.0 {
+        let progress = card.progress.clamp(0.0, 1.0);
+        footer = footer.child(
+            row()
+                .key(format!("{key}-progress"))
+                .w_full()
+                .h(3.0)
+                .radius(1.5)
+                .fill(Color::WHITE.alpha(0.28))
+                .child(
+                    row()
+                        .h_full()
+                        .w_frac(progress)
+                        .radius(1.5)
+                        .fill(pal.primary),
+                ),
+        );
+    }
+    let label = if card.subtitle.is_empty() {
+        card.title.to_owned()
+    } else {
+        format!("{} {}", card.title, card.subtitle)
+    };
+    el().key(key.clone())
+        .w(width)
+        .radius(tv::RADIUS_CARD)
+        .hover(pal.fill_hover)
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .role("button")
+        .label(label)
+        .on_press(theme.press(tap))
+        .child(
+            el().key(format!("{key}-frame"))
+                .w_full()
+                .h(height)
+                .radius(tv::RADIUS_CARD)
+                .fill(pal.fill_normal)
+                .child(cover)
+                .child(
+                    el().key(format!("{key}-scrim"))
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .radius(tv::RADIUS_CARD)
+                        .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
+                )
+                .child(footer),
+        )
 }
 
 /// 封面角标：半透明底 + 白字单行。

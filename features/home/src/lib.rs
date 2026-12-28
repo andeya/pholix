@@ -11,12 +11,14 @@ use rune::{El, col, el, row, text};
 pub const HOME_MENU_ITEMS: usize = 3;
 
 /// 首页最近观看条目的显示数据；记录读取由宿主完成。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HistoryPreview {
     /// 片名。
     pub name: String,
-    /// 进度/备注角标（如 `00:30`）。
+    /// 副标题：剧集与剩余时长（如「第2集 · 剩余 12 分钟」）。
     pub remark: String,
+    /// 观看进度 0..1；不大于 0 时不画进度条。
+    pub progress: f32,
 }
 
 /// 货架海报的显示数据。
@@ -738,13 +740,13 @@ fn home_tab(
 fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
     let mut strip = row().key("home-history").w_full().gap(16.0).scroll_x();
     for (index, item) in state.history.iter().enumerate() {
-        strip = strip.child(pholix_ui::vod_card(
-            pholix_ui::PosterCard {
+        strip = strip.child(pholix_ui::resume_card(
+            pholix_ui::ResumeCard {
                 title: &item.name,
-                remark: Some(&item.remark),
-                year: None,
-                site: None,
+                subtitle: &item.remark,
+                progress: item.progress,
                 cover: state.history_covers.get(index).and_then(Option::as_ref),
+                width: None,
             },
             false,
             format!("home-history-{index}"),
@@ -1100,7 +1102,8 @@ mod tests {
         home.freeze_clock();
         home.set_history(vec![HistoryPreview {
             name: "示例影片".to_owned(),
-            remark: "00:30".to_owned(),
+            remark: "第2集 · 剩余 12 分钟".to_owned(),
+            progress: 0.35,
         }]);
         assert_eq!(home.clock(), Some("09:20"));
         assert!(home.clock_frozen());
@@ -1125,7 +1128,8 @@ mod tests {
         let mut home = HomeState::new(Vec::new());
         home.set_history(vec![HistoryPreview {
             name: "示例影片".to_owned(),
-            remark: "00:30".to_owned(),
+            remark: "第2集 · 剩余 12 分钟".to_owned(),
+            progress: 0.35,
         }]);
         let cover = rune::ImageCache::new(Arc::new(|| {})).load(PNG);
         assert!(home.set_history_cover(0, cover));

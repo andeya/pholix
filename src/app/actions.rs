@@ -225,7 +225,20 @@ impl AppState {
         self.error = None;
         self.home_menu = None;
         self.screen = Screen::Me;
+        self.sync_me_summary();
         true
+    }
+    /// 刷新「我的」页入口摘要：近 60 天历史数、收藏总数与启用内容源数。
+    pub(crate) fn sync_me_summary(&mut self) {
+        let history = self.history_db.recent().map_or(0, |records| records.len());
+        let favorites = self.history_db.keeps(0).map_or(0, |records| records.len())
+            + self.history_db.keeps(1).map_or(0, |records| records.len());
+        let sources = self.home.sites().len();
+        self.me.set_summary(pholix_feature_me::MeSummary {
+            history,
+            favorites,
+            sources,
+        });
     }
     /// 激活「我的」页当前入口。
     pub(crate) fn activate_me(&mut self) -> bool {
@@ -1012,7 +1025,8 @@ impl AppState {
                     .clone()
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| pholix_ui::t!("history.unknown").to_owned()),
-                remark: format_seconds(record.position / 1000),
+                remark: super::library::history_subtitle(record),
+                progress: super::library::history_progress(record),
             })
             .collect();
         self.home.set_history(previews);
