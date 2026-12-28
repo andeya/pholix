@@ -6001,10 +6001,22 @@ fn scrub_line_marks_position_and_clocks_time() {
 #[test]
 fn drag_volume_maps_height_to_zero_through_one() {
     assert!((drag_volume_target(0.5, 0.0, 400.0) - 0.5).abs() < f32::EPSILON);
-    assert!((drag_volume_target(0.5, 100.0, 400.0) - 0.25).abs() < f32::EPSILON);
+    assert!(
+        (drag_volume_target(0.5, 100.0, 400.0) - 0.0).abs() < f32::EPSILON,
+        "半屏满幅：下滑半个高度见底"
+    );
     assert!((drag_volume_target(0.5, -400.0, 400.0) - 1.0).abs() < f32::EPSILON);
     assert!((drag_volume_target(0.5, 400.0, 400.0) - 0.0).abs() < f32::EPSILON);
     assert!((drag_volume_target(0.5, 10.0, 0.0) - 0.5).abs() < f32::EPSILON);
+}
+
+#[test]
+fn drag_brightness_maps_height_like_volume() {
+    assert!((drag_brightness_target(1.0, 0.0, 400.0) - 1.0).abs() < f32::EPSILON);
+    assert!((drag_brightness_target(1.0, 100.0, 400.0) - 0.5).abs() < f32::EPSILON);
+    assert!((drag_brightness_target(0.5, -100.0, 400.0) - 1.0).abs() < f32::EPSILON);
+    assert!((drag_brightness_target(0.5, 400.0, 400.0) - 0.0).abs() < f32::EPSILON);
+    assert!((drag_brightness_target(0.5, 10.0, 0.0) - 0.5).abs() < f32::EPSILON);
 }
 
 #[test]
@@ -10351,6 +10363,282 @@ fn media_session_updates_ignore_position_drift_but_detect_state_changes() {
         ..base.clone()
     };
     assert!(now_playing_changed(&base, &no_next));
+}
+
+#[test]
+fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.state.media.as_ref().unwrap().pause();
+    rt.frame(0.05);
+    let before = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    rt.touch(1, TouchPhase::Started, 300.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 520.0, 300.0, 0.02);
+    rt.frame(0.03);
+    assert!(rt.find("player-hud-seek").is_some(), "拖动中显示快进 HUD");
+    rt.touch(1, TouchPhase::Ended, 520.0, 300.0, 0.04);
+    rt.frame(0.05);
+    let after = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    assert!(after > before + 0.1, "右滑快进，实际 {before} -> {after}");
+    assert!(rt.find("player-hud-seek").is_none(), "松手后 HUD 消失");
+    assert_eq!(rt.state.drag_axis, None);
+    assert_eq!(rt.state.seek_preview, None);
+}
+
+#[test]
+fn left_side_vertical_drag_adjusts_brightness_without_touching_volume() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    let volume_before = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(1.0);
+    rt.touch(1, TouchPhase::Started, 200.0, 200.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 200.0, 320.0, 0.02);
+    rt.frame(0.03);
+    assert!(
+        rt.find("player-hud-brightness").is_some(),
+        "左半屏上下滑显示亮度 HUD"
+    );
+    assert!(rt.state.player_brightness < 0.95, "下滑降低亮度");
+    rt.touch(1, TouchPhase::Ended, 200.0, 320.0, 0.04);
+    rt.frame(0.05);
+    assert!(
+        rt.find("player-hud-brightness").is_none(),
+        "松手后亮度 HUD 消失"
+    );
+    assert!(
+        rt.find("player-brightness-dim").is_some(),
+        "亮度降低后画面盖一层黑色遮罩"
+    );
+    let volume_after = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(1.0);
+    assert!(
+        (volume_before - volume_after).abs() < 1e-6,
+        "左半屏手势不改音量"
+    );
+}
+
+#[test]
+fn right_side_vertical_drag_shows_volume_hud_and_keeps_brightness() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.touch(1, TouchPhase::Started, 760.0, 200.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 760.0, 320.0, 0.02);
+    rt.frame(0.03);
+    assert!(
+        rt.find("player-hud-volume").is_some(),
+        "右半屏下滑显示音量 HUD"
+    );
+    let volume = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(1.0);
+    assert!(volume < 0.95, "右半屏下滑降低音量，实际 {volume}");
+    assert!(
+        (rt.state.player_brightness - 1.0).abs() < 1e-6,
+        "右半屏手势不改亮度"
+    );
+    rt.touch(1, TouchPhase::Ended, 760.0, 320.0, 0.04);
+    rt.frame(0.05);
+    assert!(
+        rt.find("player-hud-volume").is_none(),
+        "松手后音量 HUD 消失"
+    );
+}
+
+#[test]
+fn long_pressing_the_picture_speeds_up_until_release() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.pointer_down(480.0, 300.0);
+    rt.frame(0.7);
+    let rate = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::rate)
+        .unwrap_or(0.0);
+    assert!((rate - 2.0).abs() < 0.01, "长按加速到 2x，实际 {rate}");
+    assert!(rt.find("player-hud-speed").is_some(), "加速中显示倍速 HUD");
+    rt.pointer_up(480.0, 300.0);
+    rt.frame(0.05);
+    let rate = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::rate)
+        .unwrap_or(0.0);
+    assert!((rate - 1.0).abs() < 0.01, "松手恢复原倍速，实际 {rate}");
+    assert!(rt.find("player-hud-speed").is_none());
+}
+
+#[test]
+fn double_tapping_the_picture_toggles_fullscreen() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(!rt.state.player_fullscreen);
+    rt.click("player-video");
+    rt.click("player-video");
+    rt.frame(0.1);
+    assert!(rt.state.player_fullscreen, "双击画面进入全屏");
+}
+
+#[test]
+fn locking_the_player_hides_controls_and_ignores_gestures() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-lock");
+    rt.frame(0.1);
+    assert!(rt.state.player_locked);
+    assert!(rt.find("player-topbar").is_none(), "锁屏后顶栏隐藏");
+    assert!(rt.find("player-controls-row").is_none(), "锁屏后底栏隐藏");
+    assert!(rt.find("player-lock-bar").is_some(), "只剩右上角解锁按钮");
+    let volume = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(1.0);
+    rt.touch(1, TouchPhase::Started, 760.0, 200.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 760.0, 320.0, 0.02);
+    rt.touch(1, TouchPhase::Ended, 760.0, 320.0, 0.04);
+    rt.frame(0.05);
+    let volume_after = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(1.0);
+    assert!((volume - volume_after).abs() < 1e-6, "锁屏时忽略音量手势");
+    assert!(
+        (rt.state.player_brightness - 1.0).abs() < 1e-6,
+        "锁屏时忽略亮度手势"
+    );
+    rt.click("player-lock");
+    rt.frame(0.1);
+    assert!(!rt.state.player_locked, "再点解锁");
+    assert!(rt.find("player-topbar").is_some(), "解锁后顶栏恢复");
+}
+
+#[test]
+fn rotating_the_player_turns_the_picture_on_desktop() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-rotate");
+    rt.frame(0.1);
+    assert_eq!(rt.state.player_rotation, 1, "桌面端旋转画面 90°");
+    rt.click("player-rotate");
+    rt.frame(0.2);
+    assert_eq!(rt.state.player_rotation, 2, "再点继续旋转");
+    assert!(rt.find("player-video").is_some(), "旋转后画面仍在");
+}
+
+#[test]
+fn player_topbar_favorite_toggles_the_current_work() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let vod = Vod {
+        vod_id: "100".to_owned(),
+        vod_name: "测试电影".to_owned(),
+        ..Vod::default()
+    };
+    let key = pholix_core::browse::work_key(&vod);
+    let mut state = AppState {
+        screen: Screen::Player,
+        current_site: Some(site.clone()),
+        detail: Some(DetailState::new(vod)),
+        history_key: key.clone(),
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-favorite").is_some(),
+        "播放页右上角有收藏星标"
+    );
+    rt.click("player-favorite");
+    rt.frame(0.1);
+    assert!(rt.state.history_db.is_favorite(&key), "点星标写入收藏");
+    assert!(rt.state.player_favorite, "播放页星标状态同步");
+    assert!(
+        rt.state
+            .detail
+            .as_ref()
+            .is_some_and(DetailState::is_favorite)
+    );
+    rt.click("player-favorite");
+    rt.frame(0.2);
+    assert!(!rt.state.history_db.is_favorite(&key), "再点取消收藏");
+    assert!(!rt.state.player_favorite);
 }
 
 #[test]

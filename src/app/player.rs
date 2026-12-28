@@ -301,6 +301,10 @@ impl AppState {
             self.load_danmaku(source);
             self.start_danmaku_search();
         }
+        self.player_speed_hold = None;
+        self.player_favorite = !self.player_from_live
+            && !self.history_key.is_empty()
+            && self.history_db.is_favorite(&self.history_key);
         self.media = Some(clip);
         self.error = None;
     }
@@ -976,4 +980,109 @@ impl AppState {
         }
         self.play_selected()
     }
+    /// 播放页右上角五角星：收藏/取消收藏当前播放的作品。
+    pub(crate) fn toggle_player_favorite(&mut self) -> bool {
+        if self.player_from_live || self.history_key.is_empty() {
+            return false;
+        }
+        let key = self.history_key.clone();
+        if let Some(detail) = self.detail.as_ref()
+            && pholix_core::browse::work_key(detail.vod()) == key
+        {
+            let vod = detail.vod().clone();
+            let site = self.current_site.clone();
+            return self.toggle_vod_favorite(&vod, site.as_ref()).is_some();
+        }
+        let Some(record) = self.history_db.load(&key) else {
+            return false;
+        };
+        let vod = pholix_core::model::Vod {
+            vod_id: record.vod_id.clone().unwrap_or_default(),
+            vod_name: record.vod_name.clone().unwrap_or_default(),
+            vod_pic: record.vod_pic.clone().unwrap_or_default(),
+            vod_year: record.vod_year.clone().unwrap_or_default(),
+            type_name: record.type_name.clone().unwrap_or_default(),
+            ..pholix_core::model::Vod::default()
+        };
+        if vod.vod_id.is_empty() || vod.vod_name.is_empty() {
+            return false;
+        }
+        let site = self.current_site.clone();
+        self.toggle_vod_favorite(&vod, site.as_ref()).is_some()
+    }
+    /// 播放页锁屏：锁定后隐藏控件并忽略画面手势，只留右上角解锁按钮。
+    pub(crate) fn toggle_player_lock(&mut self, tx: &mut Tx) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        self.player_locked = !self.player_locked;
+        self.player_more = false;
+        self.player_volume_open = false;
+        if self.player_locked {
+            self.player_controls_visible = false;
+        } else {
+            self.note_player_interaction();
+        }
+        tx.request_poll();
+        true
+    }
+    /// 播放页右上角旋转：iOS 改系统支持方向，Android 请求 Activity 方向，桌面/Web 旋转画面 90°。
+    pub(crate) fn rotate_player(&mut self, tx: &mut Tx) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        self.note_player_interaction();
+        let (width, height) = rune::memo::window_size().unwrap_or((960.0, 600.0));
+        let landscape = width <= height;
+        if cfg!(target_os = "ios") {
+            self.player_landscape = Some(landscape);
+            let orientations = if landscape {
+                rune::Orientations::LANDSCAPE
+            } else {
+                rune::Orientations::PORTRAIT
+            };
+            tx.set_system_chrome(rune::SystemChrome::new().orientations(orientations));
+        } else if cfg!(target_os = "android") {
+            self.player_landscape = Some(landscape);
+            if pholix_platform::orientation::set_landscape(Some(landscape)).is_err() {
+                return false;
+            }
+        } else {
+            self.player_rotation = (self.player_rotation + 1) % 4;
+        }
+        tx.request_poll();
+        true
+    }
+    /// 离开播放页：清掉锁屏、长按倍速、亮度、旋转与拖动预览，并恢复系统方向；返回是否有改动。
+    pub(crate) fn reset_player_overlays(&mut self, tx: &mut Tx) -> bool {
+        let dirty = self.player_locked
+            || self.player_speed_hold.is_some()
+            || (self.player_brightness - 1.0).abs() > f32::EPSILON
+            || self.player_rotation != 0
+            || self.player_landscape.is_some()
+            || self.drag_axis.is_some()
+            || self.seek_preview.is_some();
+        self.player_locked = false;
+        self.player_speed_hold = None;
+        self.player_brightness = 1.0;
+        self.player_rotation = 0;
+        self.drag_axis = None;
+        self.seek_preview = None;
+        if self.player_landscape.take().is_some() {
+            restore_system_orientation(tx);
+        }
+        dirty
+    }
+}
+
+/// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。
+#[cfg(target_os = "ios")]
+fn restore_system_orientation(tx: &mut Tx) {
+    tx.set_system_chrome(rune::SystemChrome::new());
+}
+
+#[cfg(not(target_os = "ios"))]
+fn restore_system_orientation(_tx: &mut Tx) {
+    #[cfg(target_os = "android")]
+    let _ = pholix_platform::orientation::set_landscape(None);
 }

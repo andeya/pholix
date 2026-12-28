@@ -171,12 +171,24 @@ pub(crate) fn clock(seconds: f64) -> String {
     }
 }
 
-/// 垂直拖动换算的音量：满高为 0..1。
+/// 长按画面加速的临时倍速（ `.LONG_PRESS` 默认 2.0）。
+pub(crate) const HOLD_SPEED_RATE: f32 = 2.0;
+
+/// 垂直拖动换算的音量：半屏满幅（ `` 的
+/// `deltaY * 2 / height`；向上拖增大）。
 pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
     if height <= 0.0 {
         return start;
     }
-    (start - dy / height).clamp(0.0, 1.0)
+    (start - dy * 2.0 / height).clamp(0.0, 1.0)
+}
+
+/// 垂直拖动换算的画面亮度：半屏满幅（ ``；向上拖变亮）。
+pub(crate) fn drag_brightness_target(start: f32, dy: f32, height: f32) -> f32 {
+    if height <= 0.0 {
+        return start;
+    }
+    (start - dy * 2.0 / height).clamp(0.0, 1.0)
 }
 
 /// 播放页拖动：水平快进/快退（松手才 seek），垂直调音量。

@@ -30,11 +30,14 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
     dirty |= poll_library_undo(state);
     dirty |= poll_data_transfer(state, tx);
-    if state.screen != Screen::Player && state.player_fullscreen {
-        state.player_fullscreen = false;
-        state.player_dock_hover = false;
-        tx.set_full_screen(false);
-        dirty = true;
+    if state.screen != Screen::Player {
+        if state.player_fullscreen {
+            state.player_fullscreen = false;
+            state.player_dock_hover = false;
+            tx.set_full_screen(false);
+            dirty = true;
+        }
+        dirty |= state.reset_player_overlays(tx);
     }
     dirty |= poll_services(state, tx);
     dirty |= poll_web_page(state);
@@ -123,6 +126,8 @@ fn poll_tap(state: &mut AppState, tap: pholix_ui::Tap, tx: &mut Tx) -> bool {
         (Screen::Web, pholix_ui::Tap::WebExternal) => state.open_external_web(tx),
         (Screen::Update, pholix_ui::Tap::UpdateConfirm) => state.update_confirm(tx),
         (Screen::Update, pholix_ui::Tap::UpdateCancel) => state.update_cancel(),
+        (Screen::Player, pholix_ui::Tap::PlayerRotate) => state.rotate_player(tx),
+        (Screen::Player, pholix_ui::Tap::PlayerLock) => state.toggle_player_lock(tx),
         (Screen::Dialog, pholix_ui::Tap::DialogCopy) => {
             if let Some(dialog) = state.dialog.as_mut() {
                 dialog.copy_message(tx);

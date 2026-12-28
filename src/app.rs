@@ -399,6 +399,18 @@ pub struct AppState {
     player_volume_open: bool,
     /// 播放页是否全屏：非全屏控制栏常显，全屏浮层才按空闲自动隐藏。
     player_fullscreen: bool,
+    /// 播放页锁屏：隐藏控制栏并忽略画面手势，只留解锁按钮（ ``）。
+    player_locked: bool,
+    /// 播放画面亮度 0..1（手势左半屏上下滑调节；以遮罩压暗，跨平台一致）。
+    player_brightness: f32,
+    /// 当前作品是否已收藏（播放页右上角五角星状态）。
+    player_favorite: bool,
+    /// 长按画面加速前保存的倍速；`Some` 表示正在按住加速。
+    player_speed_hold: Option<f32>,
+    /// 桌面/Web 的画面旋转档位（0..3，每档 90°）；移动端改走系统屏幕方向。
+    player_rotation: u8,
+    /// 移动端请求的横竖屏：`Some(true)` 横屏，`Some(false)` 竖屏，`None` 未改过。
+    player_landscape: Option<bool>,
     /// 鼠标是否悬停在播放页底栏上：全屏时悬停期间不自动隐藏。
     player_dock_hover: bool,
     /// 当前作品除主来源外的其它来源：详情页用来聚合多来源线路。
@@ -623,6 +635,7 @@ pub struct AppState {
     drag_axis: Option<DragAxis>,
     drag_start_time: f64,
     drag_start_volume: f32,
+    drag_start_brightness: f32,
     seek_preview: Option<f64>,
     scrub_preview: Option<f64>,
     cast: CastState,
@@ -676,10 +689,11 @@ pub(crate) struct DialogRequest {
     session: Option<DialogSession>,
 }
 
-/// 播放页拖动方向：一次手势只认一个轴。
+/// 播放页拖动方向：一次手势只认一个轴（水平快进/快退，左半屏亮度，右半屏音量）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragAxis {
     Seek,
+    Brightness,
     Volume,
 }
 

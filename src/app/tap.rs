@@ -406,6 +406,7 @@ impl AppState {
                 self.note_player_interaction();
                 true
             }
+            pholix_ui::Tap::PlayerFavorite => self.toggle_player_favorite(),
             _ => false,
         }
     }

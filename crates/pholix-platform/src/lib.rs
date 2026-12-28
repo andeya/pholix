@@ -5,6 +5,7 @@ pub mod android;
 pub mod audio;
 pub mod media_session;
 pub mod notify;
+pub mod orientation;
 
 pub mod update;
 pub mod webview;

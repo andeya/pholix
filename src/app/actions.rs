@@ -1531,6 +1531,9 @@ impl AppState {
         {
             detail.set_favorite(favorite);
         }
+        if self.history_key == key {
+            self.player_favorite = favorite;
+        }
         self.sync_card_favorites();
         Some(favorite)
     }
