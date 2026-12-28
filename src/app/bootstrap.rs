@@ -99,6 +99,8 @@ impl AppState {
             sniff_resume: None,
             player_controls_visible: true,
             player_controls_at: -1.0,
+            now_playing: None,
+            now_playing_at: 0.0,
             pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),

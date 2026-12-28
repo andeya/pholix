@@ -22,6 +22,7 @@ pub(crate) fn setup(state: &mut AppState, waker: Waker) {
     let guarded: Waker = Arc::new(move || {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner()));
     });
+    pholix_platform::media_session::set_waker(guarded.clone());
     state.wake = Wake(Some(guarded));
 }
 

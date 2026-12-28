@@ -52,6 +52,7 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= state.refresh_player_controls(now);
     dirty |= poll_tick(state, now);
     dirty |= poll_playback(state, now, tx);
+    dirty |= poll_media_session(state, now);
     dirty |= poll_live_wait(state);
     dirty
 }

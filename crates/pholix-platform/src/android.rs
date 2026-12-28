@@ -44,7 +44,7 @@ pub fn install_package(path: &Path) -> Result<(), PlatformError> {
 }
 
 #[cfg(target_os = "android")]
-mod imp {
+pub(crate) mod imp {
     #![allow(unsafe_code, reason = "Android 宿主能力只能经 JNI 取得")]
 
     use std::fmt;
@@ -67,7 +67,7 @@ mod imp {
     static VM: LazyLock<Result<JavaVM, PlatformError>> = LazyLock::new(create_vm);
 
     /// JNI 调用与本地 IO 的统一错误。
-    pub(super) enum BridgeError {
+    pub(crate) enum BridgeError {
         Jni(jni::errors::Error),
         Io(std::io::Error),
         Message(String),
@@ -95,7 +95,7 @@ mod imp {
         }
     }
 
-    fn vm() -> Result<&'static JavaVM, BridgeError> {
+    pub(crate) fn vm() -> Result<&'static JavaVM, BridgeError> {
         match &*VM {
             Ok(vm) => Ok(vm),
             Err(message) => Err(BridgeError::Message(message.message().to_owned())),
@@ -118,7 +118,9 @@ mod imp {
     }
 
     /// `ActivityThread.currentActivityThread().getApplication()`。
-    fn application<'local>(env: &mut JNIEnv<'local>) -> Result<JObject<'local>, BridgeError> {
+    pub(crate) fn application<'local>(
+        env: &mut JNIEnv<'local>,
+    ) -> Result<JObject<'local>, BridgeError> {
         let thread = env
             .call_static_method(
                 "android/app/ActivityThread",

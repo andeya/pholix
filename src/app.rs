@@ -27,6 +27,7 @@ mod fonts;
 mod keys;
 mod library;
 mod live;
+mod media_session;
 mod open_url;
 mod playback;
 mod player;
@@ -54,6 +55,7 @@ pub(crate) use data_transfer::*;
 pub(crate) use dialog_state::*;
 pub(crate) use fonts::*;
 pub(crate) use live::*;
+pub(crate) use media_session::*;
 pub(crate) use open_url::*;
 pub(crate) use playback::*;
 pub(crate) use setup::*;
@@ -461,6 +463,10 @@ pub struct AppState {
     player_controls_visible: bool,
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
     player_controls_at: f64,
+    /// 已同步给系统媒体会话的播放状态；`None` 表示当前没有活跃会话。
+    now_playing: Option<pholix_platform::media_session::NowPlaying>,
+    /// 上次同步系统媒体会话的时间（秒）。
+    now_playing_at: f64,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
     pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。

@@ -21,6 +21,19 @@ pholix-playback = { path = "../pholix-playback" }
 jni = "0.21"
 rune-core = { workspace = true }
 
+# 系统媒体会话（Now Playing / 锁屏 / 媒体键）直接调各平台框架：Apple 走 Objective-C 绑定。
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSObject", "NSString"] }
+objc2-media-player = { version = "0.3", default-features = false, features = ["MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "block2"] }
+
+# Web 走 `navigator.mediaSession`（浏览器媒体控件）；web-sys 的 MediaSession 绑定要求
+# unstable cfg，这里用 js-sys 直接调同一组标准 API。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
 # 系统 WebView 后端（wry）：macOS/Windows/Linux/iOS 用 `build_as_child` 子视图，
 # Android 走 wry 的 Android 通道（Kotlin 胶水在 packaging/android/kotlin，见 src/webview.rs）。
 # 平台集合的唯一来源是 `pholix-webview` 的 `system_webview!`，这里须与之保持一致。

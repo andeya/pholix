@@ -10249,3 +10249,87 @@ fn data_transfer_rows_open_save_and_open_dialogs() {
         "导入成功写日志"
     );
 }
+
+#[test]
+fn media_session_commands_control_the_player() {
+    use pholix_platform::media_session::MediaCommand;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(apply_media_command(&mut state, MediaCommand::Pause));
+    let clip = state.media.as_ref().unwrap();
+    assert_ne!(
+        clip.state(),
+        rune::PlayerState::Playing,
+        "暂停命令后不再播放"
+    );
+    assert!(apply_media_command(&mut state, MediaCommand::Toggle));
+    assert!(apply_media_command(&mut state, MediaCommand::SeekTo(1_500)));
+    state.media = None;
+    assert!(
+        !apply_media_command(&mut state, MediaCommand::Play),
+        "没有播放器时命令不生效"
+    );
+}
+
+#[test]
+fn media_session_tracks_episode_availability_and_clears_on_leave() {
+    use pholix_core::model::Vod;
+    let mut state = AppState {
+        screen: Screen::Detail,
+        detail: Some(DetailState::new(Vod {
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8#第2集$https://example.com/2.m3u8"
+                .to_owned(),
+            ..Vod::default()
+        })),
+        ..AppState::default()
+    };
+    assert!(state.play_selected());
+    let clip = state.media.as_ref().unwrap();
+    let desired = desired_now_playing(&state, clip);
+    assert_eq!(desired.title, "测试电影");
+    assert!(desired.can_next, "第 1 集之后还有第 2 集");
+    assert!(!desired.can_previous, "第 1 集没有上一集");
+
+    assert!(!sync_media_session(&mut state, 0.0));
+    assert!(state.now_playing.is_some(), "播放页会建立系统媒体会话");
+
+    assert!(state.step_episode(true));
+    let clip = state.media.as_ref().unwrap();
+    let desired = desired_now_playing(&state, clip);
+    assert!(!desired.can_next, "第 2 集是最后一集");
+    assert!(desired.can_previous, "第 2 集有上一集");
+
+    state.screen = Screen::Home;
+    assert!(!sync_media_session(&mut state, 1.0));
+    assert!(state.now_playing.is_none(), "离开播放页会清空系统媒体会话");
+}
+
+#[test]
+fn media_session_updates_ignore_position_drift_but_detect_state_changes() {
+    use pholix_platform::media_session::NowPlaying;
+    let base = NowPlaying {
+        title: "影片".to_owned(),
+        position_ms: 1_000,
+        ..NowPlaying::default()
+    };
+    let moved = NowPlaying {
+        position_ms: 5_000,
+        ..base.clone()
+    };
+    assert!(!now_playing_changed(&base, &moved));
+    let playing = NowPlaying {
+        playing: true,
+        ..base.clone()
+    };
+    assert!(now_playing_changed(&base, &playing));
+    let no_next = NowPlaying {
+        can_next: true,
+        ..base.clone()
+    };
+    assert!(now_playing_changed(&base, &no_next));
+}
