@@ -10267,6 +10267,20 @@ fn media_session_commands_control_the_player() {
     );
     assert!(apply_media_command(&mut state, MediaCommand::Toggle));
     assert!(apply_media_command(&mut state, MediaCommand::SeekTo(1_500)));
+    assert!(apply_media_command(
+        &mut state,
+        MediaCommand::SeekBy(-5_000)
+    ));
+    assert!(apply_media_command(
+        &mut state,
+        MediaCommand::SetVolume(0.4)
+    ));
+    let clip = state.media.as_ref().unwrap();
+    assert!(
+        (clip.volume() - 0.4).abs() < 1e-6,
+        "系统音量命令改播放器音量"
+    );
+    assert_eq!(state.settings.volume(), 40, "系统音量命令写回偏好");
     state.media = None;
     assert!(
         !apply_media_command(&mut state, MediaCommand::Play),

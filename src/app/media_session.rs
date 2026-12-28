@@ -67,6 +67,14 @@ pub(crate) fn apply_media_command(state: &mut AppState, command: MediaCommand) -
             }
             true
         }
+        MediaCommand::SeekBy(delta_ms) => state.seek_by(delta_ms as f64 / 1000.0),
+        MediaCommand::SetVolume(volume) => {
+            let changed = state.set_player_volume(volume);
+            if changed {
+                state.persist_volume();
+            }
+            changed
+        }
     }
 }
 

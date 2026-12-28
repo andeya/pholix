@@ -21,18 +21,31 @@ pholix-playback = { path = "../pholix-playback" }
 jni = "0.21"
 rune-core = { workspace = true }
 
-# 系统媒体会话（Now Playing / 锁屏 / 媒体键）直接调各平台框架：Apple 走 Objective-C 绑定。
+# 桌面与 Apple 的系统媒体会话统一走 souvlaki（macOS/iOS Now Playing、Windows SMTC、Linux MPRIS）；
+# Android 与 Web 不在 souvlaki 覆盖范围，由本 crate 自己实现。
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSObject", "NSString"] }
-objc2-media-player = { version = "0.3", default-features = false, features = ["MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "block2"] }
+souvlaki = { version = "0.9", default-features = false }
 
 # Web 走 `navigator.mediaSession`（浏览器媒体控件）；web-sys 的 MediaSession 绑定要求
 # unstable cfg，这里用 js-sys 直接调同一组标准 API。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+
+# Windows SMTC 需要窗口句柄（由 Win32 查找当前进程的主窗口）。
+[target.'cfg(target_os = "windows")'.dependencies]
+souvlaki = { version = "0.9", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+# Linux MPRIS：souvlaki 的纯 Rust zbus 后端（不拉 C libdbus）。
+[target.'cfg(target_os = "linux")'.dependencies]
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+
+# 测试里读回 macOS Now Playing 信息中心，核对 souvlaki 的写入结果。
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDictionary", "NSObject", "NSString"] }
+objc2-media-player = { version = "0.3", default-features = false, features = ["MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "block2"] }
 
 # 系统 WebView 后端（wry）：macOS/Windows/Linux/iOS 用 `build_as_child` 子视图，
 # Android 走 wry 的 Android 通道（Kotlin 胶水在 packaging/android/kotlin，见 src/webview.rs）。

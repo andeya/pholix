@@ -1,16 +1,22 @@
 //! 系统媒体会话：把当前播放同步到系统界面（Now Playing / 锁屏 / 浏览器媒体控件），
 //! 并把系统媒体键与远程控制命令回传给应用。
 //!
-//! - macOS / iOS：`MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`（Now Playing 与媒体键）。
+//! - macOS / iOS / Windows / Linux：经开源库 `souvlaki` 接入 Now Playing（macOS/iOS）、
+//!   SMTC（Windows）与 MPRIS（Linux，zbus 后端）。
 //! - Android：`android.media.session.MediaSession` 播报 `PlaybackState` / `Metadata`；
 //!   传输键回调需要 Java 子类，按 `docs/platform-matrix.md` 不做。
 //! - Web：`navigator.mediaSession`（浏览器媒体控件与媒体键）。
-//! - Windows / Linux：未实现，[`available`] 为假，其余函数为空操作。
+//! - 其它平台：[`available`] 为假，其余函数为空操作。
 
 #[cfg(target_os = "android")]
 mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-mod apple;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux"
+))]
+mod native;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -41,7 +47,7 @@ pub struct NowPlaying {
 }
 
 /// 系统媒体会话回传的控制命令。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MediaCommand {
     /// 开始播放。
     Play,
@@ -57,6 +63,10 @@ pub enum MediaCommand {
     Previous,
     /// 跳到指定位置（毫秒）。
     SeekTo(u64),
+    /// 相对当前位置跳转（毫秒，正数向前、负数向后）。
+    SeekBy(i64),
+    /// 设置音量（0.0–1.0）。
+    SetVolume(f32),
 }
 
 static COMMANDS: Mutex<VecDeque<MediaCommand>> = Mutex::new(VecDeque::new());
@@ -65,9 +75,14 @@ static WAKER: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 /// 当前平台是否有系统媒体会话实现。
 #[must_use]
 pub fn available() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux"
+    ))]
     {
-        apple::available()
+        native::available()
     }
     #[cfg(target_os = "android")]
     {
@@ -80,6 +95,8 @@ pub fn available() -> bool {
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
         target_os = "android",
         target_arch = "wasm32"
     )))]
@@ -90,8 +107,13 @@ pub fn available() -> bool {
 
 /// 把当前播放状态同步到系统媒体会话；不支持的平台为空操作。
 pub fn update(state: &NowPlaying) {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    apple::update(state);
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux"
+    ))]
+    native::update(state);
     #[cfg(target_os = "android")]
     android::update(state);
     #[cfg(target_arch = "wasm32")]
@@ -99,6 +121,8 @@ pub fn update(state: &NowPlaying) {
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
         target_os = "android",
         target_arch = "wasm32"
     )))]
@@ -109,8 +133,13 @@ pub fn update(state: &NowPlaying) {
 
 /// 结束当前系统媒体会话（清空 Now Playing、停用会话）；不支持的平台为空操作。
 pub fn clear() {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    apple::clear();
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux"
+    ))]
+    native::clear();
     #[cfg(target_os = "android")]
     android::clear();
     #[cfg(target_arch = "wasm32")]
@@ -131,8 +160,14 @@ pub fn set_waker(waker: Arc<dyn Fn() + Send + Sync>) {
     *WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
 }
 
-/// Apple / Web 实现共用的命令入队与唤醒（Android 没有传输键回调，不调用）。
-#[cfg(any(target_os = "macos", target_os = "ios", target_arch = "wasm32"))]
+/// souvlaki / Web 实现共用的命令入队与唤醒（Android 没有传输键回调，不调用）。
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+    target_arch = "wasm32"
+))]
 pub(crate) fn push_command(command: MediaCommand) {
     COMMANDS
         .lock()
@@ -146,7 +181,13 @@ pub(crate) fn push_command(command: MediaCommand) {
 
 #[cfg(all(
     test,
-    any(target_os = "macos", target_os = "ios", target_arch = "wasm32")
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
+        target_arch = "wasm32"
+    )
 ))]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
