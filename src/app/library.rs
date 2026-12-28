@@ -295,6 +295,34 @@ fn favorites_section_label(key: String, title: &str, theme: &pholix_ui::Theme) -
             .color(pal.ink_muted),
     )
 }
+/// 节目单行的时间状态：已结束弱化、正在播出强调、未开始常规。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EpgTone {
+    Ended,
+    Live,
+    Upcoming,
+}
+
+/// 按当前时间给节目行分类；结束时刻算已结束，开始时刻算正在播出。
+pub(crate) fn epg_tone(now_ms: i64, start_ms: i64, end_ms: i64) -> EpgTone {
+    if now_ms >= end_ms {
+        EpgTone::Ended
+    } else if now_ms >= start_ms {
+        EpgTone::Live
+    } else {
+        EpgTone::Upcoming
+    }
+}
+
+/// 节目行的整体不透明度：已结束降低存在感，选中行保留可读性。
+pub(crate) fn epg_row_opacity(tone: EpgTone, selected: bool) -> f32 {
+    match tone {
+        EpgTone::Ended if selected => 0.78,
+        EpgTone::Ended => 0.52,
+        _ => 1.0,
+    }
+}
+
 impl EpgState {
     pub(crate) fn selection_key(&self) -> Option<String> {
         self.cursor.selected().map(|index| format!("epg-{index}"))
@@ -416,17 +444,14 @@ impl EpgState {
             );
         }
         let mut body = col().key("epg").gap(6.0);
+        let pal = theme.tv();
         for (index, program) in self.rows.iter().enumerate() {
-            let status = if self.now_ms < program.start_ms {
-                pholix_ui::t!("epg.not_started")
-            } else if self.now_ms >= program.end_ms {
-                if self.catchup.is_some() {
-                    pholix_ui::t!("epg.catchup")
-                } else {
-                    pholix_ui::t!("epg.ended")
-                }
-            } else {
-                pholix_ui::t!("epg.live")
+            let tone = epg_tone(self.now_ms, program.start_ms, program.end_ms);
+            let status = match tone {
+                EpgTone::Upcoming => pholix_ui::t!("epg.not_started"),
+                EpgTone::Ended if self.catchup.is_some() => pholix_ui::t!("epg.catchup"),
+                EpgTone::Ended => pholix_ui::t!("epg.ended"),
+                EpgTone::Live => pholix_ui::t!("epg.live"),
             };
             let time = format!(
                 "{}–{}",
@@ -434,11 +459,27 @@ impl EpgState {
                 pholix_live::epg::format_clock(program.end_ms)
             );
             let selected = self.cursor.selected() == Some(index);
-            let pal = theme.tv();
-            let status_color = if self.now_ms >= program.start_ms && self.now_ms < program.end_ms {
-                pal.primary
+            let status_color = match tone {
+                EpgTone::Live => pal.primary,
+                EpgTone::Ended => pal.ink_faint,
+                EpgTone::Upcoming => pal.ink_muted,
+            };
+            let fill = if selected {
+                pal.fill_focus
+            } else if tone == EpgTone::Live {
+                pal.fill_active
             } else {
+                pal.fill_normal
+            };
+            let title_color = if tone == EpgTone::Ended {
                 pal.ink_muted
+            } else {
+                pal.ink
+            };
+            let status_style = if tone == EpgTone::Live {
+                rune::TextStyle::new(14.0, 700.0)
+            } else {
+                pholix_ui::tv::label_style()
             };
             body = body.child(
                 row()
@@ -449,7 +490,8 @@ impl EpgState {
                     .gap(16.0)
                     .items_center()
                     .radius(pholix_ui::tv::RADIUS_ITEM)
-                    .fill(pal.item_fill(selected))
+                    .fill(fill)
+                    .opacity(epg_row_opacity(tone, selected))
                     .border(
                         pholix_ui::tv::Palette::focus_width(selected),
                         pal.stroke_focus,
@@ -467,12 +509,12 @@ impl EpgState {
                             .grow(1.0)
                             .min_w(0.0)
                             .font(pholix_ui::tv::body_style())
-                            .color(pal.ink)
+                            .color(title_color)
                             .max_lines(1),
                     )
                     .child(
                         text(status.to_owned())
-                            .font(pholix_ui::tv::label_style())
+                            .font(status_style)
                             .color(status_color)
                             .max_lines(1),
                     )

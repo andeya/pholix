@@ -1661,6 +1661,23 @@ fn channel_epg_programs_replace_rows_and_keep_selection() {
 }
 
 #[test]
+fn epg_rows_dim_ended_programs_and_emphasize_live_ones() {
+    use super::library::{EpgTone, epg_row_opacity, epg_tone};
+    assert_eq!(epg_tone(100, 0, 100), EpgTone::Ended, "结束时刻算已结束");
+    assert_eq!(epg_tone(50, 0, 100), EpgTone::Live);
+    assert_eq!(epg_tone(0, 1, 100), EpgTone::Upcoming);
+    assert!(
+        epg_row_opacity(EpgTone::Ended, false) < epg_row_opacity(EpgTone::Ended, true),
+        "已结束行弱化，但选中行仍可读"
+    );
+    assert!(
+        epg_row_opacity(EpgTone::Ended, true) < epg_row_opacity(EpgTone::Live, false),
+        "正在播出的行保持满亮度"
+    );
+    assert_eq!(epg_row_opacity(EpgTone::Upcoming, false), 1.0);
+}
+
+#[test]
 fn open_epg_loads_a_channel_override_url_instead_of_live_epg() {
     use pholix_live::model::{Channel, Group, Live};
     let now = now_millis();
