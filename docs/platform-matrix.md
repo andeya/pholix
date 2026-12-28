@@ -41,7 +41,7 @@
 | iOS | 模拟器实跑通过：2026-12-28 在 macOS 13.7.8 的 iPhone 14 / iOS 16.2 模拟器构建、安装并渲染首页（安全区与底部导航正常，`docs/evidence/product-ios-home-2026-12-28.png`）；此前 macOS 12.6 上的 `MTLSimSharedEvent` 启动崩溃未复现 | 真机待验；本机无 iOS UI 自动化（`simctl` 不支持点击/旋转，`osascript` 无辅助功能权限），iOS 系统输入法与横竖屏交互走查待真机或 XCUITest；多音轨/DRM 受上表限制 |
 | macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。2026-12-27 在 macOS 13.7.8 / Intel Iris Plus 真机启动通过：零配置拉取内置源、首页与封面正常显示（`docs/evidence/product-mac13-home-2026-12-27.png`）；`app()` 在 macOS 显式请求 `CpuFirst::Gpu`：13+ 的 Intel 核显与 Apple Silicon 都会交接给原生 Metal，`cargo run` 默认也有视频画面；只有显式 `RUNE_CPU_FIRST=only` 或 `auto`（Rune 自动把 13+ Intel 留在 CpuPainter）时，`video_picture_available()` 才判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常。**HLS（.m3u8）可播**（`vendor/rune-media-av` 补丁）：上游 pin 7e9ef86 起播前用同步 `AVURLAsset.tracksWithMediaType:` 校验轨道，macOS 13 对 HLS 返回 0 条（AVPlayer 本身可播，实测 readyToPlay），报 `no playable audio/video track`；补丁在 `asset.rs::open` 对 `.m3u8` 放行（轨道信息未知交给 AVPlayer）、`posters.rs` 海报帧失败不拖垮 clip。2026-12-27 真机实跑（macOS 13.7.8 / Intel）：首页点《武神主宰》→ 分享页嗅探 → m3u8 音频起播 `first_play_ms=1828/2624/3218`，进度 00:06/07:40 走字，`metrics.jsonl` 落盘。远程 MP4 与本地文件正常。社区站剧集地址常是 `/share/<id>` HTML 分享页，`catalog::sniff_media` 先嗅探出真实媒体地址（见 progress 第十三轮） | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13；HLS 走 `vendor/rune-media-av` 补丁（上游 7e9ef86 未修，修好后删补丁）；GPU 视频路径的 HLS 海报/轨道判定待 Apple Silicon 真机复核；显式 `RUNE_CPU_FIRST=only`/`auto` 下 Intel 回到 CpuPainter，只有声音与控制 |
 | Web | 构建通过，首屏在 Chrome 验证；`cargo check`/`clippy --target wasm32-unknown-unknown` 全绿 | — |
-| Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `scripts/rune-pkg.sh` |
+| Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `cargo pkg windows` / `cargo pkg linux` |
 
 ## 打包产物
 

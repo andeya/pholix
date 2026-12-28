@@ -1,7 +1,7 @@
 # Pholix 架构（当前实现）
 
 > 本文是**当前架构的权威描述**，替代已执行完毕的计划类文档（历史版本见）。
-> 所有数字为 2026-12-25 实测（`wc -l`、`bash scripts/quality.sh`、`bash scripts/rune-pkg.sh size`），
+> 所有数字为 2026-12-25 实测（`wc -l`、`bash scripts/quality.sh`、`cargo pkg size`），
 > 每个结论都可用文中命令重跑。
 
 ## 1. 目标与约束
@@ -134,8 +134,9 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 - `release-size`：体积优先。继承 `release` 并降到 `opt-level = "s"`，
   `rune-text`/`rune-paint`/`rune-layout`/`rustpython-vm`/`rquickjs` 按包提回 `3`（热路径）。
   适合 `cargo build --profile release-size`（工具链允许选 profile 的目标）。
-- Android 打包：`scripts/rune-pkg.sh` 在非 debug 时不加 `--strip=symbols --compress-native-libs`
-  就不发车；`rune android` 不接受自定义 profile，体积只能靠这两条 flag + release 档开关。
+- Android 打包：rune-pkg 在非 debug 时不加 `--strip=symbols --compress-native-libs`
+  就不发车（`[rune-pkg.android] strip/compress_native_libs`）；`rune android` 不接受自定义
+  profile，体积只能靠这两条 flag + release 档开关。
 - Web：`rune-pkg wasm` 固定 `wasm-opt -Oz`（binaryen 缺失时保留未优化产物并报尺寸）。
 - 桌面发布关掉开发工具：根包 `default = ["dev-tools"]`，`dev-tools` 才加挂
   `rune/{headless,devtools,cpu-boot}`。发布打包用 `--no-default-features`（`rune-pkg`

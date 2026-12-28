@@ -1,16 +1,22 @@
 # rune-pkg 本地开发与打包
 
 本项目固定使用 `ander/tools/rune-pkg` 的开发构建，而不是 PATH 上可能落后的
-`cargo-rune-pkg`。入口是 `scripts/rune-pkg.sh`：
+`cargo-rune-pkg`。入口是 `.cargo/config.toml` 的 `pkg` 别名：
 
 ```sh
-bash scripts/rune-pkg.sh --version        # cargo-rune-pkg 0.3.0
-bash scripts/rune-pkg.sh doctor --strict
+cargo pkg --version
+cargo pkg doctor --strict
 ```
 
-脚本每次先 `cargo build` 该工具（无改动时不到 1s），再执行
-`target/debug/cargo-rune-pkg`；可用 `RUNE_PKG_SRC` 指向另一份工具源码。
-参数原样透传，等价于在项目根运行 `cargo rune-pkg <args>`。
+别名展开为 `cargo run --quiet --manifest-path
+/Users/andeya/programming/workpath/src/ander/tools/rune-pkg/Cargo.toml --`，参数原样透传；
+不需要 `cargo install`，改工具源码后下一次调用自动重编（无改动时直接命中缓存）。
+路径写死的绝对路径，换机器需同步改 `.cargo/config.toml`；本仓不再保留包装脚本，
+`RUNE_PKG_SRC` 也不再使用。
+
+`pkg-mac`、`pkg-android`、`pkg-verify` 等只是 `cargo pkg <args>` 的简写
+（`pkg-mac = pkg mac --dmg`），覆盖打包与维护、dev / headless / inspect、android run /
+ios run；所有平台逻辑都在 rune-pkg 内。
 
 ## 命令分工
 
@@ -31,7 +37,7 @@ bash scripts/rune-pkg.sh doctor --strict
 
 `all/mac/windows/linux/android/ios/wasm` 默认 release，`--debug` 切换；`dev`、
 `android run`/`ios run` 支持 `--screenshot PNG [--settle 秒]` 在每次启动后抓取渲染结果（Android 用 `adb exec-out screencap -p`，iOS 用 `simctl io … screenshot`）。
-`Cargo.lock` 含 `bindgen` 时，Android/iOS 构建自动补 `LIBCLANG_PATH` 与目标 sysroot 的 `BINDGEN_EXTRA_CLANG_ARGS`；已导出的环境变量优先。
+`Cargo.lock` 含 `bindgen` 时，Android/iOS 构建自动补 `LIBCLANG_PATH` 与目标 sysroot 的 `BINDGEN_EXTRA_CLANG_ARGS`（Android 按 `minSdkVersion` 与正确的 armv7 头目录名生成）；已导出的环境变量优先。
 `android run`、`ios run`、`headless` 默认 debug。所有会写盘或编译的命令都支持
 `--dry-run`；编译类命令支持 `-F/--features` 与 `--no-default-features`。
 
@@ -39,46 +45,52 @@ bash scripts/rune-pkg.sh doctor --strict
 
 ```sh
 # UI 回归：先看场景列表，再逐场景出图（不依赖模拟器）
-bash scripts/rune-pkg.sh headless --list
-bash scripts/rune-pkg.sh headless --scene home --theme dark
-bash scripts/rune-pkg.sh headless --scene home --theme dark --baseline target/dev/headless
+cargo pkg headless --list
+cargo pkg headless --scene home --theme dark
+cargo pkg headless --scene home --theme dark --baseline target/dev/headless
 
 # Android 冒烟：构建 + 安装 + 启动 + 日志
-bash scripts/rune-pkg.sh android --debug --abi x86_64
-bash scripts/rune-pkg.sh android run --debug --abi x86_64 --logs
+cargo pkg android --debug --abi x86_64
+cargo pkg android run --debug --abi x86_64 --logs
 
 # 门禁
-bash scripts/rune-pkg.sh doctor --strict
-bash scripts/rune-pkg.sh verify
-bash scripts/rune-pkg.sh size --out-dir dist
+cargo pkg doctor --strict
+cargo pkg verify
+cargo pkg size --out-dir dist
 ```
 
 `android*` 命令会自动为 `rquickjs-sys` 准备 bindgen 环境：`LIBCLANG_PATH` 缺省取
-Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成 `--target=…` 与
-`$NDK_HOME/toolchains/llvm/prebuilt/<host>/sysroot` 头文件路径；已显式设置的值不覆盖。
+Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成
+`--target=<clang><minSdk>` 与 `$NDK_HOME/toolchains/llvm/prebuilt/<host>/sysroot`
+头文件路径；clang 参数变化时清除 `target/<triple>/<profile>/build/rquickjs-sys`
+的过期绑定；已显式设置的值不覆盖。
 
 `rune.toml` 中与这些命令相关的键：`[rune-pkg] all`（`all` 的平台与顺序）、
 `[rune-pkg.verify] scenes/size/golden`、`[rune-pkg.dev] avd/inspect_port`、
-`[rune-pkg.icons] source`。`[bundle]`/`[android]` 仍归官方 Rune CLI。
+`[rune-pkg.android] sources/strip/compress_native_libs`、`[rune-pkg.icons] source`。
+`[bundle]`/`[android]` 仍归官方 Rune CLI（`[bundle] min_macos` 由工具导出为
+`MACOSX_DEPLOYMENT_TARGET`）。
 
 ## Android 构建：工具链自动发现与 Kotlin 胶水
 
-`bash scripts/rune-pkg.sh android [--debug] [--abi ABI]` 与 `android run` 不需要手动 export
-Android 相关环境变量，脚本按「已导出的变量 → 标准安装位置」自动发现并导出：
+`android [--debug] [--abi ABI]` 与 `android run` 不需要手动 export Android 相关环境变量：
+rune-pkg 自己按「已导出的变量 → 标准安装位置」发现并导出：
 
 | 工具 | 发现顺序 |
 | --- | --- |
 | SDK | `ANDROID_HOME` / `ANDROID_SDK_ROOT` → `~/Library/Android/sdk`、`~/Android/Sdk`、`~/Android/sdk` |
-| NDK | `NDK_HOME` / `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` → `<sdk>/ndk` 下最新版本 |
-| JDK | `JAVA_HOME` → Android Studio 自带 JBR → macOS `/usr/libexec/java_home` |
+| NDK | `ANDROID_NDK_LATEST_HOME` / `ANDROID_NDK_HOME` / `NDK_HOME` / `ANDROID_NDK_ROOT` → `<sdk>/ndk` 下最新版本 |
+| JDK | `JAVA_HOME` → Android Studio 自带 JBR → macOS `/usr/libexec/java_home`（并把 JBR/bin 前置到 PATH） |
 | kotlinc | `KOTLIN_HOME` → Android Studio 自带 kotlinc（rune-pkg 自动建 shim） |
-| libclang / bindgen | rune-pkg 的 `bindgen.rs` 推导（`LIBCLANG_PATH`、`BINDGEN_EXTRA_CLANG_ARGS`）；脚本只补 `CC/CXX/AR_<target>` 并清理 `rquickjs-sys` 的过期绑定 |
+| C/C++ | 上游设置 `CC_<target>`/`AR_<target>`；rune-pkg 补 `CXX_<target>`（NDK `<clang><api>-clang++`），`RUSTC_WRAPPER=sccache` 时对子进程移除该变量 |
+| libclang / bindgen | rune-pkg 的 `bindgen.rs` 推导（`LIBCLANG_PATH`、`BINDGEN_EXTRA_CLANG_ARGS`），并在参数变化时清理 `rquickjs-sys` 过期绑定 |
 
-- 多 ABI：未显式 `--abi` 时 `android build` 按 `rune.toml` 的 `[android] abis` 逐个 ABI 调用（每个 ABI 的 bindgen 目标不同）。
-- `android run` 未显式 `--abi` 时，若有在线设备脚本按 `ro.product.cpu.abi` 推导并追加 `--abi`；没有设备时由 rune-pkg 启动模拟器后自行探测（此时建议显式传 `--abi`，C/bindgen 环境才会按该 ABI 注入）。
+- 多 ABI：未显式 `--abi`/`--split-per-abi` 时，`android build` 按 `rune.toml` 的 `[android] abis` 逐个 ABI 各调一次 `rune android build --abi=…`（每个 ABI 的 bindgen 目标不同）；`all` 里的 Android 步骤同样生效。
+- `android run` 未显式 `--abi` 时，rune-pkg 按在线设备的 `ro.product.cpu.abi` 推导并追加 `--abi`；没有设备时由 rune-pkg 启动模拟器后自行探测（此时建议显式传 `--abi`，C/bindgen 环境才会按该 ABI 注入）。
 - `[rune-pkg.android] sources = ["packaging/android/kotlin"]` 会把 wry 的最小 Kotlin 胶水与 Rune 宿主一起编译（`rune android build --source`）。
-- **不提交 Kotlin 编译产物**：`rune android build` 的 `--source` 只收 `.kt`/`.java` 源码，kotlinc 类路径只有 `android.jar`，没有预编译 jar/classes 入口；Rune 宿主本身也是 Kotlin，每次构建都必须调用 kotlinc。因此这里用自动发现工具链来消除环境变量依赖，而不是提交产物复用。
-- 缺失目录保护：清理 `rquickjs-sys` 缓存前先判断目录存在，避免首次构建或另一 profile 未构建时失败。
+- `[rune-pkg.android] strip = "symbols"` 与 `compress_native_libs = true` 只对 release 打包加 `--strip=symbols --compress-native-libs`；`--debug` 不剥离，命令行显式 `--strip`/`--compact`/`--keep-debug-symbols` 优先。
+- **不提交 Kotlin 编译产物**：`rune android build` 的 `--source` 只收 `.kt`/`.java` 源码，kotlinc 类路径只有 `android.jar`，没有预编译 jar/classes 入口；Rune 宿主本身也是 Kotlin，每次构建都必须调用 kotlinc，因此用自动发现工具链替代提交产物复用。
+- 缺失目录保护：清理 `rquickjs-sys` 缓存前先判断目录存在，避免首次构建失败。
 
 ## 已核对的本地结果
 
@@ -88,7 +100,8 @@ Android 相关环境变量，脚本按「已导出的变量 → 标准安装位�
 - `verify`：`cargo test --workspace` + `home` 场景 `960x600` 截图，与
   `packaging/golden/home.png` 逐字节比较；重跑通过（12s，测试已缓存）。golden
   受字体与 UI 文案影响，改界面后用 `verify --bless` 刷新并随改动提交。
-- Android 无环境变量构建：`env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u NDK_HOME -u ANDROID_NDK_ROOT -u JAVA_HOME -u KOTLIN_HOME bash scripts/rune-pkg.sh android --debug --abi x86_64` 成功产出 `dist/android/pholix-app-x86_64.apk`（自动发现 SDK/NDK/JDK/kotlinc，25 个 `.kt` 与 1 个 `.java` 一起编译）。
+- Android 无环境变量构建：`env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u NDK_HOME -u ANDROID_NDK_ROOT -u JAVA_HOME -u KOTLIN_HOME cargo pkg android --debug --abi x86_64` 成功产出 `dist/android/pholix-app-x86_64.apk`（自动发现 SDK/NDK/JDK/kotlinc，25 个 `.kt` 与 1 个 `.java` 一起编译）。
+- Android release 多 ABI：`cargo pkg android` 产出 `dist/android/pholix-app-arm64-v8a.apk`（35M）与 `pholix-app-armeabi-v7a.apk`（33M），strip+compress 由 `[rune-pkg.android]` 配置提供，manifest 为 `profile: release / version: 0.1.0`。
 - `app::tests::home_renders_sites_and_opens_browse` 用 `Runtime::click("site-0")`
   驱动真实的 `on_press` 处理器，`poll` 消费点击后 `screen == Browse`；这是点击
   链路在无模拟器环境下的固定回归。

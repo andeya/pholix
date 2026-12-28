@@ -93,7 +93,7 @@ if [[ " $TARGETS " == *" mac "* ]]; then
   #    headless 不能按键，所以这里断言的是选择页，而不是站点）。
   : >"$LOG"
   if PHOLIX_CONFIG="$BASE/config.json" PHOLIX_DATA_DIR="$OUT/mac-data" \
-    bash scripts/rune-pkg.sh headless --scene home-depot --theme dark --size 960x600 \
+    cargo pkg headless --scene home-depot --theme dark --size 960x600 \
     >"$OUT/mac-headless.log" 2>&1; then
     pass "mac: headless home rendered"
   else
@@ -142,7 +142,7 @@ if [[ " $TARGETS " == *" android "* ]]; then
     fi
 
     # 构建 + 安装（不启动），随后冷启动，保证启动时配置已在。
-    if bash scripts/rune-pkg.sh android --debug --abi x86_64 >"$OUT/android-build.log" 2>&1; then
+    if cargo pkg android --debug --abi x86_64 >"$OUT/android-build.log" 2>&1; then
       pass "android: apk built"
     else
       fail "android: build failed (see $OUT/android-build.log)"
@@ -197,7 +197,7 @@ fi
 if [[ " $TARGETS " == *" web "* ]]; then
   log ""
   log "== web =="
-  if bash scripts/rune-pkg.sh wasm --debug >"$OUT/web-build.log" 2>&1; then
+  if cargo pkg wasm --debug >"$OUT/web-build.log" 2>&1; then
     pass "web: wasm package built"
     ls -la dist/web 2>/dev/null | sed 's/^/     /'
     [ -s dist/web/pholix_bg.wasm ] \

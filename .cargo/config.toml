@@ -6,7 +6,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [alias]
 # Optional shortcuts; `cargo rune-pkg <command>` works after installation.
-pkg = "rune-pkg"
+# Install the dev build (ander/tools/rune-pkg).
+pkg = "run --quiet --manifest-path /Users/andeya/programming/workpath/src/ander/tools/rune-pkg/Cargo.toml --"
 pkg-mac = "pkg mac --dmg"
 pkg-win = "pkg windows"
 pkg-linux = "pkg linux"
@@ -14,8 +15,14 @@ pkg-android = "pkg android"
 pkg-ios = "pkg ios"
 pkg-wasm = "pkg wasm"
 pkg-all = "pkg all"
+pkg-init = "pkg init"
 pkg-version = "pkg version"
 pkg-doctor = "pkg doctor"
 pkg-icons = "pkg icons"
 pkg-verify = "pkg verify"
 pkg-size = "pkg size"
+pkg-dev = "pkg dev"
+pkg-headless = "pkg headless"
+pkg-inspect = "pkg inspect"
+pkg-android-run = "pkg android run"
+pkg-ios-run = "pkg ios run"

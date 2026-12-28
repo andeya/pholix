@@ -35,8 +35,11 @@ assets = [
 
 # Android 上 wry 需要的最小 Kotlin 胶水（WebView 子类、IPC 桥、覆盖层 Activity）；
 # 由 `rune android build --source` 与 Rune 宿主一起编译。
+# release 包默认去符号并压缩 .so/dex（体积开关；调用方显式给 --strip/--compact 时以命令行为准）。
 [rune-pkg.android]
 sources = ["packaging/android/kotlin"]
+strip = "symbols"
+compress_native_libs = true
 
 [rune-pkg.icons]
 # 分平台图标直接提交在 packaging/ 与 assets/，`rune-pkg icons` 只做全量重生成：

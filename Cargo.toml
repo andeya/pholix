@@ -74,7 +74,7 @@ pholix-remote = { path = "crates/pholix-remote" }
 # 自解码 PCM 源只在原生端接入（wasm 端走浏览器解码，见 docs/platform-matrix.md）。
 pholix-decode = { path = "crates/pholix-decode" }
 
-# rquickjs 只发布桌面三平台的预生成绑定；Android/iOS 由 scripts/rune-pkg.sh 注入
+# rquickjs 只发布桌面三平台的预生成绑定；Android/iOS 由 rune-pkg 注入
 # LIBCLANG_PATH 与 SDK sysroot 后现场 bindgen。
 [target.'cfg(all(not(target_arch = "wasm32"), any(target_os = "macos", target_os = "linux", target_os = "windows", target_os = "android", target_os = "ios")))'.dependencies]
 pholix-js = { path = "crates/pholix-js" }

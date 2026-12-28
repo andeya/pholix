@@ -58,7 +58,7 @@
 
 | # | 任务 | 怎么做 | 证据 | 退出条件 |
 | --- | --- | --- | --- | --- |
-| R1 | 版本号 1.0.0 | `bash scripts/rune-pkg.sh version 1.0.0` 同步各平台清单与根包 | `git diff` + `rune-pkg version` | 全平台清单一致 |
+| R1 | 版本号 1.0.0 | `cargo pkg version 1.0.0` 同步各平台清单与根包 | `git diff` + `cargo pkg version` | 全平台清单一致 |
 | R2 | release CI 打包 | GitHub Actions：mac / linux / windows / wasm 产物，tag 触发；android 用 `rune-pkg android --release` | Actions 运行链接 + 产物校验和 | 一条 tag 能产出全部资产，资产名与 `update_asset()` 一致 |
 | R3 | 签名与公证 | macOS Developer ID + notarytool；Android 发布 keystore；iOS 描述文件 | `codesign -dv` / `apksigner verify` 输出 | 安装包无「未验证开发者」提示 |
 | R4 | 更新器端到端 | 本地起一个 release 服务，旧版本检测→下载→校验→安装 | 录屏 + `updates/` 产物 | 从 0.9.x 升到 1.0.0 成功一次 |
