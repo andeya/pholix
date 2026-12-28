@@ -98,6 +98,12 @@ impl Provider {
     pub const fn acknowledges_finish(self) -> bool {
         !matches!(self, Self::Gemini)
     }
+
+    /// 是否支持会话恢复（Gemini 的 `sessionResumption` 句柄，连接中断或 `goAway` 后可续接）。
+    #[must_use]
+    pub const fn supports_resumption(self) -> bool {
+        matches!(self, Self::Gemini)
+    }
 }
 
 /// 会话参数。
@@ -874,12 +880,12 @@ impl ProtocolState {
         }
     }
 
-    /// 会话开始报文。
+    /// 会话开始报文；`handle` 非空时用于恢复已有会话（仅 Gemini 支持，其它提供方忽略）。
     #[must_use]
-    pub fn start(&mut self, config: &Config) -> Outgoing {
+    pub fn start(&mut self, config: &Config, handle: &str) -> Outgoing {
         match config.provider {
             Provider::OpenAi => Outgoing::Text(session_update(config)),
-            Provider::Gemini => Outgoing::Text(gemini_setup(config, "")),
+            Provider::Gemini => Outgoing::Text(gemini_setup(config, handle)),
             Provider::Doubao => Outgoing::Binary(doubao_start_packet(config, &self.metadata)),
             Provider::Custom => Outgoing::Text(custom_start(config)),
         }
@@ -1021,10 +1027,27 @@ impl Session {
     /// # Errors
     /// 握手失败或开始报文发送失败。
     pub fn open(config: &Config) -> Result<Self, RealtimeError> {
+        Self::open_with_handle(config, "")
+    }
+
+    /// 关掉当前连接并用恢复句柄重连（Gemini `sessionResumption`；空句柄等同新开会话）。
+    ///
+    /// 只换连接并发送带句柄的开始报文，不等待 [`Event::Ready`]；调用方要重新等一次就绪再送音频。
+    ///
+    /// # Errors
+    /// 新连接握手或开始报文发送失败；失败时保留旧会话。
+    pub fn reconnect(&mut self, handle: &str) -> Result<(), RealtimeError> {
+        let fresh = Self::open_with_handle(&self.config, handle)?;
+        let old = std::mem::replace(self, fresh);
+        old.close();
+        Ok(())
+    }
+
+    fn open_with_handle(config: &Config, handle: &str) -> Result<Self, RealtimeError> {
         let headers = request_headers(config);
         let mut socket = WsSession::connect(&config.endpoint, &headers)?;
         let mut state = ProtocolState::new();
-        let start = state.start(config);
+        let start = state.start(config, handle);
         send(&mut socket, &start)?;
         Ok(Self {
             socket,
@@ -1232,6 +1255,80 @@ mod tests {
         assert_eq!(
             session.next_event(Duration::from_secs(5)).unwrap(),
             Some(Event::Finished)
+        );
+        session.close();
+        server.join().unwrap();
+    }
+
+    /// 两次握手的回环服务端：记录每次连接收到的首条报文，按剧本回复后关闭连接。
+    fn two_connection_server(
+        first: Vec<&'static str>,
+        second: Vec<&'static str>,
+    ) -> (String, Receiver<String>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            for replies in [first, second] {
+                let (stream, _) = listener.accept().unwrap();
+                let mut socket = pholix_net::ws::tungstenite::accept(stream).unwrap();
+                if let Ok(pholix_net::ws::tungstenite::Message::Text(text)) = socket.read() {
+                    tx.send(text).unwrap();
+                }
+                for reply in replies {
+                    socket
+                        .send(pholix_net::ws::tungstenite::Message::Text(reply.to_owned()))
+                        .unwrap();
+                }
+                let _ = socket.close(None);
+            }
+        });
+        (format!("ws://{address}/realtime"), rx, handle)
+    }
+
+    #[test]
+    fn gemini_session_reconnects_with_resumption_handle() {
+        let (url, received, server) = two_connection_server(
+            vec![
+                r#"{"setupComplete":{}}"#,
+                r#"{"sessionResumptionUpdate":{"resumable":true,"newHandle":"h-1"}}"#,
+                r#"{"goAway":{"timeLeft":"0.5s"}}"#,
+            ],
+            vec![r#"{"setupComplete":{}}"#],
+        );
+        let config = Config {
+            endpoint: url,
+            ..Config::gemini("g-key", "zh-CN")
+        };
+        assert!(config.provider.supports_resumption());
+        assert!(!Config::openai("k", "zh").provider.supports_resumption());
+        let mut session = Session::open(&config).unwrap();
+        let first: Value = serde_json::from_str(&received.recv().unwrap()).unwrap();
+        assert_eq!(first["setup"]["sessionResumption"], json!({}));
+        assert_eq!(
+            session.next_event(Duration::from_secs(5)).unwrap(),
+            Some(Event::Ready)
+        );
+        assert_eq!(
+            session.next_event(Duration::from_secs(5)).unwrap(),
+            Some(Event::Resumption {
+                handle: "h-1".to_owned()
+            })
+        );
+        assert_eq!(
+            session.next_event(Duration::from_secs(5)).unwrap(),
+            Some(Event::GoAway { time_left_ms: 500 })
+        );
+        session.reconnect("h-1").unwrap();
+        let resumed: Value = serde_json::from_str(&received.recv().unwrap()).unwrap();
+        assert_eq!(
+            resumed["setup"]["sessionResumption"]["handle"], "h-1",
+            "重连开始报文要带恢复句柄"
+        );
+        assert_eq!(
+            session.next_event(Duration::from_secs(5)).unwrap(),
+            Some(Event::Ready),
+            "恢复会话要重新等 setupComplete"
         );
         session.close();
         server.join().unwrap();

@@ -241,6 +241,25 @@ pub fn realtime_frames(pcm: &Pcm, config: &pholix_audio::realtime::Config) -> Ve
 }
 
 /// 一次实时翻译的产物：字幕行（时间相对播放起点）。
+/// Gemini 会话恢复状态：最近一次恢复句柄、是否在等待重连、当前会话是否已就绪。
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+struct ResumeState {
+    /// 最近一次 `sessionResumptionUpdate` 给出的句柄；空串表示当前不可恢复。
+    handle: String,
+    /// 收到 `goAway` 后还没重连，等下一个恢复句柄就立即续接。
+    leaving: bool,
+    /// 当前会话已经收到过 `Ready`（同一会话的后续分段不再等）。
+    ready: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+use pholix_audio::caption::Captions;
+#[cfg(not(target_arch = "wasm32"))]
+use pholix_audio::realtime::{
+    Config as RealtimeConfig, Event as RealtimeEvent, RealtimeError, Session as RealtimeSession,
+};
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn translate(
     client: &HttpClient,
@@ -251,10 +270,18 @@ pub fn translate(
     let mut session = pholix_audio::realtime::Session::open(config)?;
     let mut captions = pholix_audio::caption::Captions::default();
     let mut elapsed_ms: u64 = 0;
+    let mut resume = ResumeState::default();
     match resolve(client, url, headers)? {
         AudioSource::Direct { bytes, mime } => {
             let pcm = decode_media(bytes, mime.as_deref())?;
-            stream_pcm(&mut session, config, &pcm, &mut captions, &mut elapsed_ms)?;
+            stream_pcm(
+                &mut session,
+                config,
+                &pcm,
+                &mut captions,
+                &mut elapsed_ms,
+                &mut resume,
+            )?;
         }
         AudioSource::Segments { init, segments } => {
             let init_body = match init {
@@ -270,11 +297,24 @@ pub fn translate(
                 let duration = u64::try_from(blob.len()).unwrap_or(u64::MAX);
                 let _ = duration;
                 let pcm = decode_media(blob, Some("audio/mp4"))?;
-                stream_pcm(&mut session, config, &pcm, &mut captions, &mut elapsed_ms)?;
+                stream_pcm(
+                    &mut session,
+                    config,
+                    &pcm,
+                    &mut captions,
+                    &mut elapsed_ms,
+                    &mut resume,
+                )?;
             }
         }
     }
-    session.finish()?;
+    finish_session(
+        &mut session,
+        config,
+        &mut captions,
+        &mut elapsed_ms,
+        &mut resume,
+    )?;
     drain_until_closed(
         &mut session,
         config.acknowledges_finish(),
@@ -285,31 +325,131 @@ pub fn translate(
     Ok(captions.take())
 }
 
-/// 送一段 PCM：等服务端就绪后按提供方的采样率与帧长分帧发送。
+/// 告知服务端音频结束；Gemini 连接在发完前断开时用恢复句柄重连后再发一次。
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_session(
+    session: &mut RealtimeSession,
+    config: &RealtimeConfig,
+    captions: &mut Captions,
+    elapsed_ms: &mut u64,
+    resume: &mut ResumeState,
+) -> Result<(), SpeechError> {
+    match session.finish() {
+        Ok(()) => Ok(()),
+        Err(_) if config.provider.supports_resumption() => {
+            reconnect_session(session, resume, captions, elapsed_ms)?;
+            Ok(session.finish()?)
+        }
+        Err(error) => Err(SpeechError::Realtime(error)),
+    }
+}
+
+/// 送一段 PCM：按提供方的采样率与帧长分帧发送（首个分段先等会话就绪）。
+///
+/// Gemini 在 `goAway` 或连接断开时用最近恢复句柄重连并继续发剩余帧；没有句柄时开新会话
+/// 从当前帧继续。其它提供方连接失败直接报错。
 #[cfg(not(target_arch = "wasm32"))]
 fn stream_pcm(
-    session: &mut pholix_audio::realtime::Session,
-    config: &pholix_audio::realtime::Config,
+    session: &mut RealtimeSession,
+    config: &RealtimeConfig,
     pcm: &Pcm,
-    captions: &mut pholix_audio::caption::Captions,
+    captions: &mut Captions,
     elapsed_ms: &mut u64,
+    resume: &mut ResumeState,
 ) -> Result<(), SpeechError> {
-    wait_ready(session, captions, elapsed_ms)?;
-    for frame in realtime_frames(pcm, config) {
-        session.send_audio(&frame)?;
+    if !resume.ready {
+        wait_ready(session, captions, elapsed_ms, resume)?;
+    }
+    let frames = realtime_frames(pcm, config);
+    let mut index = 0_usize;
+    while index < frames.len() {
+        if let Err(error) = session.send_audio(&frames[index]) {
+            if !recover(session, config, resume, captions, elapsed_ms)? {
+                return Err(SpeechError::Realtime(error));
+            }
+            continue;
+        }
+        index += 1;
         // 边送边收：读超时视为「暂无事件」，避免只发不收把接收缓冲顶满。
         loop {
             match session.next_event(Duration::from_millis(20)) {
-                Ok(Some(event)) => absorb(event, captions, elapsed_ms)?,
+                Ok(Some(event)) => {
+                    if advance(session, resume, captions, elapsed_ms, event)? {
+                        break;
+                    }
+                }
                 Ok(None) => {}
-                Err(pholix_audio::realtime::RealtimeError::Transport(
-                    pholix_net::ws::WsError::Timeout,
-                )) => break,
-                Err(error) => return Err(SpeechError::Realtime(error)),
+                Err(RealtimeError::Transport(pholix_net::ws::WsError::Timeout)) => break,
+                Err(error) => {
+                    if !recover(session, config, resume, captions, elapsed_ms)? {
+                        return Err(SpeechError::Realtime(error));
+                    }
+                    break;
+                }
             }
         }
     }
     Ok(())
+}
+
+/// 连接中断后按提供方恢复：支持会话恢复的（Gemini）重连并返回 `true`，否则返回 `false` 由调用方报错。
+#[cfg(not(target_arch = "wasm32"))]
+fn recover(
+    session: &mut RealtimeSession,
+    config: &RealtimeConfig,
+    resume: &mut ResumeState,
+    captions: &mut Captions,
+    elapsed_ms: &mut u64,
+) -> Result<bool, SpeechError> {
+    if !config.provider.supports_resumption() {
+        return Ok(false);
+    }
+    reconnect_session(session, resume, captions, elapsed_ms)?;
+    Ok(true)
+}
+
+/// 处理一条服务端事件；返回 `true` 表示已经重连、应回到外层继续发帧。
+#[cfg(not(target_arch = "wasm32"))]
+fn advance(
+    session: &mut RealtimeSession,
+    resume: &mut ResumeState,
+    captions: &mut Captions,
+    elapsed_ms: &mut u64,
+    event: RealtimeEvent,
+) -> Result<bool, SpeechError> {
+    match event {
+        RealtimeEvent::Resumption { handle } => {
+            resume.handle = handle;
+            if resume.leaving && !resume.handle.is_empty() {
+                reconnect_session(session, resume, captions, elapsed_ms)?;
+                return Ok(true);
+            }
+        }
+        RealtimeEvent::GoAway { .. } => {
+            resume.leaving = true;
+            if !resume.handle.is_empty() {
+                reconnect_session(session, resume, captions, elapsed_ms)?;
+                return Ok(true);
+            }
+        }
+        other => absorb(other, captions, elapsed_ms)?,
+    }
+    Ok(false)
+}
+
+/// 用最近恢复句柄重连（句柄为空则开新会话）并重新等就绪。
+#[cfg(not(target_arch = "wasm32"))]
+fn reconnect_session(
+    session: &mut RealtimeSession,
+    resume: &mut ResumeState,
+    captions: &mut Captions,
+    elapsed_ms: &mut u64,
+) -> Result<(), SpeechError> {
+    let handle = std::mem::take(&mut resume.handle);
+    resume.leaving = false;
+    resume.ready = false;
+    session.reconnect(&handle)?;
+    wait_ready(session, captions, elapsed_ms, resume)
 }
 
 /// 收尾阶段读到 `Finished` 或超时为止；不回显结束事件的提供方（Gemini）等一次静默即收尾。
@@ -347,16 +487,22 @@ fn drain_until_closed(
     }
 }
 
-/// 等 `Ready`：期间可能先到错误事件，直接失败。
+/// 等 `Ready`：期间可能先到错误事件，直接失败；恢复句柄与 `goAway` 先记下。
 #[cfg(not(target_arch = "wasm32"))]
 fn wait_ready(
-    session: &mut pholix_audio::realtime::Session,
-    captions: &mut pholix_audio::caption::Captions,
+    session: &mut RealtimeSession,
+    captions: &mut Captions,
     elapsed_ms: &mut u64,
+    resume: &mut ResumeState,
 ) -> Result<(), SpeechError> {
     loop {
         match session.next_event(Duration::from_secs(5))? {
-            Some(pholix_audio::realtime::Event::Ready) => return Ok(()),
+            Some(RealtimeEvent::Ready) => {
+                resume.ready = true;
+                return Ok(());
+            }
+            Some(RealtimeEvent::Resumption { handle }) => resume.handle = handle,
+            Some(RealtimeEvent::GoAway { .. }) => resume.leaving = true,
             // 会话更新前的其它事件（含增量）先并进字幕，不当作失败。
             Some(event) => absorb(event, captions, elapsed_ms)?,
             None => {}
@@ -774,6 +920,164 @@ seg.m4s
             "字幕文本取自服务端增量；相邻增量按合并规则接续"
         );
         server.join().unwrap();
+    }
+
+    /// 回环 Gemini 服务端：第一连接就绪后收到首帧音频即发恢复句柄（可选再发 `goAway`）并断开；
+    /// 第二连接记录 setup，回就绪后对每帧音频回一条「恢复」增量、对 `audioStreamEnd` 回「收尾」。
+    fn gemini_resume_server(
+        go_away: bool,
+    ) -> (
+        String,
+        Arc<Mutex<Vec<serde_json::Value>>>,
+        thread::JoinHandle<()>,
+    ) {
+        use pholix_net::ws::tungstenite::{Message, accept};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let setups = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&setups);
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut first = accept(stream).unwrap();
+            if let Ok(Message::Text(text)) = first.read() {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&text).unwrap());
+            }
+            first
+                .send(Message::Text(r#"{"setupComplete":{}}"#.to_owned()))
+                .unwrap();
+            if let Ok(Message::Text(_audio)) = first.read() {
+                first
+                    .send(Message::Text(
+                        r#"{"sessionResumptionUpdate":{"resumable":true,"newHandle":"h-1"}}"#
+                            .to_owned(),
+                    ))
+                    .unwrap();
+                if go_away {
+                    first
+                        .send(Message::Text(
+                            r#"{"goAway":{"timeLeft":"0.1s"}}"#.to_owned(),
+                        ))
+                        .unwrap();
+                }
+            }
+            let _ = first.close(None);
+            drop(first);
+
+            let (stream, _) = listener.accept().unwrap();
+            let mut second = accept(stream).unwrap();
+            if let Ok(Message::Text(text)) = second.read() {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&text).unwrap());
+            }
+            second
+                .send(Message::Text(r#"{"setupComplete":{}}"#.to_owned()))
+                .unwrap();
+            while let Ok(message) = second.read() {
+                let Message::Text(text) = message else { break };
+                let reply = if text.contains("audioStreamEnd") {
+                    r#"{"serverContent":{"outputTranscription":{"text":"收尾"}}}"#
+                } else if text.contains("realtimeInput") {
+                    r#"{"serverContent":{"outputTranscription":{"text":"恢复"}}}"#
+                } else {
+                    continue;
+                };
+                second.send(Message::Text(reply.to_owned())).unwrap();
+            }
+        });
+        (format!("ws://{addr}/realtime"), setups, handle)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translate_resumes_gemini_session_after_go_away() {
+        let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
+        let (endpoint, setups, server) = gemini_resume_server(true);
+        let config = pholix_audio::realtime::Config {
+            endpoint,
+            ..pholix_audio::realtime::Config::gemini("g-test", "zh-CN")
+        };
+        let captions = translate(&client(), &site.url("/clip.m4a"), &[], &config).unwrap();
+        server.join().unwrap();
+        let setups = setups.lock().unwrap();
+        assert_eq!(setups.len(), 2, "goAway 后重连一次");
+        assert_eq!(
+            setups[0]["setup"]["sessionResumption"],
+            serde_json::json!({})
+        );
+        assert_eq!(
+            setups[1]["setup"]["sessionResumption"]["handle"], "h-1",
+            "重连的 setup 带上恢复句柄"
+        );
+        assert!(
+            captions.iter().any(|caption| caption.text.contains("恢复")),
+            "重连后的增量并入字幕"
+        );
+        assert!(
+            captions.iter().any(|caption| caption.text.contains("收尾")),
+            "重连后照常收尾"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translate_reconnects_gemini_session_after_disconnect() {
+        let site = Site::start(vec![("/clip.m4a", "audio/mp4", fixture("silence.m4a"))]);
+        let (endpoint, setups, server) = gemini_resume_server(false);
+        let config = pholix_audio::realtime::Config {
+            endpoint,
+            ..pholix_audio::realtime::Config::gemini("g-test", "zh-CN")
+        };
+        let captions = translate(&client(), &site.url("/clip.m4a"), &[], &config).unwrap();
+        server.join().unwrap();
+        let setups = setups.lock().unwrap();
+        assert_eq!(setups.len(), 2, "连接中断后用恢复句柄重连一次");
+        assert_eq!(
+            setups[1]["setup"]["sessionResumption"]["handle"], "h-1",
+            "断线重连的 setup 带上恢复句柄"
+        );
+        assert!(
+            captions.iter().any(|caption| caption.text.contains("恢复")),
+            "重连后的增量并入字幕"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translate_streams_hls_segments_on_one_session() {
+        let media = "\
+#EXTM3U
+#EXTINF:1.0,
+seg-1.m4s
+#EXTINF:1.0,
+seg-2.m4s
+";
+        let site = Site::start(vec![
+            (
+                "/list.m3u8",
+                "application/vnd.apple.mpegurl",
+                media.as_bytes().to_vec(),
+            ),
+            ("/seg-1.m4s", "audio/mp4", fixture("silence.m4a")),
+            ("/seg-2.m4s", "audio/mp4", fixture("silence.m4a")),
+        ]);
+        let (endpoint, server) = realtime_server();
+        let config = pholix_audio::realtime::Config {
+            endpoint,
+            ..pholix_audio::realtime::Config::openai("sk-test", "zh-CN")
+        };
+        let captions = translate(&client(), &site.url("/list.m3u8"), &[], &config).unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            site.requests(),
+            vec!["/list.m3u8", "/seg-1.m4s", "/seg-2.m4s"],
+            "分段逐个取，不重复"
+        );
+        assert!(!captions.is_empty(), "两段音频在同一会话里翻译");
     }
 
     #[test]
