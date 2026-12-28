@@ -1,0 +1,131 @@
+package com.github.catvod.spider;
+
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.net.Net;
+import com.github.catvod.net.NetOptions;
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+
+public class NetAdvancedDemo extends Spider {
+    private String base = "";
+
+    @Override
+    public void init(String extend) {
+        this.base = extend;
+    }
+
+    @Override
+    public String homeContent(boolean filter) {
+        JsonObject out = new JsonObject();
+        Net net = new Net();
+        NetOptions options = NetOptions.from("{\"method\":\"post\",\"headers\":{\"X-Test\":\"adv\",\"Content-Type\":\"text/plain\"},\"body\":\"raw\",\"timeout\":5000,\"redirect\":0}");
+        out.addProperty("method", options.getMethod());
+        out.addProperty("postType", options.getPostType());
+        out.addProperty("body", options.getBody());
+        out.addProperty("timeout", options.getTimeout());
+        out.addProperty("redirect", options.getRedirect());
+        out.addProperty("isRedirect", options.isRedirect());
+        out.addProperty("buffer", options.getBuffer());
+        out.addProperty("charset", options.getCharset());
+        out.addProperty("header", options.getHeader().get("X-Test"));
+        out.addProperty("maxBytes", options.getMaxBytes());
+        out.addProperty("size", options.getSize());
+        out.addProperty("threads", options.getThreads());
+        out.addProperty("callTimeout", options.getCallTimeout());
+        out.addProperty("ping", options.getPing());
+        out.addProperty("idle", options.getIdle());
+        out.addProperty("reconnect", options.isReconnect());
+        out.addProperty("cookie", options.isCookie());
+        out.addProperty("dataNull", options.getData() == null);
+        out.addProperty("paramsNull", options.getParams() == null);
+
+        Net.Result result = net.request(base + "/echo", options);
+        out.addProperty("code", result.code == null ? "null" : result.code.toString());
+        out.addProperty("errorNull", result.error == null);
+        out.addProperty("text", result.text());
+        out.addProperty("bodyLength", result.body.length);
+        out.addProperty("contentType", String.valueOf(result.headers.get("content-type")));
+        out.addProperty("json", result.json(NetOptions.from("{\"buffer\":2}")));
+        Object[] parts = result.parts(NetOptions.from("{\"buffer\":1}"));
+        out.addProperty("meta", String.valueOf(parts[0]));
+        out.addProperty("partBytes", ((byte[]) parts[1]).length);
+
+        Object[] reqParts = net.reqParts(base + "/echo", "{\"method\":\"post\",\"headers\":{\"Content-Type\":\"text/plain\",\"X-Test\":\"parts\"},\"body\":\"p\"}");
+        out.addProperty("reqMeta", String.valueOf(reqParts[0]));
+        out.addProperty("reqContent", String.valueOf(reqParts[1]));
+        return out.toString();
+    }
+
+    @Override
+    public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend) {
+        Net net = new Net();
+        JsonObject out = new JsonObject();
+        String batch = "[{\"url\":\"" + base + "/echo\"},{\"url\":\"" + base + "/echo\",\"options\":{\"method\":\"post\",\"headers\":{\"Content-Type\":\"text/plain\"},\"body\":\"b2\"}}]";
+        Net.Result[] results = net.batch(batch, 2);
+        out.addProperty("batchLength", results.length);
+        out.addProperty("batchFirst", results[0].text());
+        out.addProperty("batchSecond", results[1].text());
+        boolean batchLimit = false;
+        try {
+            net.batch("[]", 0);
+        } catch (IllegalArgumentException error) {
+            batchLimit = true;
+        }
+        out.addProperty("batchLimit", batchLimit);
+        boolean batchInvalid = false;
+        try {
+            net.batch("[{\"url\":1}]", 2);
+        } catch (IllegalArgumentException error) {
+            batchInvalid = true;
+        }
+        out.addProperty("batchInvalid", batchInvalid);
+
+        List<String> items = new ArrayList<>();
+        items.add("a");
+        items.add("b");
+        List<String> mapped = net.map(items, (item, index) -> item + index);
+        out.addProperty("mapSize", mapped.size());
+        out.addProperty("mapFirst", mapped.get(0));
+        out.addProperty("mapSecond", mapped.get(1));
+        boolean mapLimit = false;
+        try {
+            net.map(items, (item, index) -> item, 0);
+        } catch (IllegalArgumentException error) {
+            mapLimit = true;
+        }
+        out.addProperty("mapLimit", mapLimit);
+        return out.toString();
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick, String pg) {
+        Net net = new Net();
+        JsonObject out = new JsonObject();
+        Net.Result failed = net.request("http://127.0.0.1:1/closed", null);
+        out.addProperty("failedError", failed.error != null);
+        out.addProperty("failedCode", String.valueOf(failed.code));
+        out.addProperty("failedText", failed.text());
+        out.addProperty("failedBody", failed.body.length);
+        out.addProperty("failedJson", failed.json(null));
+        net.close();
+        Net.Result closed = net.request(base + "/echo", null);
+        out.addProperty("closedError", String.valueOf(closed.error));
+        boolean bufferInvalid = false;
+        try {
+            NetOptions.from("{\"buffer\":5}").getBuffer();
+        } catch (IllegalArgumentException error) {
+            bufferInvalid = true;
+        }
+        out.addProperty("bufferInvalid", bufferInvalid);
+        boolean fromInvalid = false;
+        try {
+            NetOptions.from("{oops");
+        } catch (IllegalArgumentException error) {
+            fromInvalid = true;
+        }
+        out.addProperty("fromInvalid", fromInvalid);
+        return out.toString();
+    }
+}

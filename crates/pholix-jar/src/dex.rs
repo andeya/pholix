@@ -354,7 +354,8 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
         }
     }
     link_type_token(ctx)?;
-    link_collections_fields(ctx)
+    link_collections_fields(ctx)?;
+    link_net_result_fields(ctx)
 }
 
 /// Gson `TypeToken` 实例同时充当 `java.lang.reflect.Type`（`getType()` 直接返回自身），
@@ -408,6 +409,30 @@ fn link_collections_fields(ctx: &mut Context) -> Result<(), String> {
         class
             .static_fields
             .insert((name_id, ty_id), (class_id, offset));
+    }
+    Ok(())
+}
+
+/// `Net$Result` 由宿主分配、插件直接读公开字段：给宿主类补上真实实例字段与偏移，
+/// 让插件的 `result.code`/`result.headers`/`result.body`/`result.error` 走 `iget` 而不是找不到字段。
+fn link_net_result_fields(ctx: &mut Context) -> Result<(), String> {
+    let vm = ctx.vm();
+    let class_id = vm
+        .ensure_class_by_desc(host::NET_RESULT_CLASS)
+        .map_err(|error| format!("Net$Result 宿主类加载失败：{error}"))?;
+    let fields: Vec<(u32, u32)> = host::NET_RESULT_FIELDS
+        .iter()
+        .map(|(name, ty)| (vm.intern(name), vm.intern(ty)))
+        .collect();
+    let Some(class) = vm.classes.get_mut(class_id as usize) else {
+        return Err("Net$Result 宿主类索引无效".to_owned());
+    };
+    for (offset, (name_id, ty_id)) in fields.into_iter().enumerate() {
+        let offset = u32::try_from(offset).map_err(|_| "Net$Result 字段过多".to_owned())?;
+        class
+            .instance_fields
+            .push((name_id, ty_id, dexvm::vm::class::ACC_PUBLIC));
+        class.field_offsets.insert((name_id, ty_id), offset);
     }
     Ok(())
 }

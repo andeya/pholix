@@ -21,6 +21,7 @@ const OKHTTP_DEX: &[u8] = include_bytes!("fixtures/catvod-okhttp.dex");
 const GSON_DEX: &[u8] = include_bytes!("fixtures/catvod-gson.dex");
 const HOSTAPI_DEX: &[u8] = include_bytes!("fixtures/catvod-hostapi.dex");
 const NET_DEX: &[u8] = include_bytes!("fixtures/catvod-net.dex");
+const NET_ADVANCED_DEX: &[u8] = include_bytes!("fixtures/catvod-net-advanced.dex");
 
 /// 本地一次性 HTTP 服务：返回固定正文，`Connection: close` 让客户端立即断开。
 fn serve_text(body: &'static str) -> (String, thread::JoinHandle<()>) {
@@ -345,6 +346,95 @@ fn catvod_crypto_net_local_and_uriutil_shims() {
     assert_eq!(search["closed"], true);
     echo.join().unwrap();
     json_server.join().unwrap();
+}
+
+#[test]
+fn catvod_net_options_result_batch_and_map_shims() {
+    let (echo_url, echo) = serve_echo(4);
+    let echo_base = echo_url.strip_suffix("/echo").unwrap().to_owned();
+    let mut spider = JarSpider::spawn(
+        NET_ADVANCED_DEX,
+        JarSpiderOptions {
+            api: "csp_NetAdvancedDemo".to_owned(),
+            class: None,
+            init: Some(echo_base),
+        },
+    )
+    .unwrap();
+    let home: serde_json::Value =
+        serde_json::from_str(&spider.home_content(true).unwrap()).unwrap();
+    assert_eq!(home["method"], "post");
+    assert_eq!(home["postType"], "json");
+    assert_eq!(home["body"], "raw");
+    assert_eq!(home["timeout"], 5000);
+    assert_eq!(home["redirect"], 0);
+    assert_eq!(home["isRedirect"], false);
+    assert_eq!(home["buffer"], 0);
+    assert_eq!(home["charset"], "UTF-8");
+    assert_eq!(home["header"], "adv");
+    assert_eq!(home["maxBytes"], i64::MAX);
+    assert_eq!(home["size"], -1);
+    assert_eq!(home["threads"], 0);
+    assert_eq!(home["callTimeout"], 0);
+    assert_eq!(home["ping"], 0);
+    assert_eq!(home["idle"], 0);
+    assert_eq!(home["reconnect"], false);
+    assert_eq!(home["cookie"], false);
+    assert_eq!(home["dataNull"], true);
+    assert_eq!(home["paramsNull"], true);
+    assert_eq!(home["code"], "200");
+    assert_eq!(home["errorNull"], true);
+    assert_eq!(home["text"], "POST|adv|raw");
+    assert_eq!(home["bodyLength"], 12);
+    assert_eq!(home["contentType"], "text/plain");
+    let json: serde_json::Value = serde_json::from_str(home["json"].as_str().unwrap()).unwrap();
+    assert_eq!(json["code"], 200);
+    assert_eq!(json["content"], "UE9TVHxhZHZ8cmF3");
+    assert!(json.get("error").is_none());
+    let meta: serde_json::Value = serde_json::from_str(home["meta"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["code"], 200);
+    assert!(meta.get("error").is_none());
+    assert_eq!(home["partBytes"], 12);
+    let req_meta: serde_json::Value =
+        serde_json::from_str(home["reqMeta"].as_str().unwrap()).unwrap();
+    assert_eq!(req_meta["code"], 200);
+    assert_eq!(home["reqContent"], "POST|parts|p");
+
+    let category: serde_json::Value = serde_json::from_str(
+        &spider
+            .category_content("demo", "1", true, &BTreeMap::new())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(category["batchLength"], 2);
+    assert_eq!(category["batchFirst"], "GET||");
+    assert_eq!(category["batchSecond"], "POST||b2");
+    assert_eq!(category["batchLimit"], true);
+    assert_eq!(category["batchInvalid"], true);
+    assert_eq!(category["mapSize"], 2);
+    assert_eq!(category["mapFirst"], "a0");
+    assert_eq!(category["mapSecond"], "b1");
+    assert_eq!(category["mapLimit"], true);
+
+    let search: serde_json::Value =
+        serde_json::from_str(&spider.search_content("kw", false, "1").unwrap()).unwrap();
+    assert_eq!(search["failedError"], true);
+    assert_eq!(search["failedCode"], "");
+    assert_eq!(search["failedText"], "");
+    assert_eq!(search["failedBody"], 0);
+    let failed: serde_json::Value =
+        serde_json::from_str(search["failedJson"].as_str().unwrap()).unwrap();
+    assert_eq!(failed["code"], "");
+    assert_eq!(failed["content"], "");
+    assert!(
+        failed["error"].as_str().unwrap().starts_with("Exception: "),
+        "{}",
+        failed["error"]
+    );
+    assert_eq!(search["closedError"], "InterruptedIOException: Canceled");
+    assert_eq!(search["bufferInvalid"], true);
+    assert_eq!(search["fromInvalid"], true);
+    echo.join().unwrap();
 }
 
 /// 真实社区 jar 冒烟：`PHOLIX_TEST_JAR=<路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、

@@ -42,5 +42,13 @@ cp out/classes.dex catvod-demo.dex
 `invalidateCache`/`setCookie`/`getCookie`/`close`，请求打到测试内的本地 HTTP 服务）。
 `Crypto`/`Local`/`UriUtil`/`Net`、`android.util.Base64`、`com.google.gson.*` 与 `Spider` 只作编译桩放进 `--lib`，不进 DEX。
 
+`catvod-net-advanced.dex` 只含 `com.github.catvod.spider.NetAdvancedDemo`（源码 `net-advanced-demo.java.txt`），
+端到端验证 `Net` 高级同步面：`NetOptions.from` 与全部 getter（默认值/`getCharset`/`getHeader`/`getMaxBytes`/
+`getSize`/`getThreads` 等）、`Net.request` 返回 `Net$Result`（公开字段 `code`/`headers`/`body`/`error` 直接 `iget`，
+`text()`/`json(NetOptions)`/`parts(NetOptions)`）、`Net.reqParts`、`Net.batch`（`Result[]` 与 limit/非法项校验）、
+`Net.map`（`Net$Mapper` lambda 与 limit 校验）、失败/已关闭会话的 failure `Result` 与 `NetOptions.from`/`getBuffer`
+的 `IllegalArgumentException`；请求打到测试内的本地 HTTP 服务。`Net`/`NetOptions`/`Net$Result`、`com.google.gson.*` 与
+`Spider` 只作编译桩放进 `--lib`，不进 DEX（编译同 `catvod-net.dex` 的 javac + d8 流程）。
+
 `real_community_jar_loads_and_answers_home` 默认 `#[ignore]`，用环境变量指定真实社区 jar：
 `PHOLIX_TEST_JAR=<jar 路径>`、`PHOLIX_TEST_JAR_API=csp_<类名>`、可选 `PHOLIX_TEST_JAR_EXT=<init 的 extend>`。

@@ -1786,6 +1786,27 @@ pub static INTERFACE_STUBS: &[NativeEntry] = &[
         true,
         null,
     ),
+    entry(
+        NET_COOKIES_CLASS,
+        "getCookie",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        null,
+    ),
+    entry(
+        NET_COOKIES_CLASS,
+        "setCookie",
+        "(Ljava/lang/String;Ljava/lang/String;)Z",
+        true,
+        null,
+    ),
+    entry(
+        NET_MAPPER_CLASS,
+        "apply",
+        "(Ljava/lang/Object;I)Ljava/lang/Object;",
+        true,
+        null,
+    ),
 ];
 
 fn gson_builder_create(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
@@ -4276,10 +4297,24 @@ fn json_to_type(vm: &mut Vm, spec: &TypeSpec, value: &serde_json::Value) -> Resu
 // Crypto 走共享的 `pholix_spider::crypto`（与 JS 宿主桥同一套实现）；Net 的文本/JSON 请求走
 // `pholix-net`（与 okhttp shim 共用客户端和 cookie jar），`NetOptions` 的 JSON 请求选项按
 // `NetRequest` 规则解析（method/headers/body/data/postType/params/timeout/redirect/buffer）；
+// `NetOptions` 与 `Net$Result` 以宿主类暴露给插件，`request`/`batch`/`map`/`reqParts` 提供同步高级面；
 // Local 是工作线程内的内存键值表（插件生命周期内有效，不落盘）；UriUtil 只做 RFC 3986 解析。
 
 const CRYPTO_CLASS: &str = "Lcom/github/catvod/utils/Crypto;";
 const NET_CLASS: &str = "Lcom/github/catvod/net/Net;";
+const NET_OPTIONS_CLASS: &str = "Lcom/github/catvod/net/NetOptions;";
+/// `Net$Result` 宿主类：插件直接读公开字段（`code`/`headers`/`body`/`error`）。
+pub const NET_RESULT_CLASS: &str = "Lcom/github/catvod/net/Net$Result;";
+/// `Net$Result` 的公开实例字段（名称, 类型描述符），由 `dex.rs::link_net_result_fields` 注入。
+pub const NET_RESULT_FIELDS: &[(&str, &str)] = &[
+    ("code", "Ljava/lang/Object;"),
+    ("headers", "Ljava/util/Map;"),
+    ("body", "[B"),
+    ("error", "Ljava/lang/String;"),
+];
+const NET_RESULT_ARRAY_CLASS: &str = "[Lcom/github/catvod/net/Net$Result;";
+const NET_MAPPER_CLASS: &str = "Lcom/github/catvod/net/Net$Mapper;";
+const NET_COOKIES_CLASS: &str = "Lcom/github/catvod/net/Net$Cookies;";
 const LOCAL_CLASS: &str = "Lcom/github/catvod/utils/Local;";
 const URI_UTIL_CLASS: &str = "Lcom/github/catvod/utils/UriUtil;";
 const ILLEGAL_STATE: &str = "Ljava/lang/IllegalStateException;";
@@ -4486,6 +4521,194 @@ pub static CATVOD_NET_NATIVES: &[NativeEntry] = &[
         "(Ljava/lang/String;Ljava/lang/String;)Z",
         true,
         net_invalidate_cache,
+    ),
+    entry(
+        NET_CLASS,
+        "request",
+        "(Ljava/lang/String;Lcom/github/catvod/net/NetOptions;)Lcom/github/catvod/net/Net$Result;",
+        true,
+        net_request,
+    ),
+    entry(
+        NET_CLASS,
+        "batch",
+        "(Ljava/lang/String;)[Lcom/github/catvod/net/Net$Result;",
+        true,
+        net_batch,
+    ),
+    entry(
+        NET_CLASS,
+        "batch",
+        "(Ljava/lang/String;I)[Lcom/github/catvod/net/Net$Result;",
+        true,
+        net_batch_limit,
+    ),
+    entry(
+        NET_CLASS,
+        "map",
+        "(Ljava/util/List;Lcom/github/catvod/net/Net$Mapper;)Ljava/util/List;",
+        true,
+        net_map,
+    ),
+    entry(
+        NET_CLASS,
+        "map",
+        "(Ljava/util/List;Lcom/github/catvod/net/Net$Mapper;I)Ljava/util/List;",
+        true,
+        net_map_limit,
+    ),
+    entry(
+        NET_CLASS,
+        "reqParts",
+        "(Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/Object;",
+        true,
+        net_req_parts,
+    ),
+    // com.github.catvod.net.NetOptions
+    entry(NET_OPTIONS_CLASS, "<init>", "()V", true, net_options_init),
+    entry(
+        NET_OPTIONS_CLASS,
+        "from",
+        "(Ljava/lang/String;)Lcom/github/catvod/net/NetOptions;",
+        false,
+        net_options_from_text,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getBuffer",
+        "()I",
+        true,
+        net_options_buffer,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getRedirect",
+        "()I",
+        true,
+        net_options_redirect,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getTimeout",
+        "()I",
+        true,
+        net_options_timeout,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getCallTimeout",
+        "()I",
+        true,
+        net_options_call_timeout,
+    ),
+    entry(NET_OPTIONS_CLASS, "getPing", "()I", true, net_options_ping),
+    entry(NET_OPTIONS_CLASS, "getIdle", "()I", true, net_options_idle),
+    entry(
+        NET_OPTIONS_CLASS,
+        "isReconnect",
+        "()Z",
+        true,
+        net_options_reconnect,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getPostType",
+        "()Ljava/lang/String;",
+        true,
+        net_options_post_type,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getMethod",
+        "()Ljava/lang/String;",
+        true,
+        net_options_method,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getBody",
+        "()Ljava/lang/String;",
+        true,
+        net_options_body,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getData",
+        "()Lcom/google/gson/JsonElement;",
+        true,
+        net_options_data,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getParams",
+        "()Lcom/google/gson/JsonElement;",
+        true,
+        net_options_params,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "isRedirect",
+        "()Z",
+        true,
+        net_options_is_redirect,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "isCookie",
+        "()Z",
+        true,
+        net_options_cookie,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getHeader",
+        "()Ljava/util/Map;",
+        true,
+        net_options_header,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getCharset",
+        "()Ljava/lang/String;",
+        true,
+        net_options_charset,
+    ),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getMaxBytes",
+        "()J",
+        true,
+        net_options_max_bytes,
+    ),
+    entry(NET_OPTIONS_CLASS, "getSize", "()J", true, net_options_size),
+    entry(
+        NET_OPTIONS_CLASS,
+        "getThreads",
+        "()I",
+        true,
+        net_options_threads,
+    ),
+    // com.github.catvod.net.Net$Result
+    entry(
+        NET_RESULT_CLASS,
+        "text",
+        "()Ljava/lang/String;",
+        true,
+        net_result_text,
+    ),
+    entry(
+        NET_RESULT_CLASS,
+        "json",
+        "(Lcom/github/catvod/net/NetOptions;)Ljava/lang/String;",
+        true,
+        net_result_json_call,
+    ),
+    entry(
+        NET_RESULT_CLASS,
+        "parts",
+        "(Lcom/github/catvod/net/NetOptions;)[Ljava/lang/Object;",
+        true,
+        net_result_parts,
     ),
     // com.github.catvod.utils.Local
     entry(
@@ -4740,16 +4963,77 @@ fn net_headers_value(value: &serde_json::Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn net_options_from(text: &str) -> Result<NetOptions, String> {
-    let mut options = net_defaults();
-    if text.trim().is_empty() {
-        return Ok(options);
+/// JSON 数字转整数：整数原样返回，`1.0` 这类整值浮点也接受（对应 Gson `intValueExact`）。
+fn net_json_integer(value: &serde_json::Value) -> Option<i64> {
+    let serde_json::Value::Number(number) = value else {
+        return None;
+    };
+    number.as_i64().or_else(|| {
+        let float = number.as_f64()?;
+        (float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_992.0).then_some(float as i64)
+    })
+}
+
+fn net_options_i64(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<i64> {
+    object.get(key).and_then(net_json_integer)
+}
+
+/// 按 `NetOptions` 的 Gson 字段类型校验请求选项 JSON，返回对象字段表；
+/// 空文本视作 `{}`，非对象或字段类型不对都报 `Invalid request options`。
+fn net_options_object(text: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::Map::new());
     }
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| "Invalid request options".to_owned())?;
+        serde_json::from_str(trimmed).map_err(|_| "Invalid request options".to_owned())?;
     let Some(object) = value.as_object() else {
-        return Ok(options);
+        return Err("Invalid request options".to_owned());
     };
+    for key in [
+        "redirect",
+        "timeout",
+        "callTimeout",
+        "ping",
+        "idle",
+        "threads",
+    ] {
+        if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
+            let Some(number) = net_json_integer(value) else {
+                return Err("Invalid request options".to_owned());
+            };
+            if i32::try_from(number).is_err() {
+                return Err("Invalid request options".to_owned());
+            }
+        }
+    }
+    for key in ["maxBytes", "size"] {
+        if let Some(value) = object.get(key).filter(|value| !value.is_null())
+            && net_json_integer(value).is_none()
+        {
+            return Err("Invalid request options".to_owned());
+        }
+    }
+    for key in ["cookie", "reconnect"] {
+        if let Some(value) = object.get(key).filter(|value| !value.is_null())
+            && !value.is_boolean()
+        {
+            return Err("Invalid request options".to_owned());
+        }
+    }
+    for key in ["postType", "method"] {
+        if let Some(value) = object.get(key).filter(|value| !value.is_null())
+            && !value.is_string()
+        {
+            return Err("Invalid request options".to_owned());
+        }
+    }
+    Ok(object.clone())
+}
+
+fn net_options_from(text: &str) -> Result<NetOptions, String> {
+    let mut options = net_defaults();
+    let object = net_options_object(text)?;
     if let Some(method) = object.get("method").and_then(serde_json::Value::as_str) {
         let upper = method.to_ascii_uppercase();
         let method = if upper == "HEADER" {
@@ -4784,17 +5068,20 @@ fn net_options_from(text: &str) -> Result<NetOptions, String> {
     if !NET_POST_TYPES.contains(&options.post_type.as_str()) {
         return Err("Unsupported postType".to_owned());
     }
-    if let Some(timeout) = object.get("timeout").and_then(serde_json::Value::as_i64) {
+    if net_options_i64(&object, "callTimeout").is_some_and(|value| value < 0) {
+        return Err("callTimeout must not be negative".to_owned());
+    }
+    if let Some(timeout) = net_options_i64(&object, "timeout") {
         if timeout < 0 {
             return Err("timeout must not be negative".to_owned());
         }
         options.timeout_ms = u64::try_from(timeout).unwrap_or(10_000);
     }
-    if let Some(redirect) = object.get("redirect").and_then(serde_json::Value::as_i64) {
+    if let Some(redirect) = net_options_i64(&object, "redirect") {
         options.redirect = redirect == 1;
     }
     if let Some(buffer) = object.get("buffer").filter(|value| !value.is_null()) {
-        let Some(buffer) = buffer.as_i64() else {
+        let Some(buffer) = net_json_integer(buffer) else {
             return Err("Buffer must be an integer from 0 to 3".to_owned());
         };
         if !(0..=3).contains(&buffer) {
@@ -5355,6 +5642,584 @@ fn net_invalidate_cache(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> 
         map_remove(vm, receiver, &format!("{NET_CACHE_PREFIX}{key}"));
     }
     Ok(JValue::Int(i32::from(matched)))
+}
+
+fn illegal_argument(vm: &mut Vm, message: &str) -> NatErr {
+    NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message))
+}
+
+// ---- com.github.catvod.net.NetOptions ----
+//
+// 宿主对象以 `Native::Str(请求选项 JSON 原文)` 存储，getter 按 `NetOptions` 的默认值与校验
+// 规则现解析（`from` 阶段按 Gson 字段类型校验一次，非法 JSON/字段类型抛 `IllegalArgumentException`）。
+
+fn net_options_alloc(vm: &mut Vm, text: &str) -> Result<JValue, NatErr> {
+    vm.alloc_native(NET_OPTIONS_CLASS, Native::Str(text.to_owned()))
+        .map_err(NatErr::Fatal)
+}
+
+/// dexvm 用 `Int(0)` 表示对象寄存器里的 `null`（`const/4 v0, 0`），参考位置先按 `Obj` 过滤，
+/// 避免 `str_of_jvalue`/`payload_of` 对非对象值 panic。
+fn ref_text(vm: &Vm, value: JValue) -> Option<String> {
+    let JValue::Obj(_) = value else {
+        return None;
+    };
+    vm.str_of_jvalue(value)
+}
+
+fn net_options_map(vm: &Vm, value: JValue) -> serde_json::Map<String, serde_json::Value> {
+    let JValue::Obj(_) = value else {
+        return serde_json::Map::new();
+    };
+    let Some(Native::Str(text)) = vm.payload_of(value) else {
+        return serde_json::Map::new();
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(object)) => object,
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn net_options_of(vm: &Vm, args: &[JValue]) -> serde_json::Map<String, serde_json::Value> {
+    net_options_map(vm, args.first().copied().unwrap_or(JValue::Null))
+}
+
+fn net_options_buffer_value(vm: &mut Vm, options: JValue) -> Result<i32, NatErr> {
+    let object = net_options_map(vm, options);
+    let buffer = match object.get("buffer") {
+        None | Some(serde_json::Value::Null) => Some(0),
+        Some(value) => net_json_integer(value).filter(|value| (0..=3).contains(value)),
+    };
+    match buffer {
+        Some(buffer) => Ok(i32::try_from(buffer).unwrap_or_default()),
+        None => Err(illegal_argument(
+            vm,
+            "Buffer must be an integer from 0 to 3",
+        )),
+    }
+}
+
+fn net_options_init(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    if let Some(&receiver) = args.first() {
+        set_payload(vm, receiver, Native::Str("{}".to_owned()));
+    }
+    Ok(JValue::Null)
+}
+
+fn net_options_from_text(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let text = args
+        .first()
+        .and_then(|value| ref_text(vm, *value))
+        .unwrap_or_default();
+    net_options_object(&text).map_err(|message| illegal_argument(vm, &message))?;
+    let stored = if text.trim().is_empty() {
+        "{}"
+    } else {
+        text.trim()
+    };
+    net_options_alloc(vm, stored)
+}
+
+fn net_options_buffer(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    Ok(JValue::Int(net_options_buffer_value(vm, receiver)?))
+}
+
+fn net_options_redirect_value(object: &serde_json::Map<String, serde_json::Value>) -> i32 {
+    i32::try_from(net_options_i64(object, "redirect").unwrap_or(1)).unwrap_or(1)
+}
+
+fn net_options_redirect(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    Ok(JValue::Int(net_options_redirect_value(&object)))
+}
+
+fn net_options_timeout(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value =
+        i32::try_from(net_options_i64(&object, "timeout").unwrap_or(10_000)).unwrap_or(10_000);
+    Ok(JValue::Int(value))
+}
+
+fn net_options_call_timeout(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = net_options_i64(&object, "callTimeout").unwrap_or(0);
+    if value < 0 {
+        return Err(illegal_argument(vm, "callTimeout must not be negative"));
+    }
+    Ok(JValue::Int(i32::try_from(value).unwrap_or(0)))
+}
+
+fn net_options_ping(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = net_options_i64(&object, "ping").unwrap_or(0);
+    if value < 0 {
+        return Err(illegal_argument(vm, "ping must not be negative"));
+    }
+    Ok(JValue::Int(i32::try_from(value).unwrap_or(0)))
+}
+
+fn net_options_idle(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = net_options_i64(&object, "idle").unwrap_or(0);
+    if value < 0 {
+        return Err(illegal_argument(vm, "idle must not be negative"));
+    }
+    Ok(JValue::Int(i32::try_from(value).unwrap_or(0)))
+}
+
+fn net_options_reconnect(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let flag = object
+        .get("reconnect")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn net_options_post_type(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = object
+        .get("postType")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("json")
+        .to_owned();
+    Ok(vm.alloc_string(&value))
+}
+
+fn net_options_method(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = object
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("get")
+        .to_owned();
+    Ok(vm.alloc_string(&value))
+}
+
+fn net_options_body(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let Some(body) = object.get("body").filter(|value| !value.is_null()) else {
+        return Ok(JValue::Null);
+    };
+    let Some(text) = body.as_str() else {
+        return Err(illegal_argument(vm, "Body must be text"));
+    };
+    let text = text.to_owned();
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_options_element(vm: &mut Vm, args: &[JValue], key: &str) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    match object.get(key).filter(|value| !value.is_null()) {
+        Some(value) => json_element(vm, value),
+        None => Ok(JValue::Null),
+    }
+}
+
+fn net_options_data(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_options_element(vm, args, "data")
+}
+
+fn net_options_params(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_options_element(vm, args, "params")
+}
+
+fn net_options_is_redirect(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let flag = net_options_redirect_value(&object) == 1;
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn net_options_cookie(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let flag = object
+        .get("cookie")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(JValue::Int(i32::from(flag)))
+}
+
+fn net_options_header(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let headers = object
+        .get("headers")
+        .map_or_else(BTreeMap::new, net_headers_value);
+    let mut entries = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let name = vm.alloc_string(&name);
+        let value = vm.alloc_string(&value);
+        entries.push((name, value));
+    }
+    map_object(vm, "Ljava/util/HashMap;", entries)
+}
+
+fn net_charset(headers: &BTreeMap<String, String>) -> String {
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        for part in value.split(';') {
+            if let Some(charset) = part.trim().strip_prefix("charset=") {
+                return charset.replace('"', "");
+            }
+        }
+    }
+    "UTF-8".to_owned()
+}
+
+fn net_options_charset(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let headers = object
+        .get("headers")
+        .map_or_else(BTreeMap::new, net_headers_value);
+    let charset = net_charset(&headers);
+    Ok(vm.alloc_string(&charset))
+}
+
+fn net_options_max_bytes(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let Some(value) = net_options_i64(&object, "maxBytes") else {
+        return Ok(JValue::Long(i64::MAX));
+    };
+    if value <= 0 {
+        return Err(illegal_argument(vm, "Invalid download size limit"));
+    }
+    Ok(JValue::Long(value))
+}
+
+fn net_options_size(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let Some(value) = net_options_i64(&object, "size") else {
+        return Ok(JValue::Long(-1));
+    };
+    if value <= 0 {
+        return Err(illegal_argument(vm, "Invalid download size"));
+    }
+    Ok(JValue::Long(value))
+}
+
+fn net_options_threads(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let object = net_options_of(vm, args);
+    let value = net_options_i64(&object, "threads").unwrap_or(0);
+    if !(0..=4).contains(&value) {
+        return Err(illegal_argument(vm, "Invalid download threads"));
+    }
+    Ok(JValue::Int(i32::try_from(value).unwrap_or(0)))
+}
+
+// ---- com.github.catvod.net.Net$Result ----
+//
+// 宿主用 `alloc_instance` 分配并写入公开字段（`dex.rs::link_net_result_fields` 已注入字段表），
+// 插件直接 `iget` 读 `code`/`headers`/`body`/`error`，再调 `text()`/`json(NetOptions)`/`parts(NetOptions)`。
+
+fn net_result_alloc(
+    vm: &mut Vm,
+    code: JValue,
+    headers: JValue,
+    body: JValue,
+    error: JValue,
+) -> Result<JValue, NatErr> {
+    let class = vm
+        .ensure_class_by_desc(NET_RESULT_CLASS)
+        .map_err(NatErr::Fatal)?;
+    let id = vm.alloc_instance(class).map_err(NatErr::Fatal)?;
+    vm.instance_field_set(id, "code", code);
+    vm.instance_field_set(id, "headers", headers);
+    vm.instance_field_set(id, "body", body);
+    vm.instance_field_set(id, "error", error);
+    Ok(JValue::Obj(id))
+}
+
+fn net_headers_map(vm: &mut Vm, headers: &BTreeMap<String, Vec<String>>) -> Result<JValue, NatErr> {
+    let mut entries = Vec::with_capacity(headers.len());
+    for (name, values) in headers {
+        let key = vm.alloc_string(name);
+        let value = if let [only] = values.as_slice() {
+            vm.alloc_string(only)
+        } else {
+            let items = values
+                .iter()
+                .map(|value| vm.alloc_string(value))
+                .collect::<Vec<_>>();
+            vm.alloc_native("Ljava/util/ArrayList;", Native::List(items))
+                .map_err(NatErr::Fatal)?
+        };
+        entries.push((key, value));
+    }
+    map_object(vm, "Ljava/util/HashMap;", entries)
+}
+
+fn net_success_result(
+    vm: &mut Vm,
+    response: &pholix_net::http::HttpResponse,
+) -> Result<JValue, NatErr> {
+    let code = vm
+        .alloc_native(
+            "Ljava/lang/Integer;",
+            Native::IntBox(i32::from(response.status)),
+        )
+        .map_err(NatErr::Fatal)?;
+    let headers = net_headers_map(vm, &response.headers)?;
+    let body = byte_array(vm, &response.body)?;
+    net_result_alloc(vm, code, headers, body, JValue::Null)
+}
+
+fn net_failure_result(vm: &mut Vm, error: &str) -> Result<JValue, NatErr> {
+    let code = vm.alloc_string("");
+    let headers = map_object(vm, "Ljava/util/HashMap;", Vec::new())?;
+    let body = byte_array(vm, &[])?;
+    let error = vm.alloc_string(error);
+    net_result_alloc(vm, code, headers, body, error)
+}
+
+fn net_result_array(vm: &mut Vm, results: Vec<JValue>) -> Result<JValue, NatErr> {
+    vm.alloc_native(
+        NET_RESULT_ARRAY_CLASS,
+        Native::Array(ArrayData::Obj(results)),
+    )
+    .map_err(NatErr::Fatal)
+}
+
+fn net_result_field(vm: &Vm, receiver: JValue, name: &str) -> JValue {
+    match receiver {
+        JValue::Obj(id) => vm.instance_field(id, name).unwrap_or(JValue::Null),
+        _ => JValue::Null,
+    }
+}
+
+fn net_result_body(vm: &Vm, receiver: JValue) -> Vec<u8> {
+    match vm.payload_of(net_result_field(vm, receiver, "body")) {
+        Some(Native::Array(ArrayData::Byte(bytes))) => {
+            bytes.iter().map(|&byte| byte as u8).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn net_result_error(vm: &Vm, receiver: JValue) -> Option<String> {
+    let error = net_result_field(vm, receiver, "error");
+    if error.is_null() {
+        None
+    } else {
+        Some(vm.str_of_jvalue(error).unwrap_or_default())
+    }
+}
+
+fn net_result_metadata(vm: &Vm, receiver: JValue) -> serde_json::Map<String, serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "code".to_owned(),
+        jvalue_to_json(vm, net_result_field(vm, receiver, "code")),
+    );
+    map.insert(
+        "headers".to_owned(),
+        jvalue_to_json(vm, net_result_field(vm, receiver, "headers")),
+    );
+    let error = net_result_field(vm, receiver, "error");
+    if !error.is_null() {
+        map.insert("error".to_owned(), jvalue_to_json(vm, error));
+    }
+    map
+}
+
+fn net_result_json_text(vm: &mut Vm, receiver: JValue, options: JValue) -> Result<String, NatErr> {
+    let mut map = net_result_metadata(vm, receiver);
+    let content = if net_result_error(vm, receiver).is_some() {
+        serde_json::Value::String(String::new())
+    } else {
+        let buffer = net_options_buffer_value(vm, options)?;
+        let body = net_result_body(vm, receiver);
+        if buffer == 0 {
+            serde_json::Value::String(String::from_utf8_lossy(&body).into_owned())
+        } else {
+            serde_json::Value::String(STANDARD.encode(&body))
+        }
+    };
+    map.insert("content".to_owned(), content);
+    Ok(serde_json::Value::Object(map).to_string())
+}
+
+fn net_result_content(vm: &mut Vm, receiver: JValue, options: JValue) -> Result<JValue, NatErr> {
+    if net_result_error(vm, receiver).is_some() {
+        return Ok(vm.alloc_string(""));
+    }
+    match net_options_buffer_value(vm, options)? {
+        0 => {
+            let body = net_result_body(vm, receiver);
+            let text = String::from_utf8_lossy(&body).into_owned();
+            Ok(vm.alloc_string(&text))
+        }
+        1 | 3 => Ok(net_result_field(vm, receiver, "body")),
+        2 => {
+            let body = net_result_body(vm, receiver);
+            Ok(vm.alloc_string(&STANDARD.encode(&body)))
+        }
+        _ => Ok(vm.alloc_string("")),
+    }
+}
+
+fn net_result_parts_value(
+    vm: &mut Vm,
+    receiver: JValue,
+    options: JValue,
+) -> Result<JValue, NatErr> {
+    let metadata = serde_json::Value::Object(net_result_metadata(vm, receiver)).to_string();
+    let content = net_result_content(vm, receiver, options)?;
+    let metadata = vm.alloc_string(&metadata);
+    vm.alloc_native(
+        "[Ljava/lang/Object;",
+        Native::Array(ArrayData::Obj(vec![metadata, content])),
+    )
+    .map_err(NatErr::Fatal)
+}
+
+fn net_result_text(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let body = net_result_body(vm, receiver);
+    let text = String::from_utf8_lossy(&body).into_owned();
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_result_json_call(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let options = args.get(1).copied().unwrap_or(JValue::Null);
+    let text = net_result_json_text(vm, receiver, options)?;
+    Ok(vm.alloc_string(&text))
+}
+
+fn net_result_parts(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let options = args.get(1).copied().unwrap_or(JValue::Null);
+    net_result_parts_value(vm, receiver, options)
+}
+
+fn net_request_result(
+    vm: &mut Vm,
+    receiver: JValue,
+    url: &str,
+    options_text: &str,
+) -> Result<JValue, NatErr> {
+    if matches!(map_get(vm, receiver, NET_CLOSED_KEY), Some(JValue::Int(1))) {
+        return net_failure_result(vm, "InterruptedIOException: Canceled");
+    }
+    match net_options_from(options_text) {
+        Ok(options) => match net_execute(&options, url) {
+            Ok(response) => net_success_result(vm, &response),
+            Err(error) => net_failure_result(vm, &error.describe()),
+        },
+        Err(message) => net_failure_result(vm, &NetError::Invalid(message).describe()),
+    }
+}
+
+fn net_request(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let url = text_arg(vm, args, 1);
+    let options_text = args
+        .get(2)
+        .and_then(|value| ref_text(vm, *value))
+        .unwrap_or_default();
+    net_request_result(vm, receiver, &url, &options_text)
+}
+
+fn net_req_parts(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let url = text_arg(vm, args, 1);
+    let options_text = args
+        .get(2)
+        .and_then(|value| ref_text(vm, *value))
+        .unwrap_or_default();
+    let result = net_request_result(vm, receiver, &url, &options_text)?;
+    let options = match net_options_from(&options_text) {
+        Ok(_) => net_options_alloc(vm, &options_text)?,
+        Err(_) => net_options_alloc(vm, "{}")?,
+    };
+    net_result_parts_value(vm, result, options)
+}
+
+fn net_batch(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_batch_with(vm, args, 4)
+}
+
+fn net_batch_limit(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_batch_with(vm, args, int_arg(args, 2))
+}
+
+fn net_batch_with(vm: &mut Vm, args: &[JValue], limit: i32) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let requests = text_arg(vm, args, 1);
+    let value: serde_json::Value = serde_json::from_str(requests.trim())
+        .map_err(|_| illegal_argument(vm, "Invalid batch request"))?;
+    let Some(items) = value.as_array() else {
+        return Err(illegal_argument(vm, "Invalid batch request"));
+    };
+    if limit < 1 {
+        return Err(illegal_argument(vm, "Batch limit must be positive"));
+    }
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(object) = item.as_object() else {
+            return Err(illegal_argument(vm, "Invalid batch request"));
+        };
+        let Some(url) = object.get("url").and_then(serde_json::Value::as_str) else {
+            return Err(illegal_argument(vm, "Invalid batch request"));
+        };
+        let options = match object.get("options") {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(serde_json::Value::Object(options)) => {
+                serde_json::Value::Object(options.clone()).to_string()
+            }
+            _ => return Err(illegal_argument(vm, "Invalid batch request")),
+        };
+        parsed.push((url.to_owned(), options));
+    }
+    net_check_open(vm, receiver)?;
+    let mut results = Vec::with_capacity(parsed.len());
+    for (url, options) in parsed {
+        results.push(net_request_result(vm, receiver, &url, &options)?);
+    }
+    net_result_array(vm, results)
+}
+
+fn net_map(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_map_with(vm, args, 4)
+}
+
+fn net_map_limit(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    net_map_with(vm, args, int_arg(args, 3))
+}
+
+fn net_map_with(vm: &mut Vm, args: &[JValue], limit: i32) -> Result<JValue, NatErr> {
+    let receiver = args.first().copied().unwrap_or(JValue::Null);
+    let items = args.get(1).copied().unwrap_or(JValue::Null);
+    let mapper = args.get(2).copied().unwrap_or(JValue::Null);
+    if limit < 1 || items.is_null_ref() || mapper.is_null_ref() {
+        return Err(illegal_argument(vm, "Invalid map options"));
+    }
+    let (JValue::Obj(_), JValue::Obj(_)) = (items, mapper) else {
+        return Err(illegal_argument(vm, "Invalid map options"));
+    };
+    let Some(Native::List(items)) = vm.payload_of(items) else {
+        return Err(illegal_argument(vm, "Invalid map options"));
+    };
+    net_check_open(vm, receiver)?;
+    let mut results = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        let index = i32::try_from(index).unwrap_or(i32::MAX);
+        let value = vm
+            .invoke_virtual_args(
+                mapper,
+                "apply",
+                "(Ljava/lang/Object;I)Ljava/lang/Object;",
+                vec![item, JValue::Int(index)],
+            )
+            .map_err(NatErr::Fatal)?;
+        results.push(value);
+    }
+    vm.alloc_native("Ljava/util/ArrayList;", Native::List(results))
+        .map_err(NatErr::Fatal)
 }
 
 fn local_site(vm: &Vm, receiver: JValue) -> String {
