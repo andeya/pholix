@@ -324,6 +324,7 @@
   "list.empty_desc": "Try another category or filter; if the site was just updated, go back and enter again.",
   "list.empty_title": "No titles in this category yet",
   "list.more": "Load next page",
+  "list.sources": "{{count}} sources",
   "list.title": "List",
   "live.empty": "No live source available",
   "live.empty_desc": "Add a live source address in Settings, then come back to Live.",

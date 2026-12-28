@@ -75,7 +75,7 @@ use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
 use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
 use pholix_feature_home::{HistoryPreview, HomeState, PosterPreview, ShelfPreview};
-use pholix_feature_list::ListState;
+use pholix_feature_list::{ListOrigin, ListState};
 use pholix_feature_live::{LiveState, ProgramPreview};
 use pholix_feature_me::{MeEntry, MeState};
 use pholix_feature_player::{DanmakuSearchAction, DanmakuSearchState};
@@ -314,6 +314,10 @@ pub(crate) enum RetryAction {
         page: String,
         append: bool,
     },
+    /// 首页分类标签的多来源聚合：重试当前一轮站点请求。
+    CategoryFeed {
+        append: bool,
+    },
     Detail {
         site: Site,
         id: String,
@@ -357,6 +361,8 @@ pub struct AppState {
     home_shelves: Vec<catalog::FeedShelf>,
     /// 首页分类标签对应的站点与分类定义；下标 = `home.active_tab() - 1`。
     home_categories: Vec<catalog::FeedCategory>,
+    /// 首页分类标签的多来源聚合状态；浏览页单站列表不使用它。
+    category_feed: Option<catalog::CategoryFeed>,
     /// 首页货架流：任一站点到达即刷新。
     home_feed: Option<Receiver<catalog::FeedEvent>>,
     /// 从首页海报进入详情时，返回回到首页；从列表进入则回到列表。
@@ -1147,7 +1153,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     kind: Some(3),
                     ..Site::default()
                 };
-                s.home = HomeState::new(vec![site]);
+                s.home = HomeState::new(vec![site.clone()]);
                 s.home.freeze_clock();
                 s.home.set_categories(vec![
                     "电影".to_owned(),
@@ -1157,51 +1163,32 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     "纪录片".to_owned(),
                 ]);
                 assert!(s.home.set_active_tab(1));
-                let mut list = ListState::new(
+                // 同名影片跨站合并后的列表：多片源条目带「N 个来源」角标。
+                let sourced =
+                    |index: usize, name: &str, remark: &str, year: &str, sources: usize| {
+                        (
+                            Vod {
+                                vod_id: index.to_string(),
+                                vod_name: name.to_owned(),
+                                vod_remarks: remark.to_owned(),
+                                vod_year: year.to_owned(),
+                                ..Vod::default()
+                            },
+                            ListOrigin {
+                                site: site.clone(),
+                                sources,
+                            },
+                        )
+                    };
+                let mut list = ListState::new_sourced(
                     "电影",
                     vec![
-                        Vod {
-                            vod_id: "1".to_owned(),
-                            vod_name: "示例电影一".to_owned(),
-                            vod_remarks: "HD".to_owned(),
-                            vod_year: "2026".to_owned(),
-                            ..Vod::default()
-                        },
-                        Vod {
-                            vod_id: "2".to_owned(),
-                            vod_name: "示例电影二".to_owned(),
-                            vod_remarks: "HD".to_owned(),
-                            vod_year: "2025".to_owned(),
-                            ..Vod::default()
-                        },
-                        Vod {
-                            vod_id: "3".to_owned(),
-                            vod_name: "示例电影三".to_owned(),
-                            vod_remarks: "蓝光".to_owned(),
-                            vod_year: "2025".to_owned(),
-                            ..Vod::default()
-                        },
-                        Vod {
-                            vod_id: "4".to_owned(),
-                            vod_name: "示例电影四".to_owned(),
-                            vod_remarks: "HD".to_owned(),
-                            vod_year: "2024".to_owned(),
-                            ..Vod::default()
-                        },
-                        Vod {
-                            vod_id: "5".to_owned(),
-                            vod_name: "示例电影五".to_owned(),
-                            vod_remarks: "HD".to_owned(),
-                            vod_year: "2024".to_owned(),
-                            ..Vod::default()
-                        },
-                        Vod {
-                            vod_id: "6".to_owned(),
-                            vod_name: "示例电影六".to_owned(),
-                            vod_remarks: "HD".to_owned(),
-                            vod_year: "2024".to_owned(),
-                            ..Vod::default()
-                        },
+                        sourced(1, "示例电影一", "HD", "2026", 2),
+                        sourced(2, "示例电影二", "HD", "2025", 3),
+                        sourced(3, "示例电影三", "蓝光", "2025", 1),
+                        sourced(4, "示例电影四", "HD", "2024", 1),
+                        sourced(5, "示例电影五", "HD", "2024", 2),
+                        sourced(6, "示例电影六", "HD", "2024", 1),
                     ],
                 );
                 list.set_pages(1, 3);

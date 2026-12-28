@@ -1,32 +1,66 @@
 //! `list` 页面：分类下的影片列表。
 
-use pholix_core::model::Vod;
+use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
 use rune::{El, col, row};
+
+/// 列表条目的来源：点进详情与下载封面都用它；`sources` 是同名合并后的片源数。
+#[derive(Debug, Clone)]
+pub struct ListOrigin {
+    pub site: Site,
+    pub sources: usize,
+}
 
 /// 列表状态；`title` 用于从分类返回时保持上下文。
 #[derive(Debug, Default)]
 pub struct ListState {
     title: String,
     items: Vec<Vod>,
+    origins: Vec<Option<ListOrigin>>,
     cursor: ListCursor,
     covers: Vec<Option<rune::Image>>,
     page: u32,
     pages: i64,
+    /// 聚合列表的「还有更多」由聚合器决定，不再看页数。
+    more: Option<bool>,
 }
 
 impl ListState {
     #[must_use]
     pub fn new(title: impl Into<String>, items: Vec<Vod>) -> Self {
+        let origins = vec![None; items.len()];
         let cursor = ListCursor::new(items.len());
         let covers = vec![None; items.len()];
         Self {
             title: title.into(),
             items,
+            origins,
             cursor,
             covers,
             page: 1,
             pages: 0,
+            more: None,
+        }
+    }
+
+    /// 带来源的列表：分类聚合结果每条都记着来自哪个站点、合并了几个片源。
+    #[must_use]
+    pub fn new_sourced(title: impl Into<String>, items: Vec<(Vod, ListOrigin)>) -> Self {
+        let (items, origins): (Vec<Vod>, Vec<Option<ListOrigin>>) = items
+            .into_iter()
+            .map(|(vod, origin)| (vod, Some(origin)))
+            .unzip();
+        let cursor = ListCursor::new(items.len());
+        let covers = vec![None; items.len()];
+        Self {
+            title: title.into(),
+            items,
+            origins,
+            cursor,
+            covers,
+            page: 1,
+            pages: 0,
+            more: None,
         }
     }
 
@@ -35,11 +69,57 @@ impl ListState {
         &self.items
     }
 
+    /// 第 `index` 条影片的来源；普通单站列表为 `None`。
+    #[must_use]
+    pub fn origin(&self, index: usize) -> Option<&ListOrigin> {
+        self.origins.get(index).and_then(Option::as_ref)
+    }
+
+    /// 当前选中影片的来源。
+    #[must_use]
+    pub fn selected_origin(&self) -> Option<&ListOrigin> {
+        self.cursor.selected().and_then(|index| self.origin(index))
+    }
+
     /// 追加下一页并保留光标位置。
     pub fn append(&mut self, items: Vec<Vod>) {
         self.items.extend(items);
+        self.origins.resize(self.items.len(), None);
         self.covers.resize(self.items.len(), None);
         self.cursor.reset(self.items.len());
+    }
+
+    /// 追加带来源的一页并保留光标位置。
+    pub fn append_sourced(&mut self, items: Vec<(Vod, ListOrigin)>) {
+        self.origins.resize(self.items.len(), None);
+        for (vod, origin) in items {
+            self.items.push(vod);
+            self.origins.push(Some(origin));
+        }
+        self.covers.resize(self.items.len(), None);
+        self.cursor.reset(self.items.len());
+    }
+
+    /// 同名影片在另一个站点再次命中：片源数加一并补齐缺失的展示字段。
+    pub fn add_source(&mut self, index: usize, other: &Vod) -> bool {
+        let (items, origins) = (&mut self.items, &mut self.origins);
+        let (Some(item), Some(Some(origin))) = (items.get_mut(index), origins.get_mut(index))
+        else {
+            return false;
+        };
+        origin.sources += 1;
+        for (target, source) in [
+            (&mut item.vod_pic, &other.vod_pic),
+            (&mut item.vod_remarks, &other.vod_remarks),
+            (&mut item.vod_year, &other.vod_year),
+            (&mut item.vod_actor, &other.vod_actor),
+            (&mut item.vod_director, &other.vod_director),
+        ] {
+            if target.is_empty() {
+                target.clone_from(source);
+            }
+        }
+        true
     }
 
     /// 收下第 `index` 部影片的封面；越界或已换批时忽略。
@@ -57,10 +137,16 @@ impl ListState {
         self.pages = pages;
     }
 
+    /// 聚合列表显式设置「还有更多」；单站列表仍按页数推断。
+    pub fn set_has_more(&mut self, more: bool) {
+        self.more = Some(more);
+    }
+
     /// 是否还有下一页；未知总页数时一直认为有。
     #[must_use]
     pub fn has_more(&self) -> bool {
-        self.pages <= 0 || i64::from(self.page) < self.pages
+        self.more
+            .unwrap_or(self.pages <= 0 || i64::from(self.page) < self.pages)
     }
 
     pub fn move_down(&mut self) -> bool {
@@ -125,12 +211,17 @@ impl ListState {
                     vod.vod_name.clone()
                 };
                 let key = format!("vod-{index}");
+                // 用户眼里是「几个来源」：单源不标角标，同名合并后标片源数。
+                let source_label = self
+                    .origin(index)
+                    .filter(|origin| origin.sources > 1)
+                    .map(|origin| pholix_ui::tf!("list.sources", ("count", &origin.sources)));
                 pholix_ui::vod_card(
                     pholix_ui::PosterCard {
                         title: &name,
                         remark: Some(&vod.vod_remarks),
                         year: Some(&vod.vod_year),
-                        site: None,
+                        site: source_label.as_deref(),
                         cover: self.covers.get(index).and_then(Option::as_ref),
                     },
                     Some(index) == self.cursor.selected(),
@@ -272,5 +363,67 @@ mod tests {
         );
         rt.frame(0.0);
         assert!(rt.find("list-empty").is_some());
+    }
+
+    fn site(key: &str) -> Site {
+        Site {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            ..Site::default()
+        }
+    }
+
+    fn origin(key: &str, sources: usize) -> ListOrigin {
+        ListOrigin {
+            site: site(key),
+            sources,
+        }
+    }
+
+    #[test]
+    fn sourced_items_merge_duplicates_and_badge_multiple_sources() {
+        let mut state = ListState::new_sourced(
+            "电影",
+            vec![(vod("A"), origin("a", 1)), (vod("B"), origin("a", 1))],
+        );
+        assert_eq!(state.origin(0).unwrap().site.key, "a");
+        assert!(state.add_source(
+            0,
+            &Vod {
+                vod_remarks: "HD".to_owned(),
+                vod_year: "2026".to_owned(),
+                ..vod("A")
+            }
+        ));
+        assert!(!state.add_source(5, &vod("X")), "越界不合并");
+        assert_eq!(state.origin(0).unwrap().sources, 2);
+        assert_eq!(state.items()[0].vod_remarks, "HD");
+        state.append_sourced(vec![(vod("C"), origin("b", 3))]);
+        assert_eq!(state.items().len(), 3);
+        assert_eq!(state.origin(2).unwrap().site.key, "b");
+        assert_eq!(state.selected_origin().unwrap().site.key, "a");
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &ListState, _cx: &mut rune::Cx<ListState>| {
+                state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("vod-0-site").is_some(), "两个片源才标来源角标");
+        assert!(rt.find("vod-1-site").is_none(), "单源不标");
+        assert!(rt.find("vod-2-site").is_some());
+    }
+
+    #[test]
+    fn explicit_has_more_overrides_page_count() {
+        let mut state = ListState::new_sourced("电影", vec![(vod("A"), origin("a", 1))]);
+        state.set_pages(1, 1);
+        assert!(!state.has_more());
+        state.set_has_more(true);
+        assert!(state.has_more(), "聚合列表由聚合器决定还有没有下一页");
+        state.set_has_more(false);
+        assert!(!state.has_more());
     }
 }

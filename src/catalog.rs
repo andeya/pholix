@@ -43,6 +43,8 @@ pub enum Loaded {
     Play(Box<VodResult>),
     /// 跨站搜索结果。
     Search(Vec<SearchHit>),
+    /// 分类聚合的一轮站点分页结果：每个来源一项，失败也带回由聚合器决定重试。
+    CategoryPages(Vec<CategoryPage>),
     /// JSON 解析服务返回的真实播放地址。
     Parsed {
         url: String,
@@ -88,17 +90,17 @@ fn fetch_home_page(site: &Site) -> Result<VodResult, pholix_spider::SpiderError>
     Ok(result)
 }
 
-/// 同步取分类第一页（首页聚合与 `category` 共用）。
-fn fetch_category_page(
+/// 同步取分类任意一页：JS 插件走 `js_spider`，直连站点请求并补封面。
+fn fetch_category_any(
     site: &Site,
     tid: &str,
+    page: &str,
     extend: &std::collections::BTreeMap<String, String>,
 ) -> Result<VodResult, pholix_spider::SpiderError> {
-    let page = "1".to_owned();
     if pholix_spider::plain::is_spider(site) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            return js_spider::category(site, tid, &page, extend);
+            return js_spider::category(site, tid, page, extend);
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -108,11 +110,20 @@ fn fetch_category_page(
         }
     }
     let site = request_site(site.clone());
-    let query = pholix_spider::plain::category_query(&site, tid, &page, extend)?;
+    let query = pholix_spider::plain::category_query(&site, tid, page, extend)?;
     with_client(|client| {
         let result = pholix_spider::plain::fetch_result(client, &query, &site)?;
         pholix_spider::plain::fetch_pic(client, &site, result)
     })
+}
+
+/// 同步取分类第一页（首页聚合货架用）。
+fn fetch_category_page(
+    site: &Site,
+    tid: &str,
+    extend: &std::collections::BTreeMap<String, String>,
+) -> Result<VodResult, pholix_spider::SpiderError> {
+    fetch_category_any(site, tid, "1", extend)
 }
 
 /// 首页：分类与推荐列表。
@@ -177,12 +188,18 @@ pub struct FeedShelf {
     pub items: Vec<FeedItem>,
 }
 
-/// 首页分类标签：来源站点 + 该站点的分类定义。
+/// 首页分类标签的一个来源：站点 + 该站点的分类定义。
+#[derive(Debug, Clone)]
+pub struct FeedCategorySource {
+    pub site: Site,
+    pub category: pholix_core::model::Category,
+}
+
+/// 首页分类标签：同名分类合并多个来源站点；点开后按来源轮询分页并去重。
 #[derive(Debug, Clone)]
 pub struct FeedCategory {
     pub name: String,
-    pub site: Site,
-    pub category: pholix_core::model::Category,
+    pub sources: Vec<FeedCategorySource>,
 }
 
 /// 首页内容流事件：每次站点返回都发一份合并后的全量货架与分类标签快照。
@@ -319,22 +336,44 @@ fn site_feed_categories(
         }
         tabs.push(FeedCategory {
             name: name.to_owned(),
-            site: site.clone(),
-            category: category.clone(),
+            sources: vec![FeedCategorySource {
+                site: site.clone(),
+                category: category.clone(),
+            }],
         });
     }
     tabs
 }
 
-/// 合并各站点的分类标签：同名去重（先到先得），按常见分类顺序稳定排序，总量封顶。
+/// 合并各站点的分类标签：同名分类合并来源（不丢弃后来站点），按常见分类顺序稳定排序，总量封顶。
 fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedCategory>) {
     for mut category in incoming {
         let name = category.name.trim().to_owned();
-        if name.is_empty()
-            || categories
-                .iter()
-                .any(|existing| existing.name.eq_ignore_ascii_case(&name))
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(existing) = categories
+            .iter_mut()
+            .find(|existing| existing.name.eq_ignore_ascii_case(&name))
         {
+            for source in category.sources.drain(..) {
+                if source.category.type_id.trim().is_empty() {
+                    continue;
+                }
+                let duplicate = existing.sources.iter().any(|kept| {
+                    kept.site.key == source.site.key
+                        && kept.category.type_id == source.category.type_id
+                });
+                if !duplicate {
+                    existing.sources.push(source);
+                }
+            }
+            continue;
+        }
+        category
+            .sources
+            .retain(|source| !source.category.type_id.trim().is_empty());
+        if category.sources.is_empty() {
             continue;
         }
         category.name = name;
@@ -483,6 +522,341 @@ fn merge_feed_shelves(shelves: &mut Vec<FeedShelf>, incoming: Vec<FeedShelf>) {
             .then_with(|| a.title.cmp(&b.title))
     });
     shelves.truncate(FEED_SHELF_LIMIT);
+}
+
+/// 分类聚合每页条数：24 能被 2/3/4/6/8 列整除，桌面与手机都排得整齐。
+pub const CATEGORY_PAGE_SIZE: usize = 24;
+
+/// 分类聚合的一个来源：站点 + 分类 id + 默认筛选。
+#[derive(Debug, Clone)]
+pub struct CategorySource {
+    pub site: Site,
+    pub type_id: String,
+    pub extend: std::collections::BTreeMap<String, String>,
+}
+
+impl CategorySource {
+    /// 从首页分类标签的一个来源构造聚合输入。
+    #[must_use]
+    pub fn from_category(site: Site, category: &pholix_core::model::Category) -> Self {
+        Self {
+            site,
+            type_id: category.type_id.clone(),
+            extend: category_extend(category),
+        }
+    }
+}
+
+/// 分类聚合的一条新影片：来自哪个站点、同名合并后有几个片源。
+#[derive(Debug, Clone)]
+pub struct CategoryHit {
+    pub vod: Vod,
+    pub site: Site,
+    pub sources: usize,
+}
+
+/// 同名影片在另一个站点再次命中：按列表下标补齐展示字段并累加片源数。
+#[derive(Debug, Clone)]
+pub struct CategoryMerge {
+    pub index: usize,
+    pub vod: Vod,
+}
+
+/// 一轮站点分页应用后的产出。
+#[derive(Debug, Default)]
+pub struct CategoryBatch {
+    /// 新出现的影片，按来源轮询顺序排好。
+    pub items: Vec<CategoryHit>,
+    /// 同名重复命中，按列表下标合并。
+    pub merged: Vec<CategoryMerge>,
+    /// 本轮发出的来源请求数。
+    pub attempted: usize,
+    /// 本轮成功返回的来源数。
+    pub ok: usize,
+    /// 本轮失败的来源数（下次加载自动重试）。
+    pub failed: usize,
+    /// 第一条失败信息，全部失败时用作错误提示。
+    pub error: Option<String>,
+}
+
+/// 单个来源的一次分页请求。
+#[derive(Debug, Clone)]
+pub struct CategoryRequest {
+    pub index: usize,
+    pub site: Site,
+    pub type_id: String,
+    pub extend: std::collections::BTreeMap<String, String>,
+    pub page: u32,
+}
+
+/// 单个来源的一次分页结果。
+#[derive(Debug)]
+pub struct CategoryPage {
+    pub index: usize,
+    pub page: u32,
+    pub result: Result<VodResult, String>,
+}
+
+#[derive(Debug)]
+struct CategoryCursor {
+    source: CategorySource,
+    next_page: u32,
+    pages: i64,
+    exhausted: bool,
+    buffer: std::collections::VecDeque<Vod>,
+}
+
+/// 分类多来源聚合器：每来源一个游标与缓冲区，轮询取片、按片名去重、合并片源数。
+#[derive(Debug, Default)]
+pub struct CategoryFeed {
+    cursors: Vec<CategoryCursor>,
+    seen: std::collections::HashMap<String, usize>,
+    emitted: usize,
+}
+
+impl CategoryFeed {
+    /// 按来源顺序建聚合器；同一站点的同一分类只留一份。
+    #[must_use]
+    pub fn new(sources: Vec<CategorySource>) -> Self {
+        let mut cursors: Vec<CategoryCursor> = Vec::new();
+        for source in sources {
+            if source.type_id.trim().is_empty()
+                || cursors.iter().any(|cursor| {
+                    cursor.source.site.key == source.site.key
+                        && cursor.source.type_id == source.type_id
+                })
+            {
+                continue;
+            }
+            cursors.push(CategoryCursor {
+                source,
+                next_page: 1,
+                pages: 0,
+                exhausted: false,
+                buffer: std::collections::VecDeque::new(),
+            });
+        }
+        Self {
+            cursors,
+            seen: std::collections::HashMap::new(),
+            emitted: 0,
+        }
+    }
+
+    /// 运行中补充来源（首页内容流后续到达的站点）：只追加还没收录过的站点分类。
+    pub fn add_sources(&mut self, sources: Vec<CategorySource>) -> usize {
+        let mut added = 0;
+        for source in sources {
+            if source.type_id.trim().is_empty()
+                || self.cursors.iter().any(|cursor| {
+                    cursor.source.site.key == source.site.key
+                        && cursor.source.type_id == source.type_id
+                })
+            {
+                continue;
+            }
+            self.cursors.push(CategoryCursor {
+                source,
+                next_page: 1,
+                pages: 0,
+                exhausted: false,
+                buffer: std::collections::VecDeque::new(),
+            });
+            added += 1;
+        }
+        added
+    }
+
+    /// 需要发请求的来源：缓冲区空了且还没到头。
+    #[must_use]
+    pub fn pending_requests(&self) -> Vec<CategoryRequest> {
+        self.cursors
+            .iter()
+            .enumerate()
+            .filter(|(_, cursor)| !cursor.exhausted && cursor.buffer.is_empty())
+            .map(|(index, cursor)| CategoryRequest {
+                index,
+                site: cursor.source.site.clone(),
+                type_id: cursor.source.type_id.clone(),
+                extend: cursor.source.extend.clone(),
+                page: cursor.next_page,
+            })
+            .collect()
+    }
+
+    /// 是否还有来源能继续拉取。
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        self.cursors
+            .iter()
+            .any(|cursor| !cursor.exhausted && cursor.buffer.is_empty())
+    }
+
+    /// 是否还有内容可出：有缓冲条目或还有没耗尽的来源。
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.cursors
+            .iter()
+            .any(|cursor| !cursor.exhausted || !cursor.buffer.is_empty())
+    }
+
+    /// 来源数（去重后）；测试与诊断用。
+    #[must_use]
+    pub fn source_count(&self) -> usize {
+        self.cursors.len()
+    }
+
+    /// 应用一轮站点分页，再轮询取出最多 `limit` 条新影片。
+    pub fn accept(&mut self, pages: Vec<CategoryPage>, limit: usize) -> CategoryBatch {
+        let mut batch = CategoryBatch::default();
+        for page in pages {
+            batch.attempted += 1;
+            let Some(cursor) = self.cursors.get_mut(page.index) else {
+                continue;
+            };
+            if cursor.next_page != page.page {
+                continue;
+            }
+            match page.result {
+                Ok(result) => {
+                    batch.ok += 1;
+                    let pages_total = result.pagecount.unwrap_or(0);
+                    cursor.pages = pages_total;
+                    cursor.next_page = page.page + 1;
+                    let empty = result.list.is_empty();
+                    cursor.buffer.extend(result.list.into_iter().filter(|vod| {
+                        !vod.vod_id.trim().is_empty() && !vod.vod_name.trim().is_empty()
+                    }));
+                    if empty || (pages_total > 0 && i64::from(cursor.next_page) > pages_total) {
+                        cursor.exhausted = true;
+                    }
+                }
+                Err(error) => {
+                    batch.failed += 1;
+                    if batch.error.is_none() {
+                        batch.error = Some(error);
+                    }
+                }
+            }
+        }
+        let count = self.cursors.len();
+        let mut next = 0usize;
+        while batch.items.len() < limit && count > 0 {
+            let mut picked = false;
+            for step in 0..count {
+                let index = (next + step) % count;
+                let Some(vod) = self.cursors[index].buffer.pop_front() else {
+                    continue;
+                };
+                next = (index + 1) % count;
+                picked = true;
+                self.ingest(index, vod, &mut batch);
+                break;
+            }
+            if !picked {
+                break;
+            }
+        }
+        batch
+    }
+
+    fn ingest(&mut self, cursor: usize, vod: Vod, batch: &mut CategoryBatch) {
+        let key = title_key(&vod.vod_name);
+        if key.is_empty() {
+            return;
+        }
+        if let Some(&existing) = self.seen.get(&key) {
+            let base = self.emitted - batch.items.len();
+            if existing >= base {
+                let item = &mut batch.items[existing - base];
+                item.sources += 1;
+                fill_missing(&mut item.vod, &vod);
+            } else {
+                batch.merged.push(CategoryMerge {
+                    index: existing,
+                    vod,
+                });
+            }
+            return;
+        }
+        let index = self.emitted;
+        self.emitted += 1;
+        self.seen.insert(key, index);
+        batch.items.push(CategoryHit {
+            vod,
+            site: self.cursors[cursor].source.site.clone(),
+            sources: 1,
+        });
+    }
+}
+
+/// 片名归一化：去空白并小写（与搜索合并同一口径）。
+fn title_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 同名合并时补齐主条目缺失的展示字段，不覆盖已有值。
+fn fill_missing(primary: &mut Vod, other: &Vod) {
+    for (target, source) in [
+        (&mut primary.vod_pic, &other.vod_pic),
+        (&mut primary.vod_remarks, &other.vod_remarks),
+        (&mut primary.vod_year, &other.vod_year),
+        (&mut primary.vod_actor, &other.vod_actor),
+        (&mut primary.vod_director, &other.vod_director),
+    ] {
+        if target.is_empty() {
+            target.clone_from(source);
+        }
+    }
+}
+
+/// 并发取各来源的一页分类；每个来源的结果单独带回，失败不拖累其它来源。
+pub fn category_pages(
+    requests: Vec<CategoryRequest>,
+    wake: Option<Waker>,
+) -> Option<Receiver<Loaded>> {
+    spawn(wake, move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        let results = std::thread::scope(|scope| {
+            let handles: Vec<_> = requests
+                .into_iter()
+                .map(|request| scope.spawn(move || fetch_category_request(request)))
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|handle| handle.join().ok())
+                .collect::<Vec<_>>()
+        });
+        #[cfg(target_arch = "wasm32")]
+        let results = requests
+            .into_iter()
+            .map(fetch_category_request)
+            .collect::<Vec<_>>();
+        Ok(Loaded::CategoryPages(results))
+    })
+}
+
+fn fetch_category_request(request: CategoryRequest) -> CategoryPage {
+    let result = guarded(
+        || Err("站点处理异常，已跳过这个来源".to_owned()),
+        || {
+            fetch_category_any(
+                &request.site,
+                &request.type_id,
+                &request.page.to_string(),
+                &request.extend,
+            )
+            .map_err(|error| error.to_string())
+        },
+    );
+    CategoryPage {
+        index: request.index,
+        page: request.page,
+        result,
+    }
 }
 
 /// 详情；载荷里没有 `list` 时返回空详情错误。
@@ -3165,49 +3539,280 @@ mod feed_tests {
         assert_eq!(picked[0].type_name, "随便");
     }
 
+    fn feed_category(name: &str, site_key: &str, type_id: &str) -> FeedCategory {
+        FeedCategory {
+            name: name.to_owned(),
+            sources: vec![FeedCategorySource {
+                site: Site {
+                    key: site_key.to_owned(),
+                    name: site_key.to_owned(),
+                    ..Site::default()
+                },
+                category: pholix_core::model::Category {
+                    type_id: type_id.to_owned(),
+                    type_name: name.to_owned(),
+                    ..pholix_core::model::Category::default()
+                },
+            }],
+        }
+    }
+
     #[test]
     fn merge_categories_dedupes_orders_by_common_names_and_caps() {
-        let category = |name: &str| FeedCategory {
-            name: name.to_owned(),
-            site: Site {
-                key: "a".to_owned(),
-                ..Site::default()
-            },
-            category: pholix_core::model::Category {
-                type_id: name.to_owned(),
-                type_name: name.to_owned(),
-                ..pholix_core::model::Category::default()
-            },
-        };
         let mut tabs = Vec::new();
         merge_feed_categories(
             &mut tabs,
             vec![
-                category("纪录"),
-                category("电影"),
-                category("电影"),
-                category("短剧"),
+                feed_category("纪录", "a", "纪录"),
+                feed_category("电影", "a", "1"),
+                feed_category("电影", "a", "1"),
+                feed_category("短剧", "a", "短剧"),
             ],
         );
         merge_feed_categories(
             &mut tabs,
             vec![
-                category("电影"),
-                category("剧集"),
-                category("动漫"),
-                category("综艺"),
+                feed_category("电影", "b", "10"),
+                feed_category("电影", "a", "1"),
+                feed_category("剧集", "b", "2"),
+                feed_category("动漫", "b", "3"),
+                feed_category("综艺", "b", "4"),
             ],
         );
         let names: Vec<&str> = tabs.iter().map(|tab| tab.name.as_str()).collect();
         assert_eq!(&names[..4], ["电影", "剧集", "综艺", "动漫"]);
         assert!(names.contains(&"短剧"));
-        assert_eq!(names.len(), 6, "同名分类只保留一个");
+        assert_eq!(names.len(), 6, "同名分类只保留一个标签");
+        let movie = tabs
+            .iter()
+            .find(|tab| tab.name == "电影")
+            .expect("电影标签存在");
+        let sites: Vec<&str> = movie
+            .sources
+            .iter()
+            .map(|source| source.site.key.as_str())
+            .collect();
+        assert_eq!(sites, ["a", "b"], "同名分类合并所有站点，不丢弃后来的来源");
         let mut many = Vec::new();
         let incoming: Vec<FeedCategory> = (0..30)
-            .map(|index| category(&format!("分类{index:02}")))
+            .map(|index| feed_category(&format!("分类{index:02}"), "a", &format!("t{index}")))
             .collect();
         merge_feed_categories(&mut many, incoming);
         assert_eq!(many.len(), FEED_CATEGORY_TAB_LIMIT);
+    }
+
+    fn feed_vod(id: &str, name: &str) -> Vod {
+        Vod {
+            vod_id: id.to_owned(),
+            vod_name: name.to_owned(),
+            ..Vod::default()
+        }
+    }
+
+    fn feed_source(site_key: &str, type_id: &str) -> CategorySource {
+        CategorySource {
+            site: Site {
+                key: site_key.to_owned(),
+                name: site_key.to_owned(),
+                ..Site::default()
+            },
+            type_id: type_id.to_owned(),
+            extend: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn ok_page(index: usize, page: u32, list: Vec<Vod>, pagecount: Option<i64>) -> CategoryPage {
+        CategoryPage {
+            index,
+            page,
+            result: Ok(VodResult {
+                list,
+                pagecount,
+                ..VodResult::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn category_feed_round_robins_sources_and_merges_same_titles() {
+        let mut feed = CategoryFeed::new(vec![
+            feed_source("a", "1"),
+            feed_source("b", "1"),
+            feed_source("a", "1"),
+        ]);
+        assert_eq!(feed.source_count(), 2, "同站同分类只留一份");
+        let requests = feed.pending_requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.page == 1));
+        let mut duplicate = feed_vod("b-2", "乙");
+        duplicate.vod_remarks = "HD".to_owned();
+        let batch = feed.accept(
+            vec![
+                ok_page(
+                    0,
+                    1,
+                    vec![feed_vod("a-1", "甲"), feed_vod("a-2", "乙")],
+                    Some(1),
+                ),
+                ok_page(1, 1, vec![duplicate, feed_vod("b-3", "丙")], Some(1)),
+            ],
+            24,
+        );
+        assert_eq!((batch.attempted, batch.ok, batch.failed), (2, 2, 0));
+        let names: Vec<&str> = batch
+            .items
+            .iter()
+            .map(|hit| hit.vod.vod_name.as_str())
+            .collect();
+        assert_eq!(names, ["甲", "乙", "丙"], "两站轮流取片，同名合并");
+        assert_eq!(batch.items[0].site.key, "a");
+        assert_eq!(batch.items[1].site.key, "b");
+        assert_eq!(batch.items[1].sources, 2, "同名影片累计片源数");
+        assert_eq!(batch.items[1].vod.vod_remarks, "HD", "合并时补齐缺失字段");
+        assert_eq!(batch.items[2].site.key, "b");
+        assert!(batch.merged.is_empty());
+        assert!(!feed.has_more(), "两站都到末页");
+        assert!(feed.pending_requests().is_empty());
+        // 首页内容流晚到的站点补进聚合器，下一轮从它的第 1 页开始。
+        assert_eq!(
+            feed.add_sources(vec![feed_source("b", "1"), feed_source("c", "1")]),
+            1
+        );
+        assert_eq!(feed.source_count(), 3);
+        assert!(feed.has_more());
+        let requests = feed.pending_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].site.key, "c");
+        assert_eq!(requests[0].page, 1);
+    }
+
+    #[test]
+    fn category_feed_caps_each_batch_and_keeps_leftovers_for_next_page() {
+        let mut feed = CategoryFeed::new(vec![feed_source("a", "1"), feed_source("b", "1")]);
+        let left: Vec<Vod> = (0..15)
+            .map(|index| feed_vod(&format!("a-{index}"), &format!("甲{index:02}")))
+            .collect();
+        let right: Vec<Vod> = (0..15)
+            .map(|index| feed_vod(&format!("b-{index}"), &format!("乙{index:02}")))
+            .collect();
+        let batch = feed.accept(
+            vec![ok_page(0, 1, left, Some(2)), ok_page(1, 1, right, Some(2))],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert_eq!(batch.items.len(), CATEGORY_PAGE_SIZE);
+        assert_eq!(batch.items[0].vod.vod_name, "甲00");
+        assert_eq!(batch.items[1].vod.vod_name, "乙00");
+        assert_eq!(batch.items[2].vod.vod_name, "甲01");
+        assert!(feed.has_more());
+        assert!(
+            feed.pending_requests().is_empty(),
+            "缓冲区还有剩片时先不拉下一页"
+        );
+        let second = feed.accept(Vec::new(), CATEGORY_PAGE_SIZE);
+        assert_eq!(second.items.len(), 6, "上一批溢出的 6 条留到下一批");
+        assert_eq!(second.items[0].vod.vod_name, "甲12");
+        assert_eq!(second.items[1].vod.vod_name, "乙12");
+        let requests = feed.pending_requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.page == 2));
+        let last = feed.accept(
+            vec![
+                ok_page(0, 2, Vec::new(), Some(2)),
+                ok_page(1, 2, Vec::new(), Some(2)),
+            ],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert!(last.items.is_empty());
+        assert!(!feed.has_more(), "末页空结果后不再有更多");
+        assert!(feed.pending_requests().is_empty());
+    }
+
+    #[test]
+    fn category_feed_retries_failed_sources_and_dedupes_across_pages() {
+        let mut feed = CategoryFeed::new(vec![feed_source("a", "1"), feed_source("b", "1")]);
+        let first = feed.accept(
+            vec![
+                CategoryPage {
+                    index: 0,
+                    page: 1,
+                    result: Err("超时".to_owned()),
+                },
+                ok_page(1, 1, vec![feed_vod("b-1", "X"), feed_vod("b-2", "Y")], None),
+            ],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert_eq!((first.ok, first.failed), (1, 1));
+        assert_eq!(first.error.as_deref(), Some("超时"));
+        assert_eq!(first.items.len(), 2);
+        assert!(feed.has_more(), "失败来源与未知页数来源都还能继续");
+        let requests = feed.pending_requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| (request.index, request.page))
+                .collect::<Vec<_>>(),
+            vec![(0, 1), (1, 2)],
+            "失败来源从原页重试，成功来源翻到下一页"
+        );
+        let second = feed.accept(
+            vec![
+                ok_page(
+                    0,
+                    1,
+                    vec![feed_vod("a-1", "x"), feed_vod("a-2", "Z")],
+                    Some(1),
+                ),
+                ok_page(
+                    1,
+                    2,
+                    vec![feed_vod("b-3", "Y"), feed_vod("b-4", "W")],
+                    Some(2),
+                ),
+            ],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert_eq!((second.attempted, second.ok, second.failed), (2, 2, 0));
+        let names: Vec<&str> = second
+            .items
+            .iter()
+            .map(|hit| hit.vod.vod_name.as_str())
+            .collect();
+        assert_eq!(names, ["Z", "W"], "跨页同名只出现一次");
+        let merged: Vec<(usize, &str)> = second
+            .merged
+            .iter()
+            .map(|merge| (merge.index, merge.vod.vod_name.as_str()))
+            .collect();
+        assert_eq!(merged, [(0, "x"), (1, "Y")], "重复命中指回已有下标");
+        assert!(!feed.has_more());
+    }
+
+    #[test]
+    fn category_feed_reports_all_failed_rounds() {
+        let mut feed = CategoryFeed::new(vec![feed_source("a", "1"), feed_source("b", "1")]);
+        let batch = feed.accept(
+            vec![
+                CategoryPage {
+                    index: 0,
+                    page: 1,
+                    result: Err("超时".to_owned()),
+                },
+                CategoryPage {
+                    index: 1,
+                    page: 1,
+                    result: Err("拒绝连接".to_owned()),
+                },
+            ],
+            CATEGORY_PAGE_SIZE,
+        );
+        assert_eq!((batch.attempted, batch.ok, batch.failed), (2, 0, 2));
+        assert_eq!(batch.error.as_deref(), Some("超时"));
+        assert!(batch.items.is_empty());
+        assert_eq!(
+            feed.pending_requests().len(),
+            2,
+            "全部失败后下次仍重试同一页"
+        );
     }
 
     #[test]

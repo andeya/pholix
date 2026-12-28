@@ -324,6 +324,7 @@
   "list.empty_desc": "換一個分類或篩選條件試試；如果站點剛剛更新，也可以返回後重新進入。",
   "list.empty_title": "這個分類還沒有影片",
   "list.more": "載入下一頁",
+  "list.sources": "{{count}} 個來源",
   "list.title": "清單",
   "live.empty": "沒有可用的直播源",
   "live.empty_desc": "在設定裡加入直播源位址後，再回來看看。",

@@ -39,6 +39,7 @@ impl AppState {
             default_source_base: None,
             home_shelves: Vec::new(),
             home_categories: Vec::new(),
+            category_feed: None,
             home_feed: None,
             detail_back: Screen::List,
             depot: None,
@@ -331,6 +332,12 @@ impl AppState {
                     retry,
                 )
             }
+            RetryAction::CategoryFeed { append } => {
+                if self.category_feed.is_none() {
+                    return self.load_home_category();
+                }
+                self.request_category_feed(append)
+            }
             RetryAction::Detail { site, id } => {
                 self.current_site = Some(site.clone());
                 self.screen = Screen::Detail;
@@ -505,6 +512,7 @@ impl AppState {
         self.home_feed = None;
         self.home_shelves.clear();
         self.home_categories.clear();
+        self.category_feed = None;
         self.home.set_shelves(Vec::new());
         self.home.set_categories(Vec::new());
         self.home.set_tab_focus(false);
@@ -537,6 +545,30 @@ impl AppState {
                         .map(|category| category.name.clone())
                         .collect(),
                 );
+                // 当前正停在分类标签上：晚到的站点补进正在看的聚合器，下次加载更多就能轮到它们。
+                if self.screen == Screen::Home
+                    && let Some(index) = self.home.active_tab().checked_sub(1)
+                    && let Some(entry) = self.home_categories.get(index)
+                    && let Some(feed) = self.category_feed.as_mut()
+                {
+                    let sources: Vec<catalog::CategorySource> = entry
+                        .sources
+                        .iter()
+                        .map(|source| {
+                            catalog::CategorySource::from_category(
+                                source.site.clone(),
+                                &source.category,
+                            )
+                        })
+                        .collect();
+                    let added = feed.add_sources(sources);
+                    if added > 0 && self.pending.is_none() && self.list.is_some() {
+                        let has_more = feed.has_more();
+                        if let Some(list) = self.list.as_mut() {
+                            list.set_has_more(has_more);
+                        }
+                    }
+                }
                 let previews: Vec<ShelfPreview> = self
                     .home_shelves
                     .iter()
@@ -618,6 +650,7 @@ impl AppState {
         self.cancel_request();
         self.error = None;
         self.list = None;
+        self.category_feed = None;
         self.list_page = 1;
         self.list_pages = 0;
         self.list_append = false;
@@ -628,7 +661,7 @@ impl AppState {
         }
         self.load_home_category()
     }
-    /// 按当前分类标签请求第一页；标签为推荐或没有对应分类时返回 `false`。
+    /// 按当前分类标签建多来源聚合并请求第一轮；标签为推荐或没有对应分类时返回 `false`。
     pub(crate) fn load_home_category(&mut self) -> bool {
         let Some(entry) = self
             .home
@@ -639,26 +672,52 @@ impl AppState {
         else {
             return false;
         };
-        let extend = catalog::category_extend(&entry.category);
-        let retry = RetryAction::Category {
-            site: entry.site.clone(),
-            type_id: entry.category.type_id.clone(),
-            extend: extend.clone(),
-            page: "1".to_owned(),
-            append: false,
+        let sources: Vec<catalog::CategorySource> = entry
+            .sources
+            .iter()
+            .map(|source| {
+                catalog::CategorySource::from_category(source.site.clone(), &source.category)
+            })
+            .collect();
+        if sources.is_empty() {
+            return false;
+        }
+        let feed = catalog::CategoryFeed::new(sources);
+        if feed.source_count() == 0 {
+            return false;
+        }
+        self.current_site = entry.sources.first().map(|source| source.site.clone());
+        self.current_category = entry.sources.first().map(|source| source.category.clone());
+        self.category_feed = Some(feed);
+        self.request_category_feed(false)
+    }
+    /// 发一轮分类聚合请求：每个空缓冲且未耗尽的来源各取一页。
+    fn request_category_feed(&mut self, append: bool) -> bool {
+        let Some(feed) = self.category_feed.as_ref() else {
+            return false;
         };
-        self.current_site = Some(entry.site.clone());
-        self.current_category = Some(entry.category.clone());
-        self.set_request(
-            catalog::category(
-                entry.site,
-                entry.category.type_id,
-                extend,
-                "1".to_owned(),
-                self.wake.0.clone(),
-            ),
+        let requests = feed.pending_requests();
+        if requests.is_empty() {
+            // 来源缓冲区里还有上一批溢出的条目：先就地轮询取片，不够再发下一页请求。
+            if feed.has_more() {
+                self.list_append = append;
+                return self.apply_category_pages(Vec::new());
+            }
+            if let Some(list) = self.list.as_mut() {
+                list.set_has_more(false);
+            }
+            self.list_append = false;
+            return false;
+        }
+        let retry = RetryAction::CategoryFeed { append };
+        if !self.set_request(
+            catalog::category_pages(requests, self.wake.0.clone()),
             retry,
-        )
+        ) {
+            return false;
+        }
+        self.list_append = append;
+        true
     }
     /// 标签条聚焦时左右移动并即时加载；焦点不在标签条返回 `false`。
     pub(crate) fn home_tab_move(&mut self, forward: bool) -> bool {
@@ -965,6 +1024,7 @@ impl AppState {
         )
     }
     /// 列表页下一页；无更多、请求在途或不在列表页时返回 `false`。
+    /// 首页分类标签走多来源聚合：从各来源缓冲轮询取片，不够再拉下一页。
     pub(crate) fn load_more(&mut self) -> bool {
         let home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
         if !(self.screen == Screen::List || home_tab)
@@ -973,6 +1033,9 @@ impl AppState {
             || !self.list.as_ref().is_some_and(ListState::has_more)
         {
             return false;
+        }
+        if home_tab {
+            return self.request_category_feed(true);
         }
         let (Some(site), Some(category)) =
             (self.current_site.clone(), self.current_category.clone())
@@ -1010,7 +1073,12 @@ impl AppState {
         true
     }
     pub(crate) fn open_selected_vod(&mut self) -> bool {
-        let Some(site) = self.current_site.clone() else {
+        let origin_site = self
+            .list
+            .as_ref()
+            .and_then(ListState::selected_origin)
+            .map(|origin| origin.site.clone());
+        let Some(site) = origin_site.or_else(|| self.current_site.clone()) else {
             return false;
         };
         let Some(id) = self
@@ -1021,6 +1089,8 @@ impl AppState {
         else {
             return false;
         };
+        // 聚合列表里每部影片可能来自不同站点：详情、封面与历史都用它自己的来源站点。
+        self.current_site = Some(site.clone());
         self.detail = None;
         self.detail_back = if self.screen == Screen::Home {
             Screen::Home
@@ -1238,6 +1308,7 @@ impl AppState {
                 self.start_player(&url, &header, false);
                 true
             }
+            Loaded::CategoryPages(pages) => self.apply_category_pages(pages),
             Loaded::Search(hits) => {
                 if self.search.is_none() {
                     return false;
@@ -1261,6 +1332,72 @@ impl AppState {
                 true
             }
         }
+    }
+    /// 分类聚合一轮站点结果：更新游标、轮询取片、按片名去重合并；不够一页且全部成功时自动续拉。
+    pub(crate) fn apply_category_pages(&mut self, pages: Vec<catalog::CategoryPage>) -> bool {
+        if !(self.screen == Screen::Home && self.home.active_tab() > 0) {
+            return false;
+        }
+        let Some(feed) = self.category_feed.as_mut() else {
+            return false;
+        };
+        let append = self.list_append;
+        let batch = feed.accept(pages, catalog::CATEGORY_PAGE_SIZE);
+        let has_more = feed.has_more();
+        let can_continue =
+            batch.failed == 0 && (batch.ok > 0 || batch.attempted == 0) && feed.has_pending();
+        let new_count = batch.items.len();
+        let failed = batch.failed;
+        let ok = batch.ok;
+        let error = batch.error;
+        // 全新加载且全部来源失败：走错误页；已有列表时保留内容，等用户再点加载或重试。
+        if ok == 0 && failed > 0 && self.list.is_none() {
+            self.list_append = false;
+            self.set_error(
+                error.unwrap_or_else(|| pholix_ui::t!("app.network_error_generic").to_owned()),
+            );
+            return true;
+        }
+        let new_items: Vec<(pholix_core::model::Vod, ListOrigin)> = batch
+            .items
+            .into_iter()
+            .map(|hit| {
+                (
+                    hit.vod,
+                    ListOrigin {
+                        site: hit.site,
+                        sources: hit.sources,
+                    },
+                )
+            })
+            .collect();
+        if append && let Some(list) = self.list.as_mut() {
+            let from = list.items().len();
+            list.append_sourced(new_items);
+            for merged in batch.merged {
+                list.add_source(merged.index, &merged.vod);
+            }
+            list.set_has_more(has_more);
+            self.queue_list_covers(from);
+        } else {
+            let title = self
+                .current_category
+                .as_ref()
+                .map_or_else(String::new, |category| category.type_name.clone());
+            let mut list = ListState::new_sourced(title, new_items);
+            for merged in batch.merged {
+                list.add_source(merged.index, &merged.vod);
+            }
+            list.set_has_more(has_more);
+            self.list = Some(list);
+            self.reset_covers();
+            self.queue_list_covers(0);
+        }
+        self.list_append = false;
+        if can_continue && new_count < catalog::CATEGORY_PAGE_SIZE {
+            return self.request_category_feed(true);
+        }
+        true
     }
     /// 首页/分类载荷：分类页换整页，列表页按追加标记合并或新建。
     pub(crate) fn apply_loaded_page(&mut self, page: VodResult) -> bool {

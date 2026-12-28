@@ -41,9 +41,9 @@ impl AppState {
             }
         }
     }
-    /// 列表封面从 `from` 开始排队；站点请求头统一带上。
+    /// 列表封面从 `from` 开始排队；每条影片优先用自己来源站点的请求头。
     pub(crate) fn queue_list_covers(&mut self, from: usize) {
-        let headers = self
+        let fallback_headers = self
             .current_site
             .as_ref()
             .map(|site| site.header.clone())
@@ -51,14 +51,21 @@ impl AppState {
         let Some(list) = self.list.as_ref() else {
             return;
         };
-        let pics: Vec<String> = list
+        let jobs: Vec<(usize, String, std::collections::BTreeMap<String, String>)> = list
             .items()
             .iter()
+            .enumerate()
             .skip(from)
-            .map(|vod| vod.vod_pic.clone())
+            .map(|(index, vod)| {
+                let headers = list.origin(index).map_or_else(
+                    || fallback_headers.clone(),
+                    |origin| origin.site.header.clone(),
+                );
+                (index, vod.vod_pic.clone(), headers)
+            })
             .collect();
-        for (offset, pic) in pics.iter().enumerate() {
-            self.enqueue_cover(CoverSlot::List(from + offset), pic, &headers);
+        for (index, pic, headers) in jobs {
+            self.enqueue_cover(CoverSlot::List(index), &pic, &headers);
         }
     }
     /// 首页壁纸：只认 http(s) 与 data URI，与封面共用串行下载队列。

@@ -2257,27 +2257,31 @@ fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
     state.home_categories = vec![
         catalog::FeedCategory {
             name: "电影".to_owned(),
-            site: site.clone(),
-            category: Category {
-                type_id: "1".to_owned(),
-                type_name: "电影".to_owned(),
-                ..Category::default()
-            },
+            sources: vec![catalog::FeedCategorySource {
+                site: site.clone(),
+                category: Category {
+                    type_id: "1".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+            }],
         },
         catalog::FeedCategory {
             name: "剧集".to_owned(),
-            site: site.clone(),
-            category: Category {
-                type_id: "2".to_owned(),
-                type_name: "剧集".to_owned(),
-                ..Category::default()
-            },
+            sources: vec![catalog::FeedCategorySource {
+                site: site.clone(),
+                category: Category {
+                    type_id: "2".to_owned(),
+                    type_name: "剧集".to_owned(),
+                    ..Category::default()
+                },
+            }],
         },
     ];
-    // 点击分类标签：立即请求该分类第一页，推荐货架让位。
+    // 点击分类标签：立即请求该分类第一轮，推荐货架让位。
     assert!(state.home_select_tab(1));
     assert_eq!(state.home.active_tab(), 1);
-    assert!(state.pending.is_some(), "切到分类标签立即请求第一页");
+    assert!(state.pending.is_some(), "切到分类标签立即请求第一轮");
     assert_eq!(
         state
             .current_category
@@ -2286,15 +2290,21 @@ fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
         Some("1")
     );
     state.pending = None;
-    assert!(state.apply_loaded_page(VodResult {
-        list: vec![Vod {
-            vod_id: "1".to_owned(),
-            vod_name: "电影甲".to_owned(),
-            ..Vod::default()
-        }],
-        pagecount: Some(1),
-        ..VodResult::default()
-    }));
+    assert!(
+        state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+            index: 0,
+            page: 1,
+            result: Ok(VodResult {
+                list: vec![Vod {
+                    vod_id: "1".to_owned(),
+                    vod_name: "电影甲".to_owned(),
+                    ..Vod::default()
+                }],
+                pagecount: Some(1),
+                ..VodResult::default()
+            }),
+        }]))
+    );
     let list = state.list.as_ref().expect("分类载荷落到列表");
     assert_eq!(list.items().len(), 1);
     // 网格里按 Enter 进详情，返回回到首页分类标签。
@@ -2332,6 +2342,207 @@ fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
     assert!(state.back());
     assert_eq!(state.home.active_tab(), 0);
     assert!(state.error.is_none());
+}
+
+#[test]
+fn home_category_aggregates_sources_round_robin_and_dedupes() {
+    use pholix_core::model::{Category, Vod};
+    let site_a = site("a", "甲站");
+    let site_b = site("b", "乙站");
+    let mut state = AppState::with_home(HomeState::new(vec![site_a.clone(), site_b.clone()]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![
+            catalog::FeedCategorySource {
+                site: site_a.clone(),
+                category: Category {
+                    type_id: "1".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+            },
+            catalog::FeedCategorySource {
+                site: site_b.clone(),
+                category: Category {
+                    type_id: "9".to_owned(),
+                    type_name: "电影".to_owned(),
+                    ..Category::default()
+                },
+            },
+        ],
+    }];
+    assert!(state.home_select_tab(1));
+    assert!(state.pending.is_some(), "两个来源各发一轮请求");
+    state.pending = None;
+    assert!(state.apply_loaded(Loaded::CategoryPages(vec![
+        catalog::CategoryPage {
+            index: 0,
+            page: 1,
+            result: Ok(VodResult {
+                list: vec![
+                    Vod {
+                        vod_id: "a-1".to_owned(),
+                        vod_name: "甲片".to_owned(),
+                        ..Vod::default()
+                    },
+                    Vod {
+                        vod_id: "a-2".to_owned(),
+                        vod_name: "同名".to_owned(),
+                        vod_remarks: "HD".to_owned(),
+                        ..Vod::default()
+                    },
+                ],
+                pagecount: Some(1),
+                ..VodResult::default()
+            }),
+        },
+        catalog::CategoryPage {
+            index: 1,
+            page: 1,
+            result: Ok(VodResult {
+                list: vec![
+                    Vod {
+                        vod_id: "b-2".to_owned(),
+                        vod_name: " 同名 ".to_owned(),
+                        ..Vod::default()
+                    },
+                    Vod {
+                        vod_id: "b-3".to_owned(),
+                        vod_name: "乙片".to_owned(),
+                        ..Vod::default()
+                    },
+                ],
+                pagecount: Some(1),
+                ..VodResult::default()
+            }),
+        },
+    ])));
+    let list = state.list.as_ref().expect("聚合结果落到列表");
+    let names: Vec<&str> = list
+        .items()
+        .iter()
+        .map(|vod| vod.vod_name.as_str())
+        .collect();
+    assert_eq!(names, ["甲片", " 同名 ", "乙片"], "两站轮流取片，同名合并");
+    let merged = list.origin(1).expect("每条都记来源");
+    assert_eq!(merged.site.key, "b", "保留先出现的主条目");
+    assert_eq!(merged.sources, 2, "同名影片累计片源数");
+    assert_eq!(list.items()[1].vod_remarks, "HD", "合并补齐缺失字段");
+    assert!(!list.has_more(), "两站都到末页，不再显示加载更多");
+    // 选中乙站来的影片：详情按条目自己的来源站点走，而不是标签的首个站点。
+    assert!(state.list.as_mut().is_some_and(|list| list.select(2)));
+    assert!(state.open_selected_vod());
+    assert_eq!(
+        state.current_site.as_ref().map(|site| site.key.as_str()),
+        Some("b")
+    );
+    assert!(matches!(
+        state.retry_action.as_ref(),
+        Some(RetryAction::Detail { site, id }) if site.key == "b" && id == "b-3"
+    ));
+}
+
+#[test]
+fn home_category_load_more_drains_leftovers_then_fetches_next_pages() {
+    use pholix_core::model::{Category, Vod};
+    let site_a = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site_a.clone()]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![catalog::FeedCategorySource {
+            site: site_a.clone(),
+            category: Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            },
+        }],
+    }];
+    assert!(state.home_select_tab(1));
+    state.pending = None;
+    let first: Vec<Vod> = (0..30)
+        .map(|index| Vod {
+            vod_id: format!("v{index}"),
+            vod_name: format!("影片{index:02}"),
+            ..Vod::default()
+        })
+        .collect();
+    assert!(
+        state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+            index: 0,
+            page: 1,
+            result: Ok(VodResult {
+                list: first,
+                pagecount: Some(3),
+                ..VodResult::default()
+            }),
+        }]))
+    );
+    let list = state.list.as_ref().expect("首轮列表");
+    assert_eq!(list.items().len(), 24, "一页 24 条");
+    assert!(list.has_more());
+    assert!(
+        state.pending.is_none(),
+        "缓冲区还有剩片时不急着发下一轮请求"
+    );
+    // 加载更多：先就地吐出溢出的 6 条，不够 24 再自动续拉第 2 页。
+    assert!(state.load_more());
+    assert_eq!(state.list.as_ref().map(|list| list.items().len()), Some(30));
+    assert!(state.pending.is_some(), "剩片不够一页，自动继续拉第 2 页");
+    assert!(matches!(
+        state.retry_action.as_ref(),
+        Some(RetryAction::CategoryFeed { append: true })
+    ));
+    state.pending = None;
+    let second: Vec<Vod> = (30..36)
+        .map(|index| Vod {
+            vod_id: format!("v{index}"),
+            vod_name: format!("影片{index:02}"),
+            ..Vod::default()
+        })
+        .collect();
+    assert!(
+        state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+            index: 0,
+            page: 2,
+            result: Ok(VodResult {
+                list: second,
+                pagecount: Some(3),
+                ..VodResult::default()
+            }),
+        }]))
+    );
+    assert_eq!(state.list.as_ref().map(|list| list.items().len()), Some(36));
+    assert!(
+        state.pending.is_some(),
+        "第 2 页只有 6 条，不满一页继续拉第 3 页"
+    );
+    state.pending = None;
+    let third: Vec<Vod> = (36..40)
+        .map(|index| Vod {
+            vod_id: format!("v{index}"),
+            vod_name: format!("影片{index:02}"),
+            ..Vod::default()
+        })
+        .collect();
+    assert!(
+        state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+            index: 0,
+            page: 3,
+            result: Ok(VodResult {
+                list: third,
+                pagecount: Some(3),
+                ..VodResult::default()
+            }),
+        }]))
+    );
+    assert!(state.pending.is_none(), "全部来源耗尽，不再续拉");
+    let list = state.list.as_ref().expect("追加后的列表");
+    assert_eq!(list.items().len(), 40);
+    assert_eq!(list.items()[35].vod_name, "影片35");
+    assert!(!list.has_more(), "第 3 页是末页");
 }
 
 #[test]
