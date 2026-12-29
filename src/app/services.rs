@@ -157,8 +157,22 @@ impl AppState {
         Some(match command {
             Command::Subtitle(on) => self.set_play_pref(PlayPref::Subtitle, *on),
             Command::Danmaku(on) => self.set_play_pref(PlayPref::Danmaku, *on),
-            Command::Repeat(on) => self.set_repeat_one(*on),
-            Command::ToggleRepeat => self.set_repeat_one(!self.repeat_one),
+            Command::Repeat(true) => self.set_play_mode(PlayMode::RepeatOne),
+            Command::Repeat(false) => {
+                if self.play_mode == PlayMode::RepeatOne {
+                    self.set_play_mode(PlayMode::Auto)
+                } else {
+                    false
+                }
+            }
+            Command::ToggleRepeat => {
+                let next = if self.play_mode == PlayMode::RepeatOne {
+                    PlayMode::Auto
+                } else {
+                    PlayMode::RepeatOne
+                };
+                self.set_play_mode(next)
+            }
             Command::NextSubtitle => self.cycle_subtitle(),
             Command::NextDanmaku => self.cycle_danmaku(),
             Command::Scale(mode) => {
@@ -256,7 +270,7 @@ impl AppState {
                 .map_or(1.0, |clip| f64::from(clip.rate())),
             subtitle: self.subtitle_on,
             danmaku: self.danmaku_on,
-            repeat_one: self.repeat_one,
+            repeat_one: self.play_mode == PlayMode::RepeatOne,
             scale: self.settings.scale_mode(),
             subtitle_track: self.subtitle_track_label().unwrap_or_default(),
             danmaku_track: self.danmaku_track_label().unwrap_or_default(),

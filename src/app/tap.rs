@@ -430,7 +430,10 @@ impl AppState {
             }
             pholix_ui::Tap::PlayerSkipSilence => self.toggle_skip_silence(),
             pholix_ui::Tap::PlayerReplay => self.replay_player(),
-            pholix_ui::Tap::PlayerRepeat => self.toggle_repeat_one(),
+            pholix_ui::Tap::PlayerPlayMode(index) => {
+                PlayMode::from_index(index).is_some_and(|mode| self.select_play_mode(mode))
+            }
+            pholix_ui::Tap::PlayerPlayModeNext => self.cycle_play_mode(),
             pholix_ui::Tap::PlayerSubtitleStyle => self.toggle_player_subtitle_style(),
             pholix_ui::Tap::SubtitleStyleSize(size) => {
                 self.set_player_subtitle_style(super::player::SubtitleStyleChange::Size(size))

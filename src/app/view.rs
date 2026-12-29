@@ -2779,14 +2779,46 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             "player-replay",
             &theme,
             pholix_ui::Tap::PlayerReplay,
-        ))
+        ));
+    let play_mode_controls = row()
+        .key("player-mode-controls")
+        .flex_wrap()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text(pholix_ui::t!("player.play_mode"))
+                .key("player-mode-label")
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
+        )
         .child(
             pholix_ui::tap_button_selected(
-                pholix_ui::t!("player.repeat"),
-                state.repeat_one,
-                "player-repeat".to_owned(),
+                pholix_ui::t!("player.mode_auto"),
+                state.play_mode == PlayMode::Auto,
+                "player-mode-auto".to_owned(),
                 &theme,
-                pholix_ui::Tap::PlayerRepeat,
+                pholix_ui::Tap::PlayerPlayMode(0),
+            )
+            .h(44.0),
+        )
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.mode_repeat"),
+                state.play_mode == PlayMode::RepeatOne,
+                "player-mode-repeat".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerPlayMode(1),
+            )
+            .h(44.0),
+        )
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.mode_stop"),
+                state.play_mode == PlayMode::Stop,
+                "player-mode-stop".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerPlayMode(2),
             )
             .h(44.0),
         );
@@ -2949,6 +2981,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     "player-group-playback",
                     pholix_ui::t!("player.group_playback"),
                     vec![
+                        play_mode_controls,
                         skip_controls,
                         frame_controls,
                         speed_controls,
@@ -3220,7 +3253,11 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     .child(actions),
             );
     }
-    if state.player_controls_visible && !state.player_locked && !state.player_from_live {
+    if state.player_controls_visible
+        && !state.player_locked
+        && !state.player_from_live
+        && !state.player_more
+    {
         stage = stage.child(player_skip_marks(state, &theme, stage_height, stage_w));
     }
     if state.player_locked {

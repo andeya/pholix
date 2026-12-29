@@ -178,7 +178,7 @@ impl AppState {
             live_line: 0,
             result_position_ms: 0,
             playback_failed: false,
-            repeat_one: false,
+            play_mode: PlayMode::Auto,
             fallback_stage: None,
             fallback_hits: Vec::new(),
             fallback_failed: std::collections::BTreeSet::new(),

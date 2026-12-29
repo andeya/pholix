@@ -436,9 +436,6 @@
   "player.danmaku_style_bold": "Bold",
   "player.replay": "Replay",
   "player.replayed": "Replayed from start",
-  "player.repeat": "Repeat",
-  "player.repeat_on": "Loop on",
-  "player.repeat_off": "Loop off",
   "player.danmaku_style_alpha": "Opacity",
   "player.danmaku_style_seconds": "Duration",
   "player.danmaku_style_show": "Show",
@@ -932,5 +929,10 @@
   "player.err_ending_duration": "Ending duration is out of range",
   "player.skip_input_placeholder": "m:ss, empty = auto",
   "player.skip_apply": "Apply",
-  "player.err_skip_format": "Enter m:ss, e.g. 01:30"
+  "player.err_skip_format": "Enter m:ss, e.g. 01:30",
+  "player.play_mode": "Play mode",
+  "player.mode_auto": "Auto next",
+  "player.mode_repeat": "Repeat one",
+  "player.mode_stop": "Stop at end",
+  "player.mode_changed": "Play mode: {{mode}}"
 }

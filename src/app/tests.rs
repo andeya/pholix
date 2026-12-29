@@ -8379,13 +8379,92 @@ fn refresh_rejects_unknown_danmaku_and_subtitle_sources_on_player() {
 }
 
 #[test]
-fn repeat_one_toggles_once_per_state_change() {
+fn play_mode_defaults_to_auto_and_switches() {
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
-    assert!(state.set_repeat_one(true));
-    assert!(state.repeat_one);
-    assert!(!state.set_repeat_one(true));
-    assert!(state.set_repeat_one(false));
-    assert!(!state.repeat_one);
+    assert_eq!(state.play_mode, PlayMode::Auto, "默认自动连播下一集");
+    assert!(state.set_play_mode(PlayMode::RepeatOne));
+    assert_eq!(state.play_mode, PlayMode::RepeatOne);
+    assert!(!state.set_play_mode(PlayMode::RepeatOne));
+    assert!(state.select_play_mode(PlayMode::Stop));
+    assert_eq!(state.play_mode, PlayMode::Stop);
+    assert!(
+        state
+            .player_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains(pholix_ui::t!("player.mode_stop")))
+    );
+    assert!(state.cycle_play_mode());
+    assert_eq!(state.play_mode, PlayMode::Auto);
+    assert!(state.cycle_play_mode());
+    assert_eq!(state.play_mode, PlayMode::RepeatOne);
+}
+
+#[test]
+fn playback_end_follows_play_mode() {
+    use pholix_core::model::Vod;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        screen: Screen::Player,
+        current_site: Some(site("site", "测试站")),
+        history_key: "site@@@100@@@0".to_owned(),
+        history_db: LocalDb(Some(database)),
+        detail: Some(DetailState::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://a/1#第2集$https://a/2".to_owned(),
+            ..Vod::default()
+        })),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.detail.as_mut().unwrap().select_episode(0);
+    state.episode_url = "https://a/1".to_owned();
+    state.set_play_mode(PlayMode::Stop);
+    assert!(!poll::poll_playback_end(&mut state), "播完停止不自动切集");
+    assert_eq!(state.episode_url, "https://a/1");
+    state.set_play_mode(PlayMode::RepeatOne);
+    assert!(poll::poll_playback_end(&mut state), "单集循环重播当前集");
+    assert_eq!(state.episode_url, "https://a/1");
+    state.set_play_mode(PlayMode::Auto);
+    assert!(poll::poll_playback_end(&mut state), "自动连播切到下一集");
+    assert_eq!(state.episode_url, "https://a/2");
+}
+
+#[test]
+fn remote_repeat_commands_map_to_play_mode() {
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    assert!(
+        state
+            .remote_view_switch(&pholix_remote::Command::Repeat(true))
+            .unwrap()
+    );
+    assert_eq!(state.play_mode, PlayMode::RepeatOne);
+    assert!(state.remote_snapshot().repeat_one);
+    assert!(
+        !state
+            .remote_view_switch(&pholix_remote::Command::Repeat(true))
+            .unwrap()
+    );
+    assert!(
+        state
+            .remote_view_switch(&pholix_remote::Command::Repeat(false))
+            .unwrap()
+    );
+    assert_eq!(state.play_mode, PlayMode::Auto);
+    assert!(!state.remote_snapshot().repeat_one);
+    assert!(
+        state
+            .remote_view_switch(&pholix_remote::Command::ToggleRepeat)
+            .unwrap()
+    );
+    assert_eq!(state.play_mode, PlayMode::RepeatOne);
+    assert!(
+        state
+            .remote_view_switch(&pholix_remote::Command::ToggleRepeat)
+            .unwrap()
+    );
+    assert_eq!(state.play_mode, PlayMode::Auto);
 }
 
 #[test]
@@ -11360,7 +11439,7 @@ fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
 }
 
 #[test]
-fn replay_restarts_and_repeat_toggles_loop() {
+fn replay_restarts_and_play_mode_switches() {
     let mut state = AppState {
         screen: Screen::Player,
         ..AppState::default()
@@ -11372,7 +11451,14 @@ fn replay_restarts_and_repeat_toggles_loop() {
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.find("player-replay").is_some(), "更多设置里有重播");
-    assert!(rt.find("player-repeat").is_some(), "更多设置里有循环");
+    assert!(
+        rt.find("player-mode-controls").is_some(),
+        "更多设置里有播放模式"
+    );
+    assert!(rt.find("player-mode-auto").is_some());
+    assert!(rt.find("player-mode-repeat").is_some());
+    assert!(rt.find("player-mode-stop").is_some());
+    assert_eq!(rt.state.play_mode, PlayMode::Auto, "默认自动连播");
     rt.state.media.as_ref().expect("clip").seek(0.5);
     rt.frame(0.05);
     rt.click("player-replay");
@@ -11381,16 +11467,23 @@ fn replay_restarts_and_repeat_toggles_loop() {
     assert!(clip.time() < 0.3, "重播回到开头，实际 {}", clip.time());
     assert!(clip.is_playing(), "重播后继续播放");
     assert!(rt.find("player-hud-notice").is_some(), "重播有轻提示");
-    rt.click("player-repeat");
+    rt.click("player-mode-repeat");
     rt.frame(0.05);
-    assert!(rt.state.repeat_one, "点击开启单集循环");
+    assert_eq!(rt.state.play_mode, PlayMode::RepeatOne, "点选单集循环");
     assert!(
         rt.state.media.as_ref().expect("clip").looping(),
         "播放器进入循环"
     );
-    rt.click("player-repeat");
+    rt.click("player-mode-stop");
     rt.frame(0.05);
-    assert!(!rt.state.repeat_one);
+    assert_eq!(rt.state.play_mode, PlayMode::Stop, "点选播完停止");
+    assert!(
+        !rt.state.media.as_ref().expect("clip").looping(),
+        "播完停止不循环"
+    );
+    rt.click("player-mode-auto");
+    rt.frame(0.05);
+    assert_eq!(rt.state.play_mode, PlayMode::Auto, "点选自动连播");
     assert!(!rt.state.media.as_ref().expect("clip").looping());
 }
 

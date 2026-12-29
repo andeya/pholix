@@ -121,6 +121,11 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
             ));
         }
         items.push(PlayerRemoteItem::new(
+            pholix_ui::tf!("player.mode_changed", ("mode", &state.play_mode.label())),
+            pholix_ui::Tap::PlayerPlayModeNext,
+            PlayerRemoteGroup::Playback,
+        ));
+        items.push(PlayerRemoteItem::new(
             pholix_ui::t!("player.opening").to_owned(),
             pholix_ui::Tap::PlayerOpening,
             PlayerRemoteGroup::Playback,

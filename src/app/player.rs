@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// 播完一集后的行为：自动下一集（默认）、单集循环、播完停止。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PlayMode {
+    #[default]
+    Auto,
+    RepeatOne,
+    Stop,
+}
+
+impl PlayMode {
+    /// 从 Tap 下标还原（0 自动连播 / 1 单集循环 / 2 播完停止）。
+    pub(crate) fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::Auto),
+            1 => Some(Self::RepeatOne),
+            2 => Some(Self::Stop),
+            _ => None,
+        }
+    }
+
+    /// 三语展示名。
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Auto => pholix_ui::t!("player.mode_auto"),
+            Self::RepeatOne => pholix_ui::t!("player.mode_repeat"),
+            Self::Stop => pholix_ui::t!("player.mode_stop"),
+        }
+    }
+}
+
 /// 手填时长的初始文本：手动值给 `mm:ss`，关闭给 `00:00`，自动留空。
 fn skip_input_text(value_ms: i64) -> String {
     if value_ms > 0 {
@@ -304,7 +334,7 @@ impl AppState {
         }
         clip.set_muted(false);
         clip.set_volume(f32::from(self.settings.volume()) / 100.0);
-        clip.set_looping(self.repeat_one);
+        clip.set_looping(self.play_mode == PlayMode::RepeatOne);
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
@@ -1224,29 +1254,36 @@ impl AppState {
         self.settings.set_playing(self.danmaku_on, self.subtitle_on);
         save_settings(self.settings.settings());
     }
-    /// 开关单集循环；同步到当前播放器，下一集起播沿用该状态。
-    pub(crate) fn set_repeat_one(&mut self, on: bool) -> bool {
-        if self.repeat_one == on {
+    /// 设置播完后的播放模式；单集循环同步到当前播放器，下一集起播沿用。
+    pub(crate) fn set_play_mode(&mut self, mode: PlayMode) -> bool {
+        if self.play_mode == mode {
             return false;
         }
-        self.repeat_one = on;
+        self.play_mode = mode;
         if let Some(clip) = self.media.as_ref() {
-            clip.set_looping(on);
+            clip.set_looping(mode == PlayMode::RepeatOne);
         }
         true
     }
-    /// 切换单集循环并轻提示。
-    pub(crate) fn toggle_repeat_one(&mut self) -> bool {
-        let next = !self.repeat_one;
-        if !self.set_repeat_one(next) {
+    /// 选中播放模式并轻提示。
+    pub(crate) fn select_play_mode(&mut self, mode: PlayMode) -> bool {
+        if !self.set_play_mode(mode) {
             return false;
         }
-        self.player_notice(if next {
-            pholix_ui::t!("player.repeat_on")
-        } else {
-            pholix_ui::t!("player.repeat_off")
-        });
+        self.player_notice(pholix_ui::tf!(
+            "player.mode_changed",
+            ("mode", &mode.label())
+        ));
         true
+    }
+    /// 按「自动连播 → 单集循环 → 播完停止」循环切换并轻提示。
+    pub(crate) fn cycle_play_mode(&mut self) -> bool {
+        let next = match self.play_mode {
+            PlayMode::Auto => PlayMode::RepeatOne,
+            PlayMode::RepeatOne => PlayMode::Stop,
+            PlayMode::Stop => PlayMode::Auto,
+        };
+        self.select_play_mode(next)
     }
     /// 从头重播当前剧集：回到开头并播放。
     pub(crate) fn replay_player(&mut self) -> bool {

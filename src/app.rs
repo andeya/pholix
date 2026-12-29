@@ -59,6 +59,7 @@ pub(crate) use live::*;
 pub(crate) use media_session::*;
 pub(crate) use open_url::*;
 pub(crate) use playback::*;
+pub(crate) use player::PlayMode;
 pub(crate) use setup::*;
 pub(crate) use state::*;
 pub(crate) use store::*;
@@ -597,8 +598,8 @@ pub struct AppState {
     /// 播放载荷 `position`（毫秒）；与历史/片头取大后起播。
     result_position_ms: i64,
     playback_failed: bool,
-    /// 单集循环：播完自动从头重播，不再自动下一集。
-    repeat_one: bool,
+    /// 播完一集后的行为：自动下一集（默认）、单集循环或播完停止。
+    play_mode: PlayMode,
     /// 当前自动换源阶段；为空表示没有在搜索/拉详情。
     fallback_stage: Option<FallbackStage>,
     /// 自动换源搜索结果（已过滤），按顺序尝试。

@@ -436,9 +436,6 @@
   "player.danmaku_style_bold": "加粗",
   "player.replay": "重播",
   "player.replayed": "已从头重播",
-  "player.repeat": "循环",
-  "player.repeat_on": "单集循环开",
-  "player.repeat_off": "单集循环关",
   "player.danmaku_style_alpha": "不透明度",
   "player.danmaku_style_seconds": "屏显时长",
   "player.danmaku_style_show": "显示范围",
@@ -932,5 +929,10 @@
   "player.err_ending_duration": "片尾时长超出限制",
   "player.skip_input_placeholder": "分:秒，留空自动",
   "player.skip_apply": "应用",
-  "player.err_skip_format": "请输入分:秒，例如 01:30"
+  "player.err_skip_format": "请输入分:秒，例如 01:30",
+  "player.play_mode": "播放模式",
+  "player.mode_auto": "自动连播",
+  "player.mode_repeat": "单集循环",
+  "player.mode_stop": "播完停止",
+  "player.mode_changed": "播放模式：{{mode}}"
 }

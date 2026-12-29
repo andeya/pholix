@@ -789,24 +789,27 @@ fn skip_target(state: &AppState, snapshot: &PlaybackSnapshot) -> Option<f64> {
     let target = segment.end_or(duration_ms).max(0) as f64 / 1000.0;
     (target > snapshot.time).then_some(target)
 }
-/// 播完一集：单集循环、直播顺延、选集下一集。
-fn poll_playback_end(state: &mut AppState) -> bool {
-    if state.repeat_one {
-        if let Some(clip) = state.media.as_ref() {
-            let restart = if state.skip_opening > 0 {
-                state.skip_opening as f64 / 1000.0
-            } else {
-                0.0
-            };
-            clip.seek(restart);
-            clip.play();
-        }
-        return true;
-    }
+/// 播完一集：直播顺延；点播按播放模式重播、停止或自动下一集。
+pub(crate) fn poll_playback_end(state: &mut AppState) -> bool {
     if state.player_from_live {
         return state.play_next_live_program();
     }
-    state.play_next_episode()
+    match state.play_mode {
+        PlayMode::RepeatOne => {
+            if let Some(clip) = state.media.as_ref() {
+                let restart = if state.skip_opening > 0 {
+                    state.skip_opening as f64 / 1000.0
+                } else {
+                    0.0
+                };
+                clip.seek(restart);
+                clip.play();
+            }
+            true
+        }
+        PlayMode::Stop => false,
+        PlayMode::Auto => state.play_next_episode(),
+    }
 }
 /// 播放失败：先记错，能自动换线/换集就清掉错误，否则换源搜索。
 /// 直播长时间停在 Loading/Ready 且没有画面：按设置切下一条线路，全部失败给明确错误。
