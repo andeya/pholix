@@ -1139,6 +1139,21 @@ pub(super) fn scrub_line(time: f64, duration: Option<f64>, live: bool) -> String
     }
     format!("{} {bar} {}", clock(time), clock(duration))
 }
+/// 点画面：切换播放/暂停并显示控件；全屏且控件已隐藏时先唤出控件。
+/// 锁屏时不响应。
+fn player_tap(state: &mut AppState, tx: &mut Tx) {
+    if state.screen != Screen::Player || state.player_locked {
+        return;
+    }
+    if state.player_fullscreen && !state.player_controls_visible {
+        state.note_player_interaction();
+        tx.request_poll();
+        return;
+    }
+    state.note_player_interaction();
+    state.taps.push(pholix_ui::Tap::PlayerToggle);
+    tx.request_poll();
+}
 /// 画面手势：左右拖动快退/快进，左半屏上下滑调亮度，
 /// 右半屏上下滑调音量；锁屏时全部忽略。
 fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
@@ -1162,7 +1177,12 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
                 if drag.dx.abs().max(drag.dy.abs()) < 8.0 {
                     return;
                 }
-                state.drag_axis = Some(if drag.dx.abs() >= drag.dy.abs() {
+                let horizontal = drag.dx.abs() >= drag.dy.abs();
+                if horizontal && state.player_from_live {
+                    // 直播没有可拖的进度，横滑不抢亮度/音量。
+                    return;
+                }
+                state.drag_axis = Some(if horizontal {
                     DragAxis::Seek
                 } else if drag.start_x < drag.w / 2.0 {
                     DragAxis::Brightness
@@ -1177,6 +1197,8 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
                 Some(DragAxis::Seek) => {
                     state.seek_preview =
                         drag_seek_target(state.drag_start_time, drag.dx, drag.w, clip.duration());
+                    // 底栏进度条与时间读数跟着拖动预览走，与拖进度条时的表现一致。
+                    state.scrub_preview = state.seek_preview;
                 }
                 Some(DragAxis::Brightness) => {
                     state.player_brightness =
@@ -1190,6 +1212,7 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         }
         Phase::Up => {
             let target = state.seek_preview.take();
+            state.scrub_preview = None;
             let axis = state.drag_axis.take();
             if drag.cancelled() {
                 if axis == Some(DragAxis::Volume)
@@ -1673,25 +1696,7 @@ fn player_order_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<E
         },
     )
 }
-/// 舞台上的圆形图标按钮（顶部返回）：与底栏次控同规格 40pt 玻璃底。
-fn stage_icon_button(
-    label: &str,
-    glyph: &str,
-    key: &str,
-    theme: &pholix_ui::Theme,
-    tap: pholix_ui::Tap,
-) -> El {
-    stage_icon_button_el(
-        label,
-        text(glyph.to_owned())
-            .font(rune::TextStyle::new(17.0, 700.0))
-            .color(Color::WHITE),
-        key,
-        theme,
-        tap,
-    )
-}
-/// 与 [`stage_icon_button`] 同规格，但中心内容是自绘图形（如锁图标）。
+/// 舞台上的圆形图标按钮（顶栏返回/投屏/信息/收藏/旋转/锁屏）：40pt 玻璃底 + 矢量图标。
 fn stage_icon_button_el(
     label: &str,
     icon: El,
@@ -1705,31 +1710,13 @@ fn stage_icon_button_el(
         .radius(20.0)
         .fill(Color::BLACK.alpha(0.42))
         .hover(Color::WHITE.alpha(0.16))
+        .press(Color::WHITE.alpha(0.26))
         .border(1.0, Color::WHITE.alpha(0.18))
         .center()
         .role("button")
         .label(label.to_owned())
         .child(icon)
         .on_press(theme.press(tap))
-}
-/// 投屏图标：一台显示器（外框 + 底座），对应顶栏的 cast 按钮。
-fn cast_icon() -> El {
-    el().w(18.0)
-        .h(18.0)
-        .child(
-            el().absolute(1.0, 3.0)
-                .w(16.0)
-                .h(11.0)
-                .radius(2.0)
-                .border(2.0, Color::WHITE),
-        )
-        .child(
-            el().absolute(5.0, 15.0)
-                .w(8.0)
-                .h(2.0)
-                .radius(1.0)
-                .fill(Color::WHITE),
-        )
 }
 /// 设置面板里的只读信息胶囊（解码方式、倒计时），不可点。
 fn info_chip(label: &str, key: &str, theme: &pholix_ui::Theme) -> El {
@@ -1790,26 +1777,6 @@ fn rate_slider(rate: f32, theme: &pholix_ui::Theme) -> El {
         )
 }
 
-/// 锁屏图标：锁体 + 锁梁；解锁时锁梁右移抬起。
-fn lock_icon(locked: bool) -> El {
-    let (shackle_x, shackle_y) = if locked { (5.0, 1.0) } else { (9.0, 0.0) };
-    el().w(18.0)
-        .h(18.0)
-        .child(
-            el().absolute(shackle_x, shackle_y)
-                .w(8.0)
-                .h(10.0)
-                .radius(4.0)
-                .border(2.0, Color::WHITE),
-        )
-        .child(
-            el().absolute(2.0, 8.0)
-                .w(14.0)
-                .h(9.0)
-                .radius(2.0)
-                .fill(Color::WHITE),
-        )
-}
 /// 音量滑块：只出现在「更多设置」抽屉里，静音时显示为空，拖动即解除静音。
 /// 播放页同一时刻只有一条进度条——音量不常驻底栏，免得看起来像第二条进度条。
 fn player_volume_control(clip: &Player, width: f32) -> El {
@@ -1939,6 +1906,7 @@ impl pholix_ui::player::PlayerHost for AppState {
                 self.set_player_fullscreen(active, tx);
                 None
             }
+            PlayerAction::Rotate => Some(pholix_ui::Tap::PlayerRotate),
             PlayerAction::Toggle => Some(pholix_ui::Tap::PlayerToggle),
             PlayerAction::Prev => Some(pholix_ui::Tap::PlayerPrev),
             PlayerAction::Next => Some(pholix_ui::Tap::PlayerNext),
@@ -2325,8 +2293,10 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     let theme = pholix_ui::Theme::new(true, &state.taps);
     let pal = theme.tv();
     let title = player_title(state);
-    let compact = pholix_ui::responsive::current().uses_bottom_nav();
-    let window_h = rune::memo::window_size().map_or(600.0, |(_, height)| height);
+    let (window_w, window_h) = rune::memo::window_size().unwrap_or((960.0, 600.0));
+    // 紧凑两行底栏：手机竖屏（底部导航），以及窄于桌面单行底栏所需宽度（约 850pt）的窗口
+    // （横屏手机、小窗口）——否则右侧全屏/设置等操作会被裁掉。
+    let compact = pholix_ui::responsive::current().uses_bottom_nav() || window_w < 880.0;
     // 弹幕/底部固定弹幕仍按舞台高度定位；真实舞台由弹性布局吃掉剩余高度。
     let stage_height = (window_h - if compact { 280.0 } else { 200.0 }).max(200.0);
     // 请求、嗅探或网页解析在途时还没有播放器，先给加载态，不要闪一下「没有可播放地址」。
@@ -2405,7 +2375,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     | rune::PlayerState::Failed(_)
                     | rune::PlayerState::Ended
             ));
-    let reveal = theme.press(pholix_ui::Tap::PlayerReveal);
     let rotation = state.player_rotation % 4;
     let (stage_w, stage_h) = rune::memo::window_size().unwrap_or((960.0, 600.0));
     let mut surface = el()
@@ -2415,7 +2384,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         .on_drag(player_drag)
         .on_long_press_drag(player_speed_drag)
         .on_double_press(player_double_press)
-        .on_press(reveal);
+        .on_press(player_tap);
     if rotation > 0 {
         let radians = std::f32::consts::FRAC_PI_2 * f32::from(rotation);
         let scale = if rotation % 2 == 1 && stage_w > 0.0 && stage_h > 0.0 {
@@ -2437,6 +2406,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     // 展开「更多设置」时降低舞台下限，把高度让给控制坞。
     let stage_min_h = if state.player_more && !state.player_from_live {
         120.0
+    } else if compact && window_h < 480.0 {
+        // 横屏手机：紧凑底栏两行约占 140pt，舞台下限让出高度避免页面溢出。
+        200.0
     } else {
         220.0
     };
@@ -2524,15 +2496,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                         .h(72.0)
                         .radius(36.0)
                         .fill(Color::WHITE.alpha(0.92))
-                        .hover(Color::WHITE)
+                        .hover_fill(Color::WHITE)
+                        .press_fill(Color::WHITE.alpha(0.82))
                         .center()
                         .role("button")
                         .label(pholix_ui::t!("player.play"))
-                        .child(
-                            text("▶")
-                                .font(rune::TextStyle::new(28.0, 700.0))
-                                .color(Color::BLACK),
-                        )
+                        .child(pholix_ui::icons::play(Color::BLACK).w(36.0).h(36.0))
                         .on_press(theme.press(pholix_ui::Tap::PlayerToggle)),
                 ),
         );
@@ -2620,6 +2589,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 "player-mute",
                 &theme,
                 pholix_ui::Tap::PlayerMute,
+            ));
+            picture_controls = picture_controls.child(player_chip(
+                pholix_ui::t!("player.info"),
+                "player-info-chip",
+                &theme,
+                pholix_ui::Tap::PlayerInfo,
             ));
         }
         picture_controls = picture_controls.child(
@@ -2998,6 +2973,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         less: pholix_ui::t!("player.less"),
         fullscreen: pholix_ui::t!("player.fullscreen"),
         exit_fullscreen: pholix_ui::t!("player.exit_fullscreen"),
+        rotate: pholix_ui::t!("player.rotate"),
     };
     let has_detail = state.detail.is_some() && state.player_back == Screen::Detail;
     let (has_prev, has_next) = if state.player_from_live {
@@ -3125,51 +3101,60 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     }
     if state.player_controls_visible && !state.player_locked {
         let mut actions = row().key("player-top-actions").items_center().gap(8.0);
-        actions = actions
-            .child(stage_icon_button_el(
-                pholix_ui::t!("cast.title"),
-                cast_icon(),
-                "player-cast",
-                &theme,
-                pholix_ui::Tap::PlayerCast,
-            ))
-            .child(stage_icon_button_el(
+        actions = actions.child(stage_icon_button_el(
+            pholix_ui::t!("cast.title"),
+            pholix_ui::icons::cast(Color::WHITE),
+            "player-cast",
+            &theme,
+            pholix_ui::Tap::PlayerCast,
+        ));
+        // 手机竖屏顶栏只留投屏/收藏/锁屏，给片名留出空间；播放信息收进「更多设置」，
+        // 旋转与全屏按钮放在底栏时间行（见 pholix_ui::player::chrome）。
+        if !compact || state.player_from_live {
+            actions = actions.child(stage_icon_button_el(
                 pholix_ui::t!("player.info"),
-                text("i")
-                    .font(rune::TextStyle::new(17.0, 800.0))
-                    .color(Color::WHITE),
+                pholix_ui::icons::info(Color::WHITE),
                 "player-info",
                 &theme,
                 pholix_ui::Tap::PlayerInfo,
             ));
+        }
         if !state.player_from_live && !state.history_key.is_empty() {
-            actions = actions.child(stage_icon_button(
+            actions = actions.child(stage_icon_button_el(
                 if state.player_favorite {
                     pholix_ui::t!("detail.favorite_on")
                 } else {
                     pholix_ui::t!("detail.favorite_off")
                 },
-                if state.player_favorite { "★" } else { "☆" },
+                pholix_ui::icons::star(
+                    state.player_favorite,
+                    if state.player_favorite {
+                        pal.primary
+                    } else {
+                        Color::WHITE
+                    },
+                ),
                 "player-favorite",
                 &theme,
                 pholix_ui::Tap::PlayerFavorite,
             ));
         }
-        actions = actions
-            .child(stage_icon_button(
+        if !compact {
+            actions = actions.child(stage_icon_button_el(
                 pholix_ui::t!("player.rotate"),
-                "↻",
+                pholix_ui::icons::rotate(Color::WHITE),
                 "player-rotate",
                 &theme,
                 pholix_ui::Tap::PlayerRotate,
-            ))
-            .child(stage_icon_button_el(
-                pholix_ui::t!("player.lock"),
-                lock_icon(false),
-                "player-lock",
-                &theme,
-                pholix_ui::Tap::PlayerLock,
             ));
+        }
+        actions = actions.child(stage_icon_button_el(
+            pholix_ui::t!("player.lock"),
+            pholix_ui::icons::lock(false, Color::WHITE),
+            "player-lock",
+            &theme,
+            pholix_ui::Tap::PlayerLock,
+        ));
         stage = stage
             .child(
                 el().key("player-top-scrim")
@@ -3187,9 +3172,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     .pt(10.0)
                     .gap(12.0)
                     .items_center()
-                    .child(stage_icon_button(
+                    .child(stage_icon_button_el(
                         &back_label,
-                        "←",
+                        pholix_ui::icons::back(Color::WHITE),
                         "back",
                         &theme,
                         pholix_ui::Tap::Back,
@@ -3239,7 +3224,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .justify_end()
                 .child(stage_icon_button_el(
                     pholix_ui::t!("player.unlock"),
-                    lock_icon(true),
+                    pholix_ui::icons::lock(true, Color::WHITE),
                     "player-lock",
                     &theme,
                     pholix_ui::Tap::PlayerLock,
@@ -3834,7 +3819,7 @@ fn player_skip_marks(
         .gap(8.0)
         .child(skip_mark_button(
             pholix_ui::t!("player.mark_opening"),
-            "⇤",
+            pholix_ui::icons::skip_start,
             "player-mark-opening",
             SkipSide::Opening.value(state) > 0,
             theme,
@@ -3842,7 +3827,7 @@ fn player_skip_marks(
         ))
         .child(skip_mark_button(
             pholix_ui::t!("player.mark_ending"),
-            "⇥",
+            pholix_ui::icons::skip_end,
             "player-mark-ending",
             SkipSide::Ending.value(state) > 0,
             theme,
@@ -3853,7 +3838,7 @@ fn player_skip_marks(
 /// 单个片头/片尾标记按钮：手动设置时长后高亮；长按进入自定义时长浮层。
 fn skip_mark_button(
     label: &str,
-    glyph: &str,
+    icon: fn(Color) -> El,
     key: &str,
     active: bool,
     theme: &pholix_ui::Theme,
@@ -3879,15 +3864,16 @@ fn skip_mark_button(
         } else {
             Color::WHITE.alpha(0.16)
         })
+        .press(if active {
+            pal.on_primary.alpha(0.12)
+        } else {
+            Color::WHITE.alpha(0.26)
+        })
         .border(1.0, border)
         .center()
         .role("button")
         .label(label.to_owned())
-        .child(
-            text(glyph.to_owned())
-                .font(rune::TextStyle::new(20.0, 800.0))
-                .color(color),
-        )
+        .child(icon(color))
         .on_press(theme.press(tap))
         .on_long_press_handler(theme.long_press(pholix_ui::Tap::PlayerSkipSheet))
 }

@@ -135,17 +135,20 @@ pub(crate) fn fallback_episode_indices(
 /// 水平拖动满宽对应多少秒（短视频按总时长，长视频最多 180 秒）。
 pub(crate) const DRAG_SEEK_SPAN: f64 = 180.0;
 
-/// 水平拖动换算的目标时间；直播（无总时长）或零宽返回 `None`。
+/// 水平拖动换算的目标时间；总时长未知时按固定跨度相对快进（直播由调用方忽略），零宽返回 `None`。
 pub(crate) fn drag_seek_target(
     start: f64,
     dx: f32,
     width: f32,
     duration: Option<f64>,
 ) -> Option<f64> {
-    let duration = duration.filter(|duration| *duration > 0.0)?;
     if width <= 0.0 {
         return None;
     }
+    let Some(duration) = duration.filter(|duration| *duration > 0.0) else {
+        let target = start + f64::from(dx) / f64::from(width) * DRAG_SEEK_SPAN;
+        return Some(target.max(0.0));
+    };
     let span = duration.min(DRAG_SEEK_SPAN);
     let target = start + f64::from(dx) / f64::from(width) * span;
     Some(target.clamp(0.0, duration))

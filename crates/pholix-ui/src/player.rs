@@ -1,12 +1,75 @@
-//! 标准播放器控制条：Rune 生态通用组件。
+//! 标准播放器控制坞：Rune 生态通用组件。
 //!
-//! 只画底部 chrome（进度条 + 控制行），不持有播放器与业务状态：宿主传入
-//! [`PlayerChrome`] 数据并实现 [`PlayerHost`] 接住 [`PlayerAction`]，任何 Rune 应用
-//! 都可以用同一套布局与交互做播放页。
+//! 只画底部 chrome（进度条 + 时间 + 主控 + 快捷开关），不持有播放器与业务状态：
+//! 宿主把播放数据包成 [`PlayerChrome`] 传入，并实现 [`PlayerHost`] 收接
+//! [`PlayerAction`]，任何 Rune 应用都可以用同一套布局与交互做播放页。
+//!
+//! # 两种布局
+//!
+//! - `compact = false`（桌面 / 电视 / 宽屏）：单行底栏——进度条在上，下面依次是
+//!   上一集 / 快退 / 播放 / 快进 / 下一集、时间、静音（悬停展开音量滑块）、倍速、字幕、
+//!   弹幕、选集、线路、设置、全屏。
+//! - `compact = true`（手机竖屏）：进度条独占一行；时间行左侧是时间，右侧是旋转与全屏
+//!   两个图标按钮；主控行两侧是快退/快进 10 秒（直播为上一台/下一台），右侧只留字幕 /
+//!   弹幕 / 选集 / 设置。
+//!
+//! # 视觉约定
+//!
+//! 颜色全部取自 [`Theme::tv`] 的调色板（主操作实心主色圆，次控白色线性图标）；图标来自
+//! [`crate::icons`] 的 24pt 网格矢量图标；按钮在悬停、按下时都有视觉反馈，均带无障碍
+//! 角色与文案。
+//!
+//! # 示例
+//!
+//! ```no_run
+//! use pholix_ui::player::{self, PlayerAction, PlayerChrome, PlayerHost, PlayerLabels};
+//! use pholix_ui::{Taps, Theme};
+//! use rune::{Cx, Drag, El, Tx};
+//!
+//! struct Host;
+//!
+//! impl PlayerHost for Host {
+//!     fn player_action(&mut self, action: PlayerAction, tx: &mut Tx) {
+//!         // 把动作转发给自己的状态机，或换回自己的事件队列。
+//!         let _ = (action, tx);
+//!     }
+//!     fn player_scrub_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+//!         let _ = (drag, tx);
+//!     }
+//!     fn player_volume_drag(&mut self, drag: &mut Drag, tx: &mut Tx) {
+//!         let _ = (drag, tx);
+//!     }
+//! }
+//!
+//! fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
+//!     let _ = host;
+//!     let taps = Taps::new();
+//!     let theme = Theme::new(true, &taps);
+//!     let labels = PlayerLabels {
+//!         play: "播放", pause: "暂停", resume: "继续",
+//!         prev: "上一集", next: "下一集", rewind: "快退 10 秒", forward: "快进 10 秒",
+//!         mute: "静音", unmute: "取消静音", scrub: "进度", volume: "音量",
+//!         subtitle: "字幕", danmaku: "弹幕", episodes: "选集", lines: "线路",
+//!         more: "设置", less: "收起", fullscreen: "全屏", exit_fullscreen: "退出全屏",
+//!         rotate: "旋转",
+//!     };
+//!     let props = PlayerChrome {
+//!         position: 12.0, duration: Some(120.0), scrub_preview: None,
+//!         scrub_line: "00:12 / 02:00", playing: true, live: false, muted: false,
+//!         volume: 0.8, volume_open: false, rate: 1.0, rate_label: "1x",
+//!         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
+//!         has_prev: false, has_next: true, fullscreen: false, more_open: false,
+//!         compact: true, labels: &labels,
+//!     };
+//!     player::chrome::<Host>(&props, &theme)
+//! }
+//! ```
 
-use rune::{Color, Drag, El, TextStyle, Tx, col, el, row, text};
+use rune::shape::{LineCap, Path, Shape};
+use rune::{Color, Drag, El, TextStyle, Tx, canvas, col, el, row, text};
 
 use crate::Theme;
+use crate::icons;
 use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 
 /// 控制条发出的用户动作；宿主把它映射成自己的事件或直接改状态。
@@ -14,7 +77,9 @@ use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 pub enum PlayerAction {
     /// 播放 / 暂停。
     Toggle,
+    /// 上一集（直播为上一台）。
     Prev,
+    /// 下一集（直播为下一台）。
     Next,
     /// 相对当前进度快退/快进（秒，负数后退）。
     SeekBy(i32),
@@ -22,17 +87,26 @@ pub enum PlayerAction {
     SeekTo(f64),
     /// 无障碍步进：一次总时长的 1/20。
     Step(i32),
+    /// 切换静音。
     ToggleMute,
+    /// 循环倍速档位。
     ToggleRate,
+    /// 切换字幕开关。
     ToggleSubtitle,
+    /// 切换弹幕开关。
     ToggleDanmaku,
+    /// 打开选集浮层。
     OpenEpisodes,
+    /// 打开线路浮层。
     OpenLines,
+    /// 展开/收起「更多设置」面板。
     ToggleMore,
     /// 鼠标进入/离开音量区：桌面端原地展开或收起音量滑块。
     VolumeHover(bool),
     /// 进入（`true`）或退出（`false`）全屏。
     SetFullscreen(bool),
+    /// 旋转画面/屏幕方向。
+    Rotate,
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -65,6 +139,7 @@ pub struct PlayerLabels<'a> {
     pub less: &'a str,
     pub fullscreen: &'a str,
     pub exit_fullscreen: &'a str,
+    pub rotate: &'a str,
 }
 
 /// 控制条一帧的输入数据。
@@ -101,25 +176,118 @@ pub struct PlayerChrome<'a> {
     pub labels: &'a PlayerLabels<'a>,
 }
 
+/// `mm:ss`；满 1 小时用 `h:mm:ss`（与播放页 HUD 的时间口径一致）。
 fn clock(seconds: f64) -> String {
-    let seconds = if seconds.is_finite() && seconds > 0.0 {
-        seconds as i64
+    let total = if seconds.is_finite() && seconds > 0.0 {
+        seconds as u64
     } else {
         0
     };
-    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    let (hours, minutes, secs) = (total / 3600, total / 60 % 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes:02}:{secs:02}")
+    }
 }
 
 fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |state: &mut S, tx: &mut Tx| state.player_action(action, tx)
 }
 
-/// 图标按钮：无常态底色，悬停出现半透明圆底（对齐主流播放器）。
+/// 底栏次控图标画布尺寸（24pt 网格）；按钮热区仍为 40pt。
+const ICON_BOX: f32 = 24.0;
+
+/// 上一集/下一集图标：圆角竖条 + 指向对应的圆角三角，贴合底栏的圆润气质。
+fn skip_icon(back: bool, color: Color) -> El {
+    let mut shape = Shape::new().view_box(ICON_BOX, ICON_BOX);
+    let bar = if back {
+        [5.8, 5.6, 2.4, 12.8]
+    } else {
+        [15.8, 5.6, 2.4, 12.8]
+    };
+    shape = shape.rounded_rect(bar, 1.2, color);
+    let triangle = if back {
+        "M9.6 10.8 Q8.3 12 9.6 13.2 L16.4 18.6 Q17.8 19.6 17.8 17.9 V6.1 Q17.8 4.4 16.4 5.4 Z"
+    } else {
+        "M14.4 10.8 Q15.7 12 14.4 13.2 L7.6 18.6 Q6.2 19.6 6.2 17.9 V6.1 Q6.2 4.4 7.6 5.4 Z"
+    };
+    shape = shape.fill_svg(triangle, color);
+    canvas(shape).w(ICON_BOX).h(ICON_BOX)
+}
+
+/// 快退/快进 10 秒图标：顶部开口的环形箭头 + 中央「10」；比字体箭头更利落、
+/// 一眼能和上一集/下一集区分开。
+fn seek_icon(forward: bool, color: Color) -> El {
+    let center = [12.0, 12.6];
+    let radius = 7.5_f32;
+    let gap = 0.62_f32;
+    let up = std::f32::consts::FRAC_PI_2 * 3.0;
+    let (start, end, tangent) = if forward {
+        let start = up + gap - std::f32::consts::TAU;
+        (start, up - gap, [-start.sin(), start.cos()])
+    } else {
+        let start = up - gap;
+        (
+            start,
+            up + gap - std::f32::consts::TAU,
+            [start.sin(), -start.cos()],
+        )
+    };
+    let arc = Path::arc(center, radius, start, end);
+    let mut shape =
+        Shape::new()
+            .view_box(ICON_BOX, ICON_BOX)
+            .stroke_path(&arc, 1.9, LineCap::Round, color);
+    let base = [
+        center[0] + radius * start.cos(),
+        center[1] + radius * start.sin(),
+    ];
+    let tip = [base[0] + tangent[0] * 4.2, base[1] + tangent[1] * 4.2];
+    let back = [base[0] - tangent[0] * 0.9, base[1] - tangent[1] * 0.9];
+    let normal = [-tangent[1] * 2.9, tangent[0] * 2.9];
+    shape = shape.fill(
+        vec![
+            tip,
+            [back[0] + normal[0], back[1] + normal[1]],
+            [back[0] - normal[0], back[1] - normal[1]],
+        ],
+        color,
+    );
+    el().w(ICON_BOX)
+        .h(ICON_BOX)
+        .child(canvas(shape).w(ICON_BOX).h(ICON_BOX))
+        .child(
+            col().absolute(0.0, 0.0).w_full().h_full().center().child(
+                text("10".to_owned())
+                    .font(TextStyle::new(8.2, 800.0))
+                    .color(color),
+            ),
+        )
+}
+
+/// 主播放键图标：圆角三角（播放）或双圆角竖条（暂停），与矢量次控同一笔触。
+fn play_pause_icon(playing: bool, color: Color) -> El {
+    let shape = if playing {
+        Shape::new()
+            .view_box(ICON_BOX, ICON_BOX)
+            .rounded_rect([6.4, 5.0, 4.2, 14.0], 2.1, color)
+            .rounded_rect([13.4, 5.0, 4.2, 14.0], 2.1, color)
+    } else {
+        Shape::new().view_box(ICON_BOX, ICON_BOX).fill_svg(
+            "M7.6 6.9 Q7.6 5.4 8.9 6.2 L16.5 11.4 Q18.1 12 16.5 12.6 L8.9 17.8 Q7.6 18.6 7.6 17.1 Z",
+            color,
+        )
+    };
+    canvas(shape).w(ICON_BOX).h(ICON_BOX)
+}
+
+/// 底栏图标按钮：40pt 圆形热区，无常态底色，悬停出现半透明圆底（对齐主流播放器）。
 ///
-/// `enabled=false` 时箭头变灰且不挂点击处理（无上一集/下一集）。
+/// `enabled=false` 时图标变灰且不挂点击处理（无上一集/下一集）。
 fn icon_button<S: PlayerHost>(
     label: &str,
-    glyph: &str,
+    icon: El,
     key: &str,
     action: PlayerAction,
     enabled: bool,
@@ -133,23 +301,25 @@ fn icon_button<S: PlayerHost>(
         .center()
         .role("button")
         .label(label.to_owned())
-        .child(
-            text(glyph.to_owned())
-                .font(TextStyle::new(14.0, 700.0))
-                .color(Color::WHITE.alpha(if enabled { 0.92 } else { 0.28 })),
-        );
+        .child(icon);
     if enabled {
         button = button
             .hover(Color::WHITE.alpha(0.16))
+            .press(Color::WHITE.alpha(0.26))
             .on_press(press::<S>(action));
     }
     button
 }
 
+/// 次控图标颜色：可用为接近纯白，禁用时压暗到 0.28。
+fn icon_tint(enabled: bool) -> Color {
+    Color::WHITE.alpha(if enabled { 0.94 } else { 0.28 })
+}
+
 /// 主播放键：底栏唯一实心圆，桌面 56pt、手机 48pt。
 fn primary_button<S: PlayerHost>(
     label: &str,
-    glyph: &str,
+    playing: bool,
     key: &str,
     action: PlayerAction,
     compact: bool,
@@ -162,44 +332,12 @@ fn primary_button<S: PlayerHost>(
         .h(size)
         .radius(size / 2.0)
         .fill(pal.primary)
-        .hover(pal.primary)
+        .hover(Color::WHITE.alpha(0.08))
+        .press(Color::BLACK.alpha(0.12))
         .center()
         .role("button")
         .label(label.to_owned())
-        .child(
-            text(glyph.to_owned())
-                .font(TextStyle::new(if compact { 20.0 } else { 22.0 }, 700.0))
-                .color(pal.on_primary),
-        )
-        .on_press(press::<S>(action))
-}
-
-/// 快退/快进：箭头 + 10 秒数字，无常态底色。
-fn skip_button<S: PlayerHost>(label: &str, glyph: &str, key: &str, action: PlayerAction) -> El {
-    el().key(key.to_owned())
-        .w(40.0)
-        .h(40.0)
-        .radius(crate::tv::RADIUS_PILL)
-        .fill(Color::TRANSPARENT)
-        .hover(Color::WHITE.alpha(0.16))
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            row()
-                .gap(1.0)
-                .items_center()
-                .child(
-                    text(glyph.to_owned())
-                        .font(TextStyle::new(15.0, 700.0))
-                        .color(Color::WHITE.alpha(0.92)),
-                )
-                .child(
-                    text("10")
-                        .font(TextStyle::new(10.0, 700.0))
-                        .color(Color::WHITE.alpha(0.92)),
-                ),
-        )
+        .child(play_pause_icon(playing, pal.on_primary))
         .on_press(press::<S>(action))
 }
 
@@ -223,6 +361,7 @@ fn text_button<S: PlayerHost>(
             Color::TRANSPARENT
         })
         .hover(Color::WHITE.alpha(0.16))
+        .press(Color::WHITE.alpha(0.24))
         .center()
         .role("button")
         .label(label.to_owned())
@@ -384,7 +523,8 @@ fn time_row(props: &PlayerChrome<'_>) -> El {
 /// 渲染播放器底部控制条：全宽渐变工具条，与舞台同背景相连。
 ///
 /// 桌面一行：进度条 → 主控（上一集/快退/播放/快进/下一集）+ 时间 → 右侧快捷开关；
-/// 手机：时间单独一行左对齐，快捷开关只留字幕/弹幕/选集/设置。
+/// 手机：时间单独一行左对齐，主控两侧是快退/快进 10 秒（直播为上一台/下一台），
+/// 快捷开关只留字幕/弹幕/选集/设置。
 pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
     let compact = props.compact;
     let pad = if compact { PAGE_PAD_COMPACT } else { PAGE_PAD };
@@ -395,49 +535,73 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
     } else {
         props.labels.resume
     };
-    let toggle_glyph = if props.playing { "Ⅱ" } else { "▶" };
+    let seek_tint = icon_tint(true);
     let mut controls = row()
         .key("player-controls")
         .gap(if compact { 2.0 } else { 4.0 })
-        .items_center()
-        .child(icon_button::<S>(
+        .items_center();
+    // 手机点播：主控两侧是快退/快进 10 秒（与主流手机播放器一致）；直播没有可拖进度，
+    // 两侧保留上一台/下一台。桌面与电视保留完整五键：上一集/快退/播放/快进/下一集。
+    if compact && !props.live {
+        controls = controls.child(icon_button::<S>(
+            props.labels.rewind,
+            seek_icon(false, seek_tint),
+            "player-rewind",
+            PlayerAction::SeekBy(-10),
+            true,
+        ));
+    } else {
+        controls = controls.child(icon_button::<S>(
             props.labels.prev,
-            "◀◀",
+            skip_icon(true, icon_tint(props.has_prev)),
             "player-prev",
             PlayerAction::Prev,
             props.has_prev,
         ));
-    if !compact {
-        controls = controls.child(skip_button::<S>(
-            props.labels.rewind,
-            "↺",
-            "player-rewind",
-            PlayerAction::SeekBy(-10),
-        ));
+        if !compact {
+            controls = controls.child(icon_button::<S>(
+                props.labels.rewind,
+                seek_icon(false, seek_tint),
+                "player-rewind",
+                PlayerAction::SeekBy(-10),
+                true,
+            ));
+        }
     }
     controls = controls.child(primary_button::<S>(
         toggle_label,
-        toggle_glyph,
+        props.playing,
         "player-toggle",
         PlayerAction::Toggle,
         compact,
         theme,
     ));
-    if !compact {
-        controls = controls.child(skip_button::<S>(
+    if compact && !props.live {
+        controls = controls.child(icon_button::<S>(
             props.labels.forward,
-            "↻",
+            seek_icon(true, seek_tint),
             "player-forward",
             PlayerAction::SeekBy(10),
+            true,
+        ));
+    } else {
+        if !compact {
+            controls = controls.child(icon_button::<S>(
+                props.labels.forward,
+                seek_icon(true, seek_tint),
+                "player-forward",
+                PlayerAction::SeekBy(10),
+                true,
+            ));
+        }
+        controls = controls.child(icon_button::<S>(
+            props.labels.next,
+            skip_icon(false, icon_tint(props.has_next)),
+            "player-next",
+            PlayerAction::Next,
+            props.has_next,
         ));
     }
-    controls = controls.child(icon_button::<S>(
-        props.labels.next,
-        "▶▶",
-        "player-next",
-        PlayerAction::Next,
-        props.has_next,
-    ));
 
     let mut actions = row()
         .key("player-dock-actions")
@@ -567,13 +731,35 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         .pb(10.0)
         .gradient(Color::TRANSPARENT, Color::BLACK)
         .child(scrub::<S>(props, theme));
-    // 手机窄屏放不下主控旁的时间，单独一行左对齐；桌面与主流播放器一致紧跟主控。
+    // 手机窄屏放不下主控旁的时间，单独一行：时间左对齐，右侧放旋转与全屏两个图标按钮
+    // （手机竖屏底栏不再挤文字按钮，全屏/旋转始终可点）。
     if compact {
         dock = dock.child(
             row()
                 .key("player-time-line")
                 .w_full()
-                .child(time_row(props)),
+                .items_center()
+                .gap(2.0)
+                .child(time_row(props))
+                .child(el().grow(1.0))
+                .child(icon_button::<S>(
+                    props.labels.rotate,
+                    icons::rotate(seek_tint),
+                    "player-rotate",
+                    PlayerAction::Rotate,
+                    true,
+                ))
+                .child(icon_button::<S>(
+                    if props.fullscreen {
+                        props.labels.exit_fullscreen
+                    } else {
+                        props.labels.fullscreen
+                    },
+                    icons::fullscreen(props.fullscreen, seek_tint),
+                    "player-fullscreen",
+                    PlayerAction::SetFullscreen(!props.fullscreen),
+                    true,
+                )),
         );
     }
     let mut controls_row = row()
@@ -632,6 +818,7 @@ mod tests {
             less: "收起",
             fullscreen: "全屏",
             exit_fullscreen: "退出全屏",
+            rotate: "旋转",
         }
     }
 
@@ -662,6 +849,14 @@ mod tests {
         };
         let theme = Theme::new(true, &Taps::new());
         chrome::<Host>(&props, &theme)
+    }
+
+    #[test]
+    fn clock_shows_hours_only_over_an_hour() {
+        assert_eq!(clock(65.0), "01:05");
+        assert_eq!(clock(60.0 * 82.0 + 14.0), "1:22:14");
+        assert_eq!(clock(-3.0), "00:00");
+        assert_eq!(clock(f64::NAN), "00:00");
     }
 
     #[test]
@@ -782,13 +977,16 @@ mod tests {
             chrome_of(true)
         }
         let host = Host::default();
+        let actions = host.actions.clone();
         let mut rt = rune::Runtime::new(host, view, (390.0, 844.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         for key in [
-            "player-prev",
+            "player-rewind",
             "player-toggle",
-            "player-next",
+            "player-forward",
             "player-time-line",
+            "player-rotate",
+            "player-fullscreen",
             "player-subtitle-toggle",
             "player-danmaku-toggle",
             "player-episodes",
@@ -799,12 +997,84 @@ mod tests {
         }
         assert!(rt.find("player-mute").is_none(), "手机静音收进设置面板");
         assert!(rt.find("player-speed").is_none(), "手机不显示倍速按钮");
-        assert!(rt.find("player-rewind").is_none(), "手机不显示快退快进");
-        assert!(rt.find("player-lines").is_none(), "手机线路进选集浮层");
         assert!(
-            rt.find("player-fullscreen").is_none(),
-            "手机底栏不挤全屏按钮"
+            rt.find("player-prev").is_none(),
+            "手机点播两侧是快退快进，不挤上一集"
         );
+        assert!(rt.find("player-next").is_none(), "手机点播不挤下一集");
+        assert!(rt.find("player-lines").is_none(), "手机线路进选集浮层");
+        rt.click("player-rotate");
+        rt.frame(0.05);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::Rotate),
+            "手机底栏旋转按钮可用"
+        );
+        rt.click("player-fullscreen");
+        rt.frame(0.08);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::SetFullscreen(true)),
+            "手机底栏全屏按钮可用"
+        );
+        rt.click("player-rewind");
+        rt.frame(0.1);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::SeekBy(-10))
+        );
+        rt.click("player-forward");
+        rt.frame(0.2);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::SeekBy(10))
+        );
+    }
+
+    #[test]
+    fn compact_live_chrome_keeps_channel_switching() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 0.0,
+                duration: None,
+                scrub_preview: None,
+                scrub_line: "LIVE  00:00",
+                playing: true,
+                live: true,
+                muted: false,
+                volume: 0.8,
+                volume_open: false,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: false,
+                danmaku_on: false,
+                has_episodes: false,
+                has_lines: false,
+                has_prev: true,
+                has_next: true,
+                fullscreen: false,
+                more_open: false,
+                compact: true,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (390.0, 844.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in ["player-prev", "player-toggle", "player-next", "player-mute"] {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 必须可定位"));
+            assert!(x < 390.0 && y < 844.0, "{key} 在手机首屏内");
+        }
+        assert!(
+            rt.find("player-rewind").is_none(),
+            "直播没有可拖进度，手机不显示快退快进"
+        );
+        rt.click("player-prev");
+        rt.frame(0.1);
+        assert_eq!(actions.borrow().last().copied(), Some(PlayerAction::Prev));
     }
 
     #[test]

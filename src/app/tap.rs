@@ -416,10 +416,6 @@ impl AppState {
                 self.player_more = !self.player_more;
                 true
             }
-            pholix_ui::Tap::PlayerReveal => {
-                self.note_player_interaction();
-                true
-            }
             pholix_ui::Tap::PlayerFavorite => self.toggle_player_favorite(),
             pholix_ui::Tap::PlayerCast => {
                 self.open_cast();

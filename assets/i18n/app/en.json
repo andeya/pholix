@@ -528,6 +528,7 @@
   "player.resume": "▶ Resume",
   "player.rate": "Speed",
   "player.rotate": "Rotate",
+  "player.rotate_failed": "Couldn't rotate the screen",
   "player.scale_fit_short": "Original",
   "player.scale_fill_short": "Fill",
   "player.scale_zoom_short": "Zoom",

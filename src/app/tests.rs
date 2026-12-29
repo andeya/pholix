@@ -5534,9 +5534,9 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
     rt.frame(0.0);
     for key in [
         "player-controls-row",
-        "player-prev",
+        "player-rewind",
         "player-toggle",
-        "player-next",
+        "player-forward",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-more",
@@ -5547,6 +5547,10 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
             "{key} 在手机首屏内，实际 ({x}, {y})"
         );
     }
+    assert!(
+        rt.find("player-prev").is_none() && rt.find("player-next").is_none(),
+        "手机点播主控两侧是快退/快进，上一集/下一集收在选集浮层"
+    );
     assert!(
         rt.find("player-mute").is_none(),
         "手机首屏只留主控与字幕/弹幕/设置，静音收进设置面板"
@@ -5570,9 +5574,9 @@ fn compact_player_shows_episode_entry_inside_the_viewport() {
     rt.poll = Some(poll);
     rt.frame(0.0);
     for key in [
-        "player-prev",
+        "player-rewind",
         "player-toggle",
-        "player-next",
+        "player-forward",
         "player-subtitle-toggle",
         "player-danmaku-toggle",
         "player-episodes",
@@ -5584,14 +5588,51 @@ fn compact_player_shows_episode_entry_inside_the_viewport() {
             "{key} 在手机首屏内，实际 ({x}, {y})"
         );
     }
-    let (prev_x, _) = rt.find("player-prev").unwrap();
-    let (next_x, _) = rt.find("player-next").unwrap();
+    let (rewind_x, _) = rt.find("player-rewind").unwrap();
+    let (toggle_x, _) = rt.find("player-toggle").unwrap();
+    let (forward_x, _) = rt.find("player-forward").unwrap();
     let (episodes_x, _) = rt.find("player-episodes").unwrap();
     let (more_x, _) = rt.find("player-more").unwrap();
-    assert!(prev_x < next_x && next_x < episodes_x && episodes_x < more_x);
+    assert!(
+        rewind_x < toggle_x
+            && toggle_x < forward_x
+            && forward_x < episodes_x
+            && episodes_x < more_x
+    );
     assert!(
         rt.find("player-lines").is_none(),
         "手机线路入口收进选集浮层的线路标签"
+    );
+}
+
+#[test]
+fn landscape_phone_uses_compact_chrome_that_fits_the_window() {
+    let mut state = long_series_state();
+    state.ensure_media();
+    // 横屏手机：宽度 796 < 桌面单行底栏所需 ~850pt，仍应走紧凑两行底栏。
+    let mut rt = Runtime::new(state, view, (796.0, 360.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in [
+        "player-rewind",
+        "player-toggle",
+        "player-forward",
+        "player-rotate",
+        "player-fullscreen",
+        "player-subtitle-toggle",
+        "player-danmaku-toggle",
+        "player-episodes",
+        "player-more",
+    ] {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 必须可定位"));
+        assert!(
+            (0.0..796.0).contains(&x) && (0.0..360.0).contains(&y),
+            "{key} 在横屏首屏内，实际 ({x}, {y})"
+        );
+    }
+    assert!(
+        rt.find("player-prev").is_none(),
+        "横屏手机走紧凑底栏，不挤上一集/下一集"
     );
 }
 
@@ -6142,8 +6183,11 @@ fn drag_seek_maps_width_to_at_most_three_minutes() {
         drag_seek_target(10.0, -400.0, 400.0, Some(3600.0)),
         Some(0.0)
     );
-    assert_eq!(drag_seek_target(10.0, 100.0, 400.0, None), None);
+    // 总时长未知（未拿到 duration 的点播）按固定 180 秒跨度相对快进。
+    assert_eq!(drag_seek_target(10.0, 100.0, 400.0, None), Some(55.0));
+    assert_eq!(drag_seek_target(10.0, -400.0, 400.0, None), Some(0.0));
     assert_eq!(drag_seek_target(10.0, 100.0, 0.0, Some(60.0)), None);
+    assert_eq!(drag_seek_target(10.0, 100.0, 0.0, None), None);
 }
 
 #[test]
@@ -10661,6 +10705,11 @@ fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
     rt.touch(1, TouchPhase::Moved, 520.0, 300.0, 0.02);
     rt.frame(0.03);
     assert!(rt.find("player-hud-seek").is_some(), "拖动中显示快进 HUD");
+    assert!(rt.state.seek_preview.is_some(), "拖动中记录目标预览位置");
+    assert_eq!(
+        rt.state.scrub_preview, rt.state.seek_preview,
+        "底栏进度与时间跟随拖动预览"
+    );
     rt.touch(1, TouchPhase::Ended, 520.0, 300.0, 0.04);
     rt.frame(0.05);
     let after = rt
@@ -10673,6 +10722,7 @@ fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
     assert!(rt.find("player-hud-seek").is_none(), "松手后 HUD 消失");
     assert_eq!(rt.state.drag_axis, None);
     assert_eq!(rt.state.seek_preview, None);
+    assert_eq!(rt.state.scrub_preview, None, "松手后底栏恢复实时进度");
 }
 
 #[test]
@@ -10802,10 +10852,107 @@ fn double_tapping_the_picture_toggles_fullscreen() {
     rt.poll = Some(poll);
     rt.frame(0.0);
     assert!(!rt.state.player_fullscreen);
-    rt.click("player-video");
-    rt.click("player-video");
+    // 两次点击都落在画面非中心处：点中心会落在暂停后的中央播放键上。
+    for _ in 0..2 {
+        rt.pointer_move(150.0, 120.0);
+        rt.pointer_down(150.0, 120.0);
+        rt.pointer_up(150.0, 120.0);
+        rt.frame(0.02);
+    }
     rt.frame(0.1);
     assert!(rt.state.player_fullscreen, "双击画面进入全屏");
+}
+
+#[test]
+fn tapping_the_picture_toggles_playback() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Playing)
+    );
+    rt.click("player-video");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Ready),
+        "点画面暂停"
+    );
+    rt.click("player-video");
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Playing),
+        "再点画面继续播放"
+    );
+}
+
+#[test]
+fn tapping_the_picture_reveals_controls_before_toggling_in_fullscreen() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_fullscreen: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    // 起播后全屏播放满 3 秒会自动收起控件；这里直接切到隐藏态。
+    rt.state.player_controls_visible = false;
+    rt.state.player_controls_at = 0.0;
+    rt.frame(0.02);
+    assert!(rt.find("player-controls-row").is_none(), "全屏控件隐藏");
+    // 触摸点按不会先发 pointer_move，不会提前把控件唤醒。
+    rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Ended, 480.0, 300.0, 0.02);
+    rt.frame(0.1);
+    assert!(rt.state.player_controls_visible, "首点先唤出控件");
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Playing),
+        "首点不切换播放"
+    );
+    rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.12);
+    rt.touch(1, TouchPhase::Ended, 480.0, 300.0, 0.14);
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Ready),
+        "控件可见时点画面暂停"
+    );
+}
+
+#[test]
+fn horizontal_drag_ignores_live_streams() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_from_live: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.touch(1, TouchPhase::Started, 300.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 520.0, 300.0, 0.02);
+    rt.frame(0.03);
+    assert!(
+        rt.find("player-hud-seek").is_none(),
+        "直播没有可拖进度，横滑不显示快进 HUD"
+    );
+    assert_eq!(rt.state.drag_axis, None);
+    rt.touch(1, TouchPhase::Ended, 520.0, 300.0, 0.04);
+    rt.frame(0.05);
+    assert_eq!(rt.state.seek_preview, None);
 }
 
 #[test]
@@ -10850,6 +10997,14 @@ fn locking_the_player_hides_controls_and_ignores_gestures() {
     rt.frame(0.1);
     assert!(!rt.state.player_locked, "再点解锁");
     assert!(rt.find("player-topbar").is_some(), "解锁后顶栏恢复");
+}
+
+#[test]
+fn mobile_rotate_toggles_between_landscape_and_portrait() {
+    // 轮询线程里读不到窗口尺寸：按上次请求的方向取反，不能永远只请求竖屏。
+    assert!(player::next_player_landscape(None), "未请求过时先去横屏");
+    assert!(!player::next_player_landscape(Some(true)), "横屏后切回竖屏");
+    assert!(player::next_player_landscape(Some(false)), "竖屏后再去横屏");
 }
 
 #[test]

@@ -7,6 +7,7 @@ use rune::{
 };
 
 pub mod i18n;
+pub mod icons;
 pub mod player;
 pub mod responsive;
 pub mod sheet;
@@ -1337,8 +1338,6 @@ pub enum Tap {
     PlayerShare,
     /// 播放页展开/收起高级设置。
     PlayerMore,
-    /// 播放页控件隐藏后，点击画面重新显示控件。
-    PlayerReveal,
     /// 播放页右上角五角星：收藏 / 取消收藏当前作品。
     PlayerFavorite,
     /// 播放页右上角旋转：移动端切换横竖屏，桌面/Web 旋转画面 90°。
@@ -1653,7 +1652,8 @@ fn pill(spec: PillSpec<'_>) -> El {
         .px(spec.px)
         .radius(tv::RADIUS_PILL)
         .fill(spec.fill)
-        .hover(spec.hover);
+        .hover(spec.hover)
+        .press(spec.hover);
     if let Some(border) = spec.border {
         button = button.border(1.0, border);
     }

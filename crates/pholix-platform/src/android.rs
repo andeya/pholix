@@ -73,7 +73,7 @@ pub(crate) mod imp {
     use std::sync::LazyLock;
 
     use crate::PlatformError;
-    use jni::objects::{JObject, JValue};
+    use jni::objects::{JClass, JObject, JValue};
     use jni::sys::{JavaVM as RawJavaVM, jint};
     use jni::{JNIEnv, JavaVM};
 
@@ -227,7 +227,7 @@ pub(crate) mod imp {
     const SCREEN_ORIENTATION_SENSOR_PORTRAIT: jint = 7;
     const SCREEN_ORIENTATION_UNSPECIFIED: jint = -1;
     /// Kotlin 宿主 Activity（`packaging/android/kotlin/dev/pholix/app/PholixActivity.kt`）。
-    const ACTIVITY_CLASS: &str = "dev/pholix/app/PholixActivity";
+    const ACTIVITY_NAME: &str = "dev.pholix.app.PholixActivity";
     const ACTIVITY_SIG: &str = "Ldev/pholix/app/PholixActivity;";
 
     pub(super) fn set_orientation(landscape: Option<bool>) -> Result<(), PlatformError> {
@@ -246,7 +246,22 @@ pub(crate) mod imp {
         env: &mut JNIEnv<'_>,
         landscape: Option<bool>,
     ) -> Result<(), BridgeError> {
-        let class = env.find_class(ACTIVITY_CLASS)?;
+        // 原生线程上的 `FindClass` 走系统类加载器，找不到应用类；从进程级 Application
+        // 上下文取它自己的 ClassLoader 再 loadClass，任何线程都能拿到 PholixActivity。
+        let context = application(env)?;
+        let loader = env
+            .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let name = env.new_string(ACTIVITY_NAME)?;
+        let class = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        let class = JClass::from(class);
         let activity = env.get_static_field(&class, "current", ACTIVITY_SIG)?.l()?;
         if activity.is_null() {
             return Err(BridgeError::Message(

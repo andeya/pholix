@@ -528,6 +528,7 @@
   "player.resume": "▶ 繼續",
   "player.rate": "倍速",
   "player.rotate": "旋轉",
+  "player.rotate_failed": "旋轉失敗",
   "player.scale_fit_short": "原始",
   "player.scale_fill_short": "填充",
   "player.scale_zoom_short": "縮放",

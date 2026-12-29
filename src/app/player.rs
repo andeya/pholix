@@ -1542,9 +1542,8 @@ impl AppState {
             return false;
         }
         self.note_player_interaction();
-        let (width, height) = rune::memo::window_size().unwrap_or((960.0, 600.0));
-        let landscape = width <= height;
         if cfg!(target_os = "ios") {
+            let landscape = next_player_landscape(self.player_landscape);
             self.player_landscape = Some(landscape);
             let orientations = if landscape {
                 rune::Orientations::LANDSCAPE
@@ -1553,8 +1552,12 @@ impl AppState {
             };
             tx.set_system_chrome(rune::SystemChrome::new().orientations(orientations));
         } else if cfg!(target_os = "android") {
+            let landscape = next_player_landscape(self.player_landscape);
+            let previous = self.player_landscape;
             self.player_landscape = Some(landscape);
             if pholix_platform::orientation::set_landscape(Some(landscape)).is_err() {
+                self.player_landscape = previous;
+                self.player_notice(pholix_ui::t!("player.rotate_failed"));
                 return false;
             }
         } else {
@@ -1600,6 +1603,14 @@ impl AppState {
         }
         dirty
     }
+}
+
+/// 下一次点击旋转要请求的方向：已请求横屏就回竖屏，未请求或已回竖屏就去横屏。
+///
+/// 不读窗口尺寸：`rune::memo::window_size()` 只在视图构建内可读，轮询里恒为 `None`，
+/// 拿默认值判断会把竖屏手机永远判成横屏、每次旋转都只请求竖屏。
+pub(super) fn next_player_landscape(current: Option<bool>) -> bool {
+    !matches!(current, Some(true))
 }
 
 /// 字幕样式浮层的一次改动。
