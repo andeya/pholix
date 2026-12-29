@@ -11,6 +11,7 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 | 顶栏 | `player::topbar` | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
 | 手势 HUD | `player::hud` | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 | 舞台浮层 | `player::center_play` / `player::buffering` | 暂停时中央播放键、缓冲 spinner + 文案 |
+| 片头片尾标记 | `player::skip_marks` | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
 
 宿主动作统一从 `PlayerHost::player_action(action, tx)` 回来，组件不依赖宿主的状态类型。
 `PlayerHost` 还有 `player_scrub_drag` / `player_volume_drag` 两个拖动回调（见控制坞一节）。
@@ -29,7 +30,7 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 ```rust,no_run
 use pholix_ui::player::{
     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
-    PlayerLabels, PlayerTopBar, PlayerTopBarLabels,
+    PlayerLabels, PlayerSkipMarkLabels, PlayerSkipMarks, PlayerTopBar, PlayerTopBarLabels,
 };
 use pholix_ui::{Taps, Theme};
 use rune::{Cx, Drag, El, Tx, col};
@@ -80,9 +81,16 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         text: "快进 15 秒 · 01:30 / 02:00",
         level: None,
     };
+    let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
+    let marks = PlayerSkipMarks {
+        stage_width: 390.0, stage_height: 600.0,
+        opening_active: false, ending_active: false,
+        labels: &mark_labels,
+    };
     col()
         .key("player")
         .child(player::topbar::<Host>(&top, &theme))
+        .child(player::skip_marks::<Host>(&marks, &theme))
         .child(player::hud(&hud))
         .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
         .child(player::chrome::<Host>(&props, &theme))
@@ -131,6 +139,18 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 文案由宿主格式化（语言与业务在宿主），例如 `快进 15 秒 · 01:30 / 02:00`、`2x 倍速中`、`亮度 40%`。
 - `level: Some(v)` 时在文案下方画 0..1 的 180×4pt 等级条（亮度/音量）；纯提示与时长为 `None`。
 
+## 片头片尾标记 `player::skip_marks`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerSkipMarks`](src/player/marks.rs) | 一帧输入：`stage_width` / `stage_height`、`opening_active` / `ending_active`（高亮态）、`labels` |
+| [`PlayerSkipMarkLabels`](src/player/marks.rs) | 片头 / 片尾两个按钮的无障碍文案 |
+| `player::skip_marks::<S>(&props, &theme) -> El` | 舞台右侧的两个 40pt 圆形玻璃按钮（整组 key `player-skip-marks`） |
+
+- 定位：靠右 16pt、纵向居中（两个 40pt 按钮 + 8pt 间距），距顶至少 64pt；组件按传入的舞台宽高直接算绝对坐标。
+- 点按分别发 `PlayerAction::MarkOpening` / `PlayerAction::MarkEnding`；长按任一个发 `PlayerAction::OpenSkipSheet`（自定义时长浮层）。
+- 已手动设定的标记变主色实心圆（图标取 `on_primary`）；未设定为 `BLACK.alpha(0.42)` 玻璃底 + 18% 白描边。
+
 ## 动作 `PlayerAction`
 
 | 动作 | 触发 |
@@ -149,6 +169,8 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | `Cast` / `Info` | 打开投屏面板 / 播放信息浮层 |
 | `Favorite` | 切换收藏（顶栏星标） |
 | `Lock` | 锁定 / 解锁播放页控件 |
+| `MarkOpening` / `MarkEnding` | 片头 / 片尾标记：点按把当前进度设为片头/片尾 |
+| `OpenSkipSheet` | 长按片头/片尾标记按钮，打开自定义时长浮层 |
 
 进度条（`player-scrub`）与音量滑块（`player-volume`）的拖动不换算数值：组件把
 `&mut Drag` 交给 `player_scrub_drag` / `player_volume_drag`，横向位置换算进度由宿主做。
@@ -166,6 +188,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 顶栏 | `player-top-scrim`（72pt 渐变层）、`player-topbar`、`player-heading`、`player-title`、`player-meta`、`player-top-actions`、`back`、`player-cast`、`player-info`、`player-favorite`、`player-lock`、`player-lock-bar`（锁定条） |
 | HUD | `player-hud`（整层）、`player-hud-{notice,seek,speed,brightness,volume}`、`player-hud-*-text`、`player-hud-bar`、`player-hud-fill` |
 | 舞台浮层 | `player-center-play`、`player-buffering`、`player-buffering-text`、`loading-spinner` |
+| 片头片尾标记 | `player-skip-marks`、`player-mark-opening`、`player-mark-ending` |
 
 ## 视觉约定
 
@@ -188,6 +211,9 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
   `section_style`；等级条 180×4pt、`WHITE.alpha(0.24)` 轨道 + 白色填充。
 - **中央播放键 / 缓冲**：72pt 白色圆（92% 不透明，悬停 100%、按下 82%）+ 黑色播放三角；
   缓冲层是主题主色点阵 spinner + 86% 白文案。
+- **片头/片尾标记**：40pt 圆形玻璃按钮（与顶栏同款 `BLACK.alpha(0.42)` + 18% 白描边）；
+  设定后主色实心圆 + `on_primary` 图标，悬停 88% 主色 / 按下 12% 前景；图标为
+  `icons::skip_start` / `icons::skip_end`（`|<<` `>>|`）。
 - 颜色全部取 `Theme::tv()` 的 `Palette` 语义角色（`primary` / `on_primary` / `screen` …），
   不硬编码主题色；深色/浅色共用同一组 token。
 
@@ -200,17 +226,20 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 ## 测试
 
-组件自带 10 项行为测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
+组件自带 11 项行为测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
 映射、桌面音量滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机
 布局保留换台、禁用上一集/下一集不发动作），外加顶栏 3 项（桌面动作映射、手机隐藏桌面
 专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁）、HUD 五类 key 与等级条、中央
-播放键发 Toggle 与缓冲层 key。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` +
+播放键发 Toggle 与缓冲层 key、片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
+OpenSkipSheet、位于舞台右侧）。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` +
 `rt.find(key)` / `rt.click(key)` 驱动，无需真实窗口。
 
 ## 依赖与拆出为独立 crate
 
-`src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层）、
+`src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层、
+`marks.rs` 片头片尾标记）、
 `icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
 crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud`
-等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` 当作入口即可；
+等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` / `skip_marks`
+当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。

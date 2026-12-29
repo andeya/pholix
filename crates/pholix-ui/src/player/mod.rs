@@ -9,6 +9,7 @@
 //! | 顶栏 | [`topbar`] + [`PlayerTopBar`] | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
 //! | 手势 HUD | [`hud`] + [`PlayerHud`] | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 //! | 舞台浮层 | [`center_play`] / [`buffering`] | 暂停时中央播放键、缓冲 spinner + 文案 |
+//! | 片头片尾标记 | [`skip_marks`] + [`PlayerSkipMarks`] | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
 //!
 //! # 控制坞两种布局
 //!
@@ -33,7 +34,7 @@
 //! ```no_run
 //! use pholix_ui::player::{
 //!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
-//!     PlayerLabels, PlayerTopBar, PlayerTopBarLabels,
+//!     PlayerLabels, PlayerSkipMarkLabels, PlayerSkipMarks, PlayerTopBar, PlayerTopBarLabels,
 //! };
 //! use pholix_ui::{Taps, Theme};
 //! use rune::{Cx, Drag, El, Tx, col};
@@ -88,9 +89,16 @@
 //!         text: "快进 15 秒 · 01:30 / 02:00",
 //!         level: None,
 //!     };
+//!     let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
+//!     let marks = PlayerSkipMarks {
+//!         stage_width: 390.0, stage_height: 600.0,
+//!         opening_active: false, ending_active: false,
+//!         labels: &mark_labels,
+//!     };
 //!     col()
 //!         .key("player")
 //!         .child(player::topbar::<Host>(&top, &theme))
+//!         .child(player::skip_marks::<Host>(&marks, &theme))
 //!         .child(player::hud(&hud))
 //!         .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
 //!         .child(player::chrome::<Host>(&props, &theme))
@@ -105,11 +113,13 @@ use crate::icons;
 use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 
 mod hud;
+mod marks;
 mod topbar;
 
 pub use hud::{
     PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
 };
+pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks, skip_marks};
 pub use topbar::{PlayerTopBar, PlayerTopBarLabels, topbar};
 
 /// 控制条发出的用户动作；宿主把它映射成自己的事件或直接改状态。
@@ -157,6 +167,12 @@ pub enum PlayerAction {
     Favorite,
     /// 锁定 / 解锁播放页控件。
     Lock,
+    /// 片头标记：把当前进度设为片头。
+    MarkOpening,
+    /// 片尾标记：把当前进度设为片尾。
+    MarkEnding,
+    /// 打开片头/片尾自定义时长浮层（长按标记按钮）。
+    OpenSkipSheet,
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -1429,5 +1445,65 @@ mod tests {
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }
+    }
+
+    fn skip_marks_of(opening: bool, ending: bool) -> El {
+        let labels = PlayerSkipMarkLabels {
+            opening: "设为片头",
+            ending: "设为片尾",
+        };
+        let props = PlayerSkipMarks {
+            stage_width: 960.0,
+            stage_height: 600.0,
+            opening_active: opening,
+            ending_active: ending,
+            labels: &labels,
+        };
+        skip_marks::<Host>(&props, &Theme::new(true, &Taps::new()))
+    }
+
+    #[test]
+    fn skip_marks_emit_mark_actions_and_long_press_opens_sheet() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(skip_marks_of(true, false))
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "player-skip-marks",
+            "player-mark-opening",
+            "player-mark-ending",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        let (x, y) = rt.find("player-mark-opening").unwrap();
+        assert!(x > 880.0 && x < 960.0 && y < 600.0, "标记在舞台右侧内");
+        rt.click("player-mark-opening");
+        rt.frame(0.1);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::MarkOpening)
+        );
+        rt.click("player-mark-ending");
+        rt.frame(0.2);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::MarkEnding)
+        );
+        let (x, y) = rt.find("player-mark-ending").unwrap();
+        rt.pointer_down(x, y);
+        rt.frame(0.7);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert!(
+            actions.borrow().contains(&PlayerAction::OpenSkipSheet),
+            "长按标记按钮打开时长浮层"
+        );
     }
 }

@@ -1841,6 +1841,9 @@ impl pholix_ui::player::PlayerHost for AppState {
             PlayerAction::Info => Some(pholix_ui::Tap::PlayerInfo),
             PlayerAction::Favorite => Some(pholix_ui::Tap::PlayerFavorite),
             PlayerAction::Lock => Some(pholix_ui::Tap::PlayerLock),
+            PlayerAction::MarkOpening => Some(pholix_ui::Tap::PlayerOpening),
+            PlayerAction::MarkEnding => Some(pholix_ui::Tap::PlayerEnding),
+            PlayerAction::OpenSkipSheet => Some(pholix_ui::Tap::PlayerSkipSheet),
             PlayerAction::Toggle => Some(pholix_ui::Tap::PlayerToggle),
             PlayerAction::Prev => Some(pholix_ui::Tap::PlayerPrev),
             PlayerAction::Next => Some(pholix_ui::Tap::PlayerNext),
@@ -3030,7 +3033,18 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         && !state.player_from_live
         && !state.player_more
     {
-        stage = stage.child(player_skip_marks(state, &theme, stage_height, stage_w));
+        let mark_labels = pholix_ui::player::PlayerSkipMarkLabels {
+            opening: pholix_ui::t!("player.mark_opening"),
+            ending: pholix_ui::t!("player.mark_ending"),
+        };
+        let marks = pholix_ui::player::PlayerSkipMarks {
+            stage_width: stage_w,
+            stage_height,
+            opening_active: SkipSide::Opening.value(state) > 0,
+            ending_active: SkipSide::Ending.value(state) > 0,
+            labels: &mark_labels,
+        };
+        stage = stage.child(pholix_ui::player::skip_marks::<AppState>(&marks, &theme));
     }
 
     let mut page = col()
@@ -3604,80 +3618,6 @@ fn info_row(id: &str, label: &str, value: &str, pal: pholix_ui::tv::Palette) -> 
                 .font(pholix_ui::tv::label_style())
                 .color(pal.ink),
         )
-}
-
-/// 舞台右侧的片头/片尾标记图标：点击把当前进度设为片头/片尾，长按打开时长浮层。
-fn player_skip_marks(
-    state: &AppState,
-    theme: &pholix_ui::Theme,
-    stage_height: f32,
-    window_w: f32,
-) -> El {
-    let top = (stage_height * 0.5 - 44.0).max(64.0);
-    let left = (window_w - 16.0 - 40.0).max(0.0);
-    col()
-        .key("player-skip-marks")
-        .absolute(left, top)
-        .gap(8.0)
-        .child(skip_mark_button(
-            pholix_ui::t!("player.mark_opening"),
-            pholix_ui::icons::skip_start,
-            "player-mark-opening",
-            SkipSide::Opening.value(state) > 0,
-            theme,
-            pholix_ui::Tap::PlayerOpening,
-        ))
-        .child(skip_mark_button(
-            pholix_ui::t!("player.mark_ending"),
-            pholix_ui::icons::skip_end,
-            "player-mark-ending",
-            SkipSide::Ending.value(state) > 0,
-            theme,
-            pholix_ui::Tap::PlayerEnding,
-        ))
-}
-
-/// 单个片头/片尾标记按钮：手动设置时长后高亮；长按进入自定义时长浮层。
-fn skip_mark_button(
-    label: &str,
-    icon: fn(Color) -> El,
-    key: &str,
-    active: bool,
-    theme: &pholix_ui::Theme,
-    tap: pholix_ui::Tap,
-) -> El {
-    let pal = theme.tv();
-    let (fill, border, color) = if active {
-        (pal.primary, pal.primary, pal.on_primary)
-    } else {
-        (
-            Color::BLACK.alpha(0.42),
-            Color::WHITE.alpha(0.18),
-            Color::WHITE,
-        )
-    };
-    el().key(key.to_owned())
-        .w(40.0)
-        .h(40.0)
-        .radius(20.0)
-        .fill(fill)
-        .hover(if active {
-            pal.primary.alpha(0.88)
-        } else {
-            Color::WHITE.alpha(0.16)
-        })
-        .press(if active {
-            pal.on_primary.alpha(0.12)
-        } else {
-            Color::WHITE.alpha(0.26)
-        })
-        .border(1.0, border)
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(icon(color))
-        .on_press(theme.press(tap))
-        .on_long_press_handler(theme.long_press(pholix_ui::Tap::PlayerSkipSheet))
 }
 
 /// 片头/片尾时长控件的 key 前缀与 Tap 映射。
