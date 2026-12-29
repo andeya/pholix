@@ -5,7 +5,7 @@
 /// 主/副字幕偏移上限（毫秒）。
 pub const MAX_OFFSET_MS: i64 = 300_000;
 
-/// 音轨翻译偏移上限（毫秒）：`SubtitleOffsetUtil.MAX_AUDIO_TRANSLATION_OFFSET_MS`。
+/// 音轨翻译偏移上限（毫秒）。
 pub const MAX_AUDIO_TRANSLATION_OFFSET_MS: i64 = 5_000;
 
 /// 在上一偏移上累加 `delta_ms`；溢出或超出 `[-MAX_OFFSET_MS, MAX_OFFSET_MS]` 返回 `None`。

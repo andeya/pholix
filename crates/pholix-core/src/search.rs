@@ -32,7 +32,7 @@ pub fn leanback_suggest_url(keyword: &str) -> String {
 /// 解析热词/建议 JSON 的 `data[].title`（缺失时回退 `name`）。
 ///
 /// 非法 JSON、根不是对象、`data` 缺失或不是数组、数组元素不是对象时返回空列表
-/// （对应 Gson 抛异常后返回空 `Word`）；缺少标题的条目保留为 `""`。
+/// （对应 Gson 抛异常后返回空列表）；缺少标题的条目保留为 `""`。
 /// 在 TW 设备上会对标题做繁转简，调用方需要时可用
 /// [`crate::trans::s2t`] 转换。
 #[must_use]

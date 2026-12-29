@@ -621,7 +621,7 @@ fn random_uuid() -> String {
     )
 }
 
-/// 豆包会话 metadata（`SessionMeta`，字段 6 为会话 id）。
+/// 豆包会话 metadata（字段 6 为会话 id）。
 fn doubao_metadata(id: &str) -> Vec<u8> {
     let mut out = Vec::new();
     put_string(&mut out, 6, id);

@@ -139,7 +139,7 @@ fn inline_style(head: &str) -> Option<(f64, u8, f32, u32)> {
 /// B 站页面评论接口；`%s` 为 `cid`。
 pub const COMMENT_URL: &str = "https://comment.bilibili.com/%s.xml";
 
-/// `FetcherUtil.UA`。
+/// 请求使用的桌面 UA。
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
 
 /// B 站请求头（`FetcherUtil.headers`）。
