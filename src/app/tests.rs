@@ -10521,7 +10521,6 @@ fn data_transfer_rows_open_save_and_open_dialogs() {
 
 #[test]
 fn media_session_commands_control_the_player() {
-    use pholix_platform::media_session::MediaCommand;
     let mut state = AppState {
         screen: Screen::Player,
         ..AppState::default()
@@ -10540,21 +10539,44 @@ fn media_session_commands_control_the_player() {
         &mut state,
         MediaCommand::SeekBy(-5_000)
     ));
-    assert!(apply_media_command(
-        &mut state,
-        MediaCommand::SetVolume(0.4)
-    ));
-    let clip = state.media.as_ref().unwrap();
-    assert!(
-        (clip.volume() - 0.4).abs() < 1e-6,
-        "系统音量命令改播放器音量"
-    );
-    assert_eq!(state.settings.volume(), 40, "系统音量命令写回偏好");
     state.media = None;
     assert!(
         !apply_media_command(&mut state, MediaCommand::Play),
         "没有播放器时命令不生效"
     );
+}
+
+#[test]
+fn media_session_maps_rune_commands_to_app_commands() {
+    use rune::media::MediaCommand as Remote;
+    assert_eq!(map_remote_command(Remote::Play), Some(MediaCommand::Play));
+    assert_eq!(map_remote_command(Remote::Pause), Some(MediaCommand::Pause));
+    assert_eq!(
+        map_remote_command(Remote::TogglePlayPause),
+        Some(MediaCommand::Toggle)
+    );
+    assert_eq!(map_remote_command(Remote::Stop), Some(MediaCommand::Stop));
+    assert_eq!(
+        map_remote_command(Remote::NextTrack),
+        Some(MediaCommand::Next)
+    );
+    assert_eq!(
+        map_remote_command(Remote::PreviousTrack),
+        Some(MediaCommand::Previous)
+    );
+    assert_eq!(
+        map_remote_command(Remote::SeekTo(1.5)),
+        Some(MediaCommand::SeekTo(1_500))
+    );
+    assert_eq!(
+        map_remote_command(Remote::SkipForward(Some(10.0))),
+        Some(MediaCommand::SeekBy(10_000))
+    );
+    assert_eq!(
+        map_remote_command(Remote::SkipBackward(None)),
+        Some(MediaCommand::SeekBy(-15_000))
+    );
+    assert_eq!(map_remote_command(Remote::Raise), None);
 }
 
 #[test]
@@ -10594,7 +10616,6 @@ fn media_session_tracks_episode_availability_and_clears_on_leave() {
 
 #[test]
 fn media_session_updates_ignore_position_drift_but_detect_state_changes() {
-    use pholix_platform::media_session::NowPlaying;
     let base = NowPlaying {
         title: "影片".to_owned(),
         position_ms: 1_000,

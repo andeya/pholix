@@ -507,7 +507,7 @@ pub struct AppState {
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
     player_controls_at: f64,
     /// 已同步给系统媒体会话的播放状态；`None` 表示当前没有活跃会话。
-    now_playing: Option<pholix_platform::media_session::NowPlaying>,
+    now_playing: Option<media_session::NowPlaying>,
     /// 上次同步系统媒体会话的时间（秒）。
     now_playing_at: f64,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。

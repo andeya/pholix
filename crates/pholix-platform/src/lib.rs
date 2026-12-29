@@ -3,7 +3,6 @@
 pub mod android;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audio;
-pub mod media_session;
 pub mod notify;
 pub mod orientation;
 

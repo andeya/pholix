@@ -133,13 +133,12 @@ mod android {
     }
 
     fn setup() -> Result<(), String> {
-        let pointer = rune_core::android_jni::notify_vm();
-        if pointer.is_null() {
+        let Some(pointer) = rune::android::java_vm() else {
             return Err("JNI_OnLoad 尚未运行，取不到 JavaVM".to_owned());
-        }
+        };
         // SAFETY: `pointer` 是 ART 在 `JNI_OnLoad` 交给 `rune::android_main!` 的进程级
         // `JavaVM*`，进程存活期间有效；`JavaVM` 没有 Drop，不会销毁它。
-        let vm = unsafe { JavaVM::from_raw(pointer.cast()) }
+        let vm = unsafe { JavaVM::from_raw(pointer.as_ptr().cast()) }
             .map_err(|error| format!("取 JavaVM 失败：{error}"))?;
         // UI 线程本来就已附加 JNIEnv；用永久附加拿到可交给 wry 长期持有的 `JNIEnv`。
         let mut env = vm

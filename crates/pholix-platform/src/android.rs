@@ -1,8 +1,9 @@
 //! Android JNI 宿主桥：任意 scheme 的外部拉起与 APK 安装。
 //!
 //! 这两件事都在 Java 侧（`Intent`、`PackageInstaller`）；这里用 `jni` crate 直接调
-//! 同名 Android API，不写 Java/Kotlin 胶水。上下文取 `ActivityThread.getApplication()`，
-//! 因此所有 Intent 都带 `FLAG_ACTIVITY_NEW_TASK`。其它平台返回「不支持」，由上层回退。
+//! 同名 Android API，不写 Java/Kotlin 胶水。上下文与 `JavaVM` 取自 Rune 的 Android 宿主
+//! （`rune::android::application_context` / `java_vm`），因此所有 Intent 都带
+//! `FLAG_ACTIVITY_NEW_TASK`。其它平台返回「不支持」，由上层回退。
 
 use crate::PlatformError;
 
@@ -121,45 +122,45 @@ pub(crate) mod imp {
         }
     }
 
-    /// 取 `rune::android_main!` 生成的 `JNI_OnLoad` 记下的进程 `JavaVM*`。
+    /// 取 `rune::android_main!` 在 `JNI_OnLoad` 记下的进程 `JavaVM*`。
     ///
     /// Android 应用进程不能调用 `JNI_GetCreatedJavaVMs`（NDK 不导出该符号，链接期即失败），
-    /// 唯一可靠的来源是 ART 在加载 `cdylib` 时传给 `JNI_OnLoad` 的 `JavaVM*`。
+    /// 唯一可靠的来源是 ART 在加载 `cdylib` 时传给 `JNI_OnLoad` 的 `JavaVM*`，由 Rune 统一持有。
     fn create_vm() -> Result<JavaVM, PlatformError> {
-        let pointer = rune_core::android_jni::notify_vm();
-        if pointer.is_null() {
+        let Some(pointer) = rune::android::java_vm() else {
             return Err(PlatformError::new("JNI_OnLoad 尚未运行，取不到 JavaVM"));
-        }
+        };
         // SAFETY: 指针是 ART 传给 JNI_OnLoad 的进程级 JavaVM，进程存活期间不会失效；
         // jni::JavaVM 没有 Drop，进程内只存一份静态引用，不会去销毁它。
-        unsafe { JavaVM::from_raw(pointer.cast::<RawJavaVM>()) }
+        unsafe { JavaVM::from_raw(pointer.as_ptr().cast::<RawJavaVM>()) }
             .map_err(|error| PlatformError::new(error.to_string()))
     }
 
-    /// `ActivityThread.currentActivityThread().getApplication()`。
+    /// 取 Rune 在首个视图绑定时记下的 Android `Application` 上下文（进程级全局引用）。
     pub(crate) fn application<'local>(
         env: &mut JNIEnv<'local>,
     ) -> Result<JObject<'local>, BridgeError> {
-        let thread = env
-            .call_static_method(
-                "android/app/ActivityThread",
-                "currentActivityThread",
-                "()Landroid/app/ActivityThread;",
-                &[],
-            )?
-            .l()?;
-        let context = env
-            .call_method(
-                &thread,
-                "getApplication",
-                "()Landroid/app/Application;",
-                &[],
-            )?
-            .l()?;
-        if context.is_null() {
+        let Some(context) = rune::android::application_context() else {
             return Err(BridgeError::Message("Android 上下文不可用".to_owned()));
+        };
+        // SAFETY: `application_context()` 返回 Rune 持有的进程级 JNI 全局引用，进程存活期间有效；
+        // `JObject` 只是借用句柄，不会在 Drop 时删除该全局引用，这里复制成本地引用供本次调用使用。
+        let global = unsafe { JObject::from_raw(context.as_ptr().cast()) };
+        Ok(env.new_local_ref(&global)?)
+    }
+
+    /// 清掉当前线程上挂起的 Java 异常并把栈打到日志。
+    ///
+    /// `jni` crate 的调用在 Java 抛异常时只返回 `Err(JavaException)`，异常仍挂在
+    /// `JNIEnv` 上；不清掉的话，原生回调返回 Java 时 ART 会把异常从回调点重新抛出，
+    /// 无人捕获就直接杀掉进程。这里同时 `ExceptionDescribe` 把 Java 栈写进 logcat
+    /// （Rune 把 stderr 转发到 logcat 的 `Rune` 标签），便于真机定位。
+    pub(crate) fn clear_java_exception(env: &mut JNIEnv<'_>) {
+        if !env.exception_check().unwrap_or(false) {
+            return;
         }
-        Ok(context)
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
     }
 
     pub(super) fn start_intent(uri: &str, mime: Option<&str>) -> Result<(), PlatformError> {
@@ -167,8 +168,11 @@ pub(crate) mod imp {
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        view_intent(&mut env, uri, mime)
-            .map_err(|error| PlatformError::new(format!("无法打开 {uri}：{error}")))
+        let result = view_intent(&mut env, uri, mime);
+        if result.is_err() {
+            clear_java_exception(&mut env);
+        }
+        result.map_err(|error| PlatformError::new(format!("无法打开 {uri}：{error}")))
     }
 
     fn view_intent(env: &mut JNIEnv<'_>, uri: &str, mime: Option<&str>) -> Result<(), BridgeError> {
@@ -231,8 +235,11 @@ pub(crate) mod imp {
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        request_orientation(&mut env, landscape)
-            .map_err(|error| PlatformError::new(format!("无法切换屏幕方向：{error}")))
+        let result = request_orientation(&mut env, landscape);
+        if result.is_err() {
+            clear_java_exception(&mut env);
+        }
+        result.map_err(|error| PlatformError::new(format!("无法切换屏幕方向：{error}")))
     }
 
     fn request_orientation(
@@ -266,8 +273,11 @@ pub(crate) mod imp {
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("JNI 附加失败：{error}"))?;
-        write_session(&mut env, file)
-            .map_err(|error| PlatformError::new(format!("安装失败：{error}")))
+        let result = write_session(&mut env, file);
+        if result.is_err() {
+            clear_java_exception(&mut env);
+        }
+        result.map_err(|error| PlatformError::new(format!("安装失败：{error}")))
     }
 
     fn write_session(env: &mut JNIEnv<'_>, mut file: std::fs::File) -> Result<(), BridgeError> {
