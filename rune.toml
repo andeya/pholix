@@ -18,6 +18,10 @@ manifest = "packaging/android/AndroidManifest.xml"
 res = "packaging/android/res"
 abis = ["arm64-v8a", "armeabi-v7a"]
 out_dir = "dist"
+# 覆盖 Rune 宿主 Kotlin 源码目录：vendor/rune-android 基于上游同一 rev，只补丁 HLS 引擎的
+# AHardwareBuffer 帧路径（部分 MTK 设备 Java ImageReader 的 YUV_420_888 plane 锁定返回空指针，
+# 触发 JNI NewDirectByteBuffer 非零容量 abort）。详见 vendor/rune-android/README.md。
+rune_kotlin_dir = "vendor/rune-android/android/src/main/java/dev/rune"
 # R8 收缩 DEX（类与成员改名/删减）；自有 Kotlin 宿主类通过 JNI 按名字访问，keep 规则见 proguard_rules。
 minify = true
 proguard_rules = ["packaging/android/proguard-rules.pro"]
