@@ -1490,7 +1490,8 @@ struct TableCell {
     tap: pholix_ui::Tap,
 }
 
-/// 紧凑表格网格：等宽单元格、细分隔线、固定行高；末行用空格补齐，保持列对齐与外框完整。
+/// 紧凑表格网格：等宽单元格、细分隔线、固定行高；末行只画实际单元格，
+/// 不足一行用无边框占位保持列对齐，不画空 cell 的边框与底色。
 fn table_grid(
     key: &str,
     cells: Vec<TableCell>,
@@ -1501,54 +1502,58 @@ fn table_grid(
     pal: pholix_ui::tv::Palette,
 ) -> El {
     let columns = columns.max(1);
+    let basis = 1.0 / columns as f32;
     let row_count = cells.len().div_ceil(columns).max(1);
     let mut table = table_frame(key, pal);
     for row_index in 0..row_count {
         let mut line = row().w_full().h(row_height).items_center();
         let bottom = if row_index + 1 < row_count { 1.0 } else { 0.0 };
         for col_index in 0..columns {
-            let borders = [0.0, 0.0, bottom, if col_index > 0 { 1.0 } else { 0.0 }];
-            let cell = match cells.get(row_index * columns + col_index) {
-                Some(cell) => {
-                    let selected = cell.selected;
-                    el().key(cell.key.clone())
-                        .grow(1.0)
+            let Some(cell) = cells.get(row_index * columns + col_index) else {
+                // 末行剩余列：只留无边框空位维持上方列宽，不画空 cell。
+                line = line.child(
+                    el().grow(1.0)
+                        .flex_basis_frac(basis)
                         .min_w(0.0)
-                        .h(row_height)
-                        .px(8.0)
-                        .center()
-                        .fill(if selected {
-                            pal.primary
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover(if selected {
-                            pal.primary
-                        } else {
-                            pal.fill_hover
-                        })
-                        .border_sides(borders, table_line(pal))
-                        .role("button")
-                        .label(cell.label.clone())
-                        .child(
-                            text(cell.label.clone())
-                                .font(rune::TextStyle::new(
-                                    font_size,
-                                    if selected { 700.0 } else { 500.0 },
-                                ))
-                                .color(if selected { pal.on_primary } else { pal.ink })
-                                .max_lines(1),
-                        )
-                        .on_press(theme.press(cell.tap))
-                }
-                // 空格：只画分隔线，保证末行列宽与上方对齐。
-                None => el()
+                        .h(row_height),
+                );
+                continue;
+            };
+            let borders = [0.0, 0.0, bottom, if col_index > 0 { 1.0 } else { 0.0 }];
+            let selected = cell.selected;
+            line = line.child(
+                el().key(cell.key.clone())
                     .grow(1.0)
+                    // 固定等分列宽：只靠 grow 时，标签字数不同（第1集 / 第25集）会把列宽带偏。
+                    .flex_basis_frac(basis)
                     .min_w(0.0)
                     .h(row_height)
-                    .border_sides(borders, table_line(pal)),
-            };
-            line = line.child(cell);
+                    .px(8.0)
+                    .center()
+                    .fill(if selected {
+                        pal.primary
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(if selected {
+                        pal.primary
+                    } else {
+                        pal.fill_hover
+                    })
+                    .border_sides(borders, table_line(pal))
+                    .role("button")
+                    .label(cell.label.clone())
+                    .child(
+                        text(cell.label.clone())
+                            .font(rune::TextStyle::new(
+                                font_size,
+                                if selected { 700.0 } else { 500.0 },
+                            ))
+                            .color(if selected { pal.on_primary } else { pal.ink })
+                            .max_lines(1),
+                    )
+                    .on_press(theme.press(cell.tap)),
+            );
         }
         table = table.child(line);
     }
@@ -2249,6 +2254,32 @@ mod tests {
         assert!(state.move_episode_vertical(false), "首行再向上夹到首集");
         assert_eq!(state.selected_episode_index(), Some(0));
         assert!(!state.move_episode_vertical(false), "已在首行不移动");
+    }
+
+    #[test]
+    fn episode_grid_last_row_has_no_empty_cells() {
+        fn view(
+            state: &(DetailState, pholix_ui::Taps),
+            _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>,
+        ) -> El {
+            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+        }
+        // 30 集按 8 列排：前 3 行满列，末行 6 格；末行实际格宽必须与上方一致，
+        // 不能因为补空 cell 而把末行拉宽。
+        let state = (DetailState::new(long_vod(30)), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        let columns = picker_columns();
+        assert_eq!(columns, 8);
+        let (x0, _) = rt.find("episode-0").unwrap();
+        let (x1, _) = rt.find("episode-1").unwrap();
+        let (x24, y24) = rt.find("episode-24").unwrap();
+        let (x25, y25) = rt.find("episode-25").unwrap();
+        assert!((y24 - y25).abs() < 0.5, "末行同排");
+        assert!(
+            ((x25 - x24) - (x1 - x0)).abs() < 0.5,
+            "末行单元格与上方等宽对齐：{x24},{x25} vs {x0},{x1}"
+        );
     }
 
     #[test]
