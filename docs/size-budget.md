@@ -17,13 +17,14 @@
 根包 `default = ["dev-tools"]`：`dev-tools` 才加挂 `rune/{headless,devtools,cpu-boot}`，
 发布打包用 `--no-default-features` 关掉，验证与取证保持默认开启。
 
-## 2. 实测（2026-12-25，Intel Mac / macOS 12.6）
+## 2. 实测（2026-12-25，Intel Mac / macOS 12.6；Android release 行 2026-12-30 补测）
 
 | 产物 | 命令 | 体积 | 备注 |
 |---|---|---|---|
 | 桌面 release 可执行（含 dev-tools） | `cargo build --release && ls -l target/release/pholix` | **65,903,680 B (62.8 MiB)** | `profile.release`，fat LTO；总构建 38 min |
 | 桌面 `release-size` 可执行（同特性集） | `cargo build --profile release-size && ls -l target/release-size/pholix` | **54,606,464 B (52.1 MiB)** | `opt-level="s"` + 热路径按包提回 3；构建 29 min；**比 release 小 17.1%（−10.8 MiB）** |
-| Android arm64-v8a APK | `cargo pkg android --abi arm64-v8a --debug`（debug） | 125.5 MB | 旧 debug 产物，**release 数字待补** |
+| Android arm64-v8a APK（release） | `cargo pkg android --abi arm64-v8a` | **38,122,353 B (36.4 MiB)** | 含 `lib/arm64-v8a/libpholix.so` 78,298,632 B (74.7 MiB，压缩前) 与 `classes.dex` 375,668 B (367 KiB)；fat LTO + R8 + `--strip=symbols --compress-native-libs` |
+| Android arm64-v8a APK（debug） | `cargo pkg android --abi arm64-v8a --debug` | 125.5 MB | debug 产物（对照） |
 | Android armeabi-v7a APK | 同上 | 96.0 MB | 同上 |
 | Web wasm | `cargo pkg wasm`（debug） | 25.2 MB | 同上 |
 | `dist/` 汇总 | `cargo pkg size` | ios 735 MB / android 336 MB / mac 132 MB / web 25 MB | 均为当前目录内产物（含 debug） |
@@ -34,7 +35,7 @@
 |---|---|---|
 | `release-size` 桌面可执行 | `cargo build --profile release-size && ls -l target/release-size/pholix` | ✅ 52.1 MiB（−17.1%） |
 | 桌面 release + `--no-default-features` | `cargo build --release --no-default-features && ls -l target/release/pholix` | 待补 |
-| Android **release** APK（arm64） | `cargo pkg android --abi arm64-v8a` | 待补（release 打包，含 `--strip=symbols --compress-native-libs`） |
+| Android **release** APK（arm64） | `cargo pkg android --abi arm64-v8a` | ✅ 36.4 MiB（`libpholix.so` 74.7 MiB + dex 367 KiB，2026-12-30） |
 | iOS release zip | `cargo pkg ios` | 待补 |
 | Web release wasm | `cargo pkg wasm` | 待补（`wasm-opt -Oz` 已固定生效） |
 

@@ -69,7 +69,7 @@ Xcode 的 libclang，`BINDGEN_EXTRA_CLANG_ARGS` 按 `--abi` 生成
 `[rune-pkg.verify] scenes/size/golden`、`[rune-pkg.dev] avd/inspect_port`、
 `[rune-pkg.android] sources/strip/compress_native_libs`、`[rune-pkg.icons] source`。
 `[bundle]`/`[android]` 仍归官方 Rune CLI（`[bundle] min_macos` 由工具导出为
-`MACOSX_DEPLOYMENT_TARGET`）。
+`MACOSX_DEPLOYMENT_TARGET`；`[android] minify`/`proguard_rules` 由官方 CLI 的 R8 收缩读取）。
 
 ## Android 构建：工具链自动发现与 Kotlin 胶水
 
@@ -89,6 +89,7 @@ rune-pkg 自己按「已导出的变量 → 标准安装位置」发现并导出
 - `android run` 未显式 `--abi` 时，rune-pkg 按在线设备的 `ro.product.cpu.abi` 推导并追加 `--abi`；没有设备时由 rune-pkg 启动模拟器后自行探测（此时建议显式传 `--abi`，C/bindgen 环境才会按该 ABI 注入）。
 - `[rune-pkg.android] sources = ["packaging/android/kotlin"]` 会把 wry 的最小 Kotlin 胶水与 Rune 宿主一起编译（`rune android build --source`）。
 - `[rune-pkg.android] strip = "symbols"` 与 `compress_native_libs = true` 只对 release 打包加 `--strip=symbols --compress-native-libs`；`--debug` 不剥离，命令行显式 `--strip`/`--compact`/`--keep-debug-symbols` 优先。
+- `[android] minify = true` 与 `proguard_rules = ["packaging/android/proguard-rules.pro"]` 由官方 Rune CLI 在 release 打包时启用 R8 收缩 DEX；规则 keep 住自有 Kotlin 宿主类（Rust 侧 JNI 按名字访问）。
 - **不提交 Kotlin 编译产物**：`rune android build` 的 `--source` 只收 `.kt`/`.java` 源码，kotlinc 类路径只有 `android.jar`，没有预编译 jar/classes 入口；Rune 宿主本身也是 Kotlin，每次构建都必须调用 kotlinc，因此用自动发现工具链替代提交产物复用。
 - 缺失目录保护：清理 `rquickjs-sys` 缓存前先判断目录存在，避免首次构建失败。
 

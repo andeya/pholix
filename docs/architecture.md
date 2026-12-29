@@ -23,7 +23,7 @@ Linux、Web。硬约束（`scripts/arch-check.sh` 每次机检）：
             src/catalog.rs（站点用例编排）、src/speech.rs（自解码语音链路）、src/webparse.rs
 页面层      features/*（每屏的纯视图；只读 AppState 的切片 + Theme）
 领域层      crates/pholix-*（22 个 crate，见 §3）
-运行时补丁  vendor/（rune-staging、rustpython-host_env，只改 cfg 不改行为）
+运行时补丁  vendor/（rustpython-host_env 只改 cfg 不改行为；rune-android 是 Android 宿主 Kotlin 最小补丁，经 rune.toml 的 rune_kotlin_dir 覆盖）
 ```
 
 实测规模（`wc -l`）：根包 25,784 行（`src/app.rs` 986 + `src/app/` 21,824 含测试体 5,953 + 其它 2,974）；
@@ -50,7 +50,7 @@ pholix-jar   ───── (字节码/资源包)
 pholix-server ──── core, jar, net, ocr    (网页遥控/上传/代理/调试)
 pholix-remote ──── core, server, net      (遥控协议与状态)
 pholix-youtube ─── decode, playback       (SABR 会话、提取、传输)
-pholix-ui   ───── rune, rune-kit          (Theme/原语/响应式)
+pholix-ui   ───── rune, rune-kit          (Theme/原语/响应式/通用播放器控制坞)
 pholix-webview ── (trait + HasWindowHandle 适配)
 pholix-platform ─ core, net, webview, audio, playback (宿主能力：播放/音频/更新/通知/JNI)
 ```
@@ -134,16 +134,20 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 - `release-size`：体积优先。继承 `release` 并降到 `opt-level = "s"`，
   `rune-text`/`rune-paint`/`rune-layout`/`rustpython-vm`/`rquickjs` 按包提回 `3`（热路径）。
   适合 `cargo build --profile release-size`（工具链允许选 profile 的目标）。
-- Android 打包：rune-pkg 在非 debug 时不加 `--strip=symbols --compress-native-libs`
-  就不发车（`[rune-pkg.android] strip/compress_native_libs`）；`rune android` 不接受自定义
-  profile，体积只能靠这两条 flag + release 档开关。
+- Android 打包：rune-pkg 在非 debug 时加 `--strip=symbols --compress-native-libs`
+  （`[rune-pkg.android] strip/compress_native_libs`），`rune.toml` 的 `[android]` 再开
+  `minify = true` 让 R8 收缩 DEX；自有 Kotlin 宿主类被 JNI 按名访问，keep 规则在
+  `packaging/android/proguard-rules.pro`。`rune android` 不接受自定义 profile，体积只能靠
+  这些 flag/配置 + release 档开关。
 - Web：`rune-pkg wasm` 固定 `wasm-opt -Oz`（binaryen 缺失时保留未优化产物并报尺寸）。
-- 桌面发布关掉开发工具：根包 `default = ["dev-tools"]`，`dev-tools` 才加挂
-  `rune/{headless,devtools,cpu-boot}`。发布打包用 `--no-default-features`（`rune-pkg`
-  每个编译命令都接受），取证与 `verify` 保持默认开启。
+- 开发工具按目标隔离：根包 `default = ["dev-tools"]`，`dev-tools` 只启用桌面目标下的
+  `tools/dev-tools` 挂载 crate，由它给 `rune` 打开 `headless`/`devtools`/`cpu-boot`。
+  移动端与 Web 默认构建就不带这些特性；桌面发布打包用 `--no-default-features`
+  （`rune-pkg` 每个编译命令都接受）关掉，取证与 `verify` 保持默认开启。
 - 平台特性集已按需裁剪（`Cargo.toml` 的 `[target.'cfg(...)'.dependencies]`）：桌面才有
-  `desktop-shell`；Web 不用 `web-browser`（避免 SVG 图标与 uber-shaders）；移动端无
-  `headless/devtools/cpu-boot`。
+  `desktop-shell`；Web 不用 `web-browser`（避免 SVG 图标集）；`uber-shaders` 必须开启
+  （缺它时 Rune b07b195 退回 FlatCore，图片与视频表面等图元被跳过）；移动端与 Web
+  默认无 `headless/devtools/cpu-boot`；未使用的 `virtual-list` 特性已从 `rune` 依赖移除。
 
 体积与性能的实测清单见 `docs/size-budget.md`（每次改档或改打包 flag 都要更新那张表）。
 

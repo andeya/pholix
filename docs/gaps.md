@@ -2,8 +2,8 @@
 
 > 架构与分层以 `docs/architecture.md` 为准；本文只登记状态与缺口。
 
-> 约束：`AGENTS.md` §1（100% Rust，禁止自写平台语言胶水）、§2（Rune 优先，先核对 pin 的
-> `7e9ef86` 源码）、§5（七平台一等）。
+> 约束：`AGENTS.md` §1（100% Rust，禁止自写平台语言胶水）、§2（Rune 优先，先核对 `Cargo.toml`
+> 当前 pin 的 Rune 源码）、§5（七平台一等）。
 > 每项都给出「能做什么 / 卡在哪 / 降级路径」，避免「看着像缺口、其实上游不给接口」。
 
 ## 1. 音频翻译与实时语音转写
@@ -42,13 +42,13 @@
 
 ## 2. 系统级集成（后台播放、媒体会话、Android Auto、多音轨、DRM）
 
-### 逐项判定（Rune `7e9ef86` 实测）
+### 逐项判定（Rune `b07b195` 实测）
 
 | 能力 | Rune | 纯 Rust 可行路径 | 结论 |
 |---|---|---|---|
 | iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **已落地**：`rune-pkg ios` 产出的 `Template` 复制 `packaging/ios/Info.plist`，已补 `UIBackgroundModes: audio`；`ios run` 调试包 plist 待工具侧同步；真机待验 |
 | Android 后台播放 | 无 | 需前台 `Service`（`mediaPlayback` 类型） | **需平台胶水**（Service 类 + Manifest），按 §1 禁止 |
-| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 无 | Apple `MPNowPlayingInfoCenter`+`MPRemoteCommandCenter`、Windows SMTC、Linux MPRIS、Web `navigator.mediaSession`、Android `MediaSession` | **已落地**：桌面与 Apple 走 `souvlaki 0.9`；Web 走 `navigator.mediaSession` 全量控制；Android 播报 `PlaybackState`/`Metadata`，传输键回调需 `MediaSession.Callback` Java 子类 |
+| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台（Apple Now Playing、Windows SMTC、Linux MPRIS2、Android `MediaSession`、Web `navigator.mediaSession`），按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集 |
 | Android Auto | 无 | 需 Car App Service + 清单声明 | **需平台胶水** |
 | 多音轨切换 | 无 | 需 `AVMediaSelectionGroup` / `TrackSelectionOverride` 等宿主接口 | **上游阻塞** |
 | DRM | 无 | 需 Widevine/PlayReady SDK | **上游阻塞** |
@@ -56,14 +56,15 @@
 ### 结论与降级路径
 
 - 能力矩阵见 `docs/platform-matrix.md`：每格写「现状 / 原因 / 降级 / 上游依赖」。
-- 系统媒体会话（`pholix-platform::media_session`）：macOS/iOS/Windows/Linux 由 `souvlaki` 接入
-  Now Playing / SMTC / MPRIS（媒体键、锁屏与控制中心按钮、进度拖动、音量），Web 走
-  `navigator.mediaSession`、Android 走 `MediaSession` 播报 `PlaybackState`/`Metadata`；
-  应用按秒节流同步播放状态与进度，系统命令回传到播放器/剧集。
+- 系统媒体会话（`src/app/media_session.rs`）：统一走 `rune::media::MediaSession`，按可用性注册
+  Play/Pause/Toggle/Stop/Next/Previous/SeekTo，按秒节流同步元数据与进度，系统命令（含快进/快退）
+  回传到播放器/剧集；离开播放页清空并释放会话。
+- Android 后台播放：Rune 提供 `Player::set_background_playback` 供自带前台 `mediaPlayback`
+  Service 的应用跨 `onStop` 保持音频；本应用没有前台 Service，仍以前台播放为降级路径。
 - iOS 后台音频：发布模板 `packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`；
   `rune-pkg ios run` 调试包的 plist 待工具侧同步。
-- 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听与传输键回调需等上游提供
-  前台服务/带回调的会话宿主接口。
+- 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听仍需前台服务宿主接口，
+  传输键回调已由 Rune `MediaSession` 提供。
 
 ## 3. Node / Python 运行时子集
 

@@ -18,7 +18,7 @@
 
 ## 2. Rune 优先的调研义务
 
-- 依赖 Rune 前必须核对 pin `7e9ef86fe9e5f1cef7d15586f9e705926727d1e6` 的实际 API，不以文档或记忆为准。
+- 依赖 Rune 前必须核对 `Cargo.toml` 当前 pin 的 `anomalyco/rune` rev 的实际 API，不以文档或记忆为准。
 - 调研记录写进 PR：候选 crate/API、替代方案、平台覆盖、体积与许可证影响、放弃原因。
 - 平台缺口先用 headless 场景验证（`--scene`/`--snap`/`Runtime::new`），再上真机。
 - Rune 升级单独 PR，跑完整 golden 与全平台构建；禁止跟业务改动混提。
