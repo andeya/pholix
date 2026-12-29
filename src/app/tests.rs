@@ -4014,7 +4014,7 @@ fn manual_opening_and_ending_persist_to_history() {
         history_key: "site@@@100@@@0".to_owned(),
         ..AppState::default()
     };
-    assert!(state.set_opening(30_000, 600_000));
+    assert!(state.set_skip_position(SkipSide::Opening, 30_000, 600_000));
     assert_eq!(state.skip_opening, 30_000);
     assert!(
         state
@@ -4024,36 +4024,39 @@ fn manual_opening_and_ending_persist_to_history() {
     let record = state.history_db.load("site@@@100@@@0").unwrap();
     assert_eq!(record.opening, 30_000);
 
-    assert!(state.set_ending(540_000, 600_000));
+    assert!(state.set_skip_position(SkipSide::Ending, 540_000, 600_000));
     assert_eq!(state.skip_ending, 60_000);
     let record = state.history_db.load("site@@@100@@@0").unwrap();
     assert_eq!(record.ending, 60_000);
 
-    assert!(!state.set_opening(0, 600_000));
+    assert!(!state.set_skip_position(SkipSide::Opening, 0, 600_000));
     assert!(
         state
             .subtitle_note
             .contains(pholix_ui::t!("player.err_opening_position"))
     );
     assert!(
-        !state.set_opening(400_000, 600_000),
+        !state.set_skip_position(SkipSide::Opening, 400_000, 600_000),
         "10 分钟视频只能设 3 分钟内"
     );
-    assert!(!state.set_ending(100_000, 600_000), "距片尾超过 3 分钟");
+    assert!(
+        !state.set_skip_position(SkipSide::Ending, 100_000, 600_000),
+        "距片尾超过 3 分钟"
+    );
     assert_eq!(state.skip_opening, 30_000);
     assert_eq!(state.skip_ending, 60_000);
 
-    assert!(state.reset_opening());
+    assert!(state.reset_skip(SkipSide::Opening));
     assert_eq!(state.skip_opening, pholix_playback::skip::AUTO_SKIP);
-    assert!(state.reset_ending());
+    assert!(state.reset_skip(SkipSide::Ending));
     assert_eq!(state.skip_ending, pholix_playback::skip::AUTO_SKIP);
     let record = state.history_db.load("site@@@100@@@0").unwrap();
     assert_eq!(record.opening, pholix_playback::skip::AUTO_SKIP);
     assert_eq!(record.ending, pholix_playback::skip::AUTO_SKIP);
 
     state.screen = Screen::Home;
-    assert!(!state.set_opening(30_000, 600_000));
-    assert!(!state.reset_opening());
+    assert!(!state.set_skip_position(SkipSide::Opening, 30_000, 600_000));
+    assert!(!state.reset_skip(SkipSide::Opening));
     assert!(!state.mark_opening());
 }
 
@@ -4070,7 +4073,7 @@ fn manual_skip_values_stay_in_memory_when_incognito() {
         }),
         ..AppState::default()
     };
-    assert!(state.set_opening(30_000, 600_000));
+    assert!(state.set_skip_position(SkipSide::Opening, 30_000, 600_000));
     assert_eq!(state.skip_opening, 30_000);
     assert!(state.history_db.load("site@@@100@@@0").is_none());
 }
@@ -4128,7 +4131,7 @@ fn skip_duration_setters_persist_and_respect_limits() {
         history_key: "site@@@100@@@0".to_owned(),
         ..AppState::default()
     };
-    assert!(state.set_opening_duration(90));
+    assert!(state.set_skip_duration(SkipSide::Opening, 90));
     assert_eq!(state.skip_opening, 90_000);
     assert!(state.subtitle_note.contains(&pholix_ui::tf!(
         "player.opening_duration_set",
@@ -4138,25 +4141,28 @@ fn skip_duration_setters_persist_and_respect_limits() {
         state.history_db.load("site@@@100@@@0").unwrap().opening,
         90_000
     );
-    assert!(!state.set_opening_duration(181), "未知时长按 3 分钟上限");
+    assert!(
+        !state.set_skip_duration(SkipSide::Opening, 181),
+        "未知时长按 3 分钟上限"
+    );
     assert_eq!(state.skip_opening, 90_000);
-    assert!(state.set_opening_duration(0));
+    assert!(state.set_skip_duration(SkipSide::Opening, 0));
     assert_eq!(state.skip_opening, 0, "0 关闭片头跳过");
-    assert!(state.set_ending_duration(60));
+    assert!(state.set_skip_duration(SkipSide::Ending, 60));
     assert_eq!(state.skip_ending, 60_000);
     assert_eq!(
         state.history_db.load("site@@@100@@@0").unwrap().ending,
         60_000
     );
-    assert!(!state.set_ending_duration(300));
+    assert!(!state.set_skip_duration(SkipSide::Ending, 300));
     assert_eq!(state.skip_ending, 60_000);
-    assert!(state.set_ending_duration(0));
+    assert!(state.set_skip_duration(SkipSide::Ending, 0));
     assert_eq!(state.skip_ending, 0);
-    assert!(state.reset_opening());
+    assert!(state.reset_skip(SkipSide::Opening));
     assert_eq!(state.skip_opening, pholix_playback::skip::AUTO_SKIP);
     state.screen = Screen::Home;
-    assert!(!state.set_opening_duration(30));
-    assert!(!state.set_ending_duration(30));
+    assert!(!state.set_skip_duration(SkipSide::Opening, 30));
+    assert!(!state.set_skip_duration(SkipSide::Ending, 30));
 }
 
 #[test]

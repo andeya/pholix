@@ -59,7 +59,7 @@ pub(crate) use live::*;
 pub(crate) use media_session::*;
 pub(crate) use open_url::*;
 pub(crate) use playback::*;
-pub(crate) use player::PlayMode;
+pub(crate) use player::{PlayMode, SkipSide};
 pub(crate) use setup::*;
 pub(crate) use state::*;
 pub(crate) use store::*;

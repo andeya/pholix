@@ -381,14 +381,18 @@ impl AppState {
     pub(crate) fn tap_marks(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
             pholix_ui::Tap::PlayerOpening => self.mark_opening(),
-            pholix_ui::Tap::PlayerOpeningReset => self.reset_opening(),
+            pholix_ui::Tap::PlayerOpeningReset => self.reset_skip(SkipSide::Opening),
             pholix_ui::Tap::PlayerEnding => self.mark_ending(),
-            pholix_ui::Tap::PlayerEndingReset => self.reset_ending(),
+            pholix_ui::Tap::PlayerEndingReset => self.reset_skip(SkipSide::Ending),
             pholix_ui::Tap::PlayerSkipSheet => self.toggle_player_skip_sheet(),
-            pholix_ui::Tap::PlayerOpeningDuration(seconds) => self.set_opening_duration(seconds),
-            pholix_ui::Tap::PlayerEndingDuration(seconds) => self.set_ending_duration(seconds),
-            pholix_ui::Tap::PlayerOpeningApply => self.apply_opening_input(),
-            pholix_ui::Tap::PlayerEndingApply => self.apply_ending_input(),
+            pholix_ui::Tap::PlayerOpeningDuration(seconds) => {
+                self.set_skip_duration(SkipSide::Opening, seconds)
+            }
+            pholix_ui::Tap::PlayerEndingDuration(seconds) => {
+                self.set_skip_duration(SkipSide::Ending, seconds)
+            }
+            pholix_ui::Tap::PlayerOpeningApply => self.apply_skip_input(SkipSide::Opening),
+            pholix_ui::Tap::PlayerEndingApply => self.apply_skip_input(SkipSide::Ending),
             _ => false,
         }
     }

@@ -9,8 +9,11 @@ use rune::{
 pub mod i18n;
 pub mod player;
 pub mod responsive;
+pub mod sheet;
 pub mod theme;
 pub mod tv;
+
+pub use sheet::{sheet, sheet_body, sheet_close, sheet_header, sheet_option_row};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1629,26 +1632,58 @@ impl Theme {
     }
 }
 
+/// 胶囊按钮的统一外观参数：高度、内边距、底色、悬停色、描边与文字。
+struct PillSpec<'a> {
+    label: &'a str,
+    key: String,
+    height: f32,
+    px: f32,
+    fill: Color,
+    hover: Color,
+    border: Option<Color>,
+    font: rune::TextStyle,
+    color: Color,
+}
+
+/// 构建胶囊按钮：统一圆角、居中、无障碍角色与单行文字截断。
+fn pill(spec: PillSpec<'_>) -> El {
+    let mut button = el()
+        .key(spec.key)
+        .h(spec.height)
+        .px(spec.px)
+        .radius(tv::RADIUS_PILL)
+        .fill(spec.fill)
+        .hover(spec.hover);
+    if let Some(border) = spec.border {
+        button = button.border(1.0, border);
+    }
+    button
+        .center()
+        .role("button")
+        .label(spec.label.to_owned())
+        .child(
+            text(spec.label.to_owned())
+                .font(spec.font)
+                .color(spec.color)
+                .max_lines(1),
+        )
+}
+
 /// 不带点击回调的按钮外观；调用方需要直接改自身状态时用 `.on_press(..)` 补上。
 #[must_use]
 pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
     let pal = theme.tv();
-    el().key(key)
-        .h(36.0)
-        .px(16.0)
-        .radius(tv::RADIUS_PILL)
-        .fill(pal.fill_normal)
-        .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(tv::label_style())
-                .color(pal.ink)
-                .max_lines(1),
-        )
+    pill(PillSpec {
+        label,
+        key,
+        height: 36.0,
+        px: 16.0,
+        fill: pal.fill_normal,
+        hover: pal.fill_hover,
+        border: Some(pal.stroke_soft),
+        font: tv::label_style(),
+        color: pal.ink,
+    })
 }
 
 /// 表单输入框外壳：给原生 `text_input` 一个可见的描边与 44pt 高度，让「这里可以输入」一眼可见。
@@ -1707,72 +1742,58 @@ pub fn tap_button_selected(
     } else {
         (pal.fill_normal, pal.stroke_soft, pal.ink)
     };
-    el().key(key)
-        .h(36.0)
-        .px(16.0)
-        .radius(tv::RADIUS_PILL)
-        .fill(fill)
-        .hover(if selected {
+    pill(PillSpec {
+        label,
+        key,
+        height: 36.0,
+        px: 16.0,
+        fill,
+        hover: if selected {
             pal.primary.alpha(0.88)
         } else {
             pal.fill_hover
-        })
-        .border(1.0, border)
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(tv::label_style())
-                .color(color)
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
+        },
+        border: Some(border),
+        font: tv::label_style(),
+        color,
+    })
+    .on_press(theme.press(tap))
 }
 
 /// 破坏性操作按钮：危险色文字 + 普通描边，和主操作/普通按钮拉开层级。
 #[must_use]
 pub fn tap_button_danger(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
-    el().key(key)
-        .h(36.0)
-        .px(16.0)
-        .radius(tv::RADIUS_PILL)
-        .fill(pal.fill_normal)
-        .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(tv::label_style())
-                .color(pal.danger)
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
+    pill(PillSpec {
+        label,
+        key,
+        height: 36.0,
+        px: 16.0,
+        fill: pal.fill_normal,
+        hover: pal.fill_hover,
+        border: Some(pal.stroke_soft),
+        font: tv::label_style(),
+        color: pal.danger,
+    })
+    .on_press(theme.press(tap))
 }
 
 /// 主操作按钮：实心高对比底色，一屏只放一个，放在页面/详情的首要动作位。
 #[must_use]
 pub fn tap_button_primary(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
-    el().key(key)
-        .h(40.0)
-        .px(20.0)
-        .radius(tv::RADIUS_PILL)
-        .fill(pal.primary)
-        .hover(pal.primary.alpha(0.88))
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(rune::TextStyle::new(15.0, 700.0))
-                .color(pal.on_primary)
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
+    pill(PillSpec {
+        label,
+        key,
+        height: 40.0,
+        px: 20.0,
+        fill: pal.primary,
+        hover: pal.primary.alpha(0.88),
+        border: None,
+        font: rune::TextStyle::new(15.0, 700.0),
+        color: pal.on_primary,
+    })
+    .on_press(theme.press(tap))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。
@@ -2453,35 +2474,24 @@ pub fn grid_of(items: Vec<El>, columns: usize, gap: f32) -> El {
 #[must_use]
 pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
-    el().key(key)
-        .h(36.0)
-        .px(14.0)
-        .radius(tv::RADIUS_PILL)
-        .fill(if selected {
+    pill(PillSpec {
+        label,
+        key,
+        height: 36.0,
+        px: 14.0,
+        fill: if selected {
             pal.primary
         } else {
             pal.fill_normal
-        })
-        .hover(pal.fill_hover)
-        .border(
-            1.0,
-            if selected {
-                pal.primary
-            } else {
-                pal.stroke_soft
-            },
-        )
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(rune::TextStyle::new(
-                    14.0,
-                    if selected { 700.0 } else { 500.0 },
-                ))
-                .color(if selected { pal.on_primary } else { pal.ink })
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
+        },
+        hover: pal.fill_hover,
+        border: Some(if selected {
+            pal.primary
+        } else {
+            pal.stroke_soft
+        }),
+        font: rune::TextStyle::new(14.0, if selected { 700.0 } else { 500.0 }),
+        color: if selected { pal.on_primary } else { pal.ink },
+    })
+    .on_press(theme.press(tap))
 }

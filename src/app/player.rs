@@ -32,6 +32,111 @@ impl PlayMode {
     }
 }
 
+/// 片头或片尾：标记、手写时长、恢复自动与提示共用同一套流程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkipSide {
+    Opening,
+    Ending,
+}
+
+impl SkipSide {
+    /// 当前写入历史的值（毫秒）：`>0` 手动、`0` 关闭、负值自动。
+    pub(crate) fn value(self, state: &AppState) -> i64 {
+        match self {
+            Self::Opening => state.skip_opening,
+            Self::Ending => state.skip_ending,
+        }
+    }
+
+    /// 手填输入框。
+    pub(crate) fn input(self, state: &AppState) -> &TextEdit {
+        match self {
+            Self::Opening => &state.skip_opening_input,
+            Self::Ending => &state.skip_ending_input,
+        }
+    }
+
+    /// 手填输入框的可变引用。
+    pub(crate) fn input_mut(self, state: &mut AppState) -> &mut TextEdit {
+        match self {
+            Self::Opening => &mut state.skip_opening_input,
+            Self::Ending => &mut state.skip_ending_input,
+        }
+    }
+
+    /// 写入手动值并同步手填输入框文本。
+    fn write(self, state: &mut AppState, value: i64) {
+        let input = TextEdit::new(skip_input_text(value));
+        match self {
+            Self::Opening => {
+                state.skip_opening = value;
+                state.skip_opening_input = input;
+            }
+            Self::Ending => {
+                state.skip_ending = value;
+                state.skip_ending_input = input;
+            }
+        }
+    }
+
+    /// 按当前值重填手填输入框。
+    fn sync_input(self, state: &mut AppState) {
+        let input = TextEdit::new(skip_input_text(self.value(state)));
+        match self {
+            Self::Opening => state.skip_opening_input = input,
+            Self::Ending => state.skip_ending_input = input,
+        }
+    }
+
+    /// 片头/片尾位置不合法时的提示。
+    fn position_error(self) -> String {
+        match self {
+            Self::Opening => pholix_ui::t!("player.err_opening_position").to_owned(),
+            Self::Ending => pholix_ui::t!("player.err_ending_position").to_owned(),
+        }
+    }
+
+    /// 手填时长超出上限时的提示。
+    fn duration_error(self) -> String {
+        match self {
+            Self::Opening => pholix_ui::t!("player.err_opening_duration").to_owned(),
+            Self::Ending => pholix_ui::t!("player.err_ending_duration").to_owned(),
+        }
+    }
+
+    /// 标记成功提示。
+    fn set_done(self, time: &str) -> String {
+        match self {
+            Self::Opening => pholix_ui::tf!("player.opening_set", ("time", &time)),
+            Self::Ending => pholix_ui::tf!("player.ending_set", ("time", &time)),
+        }
+    }
+
+    /// 恢复自动跳过提示。
+    fn reset_done(self) -> String {
+        match self {
+            Self::Opening => pholix_ui::t!("player.opening_reset_done").to_owned(),
+            Self::Ending => pholix_ui::t!("player.ending_reset_done").to_owned(),
+        }
+    }
+
+    /// 写入时长成功提示。
+    fn duration_set(self, time: &str) -> String {
+        match self {
+            Self::Opening => pholix_ui::tf!("player.opening_duration_set", ("time", &time)),
+            Self::Ending => pholix_ui::tf!("player.ending_duration_set", ("time", &time)),
+        }
+    }
+
+    /// 关闭跳过提示。
+    fn off_done(self) -> String {
+        match self {
+            Self::Opening => pholix_ui::t!("player.opening_off_done").to_owned(),
+            Self::Ending => pholix_ui::t!("player.ending_off_done").to_owned(),
+        }
+    }
+}
+
 /// 手填时长的初始文本：手动值给 `mm:ss`，关闭给 `00:00`，自动留空。
 fn skip_input_text(value_ms: i64) -> String {
     if value_ms > 0 {
@@ -815,44 +920,16 @@ impl AppState {
             self.persist_history(|record| record.speed = rate);
         }
     }
-    /// 把当前播放位置设为片头。
+    /// 把当前进度设为片头。
     pub(crate) fn mark_opening(&mut self) -> bool {
-        let Some((position, duration)) = self.media.as_ref().map(|clip| {
-            (
-                (clip.time() * 1000.0) as i64,
-                (clip.duration().unwrap_or_default() * 1000.0) as i64,
-            )
-        }) else {
-            return false;
-        };
-        self.set_opening(position, duration)
+        self.mark_skip(SkipSide::Opening)
     }
-    /// 校验并写入片头手写值；超出既定限制时提示并拒绝。
-    pub(crate) fn set_opening(&mut self, position_ms: i64, duration_ms: i64) -> bool {
-        if !self.can_record_history() {
-            return false;
-        }
-        if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
-            let note = pholix_ui::t!("player.err_opening_position").to_owned();
-            self.subtitle_note = note.clone();
-            self.player_notice(note);
-            return false;
-        }
-        self.skip_opening = position_ms;
-        self.skip_opening_input = TextEdit::new(skip_input_text(position_ms));
-        self.player_skip_error = None;
-        self.persist_skip_values();
-        let note = pholix_ui::tf!(
-            "player.opening_set",
-            ("time", &clock(position_ms as f64 / 1000.0))
-        );
-        self.push_log(note.clone());
-        self.subtitle_note = note.clone();
-        self.player_notice(note);
-        true
-    }
-    /// 把当前播放位置到片尾的时长设为片尾。
+    /// 把当前进度到片尾的时长设为片尾。
     pub(crate) fn mark_ending(&mut self) -> bool {
+        self.mark_skip(SkipSide::Ending)
+    }
+    /// 把当前播放进度写入片头或片尾。
+    fn mark_skip(&mut self, side: SkipSide) -> bool {
         let Some((position, duration)) = self.media.as_ref().map(|clip| {
             (
                 (clip.time() * 1000.0) as i64,
@@ -861,61 +938,49 @@ impl AppState {
         }) else {
             return false;
         };
-        self.set_ending(position, duration)
+        self.set_skip_position(side, position, duration)
     }
-    /// 校验并写入片尾手写值（存距片尾的毫秒数）。
-    pub(crate) fn set_ending(&mut self, position_ms: i64, duration_ms: i64) -> bool {
+    /// 校验并写入手动位置：片头存起始毫秒，片尾存距片尾的毫秒数；超限时提示并拒绝。
+    pub(crate) fn set_skip_position(
+        &mut self,
+        side: SkipSide,
+        position_ms: i64,
+        duration_ms: i64,
+    ) -> bool {
         if !self.can_record_history() {
             return false;
         }
-        if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
-            let note = pholix_ui::t!("player.err_ending_position").to_owned();
+        let valid = match side {
+            SkipSide::Opening => pholix_playback::skip::can_set_opening(position_ms, duration_ms),
+            SkipSide::Ending => pholix_playback::skip::can_set_ending(position_ms, duration_ms),
+        };
+        if !valid {
+            let note = side.position_error();
             self.subtitle_note = note.clone();
             self.player_notice(note);
             return false;
         }
-        let ending = duration_ms - position_ms;
-        self.skip_ending = ending;
-        self.skip_ending_input = TextEdit::new(skip_input_text(ending));
+        let value = match side {
+            SkipSide::Opening => position_ms,
+            SkipSide::Ending => duration_ms - position_ms,
+        };
+        side.write(self, value);
         self.player_skip_error = None;
         self.persist_skip_values();
-        let note = pholix_ui::tf!(
-            "player.ending_set",
-            ("time", &clock(ending as f64 / 1000.0))
-        );
-        self.push_log(note.clone());
-        self.subtitle_note = note.clone();
-        self.player_notice(note);
+        let note = side.set_done(&clock(value as f64 / 1000.0));
+        self.skip_notice(note);
         true
     }
-    /// 片头恢复自动跳过。
-    pub(crate) fn reset_opening(&mut self) -> bool {
+    /// 片头/片尾恢复自动跳过。
+    pub(crate) fn reset_skip(&mut self, side: SkipSide) -> bool {
         if !self.can_record_history() {
             return false;
         }
-        self.skip_opening = pholix_playback::skip::AUTO_SKIP;
-        self.skip_opening_input = TextEdit::new(String::new());
+        side.write(self, pholix_playback::skip::AUTO_SKIP);
         self.player_skip_error = None;
         self.persist_skip_values();
-        let note = pholix_ui::t!("player.opening_reset_done").to_owned();
-        self.push_log(note.clone());
-        self.subtitle_note = note.clone();
-        self.player_notice(note);
-        true
-    }
-    /// 片尾恢复自动跳过。
-    pub(crate) fn reset_ending(&mut self) -> bool {
-        if !self.can_record_history() {
-            return false;
-        }
-        self.skip_ending = pholix_playback::skip::AUTO_SKIP;
-        self.skip_ending_input = TextEdit::new(String::new());
-        self.player_skip_error = None;
-        self.persist_skip_values();
-        let note = pholix_ui::t!("player.ending_reset_done").to_owned();
-        self.push_log(note.clone());
-        self.subtitle_note = note.clone();
-        self.player_notice(note);
+        let note = side.reset_done();
+        self.skip_notice(note);
         true
     }
     /// 片头片尾时长浮层开关。
@@ -929,66 +994,36 @@ impl AppState {
             self.player_info = false;
             self.player_subtitle_style = false;
             self.player_danmaku_style = false;
-            self.skip_opening_input = TextEdit::new(skip_input_text(self.skip_opening));
-            self.skip_ending_input = TextEdit::new(skip_input_text(self.skip_ending));
+            SkipSide::Opening.sync_input(self);
+            SkipSide::Ending.sync_input(self);
             self.player_skip_error = None;
         }
         self.note_player_interaction();
         true
     }
-    /// 应用手填的片头时长：留空恢复自动、`mm:ss`/秒数写入时长、`0` 关闭。
-    pub(crate) fn apply_opening_input(&mut self) -> bool {
+    /// 应用手填时长：留空恢复自动、`mm:ss`/秒数写入时长、`0` 关闭。
+    pub(crate) fn apply_skip_input(&mut self, side: SkipSide) -> bool {
         if self.screen != Screen::Player {
             return false;
         }
-        match parse_skip_input(&self.skip_opening_input.text) {
+        match parse_skip_input(&side.input(self).text) {
             Ok(None) => {
-                if !self.reset_opening() {
+                if !self.reset_skip(side) {
                     return false;
                 }
             }
             Ok(Some(seconds)) => {
-                if !self.set_opening_duration(seconds) {
+                if !self.set_skip_duration(side, seconds) {
                     return false;
                 }
             }
             Err(()) => {
                 let note = pholix_ui::t!("player.err_skip_format").to_owned();
-                self.subtitle_note = note.clone();
-                self.player_skip_error = Some(note.clone());
-                self.player_notice(note);
+                self.skip_error(note);
                 return false;
             }
         }
-        self.skip_opening_input = TextEdit::new(skip_input_text(self.skip_opening));
-        self.player_skip_error = None;
-        true
-    }
-    /// 应用手填的片尾时长：留空恢复自动、`mm:ss`/秒数写入时长、`0` 关闭。
-    pub(crate) fn apply_ending_input(&mut self) -> bool {
-        if self.screen != Screen::Player {
-            return false;
-        }
-        match parse_skip_input(&self.skip_ending_input.text) {
-            Ok(None) => {
-                if !self.reset_ending() {
-                    return false;
-                }
-            }
-            Ok(Some(seconds)) => {
-                if !self.set_ending_duration(seconds) {
-                    return false;
-                }
-            }
-            Err(()) => {
-                let note = pholix_ui::t!("player.err_skip_format").to_owned();
-                self.subtitle_note = note.clone();
-                self.player_skip_error = Some(note.clone());
-                self.player_notice(note);
-                return false;
-            }
-        }
-        self.skip_ending_input = TextEdit::new(skip_input_text(self.skip_ending));
+        side.sync_input(self);
         self.player_skip_error = None;
         true
     }
@@ -999,8 +1034,8 @@ impl AppState {
             .and_then(|clip| clip.duration())
             .map_or(0, |seconds| (seconds * 1000.0) as i64)
     }
-    /// 写入片头时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过前 N 秒。
-    pub(crate) fn set_opening_duration(&mut self, seconds: u16) -> bool {
+    /// 写入片头/片尾时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过前/末尾 N 秒。
+    pub(crate) fn set_skip_duration(&mut self, side: SkipSide, seconds: u16) -> bool {
         if !self.can_record_history() {
             return false;
         }
@@ -1008,60 +1043,32 @@ impl AppState {
         let value = i64::from(seconds) * 1000;
         let limit = pholix_playback::skip::op_ed_limit(duration);
         if seconds > 0 && (value > limit || (duration > 0 && value >= duration)) {
-            let note = pholix_ui::t!("player.err_opening_duration").to_owned();
-            self.subtitle_note = note.clone();
-            self.player_skip_error = Some(note.clone());
-            self.player_notice(note);
+            let note = side.duration_error();
+            self.skip_error(note);
             return false;
         }
-        self.skip_opening = value;
-        self.skip_opening_input = TextEdit::new(skip_input_text(value));
+        side.write(self, value);
         self.player_skip_error = None;
         self.persist_skip_values();
         let note = if seconds == 0 {
-            pholix_ui::t!("player.opening_off_done").to_owned()
+            side.off_done()
         } else {
-            pholix_ui::tf!(
-                "player.opening_duration_set",
-                ("time", &clock(f64::from(seconds)))
-            )
+            side.duration_set(&clock(f64::from(seconds)))
         };
-        self.push_log(note.clone());
-        self.subtitle_note = note.clone();
-        self.player_notice(note);
+        self.skip_notice(note);
         true
     }
-    /// 写入片尾时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过末尾 N 秒。
-    pub(crate) fn set_ending_duration(&mut self, seconds: u16) -> bool {
-        if !self.can_record_history() {
-            return false;
-        }
-        let duration = self.media_duration_ms();
-        let value = i64::from(seconds) * 1000;
-        let limit = pholix_playback::skip::op_ed_limit(duration);
-        if seconds > 0 && (value > limit || (duration > 0 && value >= duration)) {
-            let note = pholix_ui::t!("player.err_ending_duration").to_owned();
-            self.subtitle_note = note.clone();
-            self.player_skip_error = Some(note.clone());
-            self.player_notice(note);
-            return false;
-        }
-        self.skip_ending = value;
-        self.skip_ending_input = TextEdit::new(skip_input_text(value));
-        self.player_skip_error = None;
-        self.persist_skip_values();
-        let note = if seconds == 0 {
-            pholix_ui::t!("player.ending_off_done").to_owned()
-        } else {
-            pholix_ui::tf!(
-                "player.ending_duration_set",
-                ("time", &clock(f64::from(seconds)))
-            )
-        };
+    /// 片头/片尾提示：写日志、字幕提示与 HUD 轻提示。
+    fn skip_notice(&mut self, note: String) {
         self.push_log(note.clone());
         self.subtitle_note = note.clone();
         self.player_notice(note);
-        true
+    }
+    /// 片头/片尾错误提示：字幕、浮层内错误行与 HUD 轻提示。
+    fn skip_error(&mut self, note: String) {
+        self.subtitle_note = note.clone();
+        self.player_skip_error = Some(note.clone());
+        self.player_notice(note);
     }
     /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
     pub(crate) fn step_episode(&mut self, next: bool) -> bool {

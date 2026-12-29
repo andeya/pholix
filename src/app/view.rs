@@ -2084,45 +2084,13 @@ fn stage_button(
     tap: pholix_ui::Tap,
     tone: StageTone,
 ) -> El {
-    let pal = theme.tv();
-    let (fill, border, text_color, height, radius, font) = match tone {
-        StageTone::Glass => (
-            Color::BLACK.alpha(0.58),
-            Color::WHITE.alpha(0.36),
-            Color::WHITE,
-            44.0,
-            22.0,
-            rune::TextStyle::new(14.0, 600.0),
-        ),
-        StageTone::Primary => (
-            pal.primary,
-            pal.primary,
-            pal.on_primary,
-            44.0,
-            22.0,
-            rune::TextStyle::new(15.0, 700.0),
-        ),
-    };
-    el().key(key.to_owned())
-        .h(height)
-        .px(if tone == StageTone::Primary {
-            22.0
-        } else {
-            14.0
-        })
-        .radius(radius)
-        .fill(fill)
-        .border(1.0, border)
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(font)
-                .color(text_color)
-                .max_lines(1),
-        )
-        .on_press(theme.press(tap))
+    if tone == StageTone::Glass {
+        return pholix_ui::sheet_close(label, key, theme, tap);
+    }
+    pholix_ui::tap_button_primary(label, key.to_owned(), theme, tap)
+        .h(44.0)
+        .px(22.0)
+        .radius(22.0)
 }
 
 /// 播放页错误面板：错误/换源状态 + 重试/换源/返回；换源在途只显示进度与返回。
@@ -2729,7 +2697,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 pholix_ui::t!("player.opening"),
                 pholix_ui::t!("player.opening_auto"),
                 pholix_ui::t!("player.skip_off"),
-                state.skip_opening,
+                SkipSide::Opening.value(state),
             ),
             "player-opening",
             &theme,
@@ -2746,7 +2714,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 pholix_ui::t!("player.ending"),
                 pholix_ui::t!("player.ending_auto"),
                 pholix_ui::t!("player.skip_off"),
-                state.skip_ending,
+                SkipSide::Ending.value(state),
             ),
             "player-ending",
             &theme,
@@ -3353,13 +3321,7 @@ fn subtitle_element(
 /// 字幕样式浮层：字号、位置、颜色、背景与当前字体。
 fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
-    let mut body = col()
-        .key("subtitle-style-rows")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(14.0)
-        .scroll(rune::ScrollSpec::default());
+    let mut body = pholix_ui::sheet_body("subtitle-style-rows", 14.0);
     let mut sizes = row()
         .key("subtitle-style-size-options")
         .flex_wrap()
@@ -3495,20 +3457,7 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
             edges,
         ),
     ] {
-        body = body.child(
-            row()
-                .key(key)
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(
-                    text(label)
-                        .w(96.0)
-                        .font(pholix_ui::tv::badge_style())
-                        .color(pal.ink_muted),
-                )
-                .child(options.grow(1.0).min_w(0.0)),
-        );
+        body = body.child(pholix_ui::sheet_option_row(key, label, options, pal));
     }
     body = body.child(
         col()
@@ -3560,64 +3509,34 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
                     ),
             ),
     );
-    col()
-        .key("player-subtitle-style-sheet")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(pal.screen)
-        .px(24.0)
-        .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
-        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
-        )
-        .child(
-            row()
-                .key("subtitle-style-header")
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(stage_button(
-                    &format!("← {}", pholix_ui::t!("player.info_close")),
-                    "subtitle-style-close",
-                    theme,
-                    pholix_ui::Tap::PlayerSubtitleStyle,
-                    StageTone::Glass,
-                ))
-                .child(
-                    text(pholix_ui::t!("player.subtitle_style"))
-                        .key("subtitle-style-title")
-                        .grow(1.0)
-                        .font(pholix_ui::tv::section_style())
-                        .color(pal.ink),
-                )
-                .child(
-                    pholix_ui::tap_button(
-                        pholix_ui::t!("player.subtitle_style_reset"),
-                        "subtitle-style-reset".to_owned(),
-                        theme,
-                        pholix_ui::Tap::SubtitleStyleReset,
-                    )
-                    .h(44.0),
-                ),
-        )
-        .child(body)
+    let header = pholix_ui::sheet_header(
+        "subtitle-style-header",
+        "subtitle-style-title",
+        pholix_ui::t!("player.subtitle_style"),
+        pholix_ui::sheet_close(
+            &format!("← {}", pholix_ui::t!("player.info_close")),
+            "subtitle-style-close",
+            theme,
+            pholix_ui::Tap::PlayerSubtitleStyle,
+        ),
+        Some(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.subtitle_style_reset"),
+                "subtitle-style-reset".to_owned(),
+                theme,
+                pholix_ui::Tap::SubtitleStyleReset,
+            )
+            .h(44.0),
+        ),
+        pal,
+    );
+    pholix_ui::sheet("player-subtitle-style-sheet", header, body, theme)
 }
 
 /// 弹幕样式浮层：字号、不透明度、屏显时长、显示范围、边线与加粗。
 fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
-    let mut body = col()
-        .key("danmaku-style-rows")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(14.0)
-        .scroll(rune::ScrollSpec::default());
+    let mut body = pholix_ui::sheet_body("danmaku-style-rows", 14.0);
     let mut scales = row()
         .key("danmaku-style-scale-options")
         .flex_wrap()
@@ -3761,67 +3680,30 @@ fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El 
             bolds,
         ),
     ] {
-        body = body.child(
-            row()
-                .key(key)
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(
-                    text(label)
-                        .w(96.0)
-                        .font(pholix_ui::tv::badge_style())
-                        .color(pal.ink_muted),
-                )
-                .child(options.grow(1.0).min_w(0.0)),
-        );
+        body = body.child(pholix_ui::sheet_option_row(key, label, options, pal));
     }
-    col()
-        .key("player-danmaku-style-sheet")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(pal.screen)
-        .px(24.0)
-        .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
-        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
-        )
-        .child(
-            row()
-                .key("danmaku-style-header")
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(stage_button(
-                    &format!("← {}", pholix_ui::t!("player.info_close")),
-                    "danmaku-style-close",
-                    theme,
-                    pholix_ui::Tap::PlayerDanmakuStyle,
-                    StageTone::Glass,
-                ))
-                .child(
-                    text(pholix_ui::t!("player.danmaku_style"))
-                        .key("danmaku-style-title")
-                        .grow(1.0)
-                        .font(pholix_ui::tv::section_style())
-                        .color(pal.ink),
-                )
-                .child(
-                    pholix_ui::tap_button(
-                        pholix_ui::t!("player.danmaku_style_reset"),
-                        "danmaku-style-reset".to_owned(),
-                        theme,
-                        pholix_ui::Tap::DanmakuStyleReset,
-                    )
-                    .h(44.0),
-                ),
-        )
-        .child(body)
+    let header = pholix_ui::sheet_header(
+        "danmaku-style-header",
+        "danmaku-style-title",
+        pholix_ui::t!("player.danmaku_style"),
+        pholix_ui::sheet_close(
+            &format!("← {}", pholix_ui::t!("player.info_close")),
+            "danmaku-style-close",
+            theme,
+            pholix_ui::Tap::PlayerDanmakuStyle,
+        ),
+        Some(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.danmaku_style_reset"),
+                "danmaku-style-reset".to_owned(),
+                theme,
+                pholix_ui::Tap::DanmakuStyleReset,
+            )
+            .h(44.0),
+        ),
+        pal,
+    );
+    pholix_ui::sheet("player-danmaku-style-sheet", header, body, theme)
 }
 
 /// 「画面与声音」里的解码信息：Rune 自动优先硬解，这里只报分辨率与策略。
@@ -3894,52 +3776,24 @@ fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) 
             state.episode_url.clone(),
         ));
     }
-    let mut body = col()
-        .key("player-info-rows")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(10.0)
-        .scroll(rune::ScrollSpec::default());
+    let mut body = pholix_ui::sheet_body("player-info-rows", 10.0);
     for (id, label, value) in rows {
         body = body.child(info_row(id, label, &value, pal));
     }
-    col()
-        .key("player-info-sheet")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(pal.screen)
-        .px(24.0)
-        .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
-        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
-        )
-        .child(
-            row()
-                .key("player-info-header")
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(stage_button(
-                    &format!("← {}", pholix_ui::t!("player.info_close")),
-                    "player-info-close",
-                    theme,
-                    pholix_ui::Tap::PlayerInfo,
-                    StageTone::Glass,
-                ))
-                .child(
-                    text(pholix_ui::t!("player.info"))
-                        .key("player-info-title")
-                        .font(pholix_ui::tv::section_style())
-                        .color(pal.ink),
-                ),
-        )
-        .child(body)
+    let header = pholix_ui::sheet_header(
+        "player-info-header",
+        "player-info-title",
+        pholix_ui::t!("player.info"),
+        pholix_ui::sheet_close(
+            &format!("← {}", pholix_ui::t!("player.info_close")),
+            "player-info-close",
+            theme,
+            pholix_ui::Tap::PlayerInfo,
+        ),
+        None,
+        pal,
+    );
+    pholix_ui::sheet("player-info-sheet", header, body, theme)
 }
 
 /// 播放信息的一行：左侧灰标签、右侧内容。
@@ -3982,7 +3836,7 @@ fn player_skip_marks(
             pholix_ui::t!("player.mark_opening"),
             "⇤",
             "player-mark-opening",
-            state.skip_opening > 0,
+            SkipSide::Opening.value(state) > 0,
             theme,
             pholix_ui::Tap::PlayerOpening,
         ))
@@ -3990,7 +3844,7 @@ fn player_skip_marks(
             pholix_ui::t!("player.mark_ending"),
             "⇥",
             "player-mark-ending",
-            state.skip_ending > 0,
+            SkipSide::Ending.value(state) > 0,
             theme,
             pholix_ui::Tap::PlayerEnding,
         ))
@@ -4038,14 +3892,8 @@ fn skip_mark_button(
         .on_long_press_handler(theme.long_press(pholix_ui::Tap::PlayerSkipSheet))
 }
 
-/// 片头/片尾时长的一组控件对应哪一项。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SkipField {
-    Opening,
-    Ending,
-}
-
-impl SkipField {
+/// 片头/片尾时长控件的 key 前缀与 Tap 映射。
+impl SkipSide {
     fn prefix(self) -> &'static str {
         match self {
             Self::Opening => "player-opening",
@@ -4080,20 +3928,6 @@ impl SkipField {
             Self::Ending => pholix_ui::Tap::PlayerEndingApply,
         }
     }
-
-    fn access(self, state: &mut AppState) -> &mut TextEdit {
-        match self {
-            Self::Opening => &mut state.skip_opening_input,
-            Self::Ending => &mut state.skip_ending_input,
-        }
-    }
-
-    fn apply(self, state: &mut AppState) -> bool {
-        match self {
-            Self::Opening => state.apply_opening_input(),
-            Self::Ending => state.apply_ending_input(),
-        }
-    }
 }
 
 /// 片头/片尾时长的展示值：自动、关闭或 mm:ss。
@@ -4109,16 +3943,16 @@ fn skip_value_text(value_ms: i64) -> String {
 
 /// 片头/片尾时长的一组控件：手填分秒、自动/关闭、常用档位与 5 秒步进。
 fn skip_duration_row(
-    field: SkipField,
+    state: &AppState,
+    side: SkipSide,
     label: &str,
-    value_ms: i64,
-    edit: &TextEdit,
     limit_secs: u16,
     theme: &pholix_ui::Theme,
 ) -> El {
     let pal = theme.tv();
-    let prefix = field.prefix();
-    let input = text_input(edit, pholix_ui::tv::caption_style().lh(24.0))
+    let prefix = side.prefix();
+    let value_ms = side.value(state);
+    let input = text_input(side.input(state), pholix_ui::tv::caption_style().lh(24.0))
         .key(format!("{prefix}-input"))
         .single_line()
         .w_full()
@@ -4127,15 +3961,15 @@ fn skip_duration_row(
             pholix_ui::t!("player.skip_input_placeholder"),
             pal.ink_faint,
         )
-        .on_edit_opt(move |state: &mut AppState| Some(field.access(state)))
+        .on_edit_opt(move |state: &mut AppState| Some(side.input_mut(state)))
         .on_input_key(
             move |state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| match event.key {
-                Key::Enter => field.apply(state),
+                Key::Enter => state.apply_skip_input(side),
                 _ => false,
             },
         )
         .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
-            field.apply(state);
+            state.apply_skip_input(side);
         });
     let manual = row()
         .key(format!("{prefix}-manual"))
@@ -4148,7 +3982,7 @@ fn skip_duration_row(
                 pholix_ui::t!("player.skip_apply"),
                 format!("{prefix}-apply"),
                 theme,
-                field.apply_tap(),
+                side.apply_tap(),
             )
             .h(44.0),
         );
@@ -4162,7 +3996,7 @@ fn skip_duration_row(
                 pholix_playback::skip::is_auto_skip(value_ms),
                 format!("{prefix}-auto"),
                 theme,
-                field.auto_tap(),
+                side.auto_tap(),
             )
             .h(44.0),
         )
@@ -4172,7 +4006,7 @@ fn skip_duration_row(
                 value_ms == 0,
                 format!("{prefix}-off"),
                 theme,
-                field.off_tap(),
+                side.off_tap(),
             )
             .h(44.0),
         );
@@ -4186,7 +4020,7 @@ fn skip_duration_row(
                 value_ms == i64::from(secs) * 1000,
                 format!("{prefix}-preset-{secs}"),
                 theme,
-                field.duration_tap(secs),
+                side.duration_tap(secs),
             )
             .h(44.0),
         );
@@ -4205,7 +4039,7 @@ fn skip_duration_row(
                 pholix_ui::t!("player.skip_minus"),
                 format!("{prefix}-minus"),
                 theme,
-                field.duration_tap(current_secs.saturating_sub(5)),
+                side.duration_tap(current_secs.saturating_sub(5)),
             )
             .h(44.0),
         )
@@ -4214,7 +4048,7 @@ fn skip_duration_row(
                 pholix_ui::t!("player.skip_plus"),
                 format!("{prefix}-plus"),
                 theme,
-                field.duration_tap(current_secs.saturating_add(5).min(limit_secs)),
+                side.duration_tap(current_secs.saturating_add(5).min(limit_secs)),
             )
             .h(44.0),
         );
@@ -4265,26 +4099,18 @@ fn player_skip_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     } else {
         180
     };
-    let mut body = col()
-        .key("player-skip-rows")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(16.0)
-        .scroll(rune::ScrollSpec::default())
+    let mut body = pholix_ui::sheet_body("player-skip-rows", 16.0)
         .child(skip_duration_row(
-            SkipField::Opening,
+            state,
+            SkipSide::Opening,
             pholix_ui::t!("player.opening_duration"),
-            state.skip_opening,
-            &state.skip_opening_input,
             limit_secs,
             theme,
         ))
         .child(skip_duration_row(
-            SkipField::Ending,
+            state,
+            SkipSide::Ending,
             pholix_ui::t!("player.ending_duration"),
-            state.skip_ending,
-            &state.skip_ending_input,
             limit_secs,
             theme,
         ));
@@ -4307,96 +4133,41 @@ fn player_skip_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
         .font(pholix_ui::tv::badge_style())
         .color(pal.ink_muted),
     );
-    col()
-        .key("player-skip-sheet")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(pal.screen)
-        .px(24.0)
-        .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
-        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
-        )
-        .child(
-            row()
-                .key("player-skip-header")
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(stage_button(
-                    &format!("← {}", pholix_ui::t!("player.info_close")),
-                    "player-skip-close",
-                    theme,
-                    pholix_ui::Tap::PlayerSkipSheet,
-                    StageTone::Glass,
-                ))
-                .child(
-                    text(pholix_ui::t!("player.skip_sheet_title"))
-                        .key("player-skip-title")
-                        .grow(1.0)
-                        .font(pholix_ui::tv::section_style())
-                        .color(pal.ink),
-                ),
-        )
-        .child(body)
+    let header = pholix_ui::sheet_header(
+        "player-skip-header",
+        "player-skip-title",
+        pholix_ui::t!("player.skip_sheet_title"),
+        pholix_ui::sheet_close(
+            &format!("← {}", pholix_ui::t!("player.info_close")),
+            "player-skip-close",
+            theme,
+            pholix_ui::Tap::PlayerSkipSheet,
+        ),
+        None,
+        pal,
+    );
+    pholix_ui::sheet("player-skip-sheet", header, body, theme)
 }
 
 fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, groups: El) -> El {
     let pal = theme.tv();
-    let pad = pholix_ui::tv::PAGE_PAD;
-    let mut sheet = col()
-        .key("player-more-drawer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(pal.screen)
-        .px(pad)
-        .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
-        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
-        .transition_motion(
-            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
-            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
-        )
-        .child(
-            row()
-                .key("player-more-header")
-                .w_full()
-                .items_center()
-                .gap(12.0)
-                .child(stage_button(
-                    &format!("← {}", pholix_ui::t!("player.less")),
-                    "player-more-close",
-                    theme,
-                    pholix_ui::Tap::PlayerMore,
-                    StageTone::Glass,
-                ))
-                .child(
-                    text(title.to_owned())
-                        .key("player-more-title")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .max_lines(1)
-                        .font(pholix_ui::tv::section_style())
-                        .color(pal.ink),
-                ),
-        );
+    let header = pholix_ui::sheet_header(
+        "player-more-header",
+        "player-more-title",
+        title,
+        pholix_ui::sheet_close(
+            &format!("← {}", pholix_ui::t!("player.less")),
+            "player-more-close",
+            theme,
+            pholix_ui::Tap::PlayerMore,
+        ),
+        None,
+        pal,
+    );
+    let mut content = col().w_full().grow(1.0).min_h(0.0).gap(14.0);
     if let Some(order_controls) = player_order_controls(state, theme) {
-        sheet = sheet.child(order_controls);
+        content = content.child(order_controls);
     }
-    sheet.child(
-        col()
-            .key("player-more-body")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(rune::ScrollSpec::default())
-            .child(groups),
-    )
+    content = content.child(pholix_ui::sheet_body("player-more-body", 0.0).child(groups));
+    pholix_ui::sheet("player-more-drawer", header, content, theme)
 }
