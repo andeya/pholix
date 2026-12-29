@@ -181,9 +181,9 @@ pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
 }
 
 /// 垂直拖动换算的画面亮度：半屏满幅（ ``；向上拖变亮）。
-/// 倍速滑杆的合法区间与步长（ `.MIN/MAX/STEP`）。
-pub(crate) const RATE_MIN: f32 = 0.1;
-pub(crate) const RATE_MAX: f32 = 5.0;
+/// 倍速滑杆的合法区间与步长（ `.MIN/MAX/STEP`，与设置页同一口径）。
+pub(crate) const RATE_MIN: f32 = pholix_feature_settings::SPEED_MIN;
+pub(crate) const RATE_MAX: f32 = pholix_feature_settings::SPEED_MAX;
 
 /// 滑杆位置（0..1）→ 倍速，四舍五入到 0.1。
 pub(crate) fn rate_slider_target(fraction: f32) -> f32 {

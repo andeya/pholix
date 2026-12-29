@@ -35,6 +35,7 @@ mod player_remote;
 mod poll;
 mod services;
 mod setup;
+mod silence;
 mod state;
 mod store;
 mod subtitle;
@@ -476,6 +477,14 @@ pub struct AppState {
     player_notice: Option<PlayerNotice>,
     /// 投屏页返回目标：从播放页进入回播放页，从设置页进入回设置页。
     cast_back: Screen,
+    /// 播放页「字幕样式」浮层是否展开。
+    player_subtitle_style: bool,
+    /// 跳过静音扫描出的静音段（秒，起止）。
+    silence_gaps: Vec<(f64, f64)>,
+    /// 已发起静音扫描的播放地址；同地址不重复扫。
+    silence_scan_url: String,
+    /// 在途的静音扫描线程。
+    silence_pending: Option<Receiver<Vec<(f64, f64)>>>,
     /// 电视遥控菜单的光标；`None` 表示菜单收起。
     player_remote_menu: Option<usize>,
     /// 分享页/播放页嗅探的在途请求（HTML → 真实媒体地址）。

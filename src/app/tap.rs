@@ -418,6 +418,23 @@ impl AppState {
             pholix_ui::Tap::PlayerHoldSpeed(rate) => {
                 self.set_player_hold_speed(f32::from(rate) / 10.0)
             }
+            pholix_ui::Tap::PlayerSkipSilence => self.toggle_skip_silence(),
+            pholix_ui::Tap::PlayerSubtitleStyle => self.toggle_player_subtitle_style(),
+            pholix_ui::Tap::SubtitleStyleSize(size) => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Size(size))
+            }
+            pholix_ui::Tap::SubtitleStyleBottom(bottom) => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Bottom(bottom))
+            }
+            pholix_ui::Tap::SubtitleStyleColor(color) => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Color(color))
+            }
+            pholix_ui::Tap::SubtitleStyleBackground(on) => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Background(on))
+            }
+            pholix_ui::Tap::SubtitleStyleReset => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Reset)
+            }
             _ => false,
         }
     }

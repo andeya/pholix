@@ -190,12 +190,24 @@ fn segmented_windows(
     segments: &[String],
     headers: &[(String, String)],
 ) -> Result<Vec<SpeechWindow>, SpeechError> {
+    let (windows, _duration) = segmented_windows_with_duration(client, init, segments, headers)?;
+    Ok(windows)
+}
+
+/// 与 [`segmented_windows`] 相同，另返回累计时长（毫秒），供静音间隙判断尾部。
+fn segmented_windows_with_duration(
+    client: &HttpClient,
+    init: Option<String>,
+    segments: &[String],
+    headers: &[(String, String)],
+) -> Result<(Vec<SpeechWindow>, u64), SpeechError> {
     let init_body = match init {
         Some(url) => Some(fetch(client, &url, headers)?.body),
         None => None,
     };
     let mut windows = Windows::new(EnergyVad::default());
     let mut speech_windows = Vec::new();
+    let mut duration_ms = 0u64;
     for segment in segments {
         let body = fetch(client, segment, headers)?.body;
         if body.len() > MAX_SOURCE_BYTES {
@@ -207,12 +219,13 @@ fn segmented_windows(
             None => body,
         };
         let pcm = decode_media(blob, Some("audio/mp4"))?;
+        duration_ms = duration_ms.saturating_add(pcm.duration_ms());
         let mut events = windows.push(&to_speech_pcm(&pcm));
         drain_speech(&mut events, &mut speech_windows);
     }
     let mut tail = windows.finish();
     drain_speech(&mut tail, &mut speech_windows);
-    Ok(speech_windows)
+    Ok((speech_windows, duration_ms))
 }
 
 /// 只留下语音段：静音事件用来判断间隔，调用方拿不到静音段。
@@ -554,6 +567,47 @@ fn absorb(
         Event::Failed(message) => return Err(SpeechError::Translate(message)),
     }
     Ok(())
+}
+
+/// 音轨里的静音间隙（秒，起止）：两段语音之间、以及首尾空白，至少 `min_ms` 毫秒。
+///
+/// 对应 「跳过静音」：播放时命中这些间隙就跳到末尾。整段直接下载有
+/// [`MAX_SOURCE_BYTES`] 上界，超限或解码失败返回错误，由调用方静默降级。
+pub fn silence_gaps(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(String, String)],
+    min_ms: u64,
+) -> Result<Vec<(f64, f64)>, SpeechError> {
+    match resolve(client, url, headers)? {
+        AudioSource::Direct { bytes, mime } => {
+            let pcm = decode_media(bytes, mime.as_deref())?;
+            let total = pcm.duration_ms();
+            Ok(gaps_from_windows(&windows_of(&pcm), total, min_ms))
+        }
+        AudioSource::Segments { init, segments } => {
+            let (windows, total) =
+                segmented_windows_with_duration(client, init, &segments, headers)?;
+            Ok(gaps_from_windows(&windows, total, min_ms))
+        }
+    }
+}
+
+/// 从语音窗与总时长算出静音间隙（秒）；首尾空白也算。
+#[must_use]
+pub fn gaps_from_windows(windows: &[SpeechWindow], total_ms: u64, min_ms: u64) -> Vec<(f64, f64)> {
+    let mut gaps = Vec::new();
+    let mut cursor = 0u64;
+    for window in windows {
+        if window.start_ms > cursor && window.start_ms - cursor >= min_ms {
+            gaps.push((cursor as f64 / 1000.0, window.start_ms as f64 / 1000.0));
+        }
+        cursor = cursor.max(window.end_ms);
+    }
+    if total_ms > cursor && total_ms - cursor >= min_ms {
+        gaps.push((cursor as f64 / 1000.0, total_ms as f64 / 1000.0));
+    }
+    gaps
 }
 
 /// 语音分窗；静音间隙不返回（调用方用字幕行的间隔自行判断）。
@@ -1092,5 +1146,28 @@ seg-2.m4s
                 .contains("referer: https://example.com/"),
             "请求头应随请求发出：{head}"
         );
+    }
+}
+
+#[cfg(test)]
+mod silence_gap_tests {
+    use super::gaps_from_windows;
+    use pholix_audio::windows::SpeechWindow;
+
+    fn window(start_ms: u64, end_ms: u64) -> SpeechWindow {
+        SpeechWindow {
+            start_ms,
+            end_ms,
+            pcm: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn gaps_cover_leading_inner_and_trailing_silence() {
+        let windows = [window(800, 2_000), window(2_900, 4_000)];
+        let gaps = gaps_from_windows(&windows, 5_000, 600);
+        assert_eq!(gaps, vec![(0.0, 0.8), (2.0, 2.9), (4.0, 5.0)]);
+        let long_only = gaps_from_windows(&windows, 5_000, 1_000);
+        assert_eq!(long_only, vec![(4.0, 5.0)]);
     }
 }

@@ -1354,6 +1354,20 @@ pub enum Tap {
     PlayerRate(u16),
     /// 播放页「更多设置」：长按倍速档位（0.1 为单位，`20` = 2.0x）。
     PlayerHoldSpeed(u16),
+    /// 播放页「更多设置」：开关跳过静音。
+    PlayerSkipSilence,
+    /// 播放页「字幕样式」浮层开关。
+    PlayerSubtitleStyle,
+    /// 字幕样式浮层：字号百分比（80/100/125/150/175）。
+    SubtitleStyleSize(u8),
+    /// 字幕样式浮层：距底部像素（20/32/44/60/76）。
+    SubtitleStyleBottom(u8),
+    /// 字幕样式浮层：文字颜色档位（0 白 / 1 黄 / 2 绿 / 3 蓝）。
+    SubtitleStyleColor(u8),
+    /// 字幕样式浮层：半透明深色背景条开关。
+    SubtitleStyleBackground(bool),
+    /// 字幕样式浮层：恢复默认字号/位置/颜色/背景。
+    SubtitleStyleReset,
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。

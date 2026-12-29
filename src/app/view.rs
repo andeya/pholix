@@ -2482,12 +2482,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .justify_end()
                 .items_center()
                 .pb(f32::from(state.settings.subtitle_bottom()).clamp(0.0, 120.0))
-                .child(
-                    text(subtitle)
-                        .key("player-subtitle")
-                        .font(subtitle_style)
-                        .color(Color::WHITE),
-                ),
+                .child(subtitle_element(
+                    &subtitle,
+                    subtitle_style,
+                    state.settings.subtitle_color(),
+                    state.settings.subtitle_background(),
+                )),
         )
         .child(player_danmaku_layer(state, clip, stage_height));
     // 错误层已经给了结论，缓冲 spinner 不再叠在它后面。
@@ -2676,6 +2676,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             "player-subtitle-later",
             &theme,
             pholix_ui::Tap::PlayerSubtitleLater,
+        ))
+        .child(player_chip(
+            pholix_ui::t!("player.subtitle_style"),
+            "player-subtitle-style",
+            &theme,
+            pholix_ui::Tap::PlayerSubtitleStyle,
         ));
     let skip_controls = row()
         .key("player-skip-controls")
@@ -2713,7 +2719,17 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             "player-ending-reset",
             &theme,
             pholix_ui::Tap::PlayerEndingReset,
-        ));
+        ))
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.skip_silence"),
+                state.settings.skip_silence(),
+                "player-skip-silence".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerSkipSilence,
+            )
+            .h(44.0),
+        );
     let frame_controls = row()
         .key("player-frame-controls")
         .flex_wrap()
@@ -3165,10 +3181,244 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     if state.player_info {
         page = page.child(player_info_sheet(state, clip, &theme));
     }
+    if state.player_subtitle_style {
+        page = page.child(player_subtitle_style_sheet(state, &theme));
+    }
     page
 }
 
 /// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
+/// 字幕文字颜色档位 → 颜色（0 白、1 黄、2 绿、3 蓝，`` 色板）。
+pub(super) fn subtitle_text_color(index: u8) -> Color {
+    match index {
+        1 => Color::srgb_u8(0xff, 0xe0, 0x82),
+        2 => Color::srgb_u8(0xaa, 0xff, 0xbe),
+        3 => Color::srgb_u8(0xaa, 0xd7, 0xff),
+        _ => Color::WHITE,
+    }
+}
+
+/// 字幕节点：文字 + 可选半透明深色背景条。
+fn subtitle_element(text_value: &str, style: rune::TextStyle, color: u8, background: bool) -> El {
+    let label = text(text_value.to_owned())
+        .key("player-subtitle")
+        .font(style)
+        .color(subtitle_text_color(color));
+    if background {
+        el().key("player-subtitle-bg")
+            .px(10.0)
+            .py(4.0)
+            .radius(6.0)
+            .fill(Color::BLACK.alpha(0.62))
+            .child(label)
+    } else {
+        label
+    }
+}
+
+/// 字幕样式浮层（ ``）：字号、位置、颜色、背景与当前字体。
+fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let mut body = col()
+        .key("subtitle-style-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .scroll(rune::ScrollSpec::default());
+    let mut sizes = row()
+        .key("subtitle-style-size-options")
+        .flex_wrap()
+        .gap(8.0);
+    for size in [80u8, 100, 125, 150, 175] {
+        sizes = sizes.child(
+            pholix_ui::tap_button_selected(
+                &format!("{size}%"),
+                state.settings.subtitle_size() == size,
+                format!("subtitle-size-{size}"),
+                theme,
+                pholix_ui::Tap::SubtitleStyleSize(size),
+            )
+            .h(44.0),
+        );
+    }
+    let mut bottoms = row()
+        .key("subtitle-style-bottom-options")
+        .flex_wrap()
+        .gap(8.0);
+    for (bottom, label) in [
+        (20u8, pholix_ui::t!("settings.position_low")),
+        (32, pholix_ui::t!("settings.position_lower")),
+        (44, pholix_ui::t!("settings.default")),
+        (60, pholix_ui::t!("settings.position_higher")),
+        (76, pholix_ui::t!("settings.position_high")),
+    ] {
+        bottoms = bottoms.child(
+            pholix_ui::tap_button_selected(
+                label,
+                state.settings.subtitle_bottom() == bottom,
+                format!("subtitle-bottom-{bottom}"),
+                theme,
+                pholix_ui::Tap::SubtitleStyleBottom(bottom),
+            )
+            .h(44.0),
+        );
+    }
+    let mut colors = row()
+        .key("subtitle-style-color-options")
+        .flex_wrap()
+        .gap(8.0);
+    for (index, label) in [
+        (0u8, pholix_ui::t!("settings.color_white")),
+        (1, pholix_ui::t!("settings.color_yellow")),
+        (2, pholix_ui::t!("settings.color_green")),
+        (3, pholix_ui::t!("settings.color_blue")),
+    ] {
+        colors = colors.child(
+            pholix_ui::tap_button_selected(
+                label,
+                state.settings.subtitle_color() == index,
+                format!("subtitle-color-{index}"),
+                theme,
+                pholix_ui::Tap::SubtitleStyleColor(index),
+            )
+            .h(44.0),
+        );
+    }
+    let backgrounds = row()
+        .key("subtitle-style-background-options")
+        .flex_wrap()
+        .gap(8.0)
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.subtitle_background_off"),
+                !state.settings.subtitle_background(),
+                "subtitle-bg-0".to_owned(),
+                theme,
+                pholix_ui::Tap::SubtitleStyleBackground(false),
+            )
+            .h(44.0),
+        )
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.subtitle_background_on"),
+                state.settings.subtitle_background(),
+                "subtitle-bg-1".to_owned(),
+                theme,
+                pholix_ui::Tap::SubtitleStyleBackground(true),
+            )
+            .h(44.0),
+        );
+    let font = state
+        .subtitle_font_family
+        .clone()
+        .unwrap_or_else(|| pholix_ui::t!("player.subtitle_style_font_default").to_owned());
+    for (key, label, options) in [
+        (
+            "subtitle-style-size",
+            pholix_ui::t!("player.subtitle_style_size"),
+            sizes,
+        ),
+        (
+            "subtitle-style-bottom",
+            pholix_ui::t!("player.subtitle_style_position"),
+            bottoms,
+        ),
+        (
+            "subtitle-style-color",
+            pholix_ui::t!("player.subtitle_style_color"),
+            colors,
+        ),
+        (
+            "subtitle-style-background",
+            pholix_ui::t!("player.subtitle_style_background"),
+            backgrounds,
+        ),
+    ] {
+        body = body.child(
+            row()
+                .key(key)
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    text(label)
+                        .w(96.0)
+                        .font(pholix_ui::tv::badge_style())
+                        .color(pal.ink_muted),
+                )
+                .child(options.grow(1.0).min_w(0.0)),
+        );
+    }
+    body = body.child(
+        row()
+            .key("subtitle-style-font")
+            .w_full()
+            .items_center()
+            .gap(12.0)
+            .child(
+                text(pholix_ui::t!("player.subtitle_style_font"))
+                    .w(96.0)
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
+            )
+            .child(
+                text(font)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .max_lines(1)
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink),
+            ),
+    );
+    col()
+        .key("player-subtitle-style-sheet")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(pal.screen)
+        .px(24.0)
+        .pt(16.0)
+        .pb(20.0)
+        .gap(14.0)
+        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("subtitle-style-header")
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(stage_button(
+                    &format!("← {}", pholix_ui::t!("player.info_close")),
+                    "subtitle-style-close",
+                    theme,
+                    pholix_ui::Tap::PlayerSubtitleStyle,
+                    StageTone::Glass,
+                ))
+                .child(
+                    text(pholix_ui::t!("player.subtitle_style"))
+                        .key("subtitle-style-title")
+                        .grow(1.0)
+                        .font(pholix_ui::tv::section_style())
+                        .color(pal.ink),
+                )
+                .child(
+                    pholix_ui::tap_button(
+                        pholix_ui::t!("player.subtitle_style_reset"),
+                        "subtitle-style-reset".to_owned(),
+                        theme,
+                        pholix_ui::Tap::SubtitleStyleReset,
+                    )
+                    .h(44.0),
+                ),
+        )
+        .child(body)
+}
+
 /// 「画面与声音」里的解码信息：Rune 自动优先硬解，这里只报分辨率与策略。
 fn decode_label(clip: &Player) -> String {
     let size = clip.natural_size().map_or_else(

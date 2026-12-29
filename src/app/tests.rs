@@ -3812,7 +3812,7 @@ fn settings_screen_opens_navigates_and_returns() {
     assert!(state.settings.move_down());
     assert!(state.settings.cycle(1));
     assert_eq!(state.settings.take_action(), Some(SettingsAction::Changed));
-    assert!((state.settings.settings().speed - 1.25).abs() < f32::EPSILON);
+    assert!((state.settings.settings().speed - 1.2).abs() < f32::EPSILON);
     // 第一次返回回到一级分组，第二次离开设置回「我的」。
     assert!(state.back());
     assert_eq!(state.screen, Screen::Settings);
@@ -5431,8 +5431,8 @@ fn player_console_skips_seeks_cycles_speed_and_sets_volume() {
     assert!(state.seek_by(10.0), "快进可用");
     assert!(state.cycle_rate(), "倍速循环");
     let rate = state.media.as_ref().map(rune::Player::rate).unwrap_or(1.0);
-    assert!((rate - 1.25).abs() < 0.01, "1x 后切到 1.25x，实际 {rate}");
-    assert_eq!(view::rate_label(rate), "1.25x");
+    assert!((rate - 1.2).abs() < 0.01, "1x 后切到 1.2x，实际 {rate}");
+    assert_eq!(view::rate_label(rate), "1.2x");
     assert_eq!(view::rate_label(1.0), "1x");
     assert_eq!(view::rate_label(1.5), "1.5x");
     assert!(state.set_player_volume(0.4));
@@ -10992,4 +10992,109 @@ fn long_press_speed_follows_configured_hold_rate() {
         .map(rune::Player::rate)
         .unwrap_or(0.0);
     assert!((rate - 1.0).abs() < 0.01, "松手恢复原倍速");
+}
+
+#[test]
+fn subtitle_style_sheet_changes_size_color_and_background() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.subtitle_on = true;
+    state.subtitles = vec![pholix_subtitle::Cue {
+        start: 0.0,
+        end: 5.0,
+        text: "你好".to_owned(),
+    }];
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-subtitle-style").is_some(),
+        "更多设置里有字幕样式入口"
+    );
+    rt.click("player-subtitle-style");
+    rt.frame(0.1);
+    assert!(rt.state.player_subtitle_style);
+    assert!(
+        rt.find("player-subtitle-style-sheet").is_some(),
+        "字幕样式浮层打开"
+    );
+    for key in [
+        "subtitle-size-150",
+        "subtitle-bottom-76",
+        "subtitle-color-1",
+        "subtitle-bg-1",
+        "subtitle-style-reset",
+        "subtitle-style-close",
+    ] {
+        assert!(rt.find(key).is_some(), "字幕样式浮层应有 {key}");
+    }
+    assert!(rt.find("player-subtitle-bg").is_none(), "默认不加背景条");
+    rt.click("subtitle-size-150");
+    rt.click("subtitle-bottom-76");
+    rt.click("subtitle-color-1");
+    rt.click("subtitle-bg-1");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.subtitle_size(), 150);
+    assert_eq!(rt.state.settings.subtitle_bottom(), 76);
+    assert_eq!(rt.state.settings.subtitle_color(), 1);
+    assert!(rt.state.settings.subtitle_background());
+    rt.state.player_subtitle_style = false;
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-subtitle-bg").is_some(),
+        "开启背景后字幕带深色底条"
+    );
+    rt.state.player_more = false;
+    rt.state.toggle_player_subtitle_style();
+    rt.frame(0.1);
+    rt.click("subtitle-style-reset");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.subtitle_size(), 100);
+    assert_eq!(rt.state.settings.subtitle_bottom(), 44);
+    assert_eq!(rt.state.settings.subtitle_color(), 0);
+    assert!(!rt.state.settings.subtitle_background());
+    assert!(rt.state.back(), "返回先收起字幕样式浮层");
+    assert!(!rt.state.player_subtitle_style);
+}
+
+#[test]
+fn skip_silence_toggles_and_jumps_over_scanned_gaps() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-skip-silence").is_some(),
+        "更多设置里有跳过静音"
+    );
+    rt.click("player-skip-silence");
+    rt.frame(0.1);
+    assert!(rt.state.settings.skip_silence(), "点击开启跳过静音");
+    assert!(rt.find("player-hud-notice").is_some(), "切换后有提示");
+    rt.click("player-skip-silence");
+    rt.frame(0.1);
+    assert!(!rt.state.settings.skip_silence());
+    // 直接注入扫描结果：时间落在静音段里时跳到段尾。
+    rt.state.settings.set_skip_silence(true);
+    rt.state.silence_gaps = vec![(0.0, 0.6)];
+    rt.state.media.as_ref().expect("clip").seek(0.05);
+    rt.frame(0.02);
+    let time = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    assert!(time >= 0.55, "命中静音段后跳到段尾，实际 {time}");
 }

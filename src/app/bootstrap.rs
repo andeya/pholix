@@ -106,6 +106,10 @@ impl AppState {
             player_sleep_remaining: None,
             player_notice: None,
             cast_back: Screen::Settings,
+            player_subtitle_style: false,
+            silence_gaps: Vec::new(),
+            silence_scan_url: String::new(),
+            silence_pending: None,
             player_remote_menu: None,
             sniff_pending: None,
             sniff_resume: None,
@@ -1174,6 +1178,10 @@ impl AppState {
         // 播放信息浮层同理：返回先收起。
         if self.screen == Screen::Player && self.player_info {
             self.player_info = false;
+            return true;
+        }
+        if self.screen == Screen::Player && self.player_subtitle_style {
+            self.player_subtitle_style = false;
             return true;
         }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {

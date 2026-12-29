@@ -31,6 +31,7 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_library_undo(state);
     dirty |= poll_data_transfer(state, tx);
     dirty |= state.tick_player_overlays(now);
+    dirty |= state.poll_skip_silence();
     if state.screen != Screen::Player {
         if state.player_fullscreen {
             state.player_fullscreen = false;

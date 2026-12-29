@@ -262,6 +262,7 @@ impl AppState {
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
         self.history_scale = None;
+        self.player_subtitle_style = false;
         if self.detail.is_none() {
             self.rev_sort = false;
             self.rev_play = false;
@@ -307,6 +308,7 @@ impl AppState {
             && self.history_db.is_favorite(&self.history_key);
         self.media = Some(clip);
         self.error = None;
+        self.prepare_silence_scan();
     }
     /// 清空预取：递增代次让在途结果失效，并释放已解码的播放器。
     pub(crate) fn clear_preload(&mut self) {
@@ -881,7 +883,7 @@ impl AppState {
         let Some(clip) = self.media.as_ref() else {
             return false;
         };
-        let rate = (clip.rate() + delta).clamp(0.25, 4.0);
+        let rate = (clip.rate() + delta).clamp(RATE_MIN, RATE_MAX);
         clip.set_rate(rate);
         self.play_rate = rate;
         self.settings.set_speed(rate);
@@ -958,7 +960,7 @@ impl AppState {
     }
     /// 倍速按钮：在主流常用档位之间循环（0.5 → 0.75 → 1 → 1.25 → 1.5 → 2 → 3）。
     pub(crate) fn cycle_rate(&mut self) -> bool {
-        const SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+        const SPEEDS: [f32; 8] = pholix_feature_settings::SPEED_PRESETS;
         let Some(clip) = self.media.as_ref() else {
             return false;
         };
@@ -1073,6 +1075,38 @@ impl AppState {
         } else {
             pholix_ui::t!("player.favorite_removed")
         });
+        true
+    }
+    /// 字幕样式浮层开关（ ``）。
+    pub(crate) fn toggle_player_subtitle_style(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        self.player_subtitle_style = !self.player_subtitle_style;
+        self.note_player_interaction();
+        true
+    }
+    /// 字幕样式浮层的字号/位置/颜色/背景改动：写设置并落盘。
+    pub(crate) fn set_player_subtitle_style(&mut self, change: SubtitleStyleChange) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let defaults = pholix_feature_settings::Settings::default();
+        match change {
+            SubtitleStyleChange::Size(size) => self.settings.set_subtitle_size(size),
+            SubtitleStyleChange::Bottom(bottom) => self.settings.set_subtitle_bottom(bottom),
+            SubtitleStyleChange::Color(color) => self.settings.set_subtitle_color(color),
+            SubtitleStyleChange::Background(on) => self.settings.set_subtitle_background(on),
+            SubtitleStyleChange::Reset => {
+                self.settings.set_subtitle_size(defaults.subtitle_size);
+                self.settings.set_subtitle_bottom(defaults.subtitle_bottom);
+                self.settings.set_subtitle_color(defaults.subtitle_color);
+                self.settings
+                    .set_subtitle_background(defaults.subtitle_background);
+                self.player_notice(pholix_ui::t!("player.subtitle_style_reset"));
+            }
+        }
+        save_settings(self.settings.settings());
         true
     }
     /// 播放信息浮层开关（ ``）。
@@ -1200,6 +1234,7 @@ impl AppState {
             || self.drag_axis.is_some()
             || self.seek_preview.is_some()
             || self.player_info
+            || self.player_subtitle_style
             || self.player_sleep_minutes.is_some()
             || self.player_sleep_at.is_some()
             || self.player_sleep_remaining.is_some()
@@ -1211,6 +1246,7 @@ impl AppState {
         self.drag_axis = None;
         self.seek_preview = None;
         self.player_info = false;
+        self.player_subtitle_style = false;
         self.player_sleep_minutes = None;
         self.player_sleep_at = None;
         self.player_sleep_remaining = None;
@@ -1220,6 +1256,16 @@ impl AppState {
         }
         dirty
     }
+}
+
+/// 字幕样式浮层的一次改动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubtitleStyleChange {
+    Size(u8),
+    Bottom(u8),
+    Color(u8),
+    Background(bool),
+    Reset,
 }
 
 /// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。

@@ -15,6 +15,8 @@ pub struct Settings {
     pub speed: f32,
     /// 长按画面的倍速：2.0–5.0，0.5 一档（ `.LONG_PRESS_*`）。
     pub speed_long_press: f32,
+    /// 跳过静音：播放时越过音轨里的长静音段（ ``）。
+    pub skip_silence: bool,
     /// 局域网内接受 DLNA 投屏；只影响桌面宿主。
     pub cast_receive: bool,
     /// SubDL API key；空串表示不启用该站。
@@ -35,6 +37,10 @@ pub struct Settings {
     pub subtitle_size: u8,
     /// 字幕距底部像素（20/32/44/60/76）。
     pub subtitle_bottom: u8,
+    /// 字幕文字颜色：0 白、1 黄、2 绿、3 蓝（ `` 文字色板）。
+    pub subtitle_color: u8,
+    /// 字幕是否加半透明深色背景条（字幕背景开关）。
+    pub subtitle_background: bool,
     /// 弹幕字号百分比（80/100/125/150）。
     pub danmaku_scale: u8,
     /// 弹幕不透明度百分比（40/60/80/100）。
@@ -474,6 +480,7 @@ impl Default for Settings {
             subtitle: true,
             speed: 1.0,
             speed_long_press: 2.0,
+            skip_silence: false,
             cast_receive: false,
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
@@ -484,6 +491,8 @@ impl Default for Settings {
             scale_mode: 0,
             subtitle_size: 100,
             subtitle_bottom: 44,
+            subtitle_color: 0,
+            subtitle_background: false,
             danmaku_scale: 100,
             danmaku_alpha: 100,
             danmaku_seconds: 8,
@@ -582,7 +591,11 @@ pub enum SettingsAction {
     License,
 }
 
-const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0];
+/// 倍速合法区间与常用档位（ ``：0.1–5.0，预设 0.5/0.8/1.0/1.2/1.5/2.0/3.0/5.0）。
+pub const SPEED_MIN: f32 = 0.1;
+pub const SPEED_MAX: f32 = 5.0;
+pub const SPEED_PRESETS: [f32; 8] = [0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 3.0, 5.0];
+const SPEEDS: [f32; 8] = SPEED_PRESETS;
 
 // 行号按用户心智顺序分组：播放 → 画面/字幕/弹幕 → 直播 → 弹幕/字幕/翻译
 // → 投屏/遥控 → 数据/备份 → 源/扩展 → 外观/应用。改动顺序时同步常量与测试。
@@ -639,6 +652,10 @@ const ROW_EXPORT_SOURCE_DATA: usize = 49;
 const ROW_IMPORT_SOURCE_DATA: usize = 50;
 const ROW_EXPORT_ALL_DATA: usize = 51;
 const ROW_IMPORT_ALL_DATA: usize = 52;
+const ROW_SKIP_SILENCE: usize = 53;
+const ROW_HOLD_SPEED: usize = 54;
+const ROW_SUBTITLE_COLOR: usize = 55;
+const ROW_SUBTITLE_BG: usize = 56;
 
 /// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -670,14 +687,18 @@ const MAIN_PAGES: [SettingsPage; 6] = [
 ];
 
 /// 播放偏好组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式。
-const PAGE_PLAYBACK: [usize; 13] = [
+const PAGE_PLAYBACK: [usize; 17] = [
     ROW_DANMAKU,
     ROW_SUBTITLE,
     ROW_SPEED,
+    ROW_HOLD_SPEED,
+    ROW_SKIP_SILENCE,
     ROW_PRELOAD,
     ROW_SCALE,
     ROW_SUBTITLE_SIZE,
     ROW_SUBTITLE_BOTTOM,
+    ROW_SUBTITLE_COLOR,
+    ROW_SUBTITLE_BG,
     ROW_DANMAKU_SIZE,
     ROW_DANMAKU_ALPHA,
     ROW_DANMAKU_SECONDS,
@@ -796,6 +817,7 @@ fn page_label(page: SettingsPage) -> &'static str {
 }
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
+const HOLD_SPEEDS: [f32; 7] = [2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
 const DANMAKU_SCALES: [u8; 4] = [80, 100, 125, 150];
 const DANMAKU_ALPHAS: [u8; 4] = [40, 60, 80, 100];
 const DANMAKU_SECONDS: [u8; 5] = [4, 6, 8, 10, 12];
@@ -916,6 +938,39 @@ impl SettingsState {
     #[must_use]
     pub fn speed_long_press(&self) -> f32 {
         clamp_hold_speed(self.settings.speed_long_press)
+    }
+
+    /// 是否跳过音轨里的长静音段。
+    #[must_use]
+    pub fn skip_silence(&self) -> bool {
+        self.settings.skip_silence
+    }
+
+    /// 开关跳过静音并落盘。
+    pub fn set_skip_silence(&mut self, on: bool) {
+        self.settings.skip_silence = on;
+    }
+
+    /// 字幕文字颜色档位（0 白、1 黄、2 绿、3 蓝）。
+    #[must_use]
+    pub fn subtitle_color(&self) -> u8 {
+        self.settings.subtitle_color.min(3)
+    }
+
+    /// 写入字幕文字颜色档位。
+    pub fn set_subtitle_color(&mut self, color: u8) {
+        self.settings.subtitle_color = color.min(3);
+    }
+
+    /// 字幕是否带半透明深色背景条。
+    #[must_use]
+    pub fn subtitle_background(&self) -> bool {
+        self.settings.subtitle_background
+    }
+
+    /// 开关字幕背景条。
+    pub fn set_subtitle_background(&mut self, on: bool) {
+        self.settings.subtitle_background = on;
     }
 
     /// 写入长按倍速档位并落盘。
@@ -1269,6 +1324,10 @@ impl SettingsState {
             ROW_DANMAKU => self.toggle_danmaku(),
             ROW_SUBTITLE => self.toggle_subtitle(),
             ROW_SPEED => self.cycle_speed(1),
+            ROW_HOLD_SPEED => self.cycle_hold_speed(1),
+            ROW_SKIP_SILENCE => self.toggle_skip_silence(),
+            ROW_SUBTITLE_COLOR => self.cycle_subtitle_color(1),
+            ROW_SUBTITLE_BG => self.toggle_subtitle_background(),
             ROW_PRELOAD => {
                 self.settings.preload_next = !self.settings.preload_next;
                 self.action = Some(SettingsAction::Changed);
@@ -1487,6 +1546,8 @@ impl SettingsState {
             | ROW_INCOGNITO
             | ROW_AUTO_UPDATE => self.activate_row(row),
             ROW_SPEED => self.cycle_speed(step),
+            ROW_HOLD_SPEED => self.cycle_hold_speed(step),
+            ROW_SUBTITLE_COLOR => self.cycle_subtitle_color(step),
             ROW_SCALE => self.cycle_scale(step),
             ROW_SUBTITLE_SIZE => self.cycle_subtitle_size(step),
             ROW_SUBTITLE_BOTTOM => self.cycle_subtitle_bottom(step),
@@ -1610,6 +1671,36 @@ impl SettingsState {
             .unwrap_or(2);
         let next = (current as i32 + step).rem_euclid(SPEEDS.len() as i32) as usize;
         self.settings.speed = SPEEDS[next];
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_hold_speed(&mut self, step: i32) -> bool {
+        let current = HOLD_SPEEDS
+            .iter()
+            .position(|speed| (speed - self.settings.speed_long_press).abs() < f32::EPSILON)
+            .unwrap_or(0);
+        let next = (current as i32 + step).rem_euclid(HOLD_SPEEDS.len() as i32) as usize;
+        self.settings.speed_long_press = HOLD_SPEEDS[next];
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn toggle_skip_silence(&mut self) -> bool {
+        self.settings.skip_silence = !self.settings.skip_silence;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_subtitle_color(&mut self, step: i32) -> bool {
+        let current = i32::from(self.settings.subtitle_color.min(3));
+        self.settings.subtitle_color = (current + step).rem_euclid(4) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn toggle_subtitle_background(&mut self) -> bool {
+        self.settings.subtitle_background = !self.settings.subtitle_background;
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -1784,6 +1875,22 @@ impl SettingsState {
             (pholix_ui::t!("settings.import_source_data"), String::new()),
             (pholix_ui::t!("settings.export_all_data"), String::new()),
             (pholix_ui::t!("settings.import_all_data"), String::new()),
+            (
+                pholix_ui::t!("settings.skip_silence"),
+                on_off(self.settings.skip_silence),
+            ),
+            (
+                pholix_ui::t!("settings.hold_speed"),
+                format!("{:.1}x", clamp_hold_speed(self.settings.speed_long_press)),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_color"),
+                subtitle_color_text(self.settings.subtitle_color).to_owned(),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_background"),
+                on_off(self.settings.subtitle_background),
+            ),
         ];
         let selected = self.cursor_row();
         let mut body = col().w_full().gap(2.0);
@@ -3341,6 +3448,16 @@ fn nearest(values: &[u8], value: u8) -> u8 {
         .unwrap_or(value)
 }
 
+/// 字幕文字颜色档位的显示文案。
+fn subtitle_color_text(color: u8) -> &'static str {
+    match color.min(3) {
+        1 => pholix_ui::t!("settings.color_yellow"),
+        2 => pholix_ui::t!("settings.color_green"),
+        3 => pholix_ui::t!("settings.color_blue"),
+        _ => pholix_ui::t!("settings.color_white"),
+    }
+}
+
 /// 长按倍速合法区间与步长（ ``）。
 pub const HOLD_SPEED_MIN: f32 = 2.0;
 pub const HOLD_SPEED_MAX: f32 = 5.0;
@@ -3464,7 +3581,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(53), "越界选择被拒绝");
+        assert!(!state.select(57), "越界选择被拒绝");
     }
 
     #[test]
@@ -3744,10 +3861,14 @@ mod tests {
             ROW_DANMAKU,
             ROW_SUBTITLE,
             ROW_SPEED,
+            ROW_HOLD_SPEED,
+            ROW_SKIP_SILENCE,
             ROW_PRELOAD,
             ROW_SCALE,
             ROW_SUBTITLE_SIZE,
             ROW_SUBTITLE_BOTTOM,
+            ROW_SUBTITLE_COLOR,
+            ROW_SUBTITLE_BG,
             ROW_DANMAKU_SIZE,
             ROW_DANMAKU_ALPHA,
             ROW_DANMAKU_SECONDS,
@@ -3822,14 +3943,14 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
         }
-        // 45 个设置项都有归属，没有遗漏也没有重复。
+        // 57 个设置项都有归属，没有遗漏也没有重复。
         let mut seen = std::collections::BTreeSet::new();
         for page in MAIN_PAGES {
             for row in rows_of(page) {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 53, "应覆盖 0..=52 共 53 行");
+        assert_eq!(seen.len(), 57, "应覆盖 0..=56 共 57 行");
     }
 
     #[test]
@@ -3859,11 +3980,11 @@ mod tests {
         let mut state = SettingsState::new(Settings::default());
         assert!(state.select(ROW_SPEED));
         assert!(state.cycle(1));
-        assert!((state.settings().speed - 1.25).abs() < f32::EPSILON);
+        assert!((state.settings().speed - 1.2).abs() < f32::EPSILON);
         assert!(state.cycle(-1));
         assert!((state.settings().speed - 1.0).abs() < f32::EPSILON);
         assert!(state.cycle(-1));
-        assert!((state.settings().speed - 0.75).abs() < f32::EPSILON);
+        assert!((state.settings().speed - 0.8).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -4784,6 +4905,26 @@ mod tests {
 #[cfg(test)]
 mod hold_speed_tests {
     use super::clamp_hold_speed;
+
+    #[test]
+    fn hold_speed_and_subtitle_style_rows_cycle() {
+        use super::{
+            ROW_HOLD_SPEED, ROW_SKIP_SILENCE, ROW_SUBTITLE_BG, ROW_SUBTITLE_COLOR, SettingsState,
+        };
+        let mut state = SettingsState::new(super::Settings::default());
+        assert!(state.select(ROW_HOLD_SPEED));
+        assert!(state.cycle(1));
+        assert!((state.settings().speed_long_press - 2.5).abs() < f32::EPSILON);
+        assert!(state.select(ROW_SKIP_SILENCE));
+        assert!(state.activate());
+        assert!(state.settings().skip_silence);
+        assert!(state.select(ROW_SUBTITLE_COLOR));
+        assert!(state.cycle(1));
+        assert_eq!(state.settings().subtitle_color, 1);
+        assert!(state.select(ROW_SUBTITLE_BG));
+        assert!(state.activate());
+        assert!(state.settings().subtitle_background);
+    }
 
     #[test]
     fn clamps_to_half_steps_between_two_and_five() {

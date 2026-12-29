@@ -85,7 +85,10 @@ pub(crate) fn load_settings() -> Settings {
             return Settings::default();
         };
         let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
-        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+        if !settings.speed.is_finite()
+            || !(pholix_feature_settings::SPEED_MIN..=pholix_feature_settings::SPEED_MAX)
+                .contains(&settings.speed)
+        {
             settings.speed = 1.0;
         }
         settings
@@ -96,7 +99,10 @@ pub(crate) fn load_settings() -> Settings {
             return Settings::default();
         };
         let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
-        if !settings.speed.is_finite() || !(0.25..=4.0).contains(&settings.speed) {
+        if !settings.speed.is_finite()
+            || !(pholix_feature_settings::SPEED_MIN..=pholix_feature_settings::SPEED_MAX)
+                .contains(&settings.speed)
+        {
             settings.speed = 1.0;
         }
         settings
