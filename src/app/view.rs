@@ -2728,6 +2728,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             &skip_label(
                 pholix_ui::t!("player.opening"),
                 pholix_ui::t!("player.opening_auto"),
+                pholix_ui::t!("player.skip_off"),
                 state.skip_opening,
             ),
             "player-opening",
@@ -2744,6 +2745,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             &skip_label(
                 pholix_ui::t!("player.ending"),
                 pholix_ui::t!("player.ending_auto"),
+                pholix_ui::t!("player.skip_off"),
                 state.skip_ending,
             ),
             "player-ending",
@@ -2755,6 +2757,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             "player-ending-reset",
             &theme,
             pholix_ui::Tap::PlayerEndingReset,
+        ))
+        .child(player_chip(
+            pholix_ui::t!("player.skip_custom"),
+            "player-skip-custom",
+            &theme,
+            pholix_ui::Tap::PlayerSkipSheet,
         ))
         .child(
             pholix_ui::tap_button_selected(
@@ -3212,6 +3220,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     .child(actions),
             );
     }
+    if state.player_controls_visible && !state.player_locked && !state.player_from_live {
+        stage = stage.child(player_skip_marks(state, &theme, stage_height, stage_w));
+    }
     if state.player_locked {
         stage = stage.child(
             row()
@@ -3253,6 +3264,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     }
     if state.player_danmaku_style {
         page = page.child(player_danmaku_style_sheet(state, &theme));
+    }
+    if state.player_skip_sheet {
+        page = page.child(player_skip_sheet(state, &theme));
     }
     page
 }
@@ -3912,6 +3926,387 @@ fn info_row(id: &str, label: &str, value: &str, pal: pholix_ui::tv::Palette) -> 
                 .font(pholix_ui::tv::label_style())
                 .color(pal.ink),
         )
+}
+
+/// 舞台右侧的片头/片尾标记图标：点击把当前进度设为片头/片尾，长按打开时长浮层。
+fn player_skip_marks(
+    state: &AppState,
+    theme: &pholix_ui::Theme,
+    stage_height: f32,
+    window_w: f32,
+) -> El {
+    let top = (stage_height * 0.5 - 44.0).max(64.0);
+    let left = (window_w - 16.0 - 40.0).max(0.0);
+    col()
+        .key("player-skip-marks")
+        .absolute(left, top)
+        .gap(8.0)
+        .child(skip_mark_button(
+            pholix_ui::t!("player.mark_opening"),
+            "⇤",
+            "player-mark-opening",
+            state.skip_opening > 0,
+            theme,
+            pholix_ui::Tap::PlayerOpening,
+        ))
+        .child(skip_mark_button(
+            pholix_ui::t!("player.mark_ending"),
+            "⇥",
+            "player-mark-ending",
+            state.skip_ending > 0,
+            theme,
+            pholix_ui::Tap::PlayerEnding,
+        ))
+}
+
+/// 单个片头/片尾标记按钮：手动设置时长后高亮；长按进入自定义时长浮层。
+fn skip_mark_button(
+    label: &str,
+    glyph: &str,
+    key: &str,
+    active: bool,
+    theme: &pholix_ui::Theme,
+    tap: pholix_ui::Tap,
+) -> El {
+    let pal = theme.tv();
+    let (fill, border, color) = if active {
+        (pal.primary, pal.primary, pal.on_primary)
+    } else {
+        (
+            Color::BLACK.alpha(0.42),
+            Color::WHITE.alpha(0.18),
+            Color::WHITE,
+        )
+    };
+    el().key(key.to_owned())
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .fill(fill)
+        .hover(if active {
+            pal.primary.alpha(0.88)
+        } else {
+            Color::WHITE.alpha(0.16)
+        })
+        .border(1.0, border)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(glyph.to_owned())
+                .font(rune::TextStyle::new(20.0, 800.0))
+                .color(color),
+        )
+        .on_press(theme.press(tap))
+        .on_long_press_handler(theme.long_press(pholix_ui::Tap::PlayerSkipSheet))
+}
+
+/// 片头/片尾时长的一组控件对应哪一项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkipField {
+    Opening,
+    Ending,
+}
+
+impl SkipField {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Opening => "player-opening",
+            Self::Ending => "player-ending",
+        }
+    }
+
+    fn auto_tap(self) -> pholix_ui::Tap {
+        match self {
+            Self::Opening => pholix_ui::Tap::PlayerOpeningReset,
+            Self::Ending => pholix_ui::Tap::PlayerEndingReset,
+        }
+    }
+
+    fn off_tap(self) -> pholix_ui::Tap {
+        match self {
+            Self::Opening => pholix_ui::Tap::PlayerOpeningDuration(0),
+            Self::Ending => pholix_ui::Tap::PlayerEndingDuration(0),
+        }
+    }
+
+    fn duration_tap(self, seconds: u16) -> pholix_ui::Tap {
+        match self {
+            Self::Opening => pholix_ui::Tap::PlayerOpeningDuration(seconds),
+            Self::Ending => pholix_ui::Tap::PlayerEndingDuration(seconds),
+        }
+    }
+
+    fn apply_tap(self) -> pholix_ui::Tap {
+        match self {
+            Self::Opening => pholix_ui::Tap::PlayerOpeningApply,
+            Self::Ending => pholix_ui::Tap::PlayerEndingApply,
+        }
+    }
+
+    fn access(self, state: &mut AppState) -> &mut TextEdit {
+        match self {
+            Self::Opening => &mut state.skip_opening_input,
+            Self::Ending => &mut state.skip_ending_input,
+        }
+    }
+
+    fn apply(self, state: &mut AppState) -> bool {
+        match self {
+            Self::Opening => state.apply_opening_input(),
+            Self::Ending => state.apply_ending_input(),
+        }
+    }
+}
+
+/// 片头/片尾时长的展示值：自动、关闭或 mm:ss。
+fn skip_value_text(value_ms: i64) -> String {
+    if value_ms > 0 {
+        clock(value_ms as f64 / 1000.0)
+    } else if value_ms == 0 {
+        pholix_ui::t!("player.skip_off").to_owned()
+    } else {
+        pholix_ui::t!("player.skip_auto").to_owned()
+    }
+}
+
+/// 片头/片尾时长的一组控件：手填分秒、自动/关闭、常用档位与 5 秒步进。
+fn skip_duration_row(
+    field: SkipField,
+    label: &str,
+    value_ms: i64,
+    edit: &TextEdit,
+    limit_secs: u16,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let pal = theme.tv();
+    let prefix = field.prefix();
+    let input = text_input(edit, pholix_ui::tv::caption_style().lh(24.0))
+        .key(format!("{prefix}-input"))
+        .single_line()
+        .w_full()
+        .color(pal.ink)
+        .placeholder(
+            pholix_ui::t!("player.skip_input_placeholder"),
+            pal.ink_faint,
+        )
+        .on_edit_opt(move |state: &mut AppState| Some(field.access(state)))
+        .on_input_key(
+            move |state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| match event.key {
+                Key::Enter => field.apply(state),
+                _ => false,
+            },
+        )
+        .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
+            field.apply(state);
+        });
+    let manual = row()
+        .key(format!("{prefix}-manual"))
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(pholix_ui::field_box(input, theme).grow(1.0).min_w(0.0))
+        .child(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.skip_apply"),
+                format!("{prefix}-apply"),
+                theme,
+                field.apply_tap(),
+            )
+            .h(44.0),
+        );
+    let mut presets = row()
+        .key(format!("{prefix}-presets"))
+        .flex_wrap()
+        .gap(8.0)
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.skip_auto"),
+                pholix_playback::skip::is_auto_skip(value_ms),
+                format!("{prefix}-auto"),
+                theme,
+                field.auto_tap(),
+            )
+            .h(44.0),
+        )
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.skip_off"),
+                value_ms == 0,
+                format!("{prefix}-off"),
+                theme,
+                field.off_tap(),
+            )
+            .h(44.0),
+        );
+    for secs in [30u16, 60, 90, 120, 180, 300, 600] {
+        if secs > limit_secs {
+            continue;
+        }
+        presets = presets.child(
+            pholix_ui::tap_button_selected(
+                &pholix_ui::tf!("settings.seconds", ("seconds", &secs)),
+                value_ms == i64::from(secs) * 1000,
+                format!("{prefix}-preset-{secs}"),
+                theme,
+                field.duration_tap(secs),
+            )
+            .h(44.0),
+        );
+    }
+    let current_secs = if value_ms > 0 {
+        (value_ms / 1000).clamp(0, i64::from(limit_secs)) as u16
+    } else {
+        0
+    };
+    let stepper = row()
+        .key(format!("{prefix}-stepper"))
+        .items_center()
+        .gap(8.0)
+        .child(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.skip_minus"),
+                format!("{prefix}-minus"),
+                theme,
+                field.duration_tap(current_secs.saturating_sub(5)),
+            )
+            .h(44.0),
+        )
+        .child(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.skip_plus"),
+                format!("{prefix}-plus"),
+                theme,
+                field.duration_tap(current_secs.saturating_add(5).min(limit_secs)),
+            )
+            .h(44.0),
+        );
+    col()
+        .key(format!(
+            "player-skip-{}",
+            prefix.trim_start_matches("player-")
+        ))
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    text(label.to_owned())
+                        .key(format!("{prefix}-label"))
+                        .w(96.0)
+                        .font(pholix_ui::tv::badge_style())
+                        .color(pal.ink_muted),
+                )
+                .child(
+                    text(skip_value_text(value_ms))
+                        .key(format!("{prefix}-value"))
+                        .grow(1.0)
+                        .align(Align::End)
+                        .font(pholix_ui::tv::label_style())
+                        .color(pal.ink),
+                ),
+        )
+        .child(manual)
+        .child(presets)
+        .child(stepper)
+}
+
+/// 片头片尾时长浮层：手填分秒、自动/关闭、常用时长与 5 秒步进，写入历史。
+fn player_skip_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let duration_ms = state
+        .media
+        .as_ref()
+        .and_then(|clip| clip.duration())
+        .map_or(0, |seconds| (seconds * 1000.0) as i64);
+    let limit_secs = if duration_ms > 0 {
+        ((duration_ms - 1).min(pholix_playback::skip::op_ed_limit(duration_ms)) / 1000)
+            .clamp(0, 600) as u16
+    } else {
+        180
+    };
+    let mut body = col()
+        .key("player-skip-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(16.0)
+        .scroll(rune::ScrollSpec::default())
+        .child(skip_duration_row(
+            SkipField::Opening,
+            pholix_ui::t!("player.opening_duration"),
+            state.skip_opening,
+            &state.skip_opening_input,
+            limit_secs,
+            theme,
+        ))
+        .child(skip_duration_row(
+            SkipField::Ending,
+            pholix_ui::t!("player.ending_duration"),
+            state.skip_ending,
+            &state.skip_ending_input,
+            limit_secs,
+            theme,
+        ));
+    if let Some(error) = state.player_skip_error.as_ref() {
+        body = body.child(
+            text(error.clone())
+                .key("player-skip-error")
+                .w_full()
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.danger),
+        );
+    }
+    body = body.child(
+        text(pholix_ui::tf!(
+            "player.skip_limit_hint",
+            ("seconds", &limit_secs)
+        ))
+        .key("player-skip-limit")
+        .w_full()
+        .font(pholix_ui::tv::badge_style())
+        .color(pal.ink_muted),
+    );
+    col()
+        .key("player-skip-sheet")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(pal.screen)
+        .px(24.0)
+        .pt(16.0)
+        .pb(20.0)
+        .gap(14.0)
+        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("player-skip-header")
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(stage_button(
+                    &format!("← {}", pholix_ui::t!("player.info_close")),
+                    "player-skip-close",
+                    theme,
+                    pholix_ui::Tap::PlayerSkipSheet,
+                    StageTone::Glass,
+                ))
+                .child(
+                    text(pholix_ui::t!("player.skip_sheet_title"))
+                        .key("player-skip-title")
+                        .grow(1.0)
+                        .font(pholix_ui::tv::section_style())
+                        .color(pal.ink),
+                ),
+        )
+        .child(body)
 }
 
 fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, groups: El) -> El {

@@ -4081,6 +4081,7 @@ fn skip_label_shows_auto_or_clock() {
         skip_label(
             pholix_ui::t!("player.opening"),
             pholix_ui::t!("player.opening_auto"),
+            pholix_ui::t!("player.skip_off"),
             -1
         ),
         pholix_ui::t!("player.opening_auto")
@@ -4089,14 +4090,20 @@ fn skip_label_shows_auto_or_clock() {
         skip_label(
             pholix_ui::t!("player.ending"),
             pholix_ui::t!("player.ending_auto"),
+            pholix_ui::t!("player.skip_off"),
             0
         ),
-        pholix_ui::t!("player.ending_auto")
+        format!(
+            "{} {}",
+            pholix_ui::t!("player.ending"),
+            pholix_ui::t!("player.skip_off")
+        )
     );
     assert_eq!(
         skip_label(
             pholix_ui::t!("player.opening"),
             pholix_ui::t!("player.opening_auto"),
+            pholix_ui::t!("player.skip_off"),
             90_000
         ),
         format!("{} 01:30", pholix_ui::t!("player.opening"))
@@ -4105,10 +4112,166 @@ fn skip_label_shows_auto_or_clock() {
         skip_label(
             pholix_ui::t!("player.ending"),
             pholix_ui::t!("player.ending_auto"),
+            pholix_ui::t!("player.skip_off"),
             3_725_000
         ),
         format!("{} 1:02:05", pholix_ui::t!("player.ending"))
     );
+}
+
+#[test]
+fn skip_duration_setters_persist_and_respect_limits() {
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        screen: Screen::Player,
+        history_db: LocalDb(Some(database)),
+        history_key: "site@@@100@@@0".to_owned(),
+        ..AppState::default()
+    };
+    assert!(state.set_opening_duration(90));
+    assert_eq!(state.skip_opening, 90_000);
+    assert!(state.subtitle_note.contains(&pholix_ui::tf!(
+        "player.opening_duration_set",
+        ("time", &"01:30")
+    )));
+    assert_eq!(
+        state.history_db.load("site@@@100@@@0").unwrap().opening,
+        90_000
+    );
+    assert!(!state.set_opening_duration(181), "未知时长按 3 分钟上限");
+    assert_eq!(state.skip_opening, 90_000);
+    assert!(state.set_opening_duration(0));
+    assert_eq!(state.skip_opening, 0, "0 关闭片头跳过");
+    assert!(state.set_ending_duration(60));
+    assert_eq!(state.skip_ending, 60_000);
+    assert_eq!(
+        state.history_db.load("site@@@100@@@0").unwrap().ending,
+        60_000
+    );
+    assert!(!state.set_ending_duration(300));
+    assert_eq!(state.skip_ending, 60_000);
+    assert!(state.set_ending_duration(0));
+    assert_eq!(state.skip_ending, 0);
+    assert!(state.reset_opening());
+    assert_eq!(state.skip_opening, pholix_playback::skip::AUTO_SKIP);
+    state.screen = Screen::Home;
+    assert!(!state.set_opening_duration(30));
+    assert!(!state.set_ending_duration(30));
+}
+
+#[test]
+fn skip_input_parses_colon_seconds_and_auto() {
+    assert_eq!(super::player::parse_skip_input(""), Ok(None));
+    assert_eq!(super::player::parse_skip_input("  "), Ok(None));
+    assert_eq!(super::player::parse_skip_input("01:30"), Ok(Some(90)));
+    assert_eq!(super::player::parse_skip_input("90"), Ok(Some(90)));
+    assert_eq!(super::player::parse_skip_input("1:02:05"), Ok(Some(3725)));
+    assert_eq!(super::player::parse_skip_input("1：30"), Ok(Some(90)));
+    assert_eq!(super::player::parse_skip_input("90秒"), Ok(Some(90)));
+    assert_eq!(super::player::parse_skip_input("00:00"), Ok(Some(0)));
+    assert!(super::player::parse_skip_input("abc").is_err());
+    assert!(super::player::parse_skip_input("1:60").is_err());
+    assert!(super::player::parse_skip_input("1:2:3:4").is_err());
+}
+
+#[test]
+fn skip_marks_long_press_opens_duration_sheet() {
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        screen: Screen::Player,
+        history_db: LocalDb(Some(database)),
+        history_key: "site@@@100@@@0".to_owned(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-mark-opening").is_some(),
+        "舞台有片头图标按钮"
+    );
+    assert!(
+        rt.find("player-mark-ending").is_some(),
+        "舞台有片尾图标按钮"
+    );
+    let (x, y) = rt.find("player-mark-opening").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.7);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert!(rt.state.player_skip_sheet, "长按片头图标打开时长浮层");
+    for key in [
+        "player-skip-sheet",
+        "player-skip-close",
+        "player-opening-input",
+        "player-opening-apply",
+        "player-opening-auto",
+        "player-opening-off",
+        "player-opening-minus",
+        "player-opening-plus",
+        "player-ending-input",
+        "player-ending-apply",
+        "player-ending-auto",
+        "player-ending-off",
+        "player-ending-minus",
+        "player-ending-plus",
+        "player-skip-limit",
+    ] {
+        assert!(rt.find(key).is_some(), "时长浮层应有 {key}");
+    }
+    assert!(
+        rt.find("player-opening-preset-30").is_none(),
+        "1 秒演示片段没有 30 秒档位"
+    );
+    rt.click("player-opening-input");
+    rt.frame(0.1);
+    for ch in "00:00".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(ch.to_string()),
+            mods: Default::default(),
+        });
+        rt.frame(0.05);
+    }
+    assert_eq!(rt.state.skip_opening_input.text, "00:00");
+    rt.click("player-opening-apply");
+    rt.frame(0.1);
+    assert_eq!(rt.state.skip_opening, 0, "手填 00:00 关闭片头跳过");
+    rt.state.skip_opening_input = TextEdit::new("abc".to_owned());
+    rt.frame(0.05);
+    rt.click("player-opening-apply");
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-skip-error").is_some(),
+        "非法输入在浮层内给出错误提示"
+    );
+    rt.state.skip_opening_input = TextEdit::new(String::new());
+    rt.frame(0.05);
+    rt.click("player-opening-apply");
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.skip_opening,
+        pholix_playback::skip::AUTO_SKIP,
+        "留空应用恢复自动"
+    );
+    assert!(rt.find("player-skip-error").is_none(), "成功后清掉错误提示");
+    rt.click("player-ending-off");
+    rt.frame(0.1);
+    assert_eq!(rt.state.skip_ending, 0, "关闭片尾跳过");
+    rt.click("player-ending-auto");
+    rt.frame(0.1);
+    assert_eq!(rt.state.skip_ending, pholix_playback::skip::AUTO_SKIP);
+    assert!(rt.state.back(), "返回先收起时长浮层");
+    assert!(!rt.state.player_skip_sheet);
+    let (x, y) = rt.find("player-mark-ending").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.7);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    assert!(rt.state.player_skip_sheet, "长按片尾图标也能打开时长浮层");
+    rt.click("player-skip-close");
+    rt.frame(0.1);
+    assert!(!rt.state.player_skip_sheet);
 }
 
 #[test]
@@ -5343,6 +5506,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-opening-reset",
         "player-ending",
         "player-ending-reset",
+        "player-skip-custom",
     ] {
         assert!(rt.find(key).is_some(), "展开后 {key} 必须可定位");
     }

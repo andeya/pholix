@@ -108,6 +108,10 @@ impl AppState {
             cast_back: Screen::Settings,
             player_subtitle_style: false,
             player_danmaku_style: false,
+            player_skip_sheet: false,
+            skip_opening_input: TextEdit::default(),
+            skip_ending_input: TextEdit::default(),
+            player_skip_error: None,
             silence_gaps: Vec::new(),
             silence_scan_url: String::new(),
             silence_pending: None,
@@ -1173,6 +1177,10 @@ impl AppState {
         }
         // 叠在「更多设置」上的浮层是最上层：返回按栈顶到栈底依次收起，
         // 最后才收「更多设置」本身，再退出播放。
+        if self.screen == Screen::Player && self.player_skip_sheet {
+            self.player_skip_sheet = false;
+            return true;
+        }
         if self.screen == Screen::Player && self.player_danmaku_style {
             self.player_danmaku_style = false;
             return true;

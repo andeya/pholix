@@ -1424,6 +1424,16 @@ pub enum Tap {
     PlayerEnding,
     /// 片尾恢复自动。
     PlayerEndingReset,
+    /// 打开/收起片头片尾时长浮层（长按标记按钮或「更多设置」入口）。
+    PlayerSkipSheet,
+    /// 片头时长（秒）；`0` 表示关闭片头跳过。
+    PlayerOpeningDuration(u16),
+    /// 片尾时长（秒）；`0` 表示关闭片尾跳过。
+    PlayerEndingDuration(u16),
+    /// 片头时长浮层：应用手填的时长输入。
+    PlayerOpeningApply,
+    /// 片尾时长浮层：应用手填的时长输入。
+    PlayerEndingApply,
     /// 选集倒序/正序切换。
     PlayerRevSort,
     /// 倒序播放/正序播放切换。

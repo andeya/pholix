@@ -481,6 +481,14 @@ pub struct AppState {
     player_subtitle_style: bool,
     /// 播放页「弹幕样式」浮层是否展开。
     player_danmaku_style: bool,
+    /// 播放页「片头片尾时长」浮层是否展开。
+    player_skip_sheet: bool,
+    /// 片头时长浮层的手填输入（`mm:ss` 或秒；留空表示自动）。
+    skip_opening_input: TextEdit,
+    /// 片尾时长浮层的手填输入（`mm:ss` 或秒；留空表示自动）。
+    skip_ending_input: TextEdit,
+    /// 片头片尾时长浮层的校验错误。
+    player_skip_error: Option<String>,
     /// 跳过静音扫描出的静音段（秒，起止）。
     silence_gaps: Vec<(f64, f64)>,
     /// 已发起静音扫描的播放地址；同地址不重复扫。
@@ -1072,9 +1080,11 @@ struct DanmakuView {
 }
 
 /// 播放页片头/片尾按钮文案：手写值显示时长，自动模式显示「自动」。
-fn skip_label(label: &str, automatic: &str, value_ms: i64) -> String {
+fn skip_label(label: &str, automatic: &str, off: &str, value_ms: i64) -> String {
     if value_ms > 0 {
         format!("{label} {}", clock(value_ms as f64 / 1000.0))
+    } else if value_ms == 0 {
+        format!("{label} {off}")
     } else {
         automatic.to_owned()
     }
@@ -1670,6 +1680,15 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.screen = Screen::Player;
                 s.player_more = true;
                 s.player_danmaku_style = true;
+            }),
+            // 片头片尾时长浮层：自动/关闭、常用时长与 5 秒步进。
+            ("player-skip-sheet", |s: &mut AppState| {
+                demo_player_detail(s);
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_skip_sheet = true;
             }),
             // 选集浮层：底部抽屉 + 线路标签 + 剧集网格 + 范围分页（36 集两页）。
             ("picker", |s: &mut AppState| {

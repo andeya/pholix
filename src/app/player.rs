@@ -2,6 +2,53 @@
 
 use super::*;
 
+/// 手填时长的初始文本：手动值给 `mm:ss`，关闭给 `00:00`，自动留空。
+fn skip_input_text(value_ms: i64) -> String {
+    if value_ms > 0 {
+        clock(value_ms as f64 / 1000.0)
+    } else if value_ms == 0 {
+        "00:00".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// 解析手填时长：空串为自动（`Ok(None)`），`mm:ss`/`h:mm:ss`/纯秒数为秒数，其余报错。
+pub(crate) fn parse_skip_input(text: &str) -> Result<Option<u16>, ()> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let replaced = trimmed.replace('：', ":");
+    let normalized = replaced.trim_end_matches(['秒', 's', 'S']).trim();
+    let parts = normalized.split(':').collect::<Vec<_>>();
+    let seconds = match parts.as_slice() {
+        [single] => single.parse::<u32>().map_err(|_| ())?,
+        [minutes, secs] => {
+            let m = minutes.parse::<u32>().map_err(|_| ())?;
+            let s = secs.parse::<u32>().map_err(|_| ())?;
+            if s >= 60 {
+                return Err(());
+            }
+            m.checked_mul(60).and_then(|v| v.checked_add(s)).ok_or(())?
+        }
+        [hours, minutes, secs] => {
+            let h = hours.parse::<u32>().map_err(|_| ())?;
+            let m = minutes.parse::<u32>().map_err(|_| ())?;
+            let s = secs.parse::<u32>().map_err(|_| ())?;
+            if m >= 60 || s >= 60 {
+                return Err(());
+            }
+            h.checked_mul(3600)
+                .and_then(|v| v.checked_add(m * 60))
+                .and_then(|v| v.checked_add(s))
+                .ok_or(())?
+        }
+        _ => return Err(()),
+    };
+    u16::try_from(seconds).map(Some).map_err(|_| ())
+}
+
 impl AppState {
     /// 播放页错误层「重试」：优先重放失败前的请求，其次重新起播当前剧集/频道。
     pub(crate) fn player_retry(&mut self) -> bool {
@@ -264,6 +311,8 @@ impl AppState {
         self.history_scale = None;
         self.player_subtitle_style = false;
         self.player_danmaku_style = false;
+        self.player_skip_sheet = false;
+        self.player_skip_error = None;
         if self.detail.is_none() {
             self.rev_sort = false;
             self.rev_play = false;
@@ -754,17 +803,22 @@ impl AppState {
             return false;
         }
         if !pholix_playback::skip::can_set_opening(position_ms, duration_ms) {
-            self.subtitle_note = pholix_ui::t!("player.err_opening_position").to_owned();
+            let note = pholix_ui::t!("player.err_opening_position").to_owned();
+            self.subtitle_note = note.clone();
+            self.player_notice(note);
             return false;
         }
         self.skip_opening = position_ms;
+        self.skip_opening_input = TextEdit::new(skip_input_text(position_ms));
+        self.player_skip_error = None;
         self.persist_skip_values();
         let note = pholix_ui::tf!(
             "player.opening_set",
             ("time", &clock(position_ms as f64 / 1000.0))
         );
         self.push_log(note.clone());
-        self.subtitle_note = note;
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
         true
     }
     /// 把当前播放位置到片尾的时长设为片尾。
@@ -785,18 +839,23 @@ impl AppState {
             return false;
         }
         if !pholix_playback::skip::can_set_ending(position_ms, duration_ms) {
-            self.subtitle_note = pholix_ui::t!("player.err_ending_position").to_owned();
+            let note = pholix_ui::t!("player.err_ending_position").to_owned();
+            self.subtitle_note = note.clone();
+            self.player_notice(note);
             return false;
         }
         let ending = duration_ms - position_ms;
         self.skip_ending = ending;
+        self.skip_ending_input = TextEdit::new(skip_input_text(ending));
+        self.player_skip_error = None;
         self.persist_skip_values();
         let note = pholix_ui::tf!(
             "player.ending_set",
             ("time", &clock(ending as f64 / 1000.0))
         );
         self.push_log(note.clone());
-        self.subtitle_note = note;
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
         true
     }
     /// 片头恢复自动跳过。
@@ -805,9 +864,13 @@ impl AppState {
             return false;
         }
         self.skip_opening = pholix_playback::skip::AUTO_SKIP;
+        self.skip_opening_input = TextEdit::new(String::new());
+        self.player_skip_error = None;
         self.persist_skip_values();
-        self.push_log(pholix_ui::t!("player.opening_reset_done").to_owned());
-        self.subtitle_note = pholix_ui::t!("player.opening_reset_done").to_owned();
+        let note = pholix_ui::t!("player.opening_reset_done").to_owned();
+        self.push_log(note.clone());
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
         true
     }
     /// 片尾恢复自动跳过。
@@ -816,9 +879,158 @@ impl AppState {
             return false;
         }
         self.skip_ending = pholix_playback::skip::AUTO_SKIP;
+        self.skip_ending_input = TextEdit::new(String::new());
+        self.player_skip_error = None;
         self.persist_skip_values();
-        self.push_log(pholix_ui::t!("player.ending_reset_done").to_owned());
-        self.subtitle_note = pholix_ui::t!("player.ending_reset_done").to_owned();
+        let note = pholix_ui::t!("player.ending_reset_done").to_owned();
+        self.push_log(note.clone());
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
+        true
+    }
+    /// 片头片尾时长浮层开关。
+    pub(crate) fn toggle_player_skip_sheet(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let open = !self.player_skip_sheet;
+        self.player_skip_sheet = open;
+        if open {
+            self.player_info = false;
+            self.player_subtitle_style = false;
+            self.player_danmaku_style = false;
+            self.skip_opening_input = TextEdit::new(skip_input_text(self.skip_opening));
+            self.skip_ending_input = TextEdit::new(skip_input_text(self.skip_ending));
+            self.player_skip_error = None;
+        }
+        self.note_player_interaction();
+        true
+    }
+    /// 应用手填的片头时长：留空恢复自动、`mm:ss`/秒数写入时长、`0` 关闭。
+    pub(crate) fn apply_opening_input(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        match parse_skip_input(&self.skip_opening_input.text) {
+            Ok(None) => {
+                if !self.reset_opening() {
+                    return false;
+                }
+            }
+            Ok(Some(seconds)) => {
+                if !self.set_opening_duration(seconds) {
+                    return false;
+                }
+            }
+            Err(()) => {
+                let note = pholix_ui::t!("player.err_skip_format").to_owned();
+                self.subtitle_note = note.clone();
+                self.player_skip_error = Some(note.clone());
+                self.player_notice(note);
+                return false;
+            }
+        }
+        self.skip_opening_input = TextEdit::new(skip_input_text(self.skip_opening));
+        self.player_skip_error = None;
+        true
+    }
+    /// 应用手填的片尾时长：留空恢复自动、`mm:ss`/秒数写入时长、`0` 关闭。
+    pub(crate) fn apply_ending_input(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        match parse_skip_input(&self.skip_ending_input.text) {
+            Ok(None) => {
+                if !self.reset_ending() {
+                    return false;
+                }
+            }
+            Ok(Some(seconds)) => {
+                if !self.set_ending_duration(seconds) {
+                    return false;
+                }
+            }
+            Err(()) => {
+                let note = pholix_ui::t!("player.err_skip_format").to_owned();
+                self.subtitle_note = note.clone();
+                self.player_skip_error = Some(note.clone());
+                self.player_notice(note);
+                return false;
+            }
+        }
+        self.skip_ending_input = TextEdit::new(skip_input_text(self.skip_ending));
+        self.player_skip_error = None;
+        true
+    }
+    /// 当前媒体的总时长（毫秒）；未知时为 0。
+    fn media_duration_ms(&self) -> i64 {
+        self.media
+            .as_ref()
+            .and_then(|clip| clip.duration())
+            .map_or(0, |seconds| (seconds * 1000.0) as i64)
+    }
+    /// 写入片头时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过前 N 秒。
+    pub(crate) fn set_opening_duration(&mut self, seconds: u16) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        let duration = self.media_duration_ms();
+        let value = i64::from(seconds) * 1000;
+        let limit = pholix_playback::skip::op_ed_limit(duration);
+        if seconds > 0 && (value > limit || (duration > 0 && value >= duration)) {
+            let note = pholix_ui::t!("player.err_opening_duration").to_owned();
+            self.subtitle_note = note.clone();
+            self.player_skip_error = Some(note.clone());
+            self.player_notice(note);
+            return false;
+        }
+        self.skip_opening = value;
+        self.skip_opening_input = TextEdit::new(skip_input_text(value));
+        self.player_skip_error = None;
+        self.persist_skip_values();
+        let note = if seconds == 0 {
+            pholix_ui::t!("player.opening_off_done").to_owned()
+        } else {
+            pholix_ui::tf!(
+                "player.opening_duration_set",
+                ("time", &clock(f64::from(seconds)))
+            )
+        };
+        self.push_log(note.clone());
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
+        true
+    }
+    /// 写入片尾时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过末尾 N 秒。
+    pub(crate) fn set_ending_duration(&mut self, seconds: u16) -> bool {
+        if !self.can_record_history() {
+            return false;
+        }
+        let duration = self.media_duration_ms();
+        let value = i64::from(seconds) * 1000;
+        let limit = pholix_playback::skip::op_ed_limit(duration);
+        if seconds > 0 && (value > limit || (duration > 0 && value >= duration)) {
+            let note = pholix_ui::t!("player.err_ending_duration").to_owned();
+            self.subtitle_note = note.clone();
+            self.player_skip_error = Some(note.clone());
+            self.player_notice(note);
+            return false;
+        }
+        self.skip_ending = value;
+        self.skip_ending_input = TextEdit::new(skip_input_text(value));
+        self.player_skip_error = None;
+        self.persist_skip_values();
+        let note = if seconds == 0 {
+            pholix_ui::t!("player.ending_off_done").to_owned()
+        } else {
+            pholix_ui::tf!(
+                "player.ending_duration_set",
+                ("time", &clock(f64::from(seconds)))
+            )
+        };
+        self.push_log(note.clone());
+        self.subtitle_note = note.clone();
+        self.player_notice(note);
         true
     }
     /// 播放页切上/下一集并留在播放页；没有对应剧集时不动。
@@ -1319,6 +1531,7 @@ impl AppState {
             || self.player_info
             || self.player_subtitle_style
             || self.player_danmaku_style
+            || self.player_skip_sheet
             || self.player_sleep_minutes.is_some()
             || self.player_sleep_at.is_some()
             || self.player_sleep_remaining.is_some()
@@ -1332,6 +1545,8 @@ impl AppState {
         self.player_info = false;
         self.player_subtitle_style = false;
         self.player_danmaku_style = false;
+        self.player_skip_sheet = false;
+        self.player_skip_error = None;
         self.player_sleep_minutes = None;
         self.player_sleep_at = None;
         self.player_sleep_remaining = None;

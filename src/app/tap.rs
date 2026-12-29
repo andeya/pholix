@@ -318,7 +318,12 @@ impl AppState {
             pholix_ui::Tap::PlayerOpening
             | pholix_ui::Tap::PlayerOpeningReset
             | pholix_ui::Tap::PlayerEnding
-            | pholix_ui::Tap::PlayerEndingReset => self.tap_marks(tap),
+            | pholix_ui::Tap::PlayerEndingReset
+            | pholix_ui::Tap::PlayerSkipSheet
+            | pholix_ui::Tap::PlayerOpeningDuration(_)
+            | pholix_ui::Tap::PlayerEndingDuration(_)
+            | pholix_ui::Tap::PlayerOpeningApply
+            | pholix_ui::Tap::PlayerEndingApply => self.tap_marks(tap),
             pholix_ui::Tap::PlayerRetry => self.player_retry(),
             pholix_ui::Tap::PlayerSwitchSource => self.retry_source_fallback(),
             _ => self.tap_player_options(tap),
@@ -379,6 +384,11 @@ impl AppState {
             pholix_ui::Tap::PlayerOpeningReset => self.reset_opening(),
             pholix_ui::Tap::PlayerEnding => self.mark_ending(),
             pholix_ui::Tap::PlayerEndingReset => self.reset_ending(),
+            pholix_ui::Tap::PlayerSkipSheet => self.toggle_player_skip_sheet(),
+            pholix_ui::Tap::PlayerOpeningDuration(seconds) => self.set_opening_duration(seconds),
+            pholix_ui::Tap::PlayerEndingDuration(seconds) => self.set_ending_duration(seconds),
+            pholix_ui::Tap::PlayerOpeningApply => self.apply_opening_input(),
+            pholix_ui::Tap::PlayerEndingApply => self.apply_ending_input(),
             _ => false,
         }
     }
