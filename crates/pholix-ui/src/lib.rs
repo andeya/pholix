@@ -1342,6 +1342,14 @@ pub enum Tap {
     PlayerRotate,
     /// 播放页右上角锁屏：锁定后隐藏控件并忽略画面手势，只留解锁按钮。
     PlayerLock,
+    /// 播放页右上角：投屏当前剧集/频道。
+    PlayerCast,
+    /// 播放页右上角：播放信息浮层（开/关）。
+    PlayerInfo,
+    /// 播放页「更多设置」：直接选定画面比例（0 原始 / 1 填充 / 2 缩放）。
+    PlayerScaleMode(u8),
+    /// 播放页「更多设置」：定时关闭；`0` 关闭，其余为分钟数。
+    PlayerSleep(u16),
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。
@@ -1625,6 +1633,45 @@ pub fn field_box_state(input: El, theme: &Theme, focused: bool) -> El {
 #[must_use]
 pub fn tap_button(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
     plain_button(label, key, theme).on_press(theme.press(tap))
+}
+
+/// 分段选择里的一档：选中时实心主色、未选中时普通描边，用于画面比例、定时关闭这类
+/// 互斥但只有两三档的设置。
+#[must_use]
+pub fn tap_button_selected(
+    label: &str,
+    selected: bool,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let pal = theme.tv();
+    let (fill, border, color) = if selected {
+        (pal.primary, pal.primary, pal.on_primary)
+    } else {
+        (pal.fill_normal, pal.stroke_soft, pal.ink)
+    };
+    el().key(key)
+        .h(36.0)
+        .px(16.0)
+        .radius(tv::RADIUS_PILL)
+        .fill(fill)
+        .hover(if selected {
+            pal.primary.alpha(0.88)
+        } else {
+            pal.fill_hover
+        })
+        .border(1.0, border)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(tv::label_style())
+                .color(color)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
 }
 
 /// 破坏性操作按钮：危险色文字 + 普通描边，和主操作/普通按钮拉开层级。

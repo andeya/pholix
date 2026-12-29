@@ -980,35 +980,117 @@ impl AppState {
         }
         self.play_selected()
     }
-    /// 播放页右上角五角星：收藏/取消收藏当前播放的作品。
+    /// 播放页右上角五角星：收藏/取消收藏当前播放的作品，并以轻提示反馈。
     pub(crate) fn toggle_player_favorite(&mut self) -> bool {
         if self.player_from_live || self.history_key.is_empty() {
             return false;
         }
         let key = self.history_key.clone();
-        if let Some(detail) = self.detail.as_ref()
+        let toggled = if let Some(detail) = self.detail.as_ref()
             && pholix_core::browse::work_key(detail.vod()) == key
         {
             let vod = detail.vod().clone();
             let site = self.current_site.clone();
-            return self.toggle_vod_favorite(&vod, site.as_ref()).is_some();
-        }
-        let Some(record) = self.history_db.load(&key) else {
+            self.toggle_vod_favorite(&vod, site.as_ref())
+        } else {
+            let Some(record) = self.history_db.load(&key) else {
+                return false;
+            };
+            let vod = pholix_core::model::Vod {
+                vod_id: record.vod_id.clone().unwrap_or_default(),
+                vod_name: record.vod_name.clone().unwrap_or_default(),
+                vod_pic: record.vod_pic.clone().unwrap_or_default(),
+                vod_year: record.vod_year.clone().unwrap_or_default(),
+                type_name: record.type_name.clone().unwrap_or_default(),
+                ..pholix_core::model::Vod::default()
+            };
+            if vod.vod_id.is_empty() || vod.vod_name.is_empty() {
+                return false;
+            }
+            let site = self.current_site.clone();
+            self.toggle_vod_favorite(&vod, site.as_ref())
+        };
+        let Some(favorite) = toggled else {
             return false;
         };
-        let vod = pholix_core::model::Vod {
-            vod_id: record.vod_id.clone().unwrap_or_default(),
-            vod_name: record.vod_name.clone().unwrap_or_default(),
-            vod_pic: record.vod_pic.clone().unwrap_or_default(),
-            vod_year: record.vod_year.clone().unwrap_or_default(),
-            type_name: record.type_name.clone().unwrap_or_default(),
-            ..pholix_core::model::Vod::default()
-        };
-        if vod.vod_id.is_empty() || vod.vod_name.is_empty() {
+        self.player_notice(if favorite {
+            pholix_ui::t!("player.favorite_added")
+        } else {
+            pholix_ui::t!("player.favorite_removed")
+        });
+        true
+    }
+    /// 播放信息浮层开关（ ``）。
+    pub(crate) fn toggle_player_info(&mut self) -> bool {
+        if self.screen != Screen::Player {
             return false;
         }
-        let site = self.current_site.clone();
-        self.toggle_vod_favorite(&vod, site.as_ref()).is_some()
+        self.player_info = !self.player_info;
+        self.note_player_interaction();
+        true
+    }
+    /// 播放页轻提示：下一帧起算，1.8 秒后自动消失。
+    pub(crate) fn player_notice(&mut self, text: impl Into<String>) {
+        self.player_notice = Some(PlayerNotice {
+            text: text.into(),
+            until: None,
+        });
+    }
+    /// 定时关闭：`0` 取消，其余为分钟数；从下一帧起倒计时，到期暂停（ ``）。
+    pub(crate) fn set_player_sleep(&mut self, minutes: u16) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        self.note_player_interaction();
+        if minutes == 0 {
+            if self.player_sleep_minutes.take().is_none() {
+                return false;
+            }
+            self.player_sleep_at = None;
+            self.player_sleep_remaining = None;
+            self.player_notice(pholix_ui::t!("player.sleep_off_notice"));
+        } else {
+            self.player_sleep_minutes = Some(minutes);
+            self.player_sleep_at = None;
+            self.player_sleep_remaining = Some(u64::from(minutes) * 60);
+            self.player_notice(pholix_ui::tf!(
+                "player.sleep_started",
+                ("minutes", &minutes)
+            ));
+        }
+        true
+    }
+    /// 每帧推进轻提示与定时关闭倒计时；到期暂停播放。返回状态是否变化。
+    pub(crate) fn tick_player_overlays(&mut self, now: f64) -> bool {
+        let mut dirty = false;
+        if let Some(notice) = self.player_notice.as_mut() {
+            let until = *notice.until.get_or_insert(now + 1.8);
+            if now >= until {
+                self.player_notice = None;
+                dirty = true;
+            }
+        }
+        if let Some(minutes) = self.player_sleep_minutes {
+            let at = *self
+                .player_sleep_at
+                .get_or_insert(now + f64::from(minutes) * 60.0);
+            let remaining = (at - now).max(0.0).ceil() as u64;
+            if self.player_sleep_remaining != Some(remaining) {
+                self.player_sleep_remaining = Some(remaining);
+                dirty = true;
+            }
+            if now >= at {
+                self.player_sleep_minutes = None;
+                self.player_sleep_at = None;
+                self.player_sleep_remaining = None;
+                if let Some(clip) = self.media.as_ref() {
+                    clip.pause();
+                }
+                self.player_notice(pholix_ui::t!("player.sleep_done"));
+                dirty = true;
+            }
+        }
+        dirty
     }
     /// 播放页锁屏：锁定后隐藏控件并忽略画面手势，只留右上角解锁按钮。
     pub(crate) fn toggle_player_lock(&mut self, tx: &mut Tx) -> bool {
@@ -1061,13 +1143,23 @@ impl AppState {
             || self.player_rotation != 0
             || self.player_landscape.is_some()
             || self.drag_axis.is_some()
-            || self.seek_preview.is_some();
+            || self.seek_preview.is_some()
+            || self.player_info
+            || self.player_sleep_minutes.is_some()
+            || self.player_sleep_at.is_some()
+            || self.player_sleep_remaining.is_some()
+            || self.player_notice.is_some();
         self.player_locked = false;
         self.player_speed_hold = None;
         self.player_brightness = 1.0;
         self.player_rotation = 0;
         self.drag_axis = None;
         self.seek_preview = None;
+        self.player_info = false;
+        self.player_sleep_minutes = None;
+        self.player_sleep_at = None;
+        self.player_sleep_remaining = None;
+        self.player_notice = None;
         if self.player_landscape.take().is_some() {
             restore_system_orientation(tx);
         }

@@ -1242,6 +1242,29 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
     if state.player_locked {
         return None;
     }
+    if let Some(notice) = state.player_notice.as_ref()
+        && state.drag_axis.is_none()
+        && state.player_speed_hold.is_none()
+    {
+        return Some(
+            el().key("player-hud-notice")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .center()
+                .child(
+                    text(notice.text.clone())
+                        .key("player-hud-notice-text")
+                        .px(18.0)
+                        .py(10.0)
+                        .radius(pholix_ui::tv::RADIUS_SHEET)
+                        .fill(Color::BLACK.alpha(0.72))
+                        .border(1.0, Color::WHITE.alpha(0.16))
+                        .font(pholix_ui::tv::section_style())
+                        .color(Color::WHITE),
+                ),
+        );
+    }
     let (key, title, level) = if state.player_speed_hold.is_some() {
         (
             "player-hud-speed",
@@ -1669,6 +1692,42 @@ fn stage_icon_button_el(
         .label(label.to_owned())
         .child(icon)
         .on_press(theme.press(tap))
+}
+/// 投屏图标：一台显示器（外框 + 底座），对应顶栏的 cast 按钮。
+fn cast_icon() -> El {
+    el().w(18.0)
+        .h(18.0)
+        .child(
+            el().absolute(1.0, 3.0)
+                .w(16.0)
+                .h(11.0)
+                .radius(2.0)
+                .border(2.0, Color::WHITE),
+        )
+        .child(
+            el().absolute(5.0, 15.0)
+                .w(8.0)
+                .h(2.0)
+                .radius(1.0)
+                .fill(Color::WHITE),
+        )
+}
+/// 设置面板里的只读信息胶囊（解码方式、倒计时），不可点。
+fn info_chip(label: &str, key: &str, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .h(44.0)
+        .px(16.0)
+        .radius(pholix_ui::tv::RADIUS_PILL)
+        .fill(pal.fill_normal)
+        .border(1.0, pal.stroke_soft)
+        .center()
+        .child(
+            text(label.to_owned())
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink_muted)
+                .max_lines(1),
+        )
 }
 /// 锁屏图标：锁体 + 锁梁；解锁时锁梁右移抬起。
 fn lock_icon(locked: bool) -> El {
@@ -2458,13 +2517,24 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             &theme,
             pholix_ui::Tap::PlayerDanmakuSearch,
         ));
+        for (mode, label) in [
+            (0, pholix_ui::t!("player.scale_fit_short")),
+            (1, pholix_ui::t!("player.scale_fill_short")),
+            (2, pholix_ui::t!("player.scale_zoom_short")),
+        ] {
+            picture_controls = picture_controls.child(
+                pholix_ui::tap_button_selected(
+                    label,
+                    state.scale_mode() == mode,
+                    format!("player-scale-{mode}"),
+                    &theme,
+                    pholix_ui::Tap::PlayerScaleMode(mode),
+                )
+                .h(44.0),
+            );
+        }
         picture_controls = picture_controls
-            .child(player_chip(
-                scale_label(state.scale_mode()),
-                "player-scale-toggle",
-                &theme,
-                pholix_ui::Tap::PlayerScale,
-            ))
+            .child(info_chip(&decode_label(clip), "player-decode-info", &theme))
             .child(player_chip(
                 pholix_ui::t!("player.slower"),
                 "player-slower",
@@ -2630,6 +2700,48 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 el()
             },
         );
+    // 定时关闭（ ``）：关 / 15 / 30 / 60 分钟互斥，选中后显示倒计时。
+    let mut timer_controls = row()
+        .key("player-timer-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(pholix_ui::t!("player.sleep"))
+                .key("player-sleep-label")
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink),
+        )
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.sleep_off"),
+                state.player_sleep_minutes.is_none(),
+                "player-sleep-off".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerSleep(0),
+            )
+            .h(44.0),
+        );
+    for minutes in [15u16, 30, 60] {
+        timer_controls = timer_controls.child(
+            pholix_ui::tap_button_selected(
+                &pholix_ui::tf!("player.sleep_minutes", ("minutes", &minutes)),
+                state.player_sleep_minutes == Some(minutes),
+                format!("player-sleep-{minutes}"),
+                &theme,
+                pholix_ui::Tap::PlayerSleep(minutes),
+            )
+            .h(44.0),
+        );
+    }
+    if let Some(remaining) = state.player_sleep_remaining {
+        timer_controls = timer_controls.child(info_chip(
+            &pholix_ui::tf!("player.sleep_remaining", ("time", &clock(remaining as f64))),
+            "player-sleep-remaining",
+            &theme,
+        ));
+    }
     // 底部控制坞：进度 → 主播放键 → 快捷开关 → 选集/线路 → 更多；
     // 高级项只在「更多设置」里展开，首屏保持清晰。
     // 桌面（非手机底部导航、非电视遥控）展开「更多设置」时，用整屏上滑抽屉承载三组设置，
@@ -2659,7 +2771,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .child(more_group(
                     "player-group-playback",
                     pholix_ui::t!("player.group_playback"),
-                    vec![skip_controls, frame_controls],
+                    vec![skip_controls, frame_controls, timer_controls],
                     pal,
                 )),
         )
@@ -2829,6 +2941,23 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     }
     if state.player_controls_visible && !state.player_locked {
         let mut actions = row().key("player-top-actions").items_center().gap(8.0);
+        actions = actions
+            .child(stage_icon_button_el(
+                pholix_ui::t!("cast.title"),
+                cast_icon(),
+                "player-cast",
+                &theme,
+                pholix_ui::Tap::PlayerCast,
+            ))
+            .child(stage_icon_button_el(
+                pholix_ui::t!("player.info"),
+                text("i")
+                    .font(rune::TextStyle::new(17.0, 800.0))
+                    .color(Color::WHITE),
+                "player-info",
+                &theme,
+                pholix_ui::Tap::PlayerInfo,
+            ));
         if !state.player_from_live && !state.history_key.is_empty() {
             actions = actions.child(stage_icon_button(
                 if state.player_favorite {
@@ -2926,10 +3055,154 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     if more_drawer && let Some(groups) = more_groups.take() {
         page = page.child(player_more_drawer(state, &theme, &title, groups));
     }
+    if state.player_info {
+        page = page.child(player_info_sheet(state, clip, &theme));
+    }
     page
 }
 
 /// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
+/// 「画面与声音」里的解码信息：Rune 自动优先硬解，这里只报分辨率与策略。
+fn decode_label(clip: &Player) -> String {
+    let size = clip.natural_size().map_or_else(
+        || "—".to_owned(),
+        |(width, height)| format!("{width} × {height}"),
+    );
+    format!("{size} · {}", pholix_ui::t!("player.decode_auto"))
+}
+
+/// 播放信息浮层（ ``）：片名、来源、分辨率、音轨、比例、倍速与播放地址。
+fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let title = if state.player_artist.is_empty() {
+        state.player_title.clone()
+    } else {
+        format!("{} · {}", state.player_title, state.player_artist)
+    };
+    let sound = match clip.has_sound() {
+        Some(true) => pholix_ui::t!("player.audio_yes"),
+        Some(false) => pholix_ui::t!("player.audio_no"),
+        None => "—",
+    }
+    .to_owned();
+    let work = state
+        .detail
+        .as_ref()
+        .map(|detail| {
+            let vod = detail.vod();
+            [vod.vod_year.as_str(), vod.type_name.as_str()]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .filter(|work| !work.is_empty());
+    let mut rows: Vec<(&str, &str, String)> =
+        vec![("title", pholix_ui::t!("player.info_title"), title)];
+    if let Some(site) = state.current_site.as_ref() {
+        rows.push(("site", pholix_ui::t!("player.info_site"), site.name.clone()));
+    }
+    if let Some(work) = work {
+        rows.push(("work", pholix_ui::t!("player.info_work"), work));
+    }
+    rows.push((
+        "resolution",
+        pholix_ui::t!("player.info_resolution"),
+        clip.natural_size().map_or_else(
+            || "—".to_owned(),
+            |(width, height)| format!("{width} × {height}"),
+        ),
+    ));
+    rows.push(("audio", pholix_ui::t!("player.info_audio"), sound));
+    rows.push((
+        "scale",
+        pholix_ui::t!("player.info_scale"),
+        scale_label(state.scale_mode()).to_owned(),
+    ));
+    rows.push((
+        "rate",
+        pholix_ui::t!("player.info_rate"),
+        rate_label(clip.rate()).to_owned(),
+    ));
+    if !state.episode_url.is_empty() {
+        rows.push((
+            "url",
+            pholix_ui::t!("player.info_url"),
+            state.episode_url.clone(),
+        ));
+    }
+    let mut body = col()
+        .key("player-info-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .scroll(rune::ScrollSpec::default());
+    for (id, label, value) in rows {
+        body = body.child(info_row(id, label, &value, pal));
+    }
+    col()
+        .key("player-info-sheet")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(pal.screen)
+        .px(24.0)
+        .pt(16.0)
+        .pb(20.0)
+        .gap(14.0)
+        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("player-info-header")
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(stage_button(
+                    &format!("← {}", pholix_ui::t!("player.info_close")),
+                    "player-info-close",
+                    theme,
+                    pholix_ui::Tap::PlayerInfo,
+                    StageTone::Glass,
+                ))
+                .child(
+                    text(pholix_ui::t!("player.info"))
+                        .key("player-info-title")
+                        .font(pholix_ui::tv::section_style())
+                        .color(pal.ink),
+                ),
+        )
+        .child(body)
+}
+
+/// 播放信息的一行：左侧灰标签、右侧内容。
+fn info_row(id: &str, label: &str, value: &str, pal: pholix_ui::tv::Palette) -> El {
+    row()
+        .key(format!("player-info-{id}"))
+        .w_full()
+        .items_start()
+        .gap(16.0)
+        .child(
+            text(label.to_owned())
+                .w(120.0)
+                .font(pholix_ui::tv::badge_style())
+                .color(pal.ink_muted),
+        )
+        .child(
+            text(value.to_owned())
+                .grow(1.0)
+                .min_w(0.0)
+                .max_lines(3)
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink),
+        )
+}
+
 fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, groups: El) -> El {
     let pal = theme.tv();
     let pad = pholix_ui::tv::PAGE_PAD;

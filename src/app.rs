@@ -465,6 +465,17 @@ pub struct AppState {
     live_wait_started: i64,
     /// 播放页高级设置面板是否展开；默认只显示常用控制，避免首屏控件堆叠。
     player_more: bool,
+    /// 播放页「播放信息」浮层是否展开（ ``）。
+    player_info: bool,
+    /// 定时关闭：分钟数与到期时刻（秒）；到期暂停并清空（ ``）。
+    player_sleep_minutes: Option<u16>,
+    player_sleep_at: Option<f64>,
+    /// 定时关闭剩余秒数，每帧刷新供设置面板显示倒计时。
+    player_sleep_remaining: Option<u64>,
+    /// 播放页轻提示（收藏结果、定时设置等）。
+    player_notice: Option<PlayerNotice>,
+    /// 投屏页返回目标：从播放页进入回播放页，从设置页进入回设置页。
+    cast_back: Screen,
     /// 电视遥控菜单的光标；`None` 表示菜单收起。
     player_remote_menu: Option<usize>,
     /// 分享页/播放页嗅探的在途请求（HTML → 真实媒体地址）。
@@ -687,6 +698,13 @@ pub(crate) struct DialogRequest {
     options: String,
     reply: Option<std::sync::mpsc::Sender<Option<String>>>,
     session: Option<DialogSession>,
+}
+
+/// 播放页轻提示：文案与过期时刻（秒）；时刻在下一帧 poll 时按「现在」起算。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlayerNotice {
+    pub(crate) text: String,
+    pub(crate) until: Option<f64>,
 }
 
 /// 播放页拖动方向：一次手势只认一个轴（水平快进/快退，左半屏亮度，右半屏音量）。

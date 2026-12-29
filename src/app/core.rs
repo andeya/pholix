@@ -1315,19 +1315,26 @@ impl AppState {
             SettingsAction::License => {
                 self.screen = Screen::License;
             }
-            SettingsAction::Cast => {
-                self.screen = Screen::Cast;
-                self.cast.searching = true;
-                self.cast.status.clear();
-                self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
-                self.start_cast_poll();
-            }
+            SettingsAction::Cast => self.open_cast(),
             _ => {
                 self.check_update(true);
             }
         }
     }
 
+    /// 打开投屏页并搜索局域网设备；从播放页进入时返回播放页，从设置页进入回设置页。
+    pub(crate) fn open_cast(&mut self) {
+        self.cast_back = if self.screen == Screen::Player {
+            Screen::Player
+        } else {
+            Screen::Settings
+        };
+        self.screen = Screen::Cast;
+        self.cast.searching = true;
+        self.cast.status.clear();
+        self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));
+        self.start_cast_poll();
+    }
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn cast_url(&mut self) -> String {
         self.episode_url.clone()

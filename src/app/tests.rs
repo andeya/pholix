@@ -5285,7 +5285,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-share",
         "player-audio-effect",
         "player-subtitle-track",
-        "player-scale-toggle",
+        "player-scale-2",
         "player-slower",
         "player-faster",
     ] {
@@ -5325,7 +5325,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-volume",
         "player-subtitle-track",
         "player-audio-effect",
-        "player-scale-toggle",
+        "player-scale-2",
         "player-slower",
         "player-faster",
         "player-share",
@@ -10635,6 +10635,7 @@ fn player_topbar_favorite_toggles_the_current_work() {
             .as_ref()
             .is_some_and(DetailState::is_favorite)
     );
+    assert!(rt.find("player-hud-notice").is_some(), "收藏后弹出轻提示");
     rt.click("player-favorite");
     rt.frame(0.2);
     assert!(!rt.state.history_db.is_favorite(&key), "再点取消收藏");
@@ -10780,4 +10781,103 @@ fn home_shelf_card_shows_year_star_and_long_press_searches() {
         Some("货架电影"),
         "搜索关键词是该片片名"
     );
+}
+
+#[test]
+fn player_topbar_cast_and_info_open_their_layers() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-info");
+    rt.frame(0.1);
+    assert!(rt.state.player_info);
+    assert!(rt.find("player-info-sheet").is_some(), "播放信息浮层打开");
+    assert!(rt.find("player-info-rows").is_some());
+    assert!(rt.find("player-info-close").is_some());
+    assert!(rt.state.back(), "返回先收起播放信息");
+    assert!(!rt.state.player_info);
+    rt.click("player-cast");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Cast, "顶栏投屏按钮进入投屏页");
+    assert_eq!(rt.state.cast_back, Screen::Player, "从播放页进入回播放页");
+    assert!(rt.state.back());
+    assert_eq!(rt.state.screen, Screen::Player, "投屏页返回播放页");
+}
+
+#[test]
+fn sleep_timer_pauses_playback_when_it_expires() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    rt.click("player-sleep-30");
+    rt.frame(0.1);
+    assert_eq!(rt.state.player_sleep_minutes, Some(30));
+    assert!(
+        rt.find("player-sleep-remaining").is_some(),
+        "设定后显示倒计时"
+    );
+    assert!(rt.find("player-hud-notice").is_some(), "设定后弹出提示");
+    rt.click("player-sleep-off");
+    rt.frame(0.1);
+    assert_eq!(rt.state.player_sleep_minutes, None, "可取消定时");
+    rt.state.set_player_sleep(1);
+    rt.frame(2.0);
+    assert!(
+        rt.state
+            .media
+            .as_ref()
+            .is_some_and(rune::Player::is_playing)
+    );
+    rt.frame(60.0);
+    assert_eq!(rt.state.player_sleep_minutes, None, "到期清掉定时");
+    assert!(
+        !rt.state
+            .media
+            .as_ref()
+            .is_some_and(rune::Player::is_playing),
+        "到期暂停播放"
+    );
+    rt.frame(2.0);
+    assert!(rt.find("player-hud-notice").is_none(), "提示自动消失");
+}
+
+#[test]
+fn picture_settings_offer_scale_segments_and_decode_info() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    for key in [
+        "player-scale-0",
+        "player-scale-1",
+        "player-scale-2",
+        "player-decode-info",
+        "player-sleep-label",
+    ] {
+        assert!(rt.find(key).is_some(), "更多设置里应有 {key}");
+    }
+    rt.click("player-scale-1");
+    rt.frame(0.1);
+    assert_eq!(rt.state.scale_mode(), 1, "分段按钮直接选定画面比例");
+    rt.click("player-scale-0");
+    rt.frame(0.1);
+    assert_eq!(rt.state.scale_mode(), 0);
 }

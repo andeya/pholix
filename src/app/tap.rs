@@ -407,6 +407,13 @@ impl AppState {
                 true
             }
             pholix_ui::Tap::PlayerFavorite => self.toggle_player_favorite(),
+            pholix_ui::Tap::PlayerCast => {
+                self.open_cast();
+                true
+            }
+            pholix_ui::Tap::PlayerInfo => self.toggle_player_info(),
+            pholix_ui::Tap::PlayerScaleMode(mode) => self.set_scale(mode),
+            pholix_ui::Tap::PlayerSleep(minutes) => self.set_player_sleep(minutes),
             _ => false,
         }
     }

@@ -100,6 +100,12 @@ impl AppState {
             player_from_live: false,
             live_wait_started: 0,
             player_more: false,
+            player_info: false,
+            player_sleep_minutes: None,
+            player_sleep_at: None,
+            player_sleep_remaining: None,
+            player_notice: None,
+            cast_back: Screen::Settings,
             player_remote_menu: None,
             sniff_pending: None,
             sniff_resume: None,
@@ -1165,6 +1171,11 @@ impl AppState {
             self.player_more = false;
             return true;
         }
+        // 播放信息浮层同理：返回先收起。
+        if self.screen == Screen::Player && self.player_info {
+            self.player_info = false;
+            return true;
+        }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {
             return true;
         }
@@ -1219,7 +1230,8 @@ impl AppState {
             Screen::Browse => Screen::Home,
             Screen::List => Screen::Browse,
             Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::List),
-            Screen::Cast | Screen::License => Screen::Settings,
+            Screen::Cast => std::mem::replace(&mut self.cast_back, Screen::Settings),
+            Screen::License => Screen::Settings,
             Screen::Epg => Screen::Live,
             Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
             _ => Screen::Home,
