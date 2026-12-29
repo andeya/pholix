@@ -50,7 +50,7 @@ pholix-jar   ───── (字节码/资源包)
 pholix-server ──── core, jar, net, ocr    (网页遥控/上传/代理/调试)
 pholix-remote ──── core, server, net      (遥控协议与状态)
 pholix-youtube ─── decode, playback       (SABR 会话、提取、传输)
-pholix-ui   ───── rune, rune-kit          (Theme/原语/响应式/通用播放器控制坞)
+pholix-ui   ───── rune, rune-kit          (Theme/原语/响应式/通用播放器组件：控制坞/顶栏/HUD)
 pholix-webview ── (trait + HasWindowHandle 适配)
 pholix-platform ─ core, net, webview, audio, playback (宿主能力：播放/音频/更新/通知/JNI)
 ```
