@@ -1,10 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 //! JS 爬虫运行时（rquickjs 宿主）。
 //!
-//! 目标是对齐的 `quickjs` 插件协议；当前先提供最小可用的执行内核：
-//! 同步求值、JSON 结果、按名字调用全局函数，以及 `console.log` 捕获。
-//! HTTP/`req`、`base64`、Web `crypto` 等宿主 API 见的待实现列表。
-//! wasm 目标不编译本 crate（浏览器侧应使用 Web Worker，见）。
+//! 提供插件执行内核：同步求值、JSON 结果、按名字调用全局函数、`console.log` 捕获，
+//! 以及 HTTP/`req`、`base64`、Web `crypto` 等宿主 API。
+//! wasm 目标不编译本 crate（浏览器侧应使用 Web Worker）。
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

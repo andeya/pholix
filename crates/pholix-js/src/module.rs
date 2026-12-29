@@ -1,6 +1,6 @@
-//! ES 模块加载：内嵌的 `js/lib` 资产、`catvod:host` 虚拟模块与 http(s) 插件。
+//! ES 模块加载：内嵌资产、`catvod:host` 虚拟模块与 http(s) 插件。
 //!
-//! 解析规则对齐 ``：`catvod` 固定映射到
+//! 解析规则：`catvod` 固定映射到
 //! `assets://js/lib/catvod.js`，其它名字按 URI 相对解析。
 
 use std::cell::RefCell;
@@ -35,7 +35,7 @@ const ASSETS: &[(&str, &str)] = &[
     ),
 ];
 
-/// 内嵌的资产：去掉 `assets://` 的路径（如 `js/lib/catvod.js`）与源码。
+/// 内嵌的 `js/lib` 资产：去掉 `assets://` 的路径（如 `js/lib/catvod.js`）与源码。
 ///
 /// 本地 HTTP 服务的静态资源路由用它响应 `assets://` 改写后的请求。
 pub fn embedded_assets() -> impl Iterator<Item = (&'static str, &'static str)> {

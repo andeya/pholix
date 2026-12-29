@@ -17,12 +17,12 @@ use sha2::Sha256;
 
 /// 源码大小上限。
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
-/// 保留的版本数（的 8）。
+/// 保留的版本数（8）。
 const MAX_VERSIONS: usize = 8;
 /// 版本 id 长度（43 位 base64url 无填充的 SHA-256）。
 const VERSION_ID_LEN: usize = 43;
 
-/// 源码操作错误；`Display` 为的错误文案。
+/// 源码操作错误；`Display` 为错误文案。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
     /// 超过 2 MiB（`Source exceeds 2 MiB`）。

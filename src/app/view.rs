@@ -942,7 +942,7 @@ pub(super) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64)
     }
     lanes
 }
-/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32；加粗时字重 800（ ``）。
+/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32；加粗时字重 800。
 pub(super) fn danmaku_style(
     size: f32,
     scale: u8,
@@ -1139,7 +1139,7 @@ pub(super) fn scrub_line(time: f64, duration: Option<f64>, live: bool) -> String
     }
     format!("{} {bar} {}", clock(time), clock(duration))
 }
-/// 画面手势（ ``）：左右拖动快退/快进，左半屏上下滑调亮度，
+/// 画面手势：左右拖动快退/快进，左半屏上下滑调亮度，
 /// 右半屏上下滑调音量；锁屏时全部忽略。
 fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     if state.screen != Screen::Player || state.player_locked {
@@ -1211,7 +1211,7 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         }
     }
 }
-/// 长按画面加速：按住期间临时切到 2x，松手恢复原倍速（ ``）。
+/// 长按画面加速：按住期间临时切到 2x，松手恢复原倍速。
 fn player_speed_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     if state.screen != Screen::Player || state.player_locked {
         return;
@@ -1402,7 +1402,7 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         }
     }
 }
-/// 字幕字号百分比到 Rune 文本样式；的缩放档位。
+/// 字幕字号百分比到 Rune 文本样式（缩放档位）。
 ///
 /// `family` 为已注册的外部字体族名；`None` 用内置字体。
 pub(super) fn subtitle_style(size: u8, family: Option<&str>) -> TextStyle {
@@ -2815,7 +2815,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 el()
             },
         );
-    // 倍速（ ``）：滑杆 0.1–5.0 连续调 + 常用档位直选 + 长按倍速档位。
+    // 倍速：滑杆 0.1–5.0 连续调 + 常用档位直选 + 长按倍速档位。
     let rate = clip.rate();
     let mut speed_controls = row()
         .key("player-speed-controls")
@@ -2869,7 +2869,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             .h(36.0),
         );
     }
-    // 定时关闭（ ``）：关 / 15 / 30 / 60 分钟互斥，选中后显示倒计时。
+    // 定时关闭：关 / 15 / 30 / 60 分钟互斥，选中后显示倒计时。
     let mut timer_controls = row()
         .key("player-timer-controls")
         .flex_wrap()
@@ -3258,7 +3258,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
 }
 
 /// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
-/// 字幕文字颜色档位 → 颜色（0 白、1 黄、2 绿、3 蓝，`` 色板）。
+/// 字幕文字颜色档位 → 颜色（0 白、1 黄、2 绿、3 蓝，色板）。
 pub(super) fn subtitle_text_color(index: u8) -> Color {
     match index {
         1 => Color::srgb_u8(0xff, 0xe0, 0x82),
@@ -3269,7 +3269,7 @@ pub(super) fn subtitle_text_color(index: u8) -> Color {
 }
 
 /// 字幕节点：文字 + 边线（描边/阴影）+ 可选半透明深色背景条。
-/// `edge` 对齐 `` 的边线档位：0 无、1 描边、2 阴影、3 描边+阴影。
+/// `edge` 是边线档位：0 无、1 描边、2 阴影、3 描边+阴影。
 fn subtitle_element(
     text_value: &str,
     style: rune::TextStyle,
@@ -3299,7 +3299,7 @@ fn subtitle_element(
     }
 }
 
-/// 字幕样式浮层（ ``）：字号、位置、颜色、背景与当前字体。
+/// 字幕样式浮层：字号、位置、颜色、背景与当前字体。
 fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let mut body = col()
@@ -3557,7 +3557,7 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
         .child(body)
 }
 
-/// 弹幕样式浮层（对齐 ``）：字号、不透明度、屏显时长、显示范围、边线与加粗。
+/// 弹幕样式浮层：字号、不透明度、屏显时长、显示范围、边线与加粗。
 fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let mut body = col()
@@ -3782,7 +3782,7 @@ fn decode_label(clip: &Player) -> String {
     format!("{size} · {}", pholix_ui::t!("player.decode_auto"))
 }
 
-/// 播放信息浮层（ ``）：片名、来源、分辨率、音轨、比例、倍速与播放地址。
+/// 播放信息浮层：片名、来源、分辨率、音轨、比例、倍速与播放地址。
 fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let title = if state.player_artist.is_empty() {

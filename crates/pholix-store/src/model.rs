@@ -18,7 +18,7 @@ pub struct KeepRecord {
     pub site_key: Option<String>,
     /// 来源站点内的影片 id。
     pub vod_id: Option<String>,
-    /// 影片年份。
+    /// 影片年份（历史/收藏搜索用；收藏表没有这一列，落在 pholix 的 WorkMeta 表）。
     pub vod_year: Option<String>,
     /// 影片类别（如「电影」「国产动漫」；搜索用，同上）。
     pub type_name: Option<String>,
@@ -91,7 +91,7 @@ pub struct DeviceRecord {
 
 /// `History`：播放历史。
 ///
-/// 默认值与构造函数一致：`speed = 1.0`，`scale = -1`（未设置）。
+/// 默认值与 `History` 构造函数一致：`speed = 1.0`，`scale = -1`（未设置）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HistoryRecord {
@@ -117,7 +117,7 @@ pub struct HistoryRecord {
     pub site_key: Option<String>,
     /// 来源站点内的影片 id。
     pub vod_id: Option<String>,
-    /// 影片年份。
+    /// 影片年份（历史/收藏搜索用；历史表没有这一列，落在 pholix 的 WorkMeta 表）。
     pub vod_year: Option<String>,
     /// 影片类别（如「电影」「国产动漫」；搜索用，同上）。
     pub type_name: Option<String>,

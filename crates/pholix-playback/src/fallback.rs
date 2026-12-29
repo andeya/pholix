@@ -1,6 +1,6 @@
 //! 线路/源回退与验证重试策略。
 //!
-//! 对应中不依赖
+//! 不依赖
 //! 网络、数据库和宿主 UI 的决策部分。搜索请求、源切换动画和播放器调用由调用方执行。
 
 use std::collections::BTreeSet;
@@ -44,7 +44,7 @@ impl FallbackState {
         !self.sources.is_empty()
     }
 
-    /// 当前选中线路下标；没有选中时回退到 0，与一致。
+    /// 当前选中线路下标；没有选中时回退到 0。
     #[must_use]
     pub fn flag_position(&self) -> usize {
         self.flags
@@ -78,7 +78,7 @@ impl FallbackState {
 
     /// 下一条可用线路；从当前线路之后开始，选中并返回它。
     ///
-    /// 对应。只跳过缺的空线路；
+    /// 只跳过空线路；
     /// 这里同时跳过所有空剧集线路，避免宿主把空线路当成可播放结果。
     pub fn next_line(&mut self) -> Option<Flag> {
         let start = self.flag_position() + 1;
@@ -152,7 +152,7 @@ impl FallbackState {
         Some(item)
     }
 
-    /// 中与回退相关的部分。
+    /// 重置中与回退相关的部分。
     pub fn reset(&mut self) {
         self.flags.clear();
         self.sources.clear();

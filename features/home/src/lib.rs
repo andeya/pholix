@@ -80,7 +80,7 @@ pub struct HomeState {
 impl HomeState {
     #[must_use]
     pub fn new(sites: Vec<Site>) -> Self {
-        // TV 首页同样跳过 `hide == 1` 的站点（``）。
+        // 首页同样跳过 `hide == 1` 的站点。
         let sites: Vec<Site> = sites
             .into_iter()
             .filter(|site| site.hide != Some(1))
@@ -131,7 +131,7 @@ impl HomeState {
         self.logo = Some(logo);
     }
 
-    /// 最近观看（TV 首页 `home_history` 行）；替换列表时清空旧封面槽。
+    /// 最近观看（`home_history` 行）；替换列表时清空旧封面槽。
     pub fn set_history(&mut self, history: Vec<HistoryPreview>) {
         self.history_covers = vec![None; history.len()];
         self.history = history;
@@ -746,7 +746,7 @@ fn home_tab(
         .on_press(theme.press(tap))
 }
 
-/// 最近观看横条（TV 首页 ``）：横向滚动，点击直接续播。
+/// 最近观看横条：横向滚动，点击直接续播。
 fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
     let mut strip = row().key("home-history").w_full().gap(16.0).scroll_x();
     for (index, item) in state.history.iter().enumerate() {

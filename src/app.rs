@@ -135,7 +135,7 @@ fn resolve_config_url(base: Option<&str>, value: &str) -> String {
         .map_or_else(|| value.to_owned(), |url| url.to_string())
 }
 
-/// 解析配置里的 JAR 地址；去掉的 `;md5;...` 元数据后再按配置地址补全。
+/// 解析配置里的 JAR 地址；去掉元数据后再按配置地址补全。
 fn resolve_config_jar(base: Option<&str>, value: &str) -> String {
     let path = value.split(';').next().unwrap_or(value).trim();
     resolve_config_url(base, path)
@@ -400,7 +400,7 @@ pub struct AppState {
     player_volume_open: bool,
     /// 播放页是否全屏：非全屏控制栏常显，全屏浮层才按空闲自动隐藏。
     player_fullscreen: bool,
-    /// 播放页锁屏：隐藏控制栏并忽略画面手势，只留解锁按钮（ ``）。
+    /// 播放页锁屏：隐藏控制栏并忽略画面手势，只留解锁按钮。
     player_locked: bool,
     /// 播放画面亮度 0..1（手势左半屏上下滑调节；以遮罩压暗，跨平台一致）。
     player_brightness: f32,
@@ -466,9 +466,9 @@ pub struct AppState {
     live_wait_started: i64,
     /// 播放页高级设置面板是否展开；默认只显示常用控制，避免首屏控件堆叠。
     player_more: bool,
-    /// 播放页「播放信息」浮层是否展开（ ``）。
+    /// 播放页「播放信息」浮层是否展开。
     player_info: bool,
-    /// 定时关闭：分钟数与到期时刻（秒）；到期暂停并清空（ ``）。
+    /// 定时关闭：分钟数与到期时刻（秒）；到期暂停并清空。
     player_sleep_minutes: Option<u16>,
     player_sleep_at: Option<f64>,
     /// 定时关闭剩余秒数，每帧刷新供设置面板显示倒计时。
@@ -1025,7 +1025,7 @@ fn is_danmaku_source(url: &str) -> bool {
     url.starts_with("spider://") || pholix_danmaku::Source::for_url(url).is_some()
 }
 
-/// 弹幕库搜索关键词：与一样先繁转简（``）。
+/// 弹幕库搜索关键词：先繁转简。
 fn danmaku_search_terms(title: &str, episode: &str) -> (String, String) {
     (
         pholix_core::trans::t2s(title),
@@ -1054,7 +1054,7 @@ fn insert_inline_danmaku(
 const DANMAKU_LANES: usize = 7;
 /// 两段滚动弹幕之间的最小水平间隔（逻辑像素）。
 const DANMAKU_GAP: f32 = 24.0;
-/// 同屏最多绘制条数；对齐默认值。
+/// 同屏最多绘制条数。
 const DANMAKU_MAX_ON_SCREEN: usize = 150;
 
 /// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。

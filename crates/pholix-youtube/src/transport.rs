@@ -67,7 +67,7 @@ impl Transport {
     /// 绑定端点与播放器选择的 `cpn`；端点必须是 `https://*.googlevideo.com:443`。
     ///
     /// # Errors
-    /// 端点不满足的约束，或 HTTP 客户端无法初始化。
+    /// 端点不符合约束，或 HTTP 客户端无法初始化。
     pub fn open(endpoint: &str, nonce: &str, session: SabrSession) -> Result<Self, TransportError> {
         let url = parse_endpoint(endpoint)?;
         let client = HttpClient::new(&ClientConfig {

@@ -1,4 +1,4 @@
-//! 播放页「音轨翻译」（音频分支 + ``）。
+//! 播放页「音轨翻译」：音频分支与预取字幕翻译。
 //!
 //! 端到端：取回播放地址的音频（直连或 HLS 逐段）→ 16 kHz→24 kHz 分帧 → 实时翻译会话
 //! → 返回带时间的字幕行，覆盖到播放页字幕层。任务在后台线程跑，主线程只轮询结果。
@@ -114,7 +114,7 @@ impl VoiceSubtitle {
         true
     }
 
-    /// 按设置里的默认目标语言定位。
+    /// 按设置里的默认目标语言定位（找不到就用 `zh-TW`，默认值）。
     pub(crate) fn set_language(&mut self, language: &str) {
         let normalized =
             pholix_subtitle::translate::normalize_target_language(language).unwrap_or("zh-TW");
@@ -204,10 +204,10 @@ impl VoiceSubtitle {
     }
 }
 
-/// 从已配置的翻译服务挑一个支持实时协议的路由（的实时分支）。
+/// 从已配置的翻译服务挑一个支持实时协议的路由。
 ///
 /// OpenAI / 豆包用基础语言码（`zh-CN` → `zh`），Gemini / 自定义用完整语言标签；
-/// 自定义按规则在服务地址后追加实时路径（`http(s)` 映射到 `ws(s)`）。
+/// 自定义按既定规则在服务地址后追加实时路径（`http(s)` 映射到 `ws(s)`）。
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn realtime_config(

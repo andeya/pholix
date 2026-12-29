@@ -1,4 +1,4 @@
-//! 测试共用的 UMP 编码（的线格式）。
+//! 测试共用的 UMP 编码（线格式）。
 
 fn varint(mut value: u64, out: &mut Vec<u8>) {
     while value >= 0x80 {

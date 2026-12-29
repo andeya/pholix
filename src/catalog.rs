@@ -9,7 +9,7 @@ use rune::Waker;
 
 use pholix_core::model::{Danmaku, Result as VodResult, Site, Vod};
 
-/// 实现：把配置里的 `assets://`/`proxy://`/`file://` 改写到本机服务。
+/// 把配置里的 `assets://`/`proxy://`/`file://` 改写到本机服务。
 pub(crate) fn convert_url(url: &str) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1229,7 +1229,7 @@ pub fn node_route_prefix(site: &Site) -> String {
 
 /// 调用 type 1 JSON 解析服务：`<parse.url><web_url>`，返回 `url` 或 `data.url`。
 ///
-/// 请求头优先级与一致：响应里的 `header` → 解析器 `ext.header` → 站点请求头。
+/// 请求头优先级保持一致：响应里的 `header` → 解析器 `ext.header` → 站点请求头。
 pub fn parse_json(
     parse: pholix_core::model::Parse,
     web_url: String,
@@ -1470,7 +1470,7 @@ fn resolve_media_url(base: &str, raw: &str) -> Option<String> {
         .map(|url| url.to_string())
 }
 
-/// 直播源 JS 插件：在 `live.api` 非空时调用 `spider.liveContent(live.url)`。
+/// 直播源 JS 插件：`live.api` 非空时调用 `spider.liveContent(live.url)`。
 ///
 /// # Errors
 /// 非 JS 插件、缺少运行时或插件调用失败。
@@ -2471,7 +2471,7 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-/// 插件弹幕条目转成内部条目；字段校验对齐。
+/// 插件弹幕条目转成内部条目；校验字段合法性。
 #[cfg(not(target_arch = "wasm32"))]
 fn live_danmaku_entry(item: &serde_json::Value) -> Option<pholix_danmaku::Entry> {
     let object = item.as_object()?;

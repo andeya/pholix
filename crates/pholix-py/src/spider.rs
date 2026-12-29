@@ -236,7 +236,7 @@ fn run(
             .and_then(|()| prepare_dependencies(vm, &scope))
             .map(|_| ())
             .map_err(|error| error_text(vm, error));
-        // `init(extend)` 收到站点 `ext` 原文，
+        // `init(extend)` 收到站点 `ext` 原文（JS/Python 插件契约一致），
         // 因此要当成单个字符串参数传，而不是把 JSON 展开成位置参数。
         let started = loaded.and_then(|()| match &init {
             Some(init) => invoke(vm, &scope, "init", &serde_json::json!([init]).to_string()),

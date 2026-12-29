@@ -19,7 +19,7 @@
 //!
 //! Web 端（浏览器里跨域 iframe 的地址不可读，同源策略）返回 [`WebViewError::Unsupported`]，
 //! 由调用方降级为「外部浏览器打开页面 + 手动回填 Cookie」，差异记在
-//! `docs/architecture.md` §6.7 与平台矩阵。
+//! `docs/platform-matrix.md`。
 
 use pholix_webview::WebViewError;
 #[cfg(any(

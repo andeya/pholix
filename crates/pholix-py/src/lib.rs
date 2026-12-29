@@ -1,4 +1,4 @@
-//! Python 爬虫运行时：内嵌 `rustpython-vm`，按的 `Spider` 方法名调用模块级函数。
+//! Python 爬虫运行时：内嵌 `rustpython-vm`，按方法名调用模块级函数。
 //!
 //! 约定（与 [`pholix_js`] 的 JS 插件一致）：参数是一个 JSON 数组，解释器把数组展开成位置参数；
 //! 返回值被 `json.dumps` 成字符串回传。模块可以 `import json/base64/re/...`（rustpython 标准库），

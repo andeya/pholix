@@ -1,7 +1,6 @@
-//! TV（/）JSON 模型的无损对应物。
+//! 影视数据 JSON 模型。
 //!
-//! 字段名、可空性与 Gson 输出保持兼容；Android 全局状态、Room 注解和
-//! `Parcelable` 不在模型层实现。所有类型都可用 `serde_json` 往返解析。
+//! 字段名与可空性保持兼容；所有类型都可用 `serde_json` 往返解析。
 
 use std::collections::BTreeMap;
 
@@ -10,7 +9,7 @@ use serde_json::Value;
 
 /// Gson 兼容的字符串反序列化。
 ///
-/// 真实采集站常把 `vod_id`、`type_id`、`vod_year` 等写成 JSON 数字，而的
+/// 真实采集站常把 `vod_id`、`type_id`、`vod_year` 等写成 JSON 数字，而
 /// Gson 会把这些值强转成字符串；这里按同样口径接受字符串、数字、布尔与 `null`。
 mod lenient {
     use std::collections::BTreeMap;
@@ -190,7 +189,7 @@ mod lenient {
         Ok(opt_f32(deserializer)?.unwrap_or(0.0))
     }
 
-    /// 电视 `Site.ext` 既可能是字符串也可能是 JSON 对象/数组；统一序列化成字符串。
+    /// `Site.ext` 既可能是字符串也可能是 JSON 对象/数组；统一序列化成字符串。
     pub fn ext<'de, D>(deserializer: D) -> Result<String, D::Error>
     where
         D: Deserializer<'de>,
@@ -208,7 +207,7 @@ mod lenient {
     }
 }
 
-/// 内容源。JSON 键与一致。
+/// 内容源。JSON 键保持一致。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Site {
@@ -428,7 +427,7 @@ pub struct FilterValue {
     pub v: String,
 }
 
-/// 影片条目；字段与的 `@SerializedName` 一一对应。
+/// 影片条目；字段名与插件/备份 JSON 的键一一对应。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vod {

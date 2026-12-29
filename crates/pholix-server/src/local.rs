@@ -388,7 +388,7 @@ impl StaticAssets {
             .insert(name.trim_start_matches('/').to_owned(), body.into());
     }
 
-    /// 处理一次请求；缺失资源返回 404 HTML（与一致）。
+    /// 处理一次请求；缺失资源返回 404 HTML。
     #[must_use]
     pub fn serve(&self, request: &Request) -> Response {
         if !request.method.eq_ignore_ascii_case("GET")

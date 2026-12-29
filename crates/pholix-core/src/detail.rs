@@ -59,7 +59,7 @@ pub fn episodes(urls: &str) -> Vec<Episode> {
     episodes
 }
 
-/// 从剧集名提取集数，近似：先去掉年份/清晰度噪声，再取首个数字。
+/// 从剧集名提取集数：先去掉年份/清晰度噪声，再取首个数字。
 fn number(name: &str) -> i32 {
     let cleaned = name
         .replace(['[', ']', '(', ')'], " ")

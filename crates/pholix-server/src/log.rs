@@ -1,6 +1,6 @@
 //! `/log`：把 Android logcat 最近若干行回给插件调试页。
 //!
-//! `Response` 只能是内存正文或文件，没有流式响应，所以这里取 `logcat -d` 的快照
+//! `Response` 只能是内存正文或文件，没有流式响应，所以这里取 `logcat -d` 的快照。
 //! 非 Android 目标没有 logcat 路由语义，返回 `None`。
 
 use crate::{Request, Response};

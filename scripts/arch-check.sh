@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 架构守卫：依赖方向与 lint 继承。
 #
-# 规则（docs/architecture.md D4 / §4.1）：
+# 规则：
 #   1. 只有 pholix-ui、pholix-platform、features/* 可以依赖 rune / rune-kit。
 #   2. 领域 crate 不得依赖 features/*、pholix-ui、pholix-platform。
 #   3. feature crate 之间不得互相依赖。

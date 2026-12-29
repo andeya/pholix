@@ -1,6 +1,6 @@
 //! 备份文件的落盘、轮转与旧格式迁移。
 //!
-//! 对应：按 `yyyy-MM-dd.tv` 命名、原子写入、保留最近 7 份，
+//! 按 `yyyy-MM-dd.tv` 命名、原子写入、保留最近 7 份，
 //! 并把旧版 `tv-<date>.bk.gz` 迁移到备份目录。文件选择与 UI 由宿主负责。
 
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::backup::{Backup, BackupError, EXTENSION};
 use crate::{Database, StoreError};
 
-///
+/// 最多保留的备份份数。
 pub const MAX_BACKUPS: usize = 7;
 /// 旧备份前缀。
 pub const LEGACY_PREFIX: &str = "tv-";
@@ -193,7 +193,7 @@ pub fn restore(db: &Database, path: &Path) -> Result<Backup, BackupFileError> {
 
 /// 把旧 `tv-<date>.bk.gz` 移到 `backup_dir`，返回已迁移的源路径。
 ///
-/// 目标已存在时保留旧文件不动，与一致。
+/// 目标已存在时保留旧文件不动，保持一致。
 ///
 /// # Errors
 /// 扫描或重命名失败；单个文件失败时整体返回错误。

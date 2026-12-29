@@ -497,7 +497,7 @@ fn page_root(theme: &Theme, wall: Option<&rune::Image>, header: Option<El>, cont
     )
 }
 
-/// TV 工具栏：48pt 标志 + 24sp 标题 + 可选右侧内容。
+/// 工具栏：48pt 标志 + 24sp 标题 + 可选右侧内容。
 #[must_use]
 pub fn tv_toolbar(
     theme: &Theme,
@@ -1497,7 +1497,7 @@ pub enum Tap {
     Live(usize),
     /// 直播分组标题：点一次切到下一组。
     LiveGroup,
-    /// 直播分组侧栏：直接选中第几组（的分组列）。
+    /// 直播分组侧栏：直接选中第几组（分组列）。
     LiveGroupAt(usize),
     /// 直播源标题：点一次切到下一个配置源。
     LiveSource,
@@ -1874,7 +1874,7 @@ pub enum RowTone {
     Danger,
 }
 
-/// 设置行（``）：18sp 标签居左、16sp 当前值弱化靠右，选中行高亮描边。
+/// 设置行：18sp 标签居左、16sp 当前值弱化靠右，选中行高亮描边。
 #[must_use]
 pub fn setting_row(
     label: &str,
@@ -2027,9 +2027,9 @@ pub struct PosterCard<'a> {
     pub title: &'a str,
     /// 封面右下角备注角标（如「已完结」「更新至 12 集」）。
     pub remark: Option<&'a str>,
-    /// 封面左上角年份角标（的 `year`）。
+    /// 封面左上角年份角标（`year`）。
     pub year: Option<&'a str>,
-    /// 封面左上角站点角标（的 `site`）。
+    /// 封面左上角站点角标（`site`）。
     pub site: Option<&'a str>,
     /// 封面左下角记录时间角标（历史/收藏页用）；`None` 或不显示。
     pub time: Option<&'a str>,
@@ -2046,7 +2046,7 @@ pub struct PosterCard<'a> {
     pub long_press: Option<Tap>,
 }
 
-/// TV 海报卡（``）：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
+/// TV 海报卡：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
 #[must_use]
 pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
@@ -2408,7 +2408,7 @@ fn card_badge(key: String, label: &str, fill: Color, pal: tv::Palette) -> El {
         )
 }
 
-/// 海报网格：把排好序的卡片按 `columns` 列分行。
+/// 海报网格：把排好序的卡片按 `columns` 列分行（16dp 间距）。
 #[must_use]
 pub fn poster_grid(cards: Vec<El>, columns: usize) -> El {
     grid_of(cards, columns, tv::PAGE_GAP)

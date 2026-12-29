@@ -1,4 +1,4 @@
-//! 进程内 DEX 宿主端到端测试：加载 `fixtures/catvod-demo.dex`，调用CatVod `Spider` 方法。
+//! 进程内 DEX 宿主端到端测试：加载 `fixtures/catvod-demo.dex`，调用 CatVod `Spider` 方法。
 //!
 //! 夹具只含 `com.github.catvod.spider.Demo` 一个类（`extends com.github.catvod.crawler.Spider`），
 //! 依赖宿主提供的 `Spider` 基类、`OkHttp.string`、`android.util.Base64`；源码见

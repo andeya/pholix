@@ -24,7 +24,7 @@ use crate::local::{
 };
 use crate::{parse_form, Request, Response};
 
-/// 单块上限，与一致（4 MiB）；前端校验 `chunkSize <= 4 MiB`。
+/// 单块上限，保持一致（4 MiB）；前端校验 `chunkSize <= 4 MiB`。
 const CHUNK_SIZE: u64 = 4 * 1024 * 1024;
 /// 未完成上传的保留时长：7 天。
 const MAX_AGE_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;

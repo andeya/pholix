@@ -1,4 +1,4 @@
-//! 缓存键与的解析。
+//! 缓存键与 `CacheOptions` 的解析。
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};

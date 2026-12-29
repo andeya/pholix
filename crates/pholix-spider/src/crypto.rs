@@ -1,6 +1,6 @@
 //! CatVod `Crypto` 宿主实现（JS 宿主桥与 JAR 宿主 `com.github.catvod.utils.Crypto` 共用）。
 //!
-//! 契约对齐：密钥/IV 不足块长时补零、输入可 Base64、
+//! 约定：密钥/IV 不足块长时补零、输入可 Base64、
 //! 输出可 Base64；任何不支持的模式或非法输入返回空串。摘要（`md5`/`sha256`）输出小写十六进制，
 //! `decrypt_aes_cbc` 按 `AES/CBC/PKCS5Padding` 解密原始字节。
 
@@ -166,9 +166,9 @@ where
 
 /// AES-GCM：密钥与 IV 都是十六进制；密文尾部带 16 字节 tag。
 ///
-/// Java `GCMParameterSpec` 允许任意 IV 长度，这里只实现最常见的 12 字节；
-/// 其它长度返回空串（见）。加密默认输出十六进制，解密默认输出原文，
-/// 与的 `aesGcm` 一致（区别于 CBC 的默认 UTF-8 输出）。
+/// 只支持最常见的 12 字节 IV，其它长度返回空串。
+/// 加密默认输出十六进制，解密默认输出原文，
+/// `aesGcm` 一致（区别于 CBC 的默认 UTF-8 输出）。
 fn aes_gcm_string(
     encrypt: bool,
     input: &str,

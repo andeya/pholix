@@ -1,7 +1,6 @@
 //! `youtubei/v1/player` 请求：POST 播放器 JSON，交给 [`crate::extract`] 解析。
 //!
-//! 走的 extractor；这里直接按 InnerTube 协议请求，客户端档位与
-//! `clientVersion` 需要真实响应校正（见）。
+//! 直接按 InnerTube 协议请求，客户端档位与 `clientVersion` 需要真实响应校正。
 
 use pholix_net::http::{ClientConfig, HttpClient, Request};
 use pholix_net::options::RequestOptions;
@@ -60,7 +59,7 @@ pub const WEB: ClientProfile = ClientProfile {
     android_sdk: None,
 };
 
-/// `player` 端点。
+/// `player` 端点（`prettyPrint=false`，同款）。
 pub const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 
 /// 请求正文：InnerTube context + `videoId`。

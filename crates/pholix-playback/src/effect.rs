@@ -1,9 +1,9 @@
 //! 视频画面特效预设与参数。
 //!
-//! 通过 Media3 `VideoAdjustment` 把参数交给播放器；这里只实现纯参数计算，
+//! 参数交给 Media3 `VideoAdjustment` 应用；这里只做纯参数计算，
 //! 应用层是否能把参数应用到 Rune `Player` 由平台能力决定。
 
-/// 预设编号；与常量一致。
+/// 预设编号。
 pub const PRESET_OFF: i32 = 0;
 pub const PRESET_NATURAL: i32 = 1;
 pub const PRESET_VIVID: i32 = 2;
@@ -27,7 +27,7 @@ pub fn clamp_preset(preset: i32) -> i32 {
     preset.clamp(PRESET_OFF, PRESET_CUSTOM)
 }
 
-/// 一组画面调整参数；字段与一致。
+/// 一组画面调整参数；字段保持一致。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoEffectProfile {
     pub saturation: f32,
@@ -63,10 +63,7 @@ impl VideoEffectProfile {
     }
 
     #[must_use]
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "对齐  VideoEffectProfile.custom 的 8 参数签名"
-    )]
+    #[allow(clippy::too_many_arguments, reason = "画面调整参数沿用 8 参数签名")]
     pub fn custom(
         saturation: f32,
         contrast: f32,

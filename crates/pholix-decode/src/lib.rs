@@ -1,6 +1,6 @@
 //! 媒体解码：把播放地址码流解成交错 `f32` PCM，并折算成语音识别要的 16 kHz 单声道。
 //!
-//! 对应的音频抽样点 `.`：Rune 的 `Player` 不暴露
+//! 音频抽样点：Rune 的 `Player` 不暴露
 //! 解码后 PCM，所以音频翻译只能用**自解码**路径 —— 本 crate 负责「容器/码流 → PCM」
 //! 一段，`pholix-audio` 负责分窗、均衡与字幕累积，`pholix-platform` 负责把 PCM 送进设备。
 
@@ -10,7 +10,7 @@ pub mod hls;
 pub mod speech;
 pub mod ts;
 
-/// 语音识别（转写/翻译）要求的采样率；同样固定 16 kHz。
+/// 语音识别（转写/翻译）要求的采样率：16 kHz。
 pub const SPEECH_RATE: u32 = 16_000;
 
 /// 交错 `f32` PCM。

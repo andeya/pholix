@@ -1,8 +1,8 @@
-//! TV 搜索工具：、、热词/建议请求与解析。
+//! 搜索工具：片名候选拆分、注音转拼音、热词/建议请求与热词解析。
 //!
-//! `PartUtil::split` 从片名拆出搜索候选；`zhuyin_to_pinyin` 把注音转成拼音，
-//! 供搜索建议拼接关键词；`suggest_url`/`leanback_suggest_url` 实现 ``
-//! 搜索建议地址，`parse_words` 实现 `` 的标题解析。
+//! `split_part` 从片名拆出搜索候选；`zhuyin_to_pinyin` 把注音转成拼音，
+//! 供搜索建议拼接关键词；`suggest_url`/`leanback_suggest_url` 生成搜索建议地址，
+//! `parse_words` 解析热词/建议响应。
 //! 全部为纯文本逻辑，不依赖 Android 或网络。
 
 use std::collections::{HashMap, HashSet};
@@ -17,13 +17,13 @@ pub const HOT_WORDS_REFERER: &str = "https://www.360kan.com/rank/general";
 /// 搜索建议接口前缀。
 pub const SUGGEST_URL_PREFIX: &str = "https://suggest.video.iqiyi.com/?if=mobile&key=";
 
-/// mobile ``：关键词按 Android `Uri.encode` 编码后拼接。
+/// 移动端搜索建议：关键词按 Android `Uri.encode` 编码后拼接。
 #[must_use]
 pub fn suggest_url(keyword: &str) -> String {
     format!("{SUGGEST_URL_PREFIX}{}", uri_encode(keyword))
 }
 
-/// TV leanback ``：先注音转拼音，再按 `Uri.encode` 编码。
+/// TV 端搜索建议：先注音转拼音，再按 `Uri.encode` 编码。
 #[must_use]
 pub fn leanback_suggest_url(keyword: &str) -> String {
     suggest_url(&zhuyin_to_pinyin(keyword))
@@ -33,7 +33,7 @@ pub fn leanback_suggest_url(keyword: &str) -> String {
 ///
 /// 非法 JSON、根不是对象、`data` 缺失或不是数组、数组元素不是对象时返回空列表
 /// （对应 Gson 抛异常后返回空 `Word`）；缺少标题的条目保留为 `""`。
-/// 在 TW 设备上会对标题做 ``，调用方需要时可用
+/// 在 TW 设备上会对标题做繁转简，调用方需要时可用
 /// [`crate::trans::s2t`] 转换。
 #[must_use]
 pub fn parse_words(body: &str) -> Vec<String> {

@@ -1,5 +1,4 @@
-// 取自 / 网站文档里的 QuickJS 最小点播示例
-// (`` 的 `Demo`)，只把媒体地址替换成本地语料站点。
+// 本地语料站点用的最小 QuickJS 点播示例，媒体地址指向本地语料站点。
 import {Spider} from "catvod";
 
 const BASE = "__BASE__";

@@ -1,5 +1,4 @@
-//! 字幕翻译服务（
-//! `PublicSubtitleTranslationApi`、`NumberedSubtitleTranslations` 的纯请求/解析部分）。
+//! 字幕翻译服务：各家请求构造与响应解析。
 //!
 //! 只构造请求与解析响应；网络、重试、批量调度与取消由调用方负责。
 
@@ -21,7 +20,7 @@ const GOOGLE_URL: &str = "https://translate.googleapis.com/translate_a/single";
 const MYMEMORY_MAX_BYTES: usize = 500;
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 
-/// 字幕翻译服务；顺序与一致。
+/// 字幕翻译服务；顺序保持一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     DeepL,
@@ -74,7 +73,7 @@ impl Service {
         }
     }
 
-    /// 由枚举名查找服务。
+    /// 枚举名查找服务。
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|service| service.name() == name)
@@ -129,7 +128,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// 按服务能力裁剪并去空白字段（构造）。
+    /// 按服务能力裁剪并去掉空白字段。
     #[must_use]
     pub fn new(service: Service, endpoint: &str, key: &str, model: &str) -> Self {
         Self {
@@ -752,7 +751,7 @@ pub fn batch_size(config: &Config) -> usize {
     }
 }
 
-/// 构造下一批 DeepL 请求（的单批部分）：最多 16 条，
+/// 构造下一批 DeepL 请求（单批部分）：最多 16 条，
 /// 正文超过 128 KiB 时折半缩批；单条仍超限报错。返回请求与本次覆盖的条数。
 ///
 /// # Errors

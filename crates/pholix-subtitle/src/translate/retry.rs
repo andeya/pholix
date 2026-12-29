@@ -1,6 +1,4 @@
-//! 翻译限流辅助：、``、
-//! `PublicSubtitleTranslationApi.isGoogleChallenge`、`SubtitleTranslationServices.isRateLimited`、
-//! `AudioTranslationRateLimit` 与 `TranslationFailureStreak`。
+//! 翻译限流辅助：重试延迟、失败计数与退避。
 
 use std::collections::HashMap;
 
@@ -240,7 +238,7 @@ fn add_component(
     Some(())
 }
 
-/// 秒 + 纳秒 → 毫秒（毫秒向上取整）；负数按语义统一成 `-1`。
+/// 秒 + 纳秒 → 毫秒（毫秒向上取整）；负数按既定语义统一成 `-1`。
 fn millis_of(seconds: i128, nanos: i128) -> Option<i64> {
     let mut total_seconds = seconds + nanos / 1_000_000_000;
     let mut remainder = nanos % 1_000_000_000;
@@ -292,7 +290,7 @@ pub fn is_rate_limited(
 
 /// 默认重试延迟（毫秒）。
 pub const DEFAULT_AUDIO_RETRY_MS: i64 = 2_000;
-///
+/// 短重试延迟（毫秒）。
 pub const SHORT_AUDIO_RETRY_MS: i64 = 3_000;
 const MIN_FALLBACK_MS: i64 = 30_000;
 const MAX_FALLBACK_MS: i64 = 300_000;
@@ -437,7 +435,7 @@ impl RetryAfter {
         }
     }
 
-    ///
+    /// 是否仍在等待重试。
     pub fn is_waiting(&mut self, endpoint: &str, now_ms: i64) -> bool {
         self.remaining_millis(endpoint, now_ms) > 0
     }
@@ -454,7 +452,7 @@ impl RetryAfter {
         self.record_delay_millis(endpoint, delay, now_ms);
     }
 
-    ///
+    /// 记录指定秒数的延迟。
     pub fn record_delay_seconds(&mut self, endpoint: &str, seconds: i64, now_ms: i64) {
         self.record_delay_millis(endpoint, seconds.saturating_mul(1000), now_ms);
     }

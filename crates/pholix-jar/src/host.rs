@@ -1,4 +1,4 @@
-//! CatVod（CatVod）宿主原生表。
+//! CatVod 宿主原生表。
 //!
 //! 插件 JAR 只带自己的类，`com.github.catvod.*`、`android.*` 由宿主提供。这里用
 //! dexvm 的宿主原生函数补齐最小可用面：`Spider` 基类默认实现、`SpiderDebug`、
@@ -4292,7 +4292,7 @@ fn json_to_type(vm: &mut Vm, spec: &TypeSpec, value: &serde_json::Value) -> Resu
 
 // ---- CatVod 宿主工具：Crypto / Net / Local / UriUtil ----
 //
-// 真实插件（`/CatVodSpider` 的 `csp_Demo`/`csp_AList`/`csp_MQiTV` 等）除 `Json` 外还依赖
+// 真实插件（`csp_Demo`/`csp_AList`/`csp_MQi` 等）除 `Json` 外还依赖
 // `com.github.catvod.utils.Crypto`、`com.github.catvod.net.Net`、`utils.Local` 与 `utils.UriUtil`。
 // Crypto 走共享的 `pholix_spider::crypto`（与 JS 宿主桥同一套实现）；Net 的文本/JSON 请求走
 // `pholix-net`（与 okhttp shim 共用客户端和 cookie jar），`NetOptions` 的 JSON 请求选项按
@@ -5062,7 +5062,7 @@ fn net_options_i64(object: &serde_json::Map<String, serde_json::Value>, key: &st
     object.get(key).and_then(net_json_integer)
 }
 
-/// 按 `NetOptions` 的 Gson 字段类型校验请求选项 JSON，返回对象字段表；
+/// Gson 字段类型校验请求选项 JSON，返回对象字段表；
 /// 空文本视作 `{}`，非对象或字段类型不对都报 `Invalid request options`。
 fn net_options_object(text: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = text.trim();

@@ -1,7 +1,7 @@
-//! 与 `` 的纯参数计算。
+//! 纯参数计算。
 //!
-//! 实现 ``、``、`` 以及
-//! `AudioSetting` 的对话增强/增益/预放计算；实际音频处理与通道模式由平台层负责。
+//! 音效预设、频段与各级别的参数计算：对话增强、增益与预放；
+//! 实际音频处理与通道模式由平台层负责。
 
 /// 常量。
 pub const PRESET_OFF: i32 = 0;
@@ -33,7 +33,7 @@ pub const MAX_CENTER_GAIN: i32 = 1200;
 pub const MIN_BALANCE: i32 = -100;
 pub const MAX_BALANCE: i32 = 100;
 
-///
+/// 把预设编号夹到合法区间。
 #[must_use]
 pub fn clamp_preset(preset: i32) -> i32 {
     preset.clamp(PRESET_OFF, PRESET_CUSTOM)
@@ -48,7 +48,7 @@ pub struct Bands {
 }
 
 impl Bands {
-    ///
+    /// 空频段表。
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -58,7 +58,7 @@ impl Bands {
         }
     }
 
-    /// （10 段，-1200..1200 毫贝）。
+    /// 10 段，-1200..1200 毫贝。
     #[must_use]
     pub fn standard() -> Self {
         Self {
@@ -223,7 +223,7 @@ pub fn effective_preamp(levels: &[i16], preamp: i32) -> i32 {
     preamp - i32::from(max_level)
 }
 
-/// （6/8 声道）。
+/// 中置增益是否可用（6/8 声道）。
 #[must_use]
 pub fn center_gain_available(channel_count: i32) -> bool {
     matches!(channel_count, 6 | 8)

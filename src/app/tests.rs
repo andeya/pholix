@@ -356,7 +356,7 @@ fn dialog_disabled_button_and_field_are_inert() {
     assert!(rx.try_recv().is_err());
     dialog.cursor = dialog.fields.len() + 1;
     assert!(dialog.submit());
-    // 里自定义按钮都走正常提交，只有缺省「取消」直接返回 null。
+    // 自定义按钮都走正常提交，只有缺省「取消」直接返回 null。
     let result: serde_json::Value = serde_json::from_str(&rx.recv().unwrap().unwrap()).unwrap();
     assert_eq!(result["button"], "cancel");
 }
@@ -4934,7 +4934,7 @@ fn voice_subtitle_page_cycles_target_language_and_returns() {
     assert!(rt.find("voice-action").is_some(), "面板应有开始按钮");
     assert!(rt.find("voice-language").is_some(), "面板应有目标语言行");
 
-    // 目标语言按口径三选一循环；光标不在语言行时左右键不生效。
+    // 目标语言按既定口径三选一循环；光标不在语言行时左右键不生效。
     let start = rt.state.voice.language_label();
     assert!(!rt.state.voice_step(1), "光标在操作行时左右键不改语言");
     assert_eq!(rt.state.voice.language_label(), start);
@@ -9346,7 +9346,7 @@ fn real_home_feed_smoke() {
 
 /// 真实配置起播链路冒烟（默认不跑；需联网与 `PHOLIX_REAL_CONFIG` / `PHOLIX_REAL_BASE`）：
 ///
-/// `PHOLIX_REAL_CONFIG=/tmp/0821.json PHOLIX_REAL_BASE=https://raw.githubusercontent.com/qist/tvbox/master/0821.json cargo test -p pholix-app --lib real_play_resolve_smoke -- --ignored --nocapture`
+/// `PHOLIX_REAL_CONFIG=/tmp/config.json PHOLIX_REAL_BASE=https://example.com/config.json cargo test -p pholix-app --lib real_play_resolve_smoke -- --ignored --nocapture`
 ///
 /// 量「从启动到拿到可播放地址」的耗时，验收 10 秒门禁。
 #[test]
@@ -9664,7 +9664,7 @@ fn fixture_site_end_to_end() {
         rt.state.error
     );
 
-    // --- type 3（ Demo QuickJS 规则）---
+    // --- type 3（Demo QuickJS 规则）---
     // 从播放页沿真实返回路径回首页。
     for _ in 0..8 {
         if rt.state.screen == Screen::Home {

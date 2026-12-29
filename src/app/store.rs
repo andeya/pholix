@@ -56,7 +56,7 @@ pub(crate) fn post_sync(
     }
     Ok(())
 }
-/// 把本地偏好映射成备份的 `prefers` 字段。/// 把本地偏好映射成备份的 `prefers` 字段。
+/// 把本地偏好映射成备份的 `prefers` 字段。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn backup_prefs(
     settings: Settings,
@@ -233,7 +233,7 @@ pub(crate) fn new_media_key() -> String {
     format!("{seed:016x}{:016x}", second.finish())
 }
 
-/// 毫秒时间戳；历史表与一致用 Unix 毫秒。
+/// 毫秒时间戳；历史表保持一致用 Unix 毫秒。
 /// 历史页只展示最近 60 天。
 pub(crate) const HISTORY_RETENTION_MS: i64 = 60 * 24 * 60 * 60 * 1000;
 

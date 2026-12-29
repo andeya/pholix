@@ -1,7 +1,7 @@
-//! DoH 解析与 `hosts` 覆盖：对应。
+//! DoH 解析与 `hosts` 覆盖。
 //!
-//! `` 先按 `Util.containOrMatch`（包含或整串正则）匹配 `hosts`，
-//! 未命中且有 DoH 时走 `DnsOverHttps`，否则退回系统 DNS。这里把同一顺序做成
+//! 先按包含或整串正则匹配 `hosts`，
+//! 未命中且有 DoH 时走 DoH 客户端，否则退回系统 DNS。这里把同一顺序做成
 //! `reqwest::dns::Resolve` 实现：返回的端口填 0，reqwest 会替换成 URL 的端口。
 
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ impl HostResolver {
         }
     }
 
-    /// `hosts` 命中：精确 > 包含 > 整串正则，和同序。
+    /// `hosts` 命中：精确 > 包含 > 整串正则，按此顺序匹配。
     fn mapped(&self, host: &str) -> Option<IpAddr> {
         if let Some(value) = self.hosts.get(host) {
             return parse_address(value);

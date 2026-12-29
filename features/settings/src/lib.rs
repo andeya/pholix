@@ -13,9 +13,9 @@ pub struct Settings {
     pub danmaku: bool,
     pub subtitle: bool,
     pub speed: f32,
-    /// 长按画面的倍速：2.0–5.0，0.5 一档（ `.LONG_PRESS_*`）。
+    /// 长按画面的倍速：2.0–5.0，0.5 一档。
     pub speed_long_press: f32,
-    /// 跳过静音：播放时越过音轨里的长静音段（ ``）。
+    /// 跳过静音：播放时越过音轨里的长静音段。
     pub skip_silence: bool,
     /// 局域网内接受 DLNA 投屏；只影响桌面宿主。
     pub cast_receive: bool,
@@ -33,15 +33,15 @@ pub struct Settings {
     pub preload_next: bool,
     /// 画面比例：0 适应、1 拉伸、2 裁切。
     pub scale_mode: u8,
-    /// 字幕字号百分比（80/100/125/150/175），对应的缩放。
+    /// 字幕字号百分比（80/100/125/150/175）。
     pub subtitle_size: u8,
     /// 字幕距底部像素（20/32/44/60/76）。
     pub subtitle_bottom: u8,
-    /// 字幕文字颜色：0 白、1 黄、2 绿、3 蓝（ `` 文字色板）。
+    /// 字幕文字颜色：0 白、1 黄、2 绿、3 蓝（文字色板）。
     pub subtitle_color: u8,
     /// 字幕是否加半透明深色背景条（字幕背景开关）。
     pub subtitle_background: bool,
-    /// 字幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（ `` 边线类型）。
+    /// 字幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（边线类型）。
     pub subtitle_edge: u8,
     /// 弹幕字号百分比（80/100/125/150）。
     pub danmaku_scale: u8,
@@ -55,15 +55,15 @@ pub struct Settings {
     pub danmaku_show_top: bool,
     /// 显示底部固定弹幕。
     pub danmaku_show_bottom: bool,
-    /// 弹幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（ `` 样式档位）。
+    /// 弹幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（样式档位）。
     pub danmaku_edge: u8,
-    /// 弹幕文字加粗（ ``）。
+    /// 弹幕文字加粗。
     pub danmaku_bold: bool,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
     /// 上次播放音量百分比（0–100）。
     pub volume: u8,
-    /// 音效预设，对应。
+    /// 音效预设（0 关闭、1–12 预设、13 自定义）。
     pub audio_preset: i32,
     /// 自定义频段电平（毫贝，10 段，-1200..=1200）；空表示全 0。
     pub audio_levels: Vec<i16>,
@@ -114,9 +114,9 @@ pub struct Settings {
     pub danmaku_font_file: String,
     /// 字幕翻译目标语言（MyMemory/Google 语言代码，默认 `zh-CN`）。
     pub subtitle_translate_lang: String,
-    /// 字幕翻译服务覆盖配置；未设置的服务按默认启用规则。
+    /// 字幕翻译服务覆盖配置（→ 配置）；未设置的服务按默认启用规则。
     pub translation_services: std::collections::BTreeMap<String, TranslationServiceSetting>,
-    /// 字幕翻译服务优先级；空列表表示默认顺序。
+    /// 字幕翻译服务优先级（列表）；空列表表示默认顺序。
     pub translation_priority: Vec<String>,
     /// 界面语言：空串跟随系统，否则为 locale id（`en`/`zh-Hans`/`zh-Hant`）。
     pub language: String,
@@ -171,8 +171,7 @@ impl Settings {
         self.search_records.truncate(9);
     }
 
-    /// 字幕站生效的 API key/token：本地设置非空优先，否则回退配置下发的 token
-    /// 。
+    /// 字幕站生效的 API key/token：本地设置非空优先，否则回退配置下发的 token。
     #[must_use]
     pub fn subtitle_token(&self, service: pholix_subtitle::service::Service) -> &str {
         use pholix_subtitle::service::Service;
@@ -192,7 +191,7 @@ impl Settings {
             .map_or("", String::as_str)
     }
 
-    /// 字幕站是否启用：未单独设置时按默认（``）。
+    /// 字幕站是否启用：未单独设置时按默认。
     #[must_use]
     pub fn subtitle_service_enabled(&self, service: pholix_subtitle::service::Service) -> bool {
         self.subtitle_services
@@ -217,8 +216,7 @@ impl Settings {
             .insert(service.key().to_owned(), enabled);
     }
 
-    /// 翻译服务当前配置：本地设置优先，缺失连接时回退配置 `service.translation`
-    /// 。
+    /// 翻译服务当前配置：本地设置优先，缺失连接时回退配置 `service.translation`。
     #[must_use]
     pub fn translation_setting(
         &self,
@@ -309,11 +307,10 @@ impl Settings {
             && self.translation_config(service).validate().is_none()
     }
 
-    /// 已配置的翻译服务优先级。
+    /// 已配置的翻译服务优先级（解析，忽略未知项与重复项）。
     ///
     /// 本地优先级非空且配置未强制顺序时用本地；否则回退配置 `priority`，
-    /// 配置里配置了 Custom 端点且优先级未含 Custom 时追加 Custom
-    /// 。
+    /// 配置里配置了 Custom 端点且优先级未含 Custom 时追加 Custom。
     #[must_use]
     pub fn translation_priority_services(&self) -> Vec<pholix_subtitle::translate::Service> {
         use pholix_subtitle::translate::Service;
@@ -454,7 +451,7 @@ impl Settings {
             .insert(service.name().to_owned(), setting);
     }
 
-    /// 保存翻译服务配置；首次保存时按规则决定启用状态，已有配置保留原开关。
+    /// 保存翻译服务配置；首次保存时按既定规则决定启用状态，已有配置保留原开关。
     pub fn save_translation_setting(
         &mut self,
         service: pholix_subtitle::translate::Service,
@@ -600,7 +597,7 @@ pub enum SettingsAction {
     License,
 }
 
-/// 倍速合法区间与常用档位（ ``：0.1–5.0，预设 0.5/0.8/1.0/1.2/1.5/2.0/3.0/5.0）。
+/// 倍速合法区间与常用档位（0.1–5.0，预设 0.5/0.8/1.0/1.2/1.5/2.0/3.0/5.0）。
 pub const SPEED_MIN: f32 = 0.1;
 pub const SPEED_MAX: f32 = 5.0;
 pub const SPEED_PRESETS: [f32; 8] = [0.5, 0.8, 1.0, 1.2, 1.5, 2.0, 3.0, 5.0];
@@ -3569,7 +3566,7 @@ fn subtitle_color_text(color: u8) -> &'static str {
     }
 }
 
-/// 长按倍速合法区间与步长（ ``）。
+/// 长按倍速合法区间与步长。
 pub const HOLD_SPEED_MIN: f32 = 2.0;
 pub const HOLD_SPEED_MAX: f32 = 5.0;
 pub const HOLD_SPEED_STEP: f32 = 0.5;

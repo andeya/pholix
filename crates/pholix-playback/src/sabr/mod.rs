@@ -1,4 +1,4 @@
-//! YouTube SABR 会话协议：`newpipe/.../youtube/sabr/{SabrSession,UmpReader,PoTokenState}`。
+//! YouTube SABR 会话协议。
 //!
 //! 只负责 UMP 分帧、SABR protobuf 请求构造、PoToken 铸造与验证状态机；
 //! 实际 HTTP 请求、播放器解复用由宿主负责。
@@ -99,7 +99,7 @@ impl From<proto::ProtoError> for SabrError {
     }
 }
 
-/// 协作式取消标志，替代的线程中断检查。
+/// 协作式取消标志，替代线程中断检查。
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
     cancelled: Arc<AtomicBool>,

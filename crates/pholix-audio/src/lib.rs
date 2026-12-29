@@ -15,7 +15,7 @@ pub mod windows;
 
 use pholix_playback::audio_effect::{Bands, applied_levels, effective_preamp};
 
-/// 声道模式（的「立体声/单声道/左/右」）。
+/// 声道模式（「立体声/单声道/左/右」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelMode {
     /// 原样输出。

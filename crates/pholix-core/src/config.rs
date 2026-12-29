@@ -1,6 +1,6 @@
 //! 点播配置的纯解析层。
 //!
-//! 对应中不依赖网络、数据库和 Android 全局状态的部分：
+//! 不依赖网络、数据库和 Android 全局状态的部分：
 //! 校验 `msg`/`urls`，解析 sites/parses/flags/ads/hosts/rules/headers/proxy/doh，
 //! 并按 key/name 去重；`Rule` 可预编译为正则匹配器供嗅探复用。
 //! `assets:`/`proxy:`/`file:` 的地址改写与远程子配置展开属于平台宿主阶段。
@@ -413,7 +413,7 @@ impl Matcher {
 pub enum ConfigError {
     /// 顶层不是 JSON 对象。
     NotObject,
-    /// 配置自带 `msg`，会把它当作加载失败。
+    /// 配置自带 `msg` 时视为加载失败。
     Message(String),
     /// `urls` 为空。
     EmptyDepot,
@@ -533,7 +533,7 @@ impl VodConfig {
         }
     }
 
-    /// 按规则选中首页站点：key 匹配优先，否则第一个。
+    /// 按既定规则选中首页站点：key 匹配优先，否则第一个。
     pub fn select_site(&mut self, key: &str) -> Option<&Site> {
         Self::select_first(
             &mut self.sites,
@@ -542,7 +542,7 @@ impl VodConfig {
         )
     }
 
-    /// 按规则选中解析器：name 匹配优先，否则第一个。
+    /// 按既定规则选中解析器：name 匹配优先，否则第一个。
     pub fn select_parse(&mut self, name: &str) -> Option<&Parse> {
         Self::select_first(
             &mut self.parses,
@@ -637,10 +637,10 @@ fn dedup_by<T>(items: &mut Vec<T>, key: impl Fn(&T) -> &str) {
     items.retain(|item| seen.insert(key(item).to_owned()));
 }
 
-/// ``：把 node 运行时 `GET /config` 返回的
+/// 把 node 运行时 `GET /config` 返回的
 /// `{video: {sites: [...]}}`（或包在 `data` 里）映射成普通点播配置。
 ///
-/// 规则与一致：跳过 `enable` 为 `false`/`0`/`"false"`/`"0"` 的站点；站点的路由取
+/// 规则保持一致：跳过 `enable` 为 `false`/`0`/`"false"`/`"0"` 的站点；站点的路由取
 /// `api` 去掉 scheme/host 后的路径（没有 `api` 时用 `key` 去掉 `nodejs_` 前缀拼成
 /// `/spider/<key>/<type>`）；映射后的站点一律 `type = 3`、`api = "node:<route>"`，其余字段原样保留。
 ///
@@ -714,7 +714,7 @@ fn node_site_route(site: &serde_json::Map<String, Value>) -> Option<String> {
     Some(format!("/spider/{key}/{kind}"))
 }
 
-/// `Json.safeString`：标量转字符串并去空白，非标量返回空串。
+/// 标量转字符串并去空白，非标量返回空串。
 fn node_safe_string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.trim().to_owned(),
@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn () {
+    fn node_config_maps_sites_like_the_node_mapper() {
         let config = transform_node_config(
             &json!({
                 "data": {

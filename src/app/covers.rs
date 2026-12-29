@@ -208,7 +208,7 @@ impl AppState {
     }
 }
 
-/// 实现：封面尾部可带 `@Headers=`/`@Cookie=`/`@Referer=`/`@User-Agent=`。
+/// 封面尾部可带 `@Headers=`/`@Cookie=`/`@Referer=`/`@User-Agent=`。
 /// 只接受绝对 HTTP(S) 地址或协议相对地址；相对路径没有可用基准，直接忽略。
 pub(crate) fn cover_spec(
     value: &str,

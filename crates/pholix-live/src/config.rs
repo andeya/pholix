@@ -1,6 +1,6 @@
 //! 直播配置的纯解析层。
 //!
-//! 对应中不依赖网络、数据库与 Android 状态的部分：
+//! 不依赖网络、数据库与 Android 状态的部分：
 //! 解析 `lives`、默认 `jar`、按名字去重与选台，并收集网络/规则列表。
 //! 文本直播源复用 [`crate::parser`]。
 
@@ -45,7 +45,7 @@ pub struct LiveConfig {
 }
 
 impl LiveConfig {
-    /// 由单个直播源文本构造配置；`name` 为空时用的地址回退规则由调用方决定。
+    /// 由单个直播源文本构造配置；`name` 为空时用地址回退规则由调用方决定。
     #[must_use]
     pub fn from_text(name: &str, url: &str, text: &str) -> Self {
         let mut live = Live {

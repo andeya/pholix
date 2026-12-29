@@ -226,7 +226,7 @@ pub(crate) fn probe_translation(
     translate::parse_for(config, &body).map_err(|error| error.to_string())
 }
 
-/// 模型目录内存缓存容量（的 LruCache 大小）。
+/// 模型目录内存缓存容量（LruCache 大小）。
 pub(crate) const MODEL_CATALOG_CAPACITY: usize = 16;
 
 /// 模型目录快照：上次成功/失败时的模型列表与检查时间。

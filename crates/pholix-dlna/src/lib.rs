@@ -1,6 +1,6 @@
 //! SSDP/UPnP 发现与 AVTransport 投屏协议层。
 //!
-//! 对应；HTTP 收发由宿主提供，
+//! HTTP 收发由宿主提供，
 //! 本 crate 只负责发现报文、设备描述解析与 SOAP 载荷。
 
 #![cfg(not(target_arch = "wasm32"))]

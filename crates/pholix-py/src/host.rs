@@ -4,7 +4,7 @@
 //!
 //! - `http_get(url, headers_json=None) -> str`
 //! - `http_post(url, body, headers_json=None) -> str`
-//! - `net_request(url, options_json="") -> str`：按规则发请求，返回 JSON
+//! - `net_request(url, options_json="") -> str`：按既定规则发请求，返回 JSON
 //! - `net_user_agent() -> str` / `cookie_get(url) -> str` / `cookie_set(url, cookie) -> bool`
 //! - `py_load_module(name)` / `py_load_spider(name)`：按插件地址加载相对依赖模块
 //! - `b64_encode(text) -> str` / `b64_decode(text) -> str`
@@ -32,7 +32,7 @@ pub(crate) fn set_site_base(api: &str) {
     SITE_BASE.with(|slot| *slot.borrow_mut() = (!api.trim().is_empty()).then(|| api.to_owned()));
 }
 
-/// 依赖引用 → 模块名：去 `./` 前缀与 `.py` 后缀，`/` 换成 `.`（与一致）。
+/// 依赖引用 → 模块名：去 `./` 前缀与 `.py` 后缀，`/` 换成 `.`。
 pub(crate) fn module_name(reference: &str) -> String {
     let reference = reference.strip_prefix("./").unwrap_or(reference);
     let reference = reference.strip_suffix(".py").unwrap_or(reference);
@@ -169,7 +169,7 @@ mod pholix_host {
             .map_err(|error| vm.new_runtime_error(error.to_string()))
     }
 
-    /// 按发一次请求：返回 `{code, headers, content, buffer, error}`；
+    /// 发一次请求：返回 `{code, headers, content, buffer, error}`；
     /// `buffer` 为 1/2/3 时 `content` 是 base64（1 字节列表 / 2 base64 文本 / 3 bytes）。
     #[pyfunction]
     pub fn net_request(

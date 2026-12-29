@@ -66,7 +66,7 @@ pub fn parse_qq(bytes: &[u8]) -> Result<Vec<Entry>, DanmakuError> {
     Ok(entries)
 }
 
-/// 解析芒果 TV `data.items` JSON。
+/// 解析芒果 `data.items` JSON。
 ///
 /// # Errors
 /// 正文不是 JSON，或缺少 `data.items`/数组。

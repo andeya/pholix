@@ -1,4 +1,4 @@
-//! 长连接 WebSocket：句柄表 + 事件队列，对应的 ``。
+//! 长连接 WebSocket：句柄表 + 事件队列。
 //!
 //! 单消息 `ws` 走 `ws.rs`；这里给插件 `connect`/`socketSend`/`socketClose`
 //! 提供持续收发。事件在读取线程排队，由 JS 侧泵取后回调。

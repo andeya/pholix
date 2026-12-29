@@ -3,7 +3,7 @@
 //! 同时支持经典全局函数插件与 ES 模块插件（`import {Spider} from "catvod"`
 //! + `export default class extends Spider`）。
 //!
-//! 模块插件走的 `assets://js/lib/spider.js` 包装层，`catvod:host` 由内嵌宿主对象提供。
+//! 模块插件走包装层，`catvod:host` 由内嵌宿主对象提供。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -512,7 +512,7 @@ const NODE_PRELUDE: &str = r#"
 })();
 "#;
 
-/// 取 bundle 同目录的 `index.config.js`（ Node 运行时契约）；缺失或失败返回 `None`。
+/// 取 bundle 同目录的 `index.config.js`（Node 运行时契约）；缺失或失败返回 `None`。
 fn node_config_source(bundle_url: &str) -> Option<String> {
     let parsed = url::Url::parse(bundle_url).ok()?;
     let config_url = parsed.join("index.config.js").ok()?;
@@ -550,7 +550,7 @@ fn load_node(engine: &JsEngine, source: &str, options: &JsSpiderOptions) -> Resu
     let started = engine.call_json("__pholix_start_node", "[]")?;
     if started.trim() != "true" {
         return Err(JsError::new(
-            "Node bundle 未导出 start(config)，无法按  契约启动".to_owned(),
+            "Node bundle 未导出 start(config)，无法按 Node 契约启动".to_owned(),
         ));
     }
     Ok(())
@@ -620,7 +620,7 @@ impl NodeSpider {
         )
     }
 
-    /// `GET /config`：node 多站点配置展开入口（ `` 的 `/config`）。
+    /// `GET /config`：node 多站点配置展开入口（`/config`）。
     ///
     /// # Errors
     /// 运行时错误或 `/config` 返回非 2xx。
@@ -1116,7 +1116,7 @@ mod timeout_tests {
     }
 
     #[test]
-    fn () {
+    fn node_bundle_starts_with_config_and_routed_endpoints() {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

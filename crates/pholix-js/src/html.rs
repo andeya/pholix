@@ -1,6 +1,6 @@
 //! CatVod `htmlQuery`：用 CSS 选择器从 HTML 中抽取结构化字段。
 //!
-//! 语义对齐：
+//! 行为约定：
 //! 严格的 plan 校验、`maxRows` 上限、`all` 字段数组、文本保真（含 `script`/`style`
 //! 内容与原始空白）以及 1 MiB 输出上限。选择器主体由 `scraper` 解析（标准 CSS3）；
 //! Jsoup 常用的后缀伪类 `:contains`/`:containsOwn`/`:matches`/`:eq`/`:lt`/`:gt`

@@ -350,7 +350,7 @@ impl AppState {
         }
         self.refresh_live_programs();
     }
-    /// 刷新当前选中频道的节目单列。
+    /// 刷新当前选中频道的节目单列（直播页 `epgData`）。
     pub(crate) fn refresh_live_programs(&mut self) {
         let Some(channel) = self
             .live

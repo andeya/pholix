@@ -5,7 +5,7 @@
 // 路由，并通过 [`FixtureSite::requested`] 断言应用实际发出过哪些请求。
 //
 // 载荷形状对齐 `pholix-spider` 的解析器：type 0 走 `plain::xml_result` 的 XML，
-// type 4 走字段名的 JSON。
+// type 4 走 `Result`/`Vod` 字段名的 JSON。
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -191,7 +191,7 @@ fn xml(bytes: String) -> (u16, &'static str, Vec<u8>) {
     (200, "application/xml; charset=utf-8", bytes.into_bytes())
 }
 
-/// `Demo` QuickJS 示例（仅替换本地地址）。
+/// 本地 QuickJS 示例（仅替换本地地址）。
 const DEMO_JS: &str = include_str!("demo.js");
 
 fn respond(request: &Request, assets: &Path, port: u16) -> (u16, &'static str, Vec<u8>) {
@@ -328,7 +328,7 @@ fn video_xml(id: &str, name: &str, kind: &str, des: &str, port: u16) -> String {
     )
 }
 
-/// type 4：JSON 载荷，字段名与一致。
+/// type 4：JSON 载荷，字段名与 `Result`/`Vod` 一致。
 fn json_api(request: &Request, port: u16) -> String {
     match (request.param("ac"), request.param("ids"), request.param("wd"), request.param("play")) {
         (Some("detail"), Some(ids), _, _) => {

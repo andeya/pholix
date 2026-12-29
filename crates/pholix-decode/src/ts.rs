@@ -1,6 +1,6 @@
 //! MPEG-TS 解复用：取出音频 ES（裸 ADTS AAC / MP3；其它编码报不支持）。
 //!
-//! 对应 TV（ExoPlayer）对 HLS `.ts` 分段的处理：读 PAT 找 PMT、从 PMT 挑音频 ES、
+//! 对 HLS `.ts` 分段的处理：读 PAT 找 PMT、从 PMT 挑音频 ES、
 //! 按 PES 头切出码流交给解码器。这里只负责「拿到字节」；解码由
 //! [`crate::container`]（ADTS 读取器已随 symphonia 的 `aac` 特性注册）。
 

@@ -857,7 +857,7 @@ pub(crate) fn subtitle_query(
         .unwrap_or_else(|_| query.clone())
 }
 
-/// 字幕站清单：按排序（中文名、免密优先）与设置里的启用开关筛选；免密站默认启用，
+/// 字幕站清单：按既定排序（中文名、免密优先）与设置里的启用开关筛选；免密站默认启用，
 /// 付费站配置有效 token 才启用。ASSRT 有 token 走 API，没有 token 时退回免密镜像页。
 pub(crate) fn subtitle_searches(settings: &Settings) -> Vec<(&'static str, SubtitleSearch)> {
     use pholix_subtitle::service::Service;

@@ -1,6 +1,6 @@
-//! `joinUrl`：与一致的 RFC 3986 相对地址解析。
+//! `joinUrl`：保持一致的 RFC 3986 相对地址解析。
 //!
-//! 逐段对照 ExoPlayer/`UriUtil` 的实现，保留其对 `//host`、`?query`、`#fragment`
+//! 逐段解析相对地址，保留对 `//host`、`?query`、`#fragment`
 //! 与点段（`.`/`..`）的处理；不依赖 `url` crate，避免对非法 base 的额外拒绝。
 
 const SCHEME_COLON: usize = 0;

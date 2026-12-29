@@ -198,7 +198,7 @@ mod tests {
         let history = history_key("site", "vod", 3);
         let id = episode_id(&history, "flag", 12);
         assert_eq!(parse_episode_id(&id), Some((history.as_str(), "flag", 12)));
-        // 从右侧取分隔符：flag 含 `|` 时会被截断，这里实现该行为而不是修正它。
+        // 从右侧取分隔符：flag 含 `|` 时会被截断，这是既定行为，不做修正。
         let piped = format!("{EPISODE}{history}|flag|x|12");
         assert_eq!(
             parse_episode_id(&piped).map(|(h, f, i)| (h.to_owned(), f.to_owned(), i)),

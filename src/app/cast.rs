@@ -6,7 +6,7 @@
 
 use super::*;
 
-/// 投屏历史解析结果：从 JSON 取可直接起播的字段。
+/// 投屏历史解析结果：从 `History` JSON 取可直接起播的字段。
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CastPlayback {

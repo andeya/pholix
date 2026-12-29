@@ -1,6 +1,6 @@
-"""runtime.net 垫片：的 NetAdapter / LocalAdapter / JsAdapter。
+"""runtime.net 垫片：`runtime/net.py` 的 NetAdapter / LocalAdapter / JsAdapter。
 
-请求走 `pholix_host.net_request`；
+请求走 `pholix_host.net_request`（Rust 侧按 NetOptions 规则解析）；
 缓存、Cookie 与本地键值表在进程内维护。流式、WebSocket、下载与 JS 求值需要平台桥，
 显式抛 RuntimeError，不静默返回空值。
 """

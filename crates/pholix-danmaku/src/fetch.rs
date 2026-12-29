@@ -1,4 +1,4 @@
-//! 原生宿主的分段抓取（的 `fetchBytes` 与解析链路）。
+//! 原生宿主的分段抓取（`fetchBytes` 与解析链路）。
 
 use crate::DanmakuError;
 

@@ -1,7 +1,7 @@
 //! 字幕 zip 包：解压包内全部文本轨，按格式优先级与大小排序。
 //!
 //! 把整包解压后让用户逐条选；`extract_all` 返回全部条目，`extract` 取排序第一条
-//! （优先 SRT，其次 ASS/VTT/TTML，同格式取最大）。解压上限对齐
+//! （优先 SRT，其次 ASS/VTT/TTML，同格式取最大）。解压上限：
 //! （256 项、128 MiB）。
 
 use std::io::{Cursor, Read};

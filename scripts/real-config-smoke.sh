@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 真实外源配置冒烟（手动 / 夜间任务，不进入默认 CI 与 golden）。
 #
-# 默认使用 / 生态里含直连普通站点的两份社区配置；也可以显式传入配置地址或本地文件：
+# 默认使用生态里含直连普通站点的两份社区配置；也可以显式传入配置地址或本地文件：
 #   bash scripts/real-config-smoke.sh
 #   bash scripts/real-config-smoke.sh https://example.com/config.json local-config.json
 #   SKIP_HEADLESS=1 bash scripts/real-config-smoke.sh

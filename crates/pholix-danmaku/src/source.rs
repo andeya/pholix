@@ -22,7 +22,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// 按的 host 规则识别平台。
+    /// host 规则识别平台。
     #[must_use]
     pub fn for_url(url: &str) -> Option<Self> {
         let host = url::Url::parse(url).ok()?.host_str()?.to_ascii_lowercase();
@@ -159,7 +159,7 @@ pub fn youku_segment_request(
     (url, format!("data={}", urlencoding::encode(&data_json)))
 }
 
-/// 芒果 TV `(cid, vid)`。
+/// 芒果 `(cid, vid)`。
 #[must_use]
 pub fn mgtv_ids(url: &str) -> Option<(String, String)> {
     let marker = url.find("mgtv.com/b/")?;
@@ -302,7 +302,7 @@ pub fn mgtv_cdn_bases(json: &str) -> Vec<String> {
         .collect()
 }
 
-/// `duration: "N min"`；值按语义当秒使用。
+/// `duration: "N min"`；值按既定语义当秒使用。
 fn mgtv_minutes(html: &str) -> Option<u64> {
     let mut rest = html;
     while let Some(index) = rest.find("duration") {

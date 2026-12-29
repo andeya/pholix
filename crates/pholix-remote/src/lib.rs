@@ -471,7 +471,7 @@ pub fn start(
             )
         })
     };
-    // 与一致优先 9978..=9998，便于 TV 客户端扫描；全被占用时退回系统分配端口。
+    // 优先 9978..=9998，便于 TV 客户端扫描；全被占用时退回系统分配端口。
     let server = bind_remote(handler).map_err(RemoteError::new)?;
     let ip = lan_ip().unwrap_or(IpAddr::from([127, 0, 0, 1]));
     let port = server.addr().port();
@@ -927,7 +927,7 @@ impl KeyState {
         }
     }
 
-    /// 返回 `holding`；`None` 对应的 409（当前按键不可用）。
+    /// 返回 `holding`；`None` 对应 409（当前按键不可用）。
     fn dispatch(&mut self, key: Command, action: &str, id: &str) -> Option<bool> {
         let now = std::time::Instant::now();
         self.expire(now);
@@ -1391,7 +1391,7 @@ fn media_json(status: &Mutex<Status>) -> Response {
     Response::text(200, "application/json", body)
 }
 
-/// 截图等待宿主回传的上限（为 3 秒）。
+/// 截图等待宿主回传的上限（3 秒）。
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `POST /remote/screenshot`：校验同源与 JSON 类型，向宿主请求一帧 PNG。
@@ -1659,7 +1659,7 @@ fn sync_action(request: &Request, actions: &Sender<Action>) -> Response {
     }
 }
 
-/// 同步目标设备：JSON 的 `ip` 必须是 http(s) 基址。
+/// 同步目标设备：`Device` JSON 的 `ip` 必须是 http(s) 基址。
 fn sync_device(request: &Request) -> Option<String> {
     let raw = request.query.get("device")?.trim();
     if raw.is_empty() || raw.len() > 16 * 1024 {

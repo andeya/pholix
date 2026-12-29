@@ -1,7 +1,7 @@
 //! 备份的 JSON 与 gzip 层。
 //!
-//! 字段名对齐：`site`/`live`/`keep`/`config`/`history`/`prefers`。
-//! 备份有效性以 `config` 非空判定，与一致。
+//! 备份 JSON 字段：`site`/`live`/`keep`/`config`/`history`/`prefers`。
+//! 备份有效性以 `config` 非空判定，保持一致。
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};

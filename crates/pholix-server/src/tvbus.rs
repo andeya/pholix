@@ -1,4 +1,4 @@
-//! TVBUS P2P 播放通道。
+//! BUS P2P 播放通道。
 //!
 //! TVBUS 是闭源原生引擎（`libtvbus`），仓库与上游 Rune 都没有可链接产物，纯 Rust
 //! 无法实现；这里固定回 501 `tvbus_unavailable`，播放请求由宿主转交外部应用。

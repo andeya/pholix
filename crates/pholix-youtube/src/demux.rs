@@ -8,7 +8,7 @@ use pholix_playback::sabr::Segment;
 ///
 /// SABR 的 init 段与媒体段同属一条轨道（`sequence == 0` 即 init），宿主顺序写同一份
 /// fMP4 即可交给解码器；这里不重排、不去重、不校验盒结构——重连后的重复 init 由
-/// 播放器按 `moov` 重新解析（与行为一致）。
+/// 播放器按 `moov` 重新解析（行为一致）。
 #[must_use]
 pub fn tracks(segments: &[Segment]) -> BTreeMap<i32, Vec<u8>> {
     let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();

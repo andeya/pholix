@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS History (`key` TEXT NOT NULL, vodPic TEXT, vodName TE
 ";
 
 /// pholix 私有元数据表：年份/类别等 v36 表里没有的搜索字段，按作品键存放。
-/// 不改的表结构，导出的库也能直接打开（打开时补建此表）。
+/// 不改表结构，导出的库也能直接打开（打开时补建此表）。
 const META_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS WorkMeta (`key` TEXT NOT NULL, vodYear TEXT, typeName TEXT, PRIMARY KEY(`key`));";
 
 /// 作品元数据：(年份, 类别)。
@@ -909,7 +909,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(tables, 1, "打开  导出的库时补建 WorkMeta");
+        assert_eq!(tables, 1, "打开已有数据库时补建 WorkMeta");
         database
             .save_keep(&KeepRecord {
                 key: "k".into(),

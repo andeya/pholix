@@ -1,6 +1,6 @@
 //! CatVodSpider ABI 与站点运行时选择。
 //!
-//! 边界与一致：方法只交换 JSON 字符串，
+//! 边界保持一致：方法只交换 JSON 字符串，
 //! 字段名不在这里改写。具体运行时（JS/Python/Node/Jar）在 M4 接入。
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +36,7 @@ impl std::error::Error for SpiderError {}
 
 /// 与 Java `Spider` 一一对应的对象安全 trait。
 ///
-/// 默认实现实现 Java 基类的空结果，供不覆盖某个方法的站点复用。
+/// 默认实现返回空结果，供不覆盖某个方法的站点复用。
 pub trait Spider: Send {
     /// `homeContent(filter)`；默认 `{"class":[]}`。
     ///
@@ -139,7 +139,7 @@ pub trait Spider: Send {
     }
 }
 
-/// 站点 `api` 对应的运行时，判定顺序与一致。
+/// 站点 `api` 对应的运行时，判定顺序保持一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpiderKind {
     Node,
@@ -150,7 +150,7 @@ pub enum SpiderKind {
 }
 
 impl SpiderKind {
-    /// `node:` 优先，其次 `.py`、`.js`、`csp_`；其余返回 `None`。
+    /// `node:` 优先，其次 `.py`、`.js`、`csp_`；其余返回 `None`（`SpiderNull`）。
     #[must_use]
     pub fn detect(api: &str) -> Option<Self> {
         if api.starts_with("node:") {

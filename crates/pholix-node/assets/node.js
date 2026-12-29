@@ -1,6 +1,6 @@
 // Node 内置模块的纯 JS 实现（`node:` 协议）。
 //
-// 覆盖的 Node 插件与 `node:` 站点 bundle 用到的子集，并且刻意保持同步/简单：
+// 覆盖 Node 插件与 `node:` 站点 bundle 用到的子集，并且刻意保持同步/简单：
 // `path`、`querystring`、`events`、`buffer`、`crypto`、`http`、`https`、`url`、`os`、`process`、
 // `fs`、`zlib`、`timers`、`stream`、`assert`、`util`，以及基于宿主 HTTP 的 `axios` 最小垫片。
 // `http.createServer` 不监听端口，请求由宿主直接分派到已注册的

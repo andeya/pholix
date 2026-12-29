@@ -1,7 +1,7 @@
 //! 迅雷下载库的设备标识与 AppKey 工具。
 //!
 //! 随机部分通过调用方传入的取样闭包注入，便于测试与宿主替换随机源；
-//! `generate_app_key` 实现 Android `Base64.encode(bytes, 0)`（标准字母表、
+//! `generate_app_key` 按 Android `Base64.encode(bytes, 0)` 的规则（标准字母表、
 //! 每 76 字符换行、末尾换行后 `trim`）。
 
 use base64::Engine as _;

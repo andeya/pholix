@@ -16,7 +16,7 @@
 //! - [`sniff_play_url`]：判断一条被拦截的导航/消息是不是播放地址；
 //! - [`cookie_header`]：把 WebView Cookie 拼成请求头值。
 //!
-//! 平台能力差异（真机矩阵见 `docs/architecture.md` §6.7）：
+//! 平台能力差异（真机矩阵见 `docs/platform-matrix.md`）：
 //! 桌面三平台、iOS 与 Android 都用系统 WebView（WKWebView / WebView2 / WebKitGTK /
 //! Android WebView），能拿到 iframe 的导航回调与 Cookie；浏览器里的跨域 iframe 读不到
 //! 地址，因此 Web 端返回 [`WebViewError::Unsupported`]，由调用方降级为「外部浏览器打开

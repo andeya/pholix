@@ -1,10 +1,9 @@
 //! 实时音频翻译：四家提供方（OpenAI / Gemini / 豆包 / 自定义）的协议编解码与长连接会话。
 //!
-//! 实现：``（`session.update` /
-//! `session.input_audio_buffer.append` / `session.close`）、`GeminiAudioTranslation`
-//! （BidiGenerateContent 的 `setup` / `realtimeInput` / `audioStreamEnd`）、
-//! `DoubaoAudioTranslation`（v4 AST v2 的 protobuf 二进制包）与
-//! `CustomRealtimeAudioTranslation`（`start` / `caption` / `finish`，带时间轴整句字幕）。
+//! 四家协议：OpenAI（`session.update` / `session.input_audio_buffer.append` /
+//! `session.close`）、Gemini（BidiGenerateContent 的 `setup` / `realtimeInput` /
+//! `audioStreamEnd`）、豆包（v4 AST v2 的 protobuf 二进制包）与自定义
+//! （`start` / `caption` / `finish`，带时间轴整句字幕）。
 //! 会话参数见 [`Config`]，报文编解码与解析见 [`ProtocolState`] 与各家纯函数。
 //!
 //! 只在原生端编译：实时协议靠 `pholix-net::ws` 的长连接（wasm 上的浏览器 WebSocket
@@ -162,7 +161,7 @@ impl Config {
         }
     }
 
-    /// 用自定义服务地址构造：按规则追加 [`CUSTOM_REALTIME_PATH`]，http(s) 映射到 ws(s)。
+    /// 用自定义服务地址构造：按既定规则追加 [`CUSTOM_REALTIME_PATH`]，http(s) 映射到 ws(s)。
     #[must_use]
     pub fn custom(
         endpoint: impl AsRef<str>,

@@ -1,4 +1,4 @@
-//! 无插件站点的 HTTP 协议（的 `type != 3` 分支）。
+//! 无插件站点的 HTTP 协议（`type != 3` 分支）。
 //!
 //! 这里只构造请求并回读原始载荷；XML（type 0）站点就地解析成 `Result`，
 //! 图片相对地址与嗅探留给调用方。
@@ -14,9 +14,9 @@ use pholix_net::options::{RequestOptions, form_encode};
 
 use crate::SpiderError;
 
-/// 一次请求的 URL 与参数；参数按的顺序拼接。
+/// 一次请求的 URL 与参数；参数按插入顺序拼接。
 ///
-/// `form` 为真时对应的长 `ext` 分支：参数改为
+/// `form` 为真时走长 `ext` 分支：参数改为
 /// `application/x-www-form-urlencoded` POST 正文，不再拼到 URL。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
@@ -58,7 +58,7 @@ pub fn encode(text: &str) -> String {
     out
 }
 
-/// 站点在 `type` 未声明时的默认值，与一致。
+/// 站点在 `type` 未声明时的默认值，保持一致。
 #[must_use]
 pub fn site_type(site: &Site) -> i32 {
     site.kind.unwrap_or(0)
@@ -101,7 +101,7 @@ fn long_ext(site: &Site) -> bool {
 
 /// type 4 首页的 `ext` 是 http 地址时抓取正文替换 `ext`。
 ///
-/// 抓取失败或正文为空时保留原 `ext`，与失败返回空串一致。
+/// 抓取失败或正文为空时保留原 `ext`。
 pub fn fetch_ext(client: &HttpClient, site: &mut Site) {
     if site_type(site) != 4 || !site.ext.starts_with("http") {
         return;
@@ -194,7 +194,7 @@ fn detail_params(id: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// `searchContent` 请求；`page == "1"` 时不发 `pg`，与一致。
+/// `searchContent` 请求；`page == "1"` 时不发 `pg`，保持一致。
 ///
 /// # Errors
 /// 插件站点或缺少 api。
@@ -299,7 +299,7 @@ pub fn fetch_response(
         .map_err(|error| SpiderError::new(error.to_string()))
 }
 
-/// 执行请求并解析。
+/// 执行请求并解析 `Result`。
 ///
 /// # Errors
 /// 无 api、网络失败或正文不是 JSON 对象。
@@ -445,7 +445,7 @@ fn has_scheme(value: &str) -> bool {
 /// 列表没有封面时按 id 批量拉详情补齐。
 ///
 /// 只处理 `type <= 2`；列表首项已有封面、或按站点 `categories` 过滤后
-/// 没有 id 时原样返回（无 id 时清空列表，与一致）。
+/// 没有 id 时原样返回（无 id 时清空列表，一致）。
 ///
 /// # Errors
 /// 详情请求失败或响应无法解析。
@@ -471,7 +471,7 @@ pub fn fetch_pic(
     Ok(result)
 }
 
-/// 直接走 ``，不带 `extend`、也不因长 `ext` 转 POST。
+/// 直接发请求，不带 `extend`、也不因长 `ext` 转 POST。
 fn pic_query(site: &Site, ids: &str) -> std::result::Result<Query, SpiderError> {
     Ok(Query {
         url: base(site)?.to_owned(),
@@ -499,7 +499,7 @@ fn pic_ids(site: &Site, result: &VodResult) -> Option<String> {
     Some(ids.join(","))
 }
 
-/// 解析的 XML 结果（`Persister` 的 `rss` 结构）。
+/// 解析 `type = 0` 的 XML 结果（`rss` 结构）。
 ///
 /// `<class><ty id>名称</ty></class>` 变成分类；`<list><video>` 的字段名与
 /// `@Element` 一致；`<dl><dd flag>` 合并成 `$$$` 分隔的
@@ -648,7 +648,7 @@ fn sanitize_xml(body: &str) -> String {
     out
 }
 
-/// 把 XML 文本/CDATA 落到当前分类、剧集或字段；的采集接口大量字段使用 CDATA。
+/// 把 XML 文本/CDATA 落到当前分类、剧集或字段；采集接口大量字段使用 CDATA。
 fn apply_xml_text(
     category: &mut Option<pholix_core::model::Category>,
     flag: &mut Option<(String, String)>,

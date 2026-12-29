@@ -1,4 +1,4 @@
-"""base.spider 垫片：的 Spider 基类。
+"""base.spider 垫片：`base/spider.py` 的 Spider 基类。
 
 依赖 Android/Java 桥的 `getActivity`/`proxyUrl`/`danmakuUrl` 不提供（见平台矩阵）。
 """

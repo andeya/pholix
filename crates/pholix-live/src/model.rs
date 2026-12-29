@@ -51,7 +51,7 @@ impl Catchup {
     /// 把 `{...}` token 展开成回看 URL；`default` 只返回 source。
     ///
     /// 支持 `{(b)FMT}`、`{(e)FMT}`、`{utc:...}`、`{utcend:...}`；
-    /// 时间格式按的 `DateTimeFormatter` 惯例（`yyyyMMddHHmmss`、`|UTC` 后缀）。
+    /// 时间格式按惯例（`yyyyMMddHHmmss`、`|UTC` 后缀）。
     #[must_use]
     pub fn format(&self, url: &str, start_ms: i64, end_ms: i64) -> String {
         let mut result = self.source.clone();
@@ -343,7 +343,7 @@ impl Group {
     }
 }
 
-/// 直播源；字段与对齐，`groups` 顺序即播放列表顺序。
+/// 直播源；字段对齐，`groups` 顺序即播放列表顺序。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Live {
@@ -421,7 +421,7 @@ impl Live {
         }
     }
 
-    /// 按名字找分组，找不到就追加；与相同。
+    /// 按名字找分组，找不到就追加。
     pub fn find_group(&mut self, group: Group) -> &mut Group {
         if let Some(index) = self.groups.iter().position(|item| item.name == group.name) {
             &mut self.groups[index]

@@ -16,7 +16,7 @@ pub fn is_m3u(text: &str) -> bool {
         .any(|line| line.contains("#EXTM3U") && !line.contains("#genre#"))
 }
 
-/// 解析播放列表文本；分组已存在时保持原样，与的短路一致。
+/// 解析播放列表文本；分组已存在时保持原样，与短路一致。
 pub fn parse(live: &mut Live, text: &str) {
     if !live.groups.is_empty() {
         return;
@@ -30,7 +30,7 @@ pub fn parse(live: &mut Live, text: &str) {
     apply(live);
 }
 
-/// 直播源地址返回 JSON 分组数组时按 `Group.` 解析，否则走 M3U/TXT。
+/// 直播源地址返回 JSON 分组数组时按数组解析，否则走 M3U/TXT。
 pub fn parse_source(live: &mut Live, text: &str) {
     if !live.groups.is_empty() {
         return;
@@ -202,7 +202,7 @@ fn parse_txt(live: &mut Live, text: &str) {
     }
 }
 
-/// `url|Header=Value&...`；第二个 `|` 起忽略，与一致。
+/// `url|Header=Value&...`；第二个 `|` 起忽略，保持一致。
 fn split_url(line: &str) -> (String, Option<String>) {
     let mut parts = line.splitn(2, '|');
     let url = parts.next().unwrap_or_default().trim().to_owned();

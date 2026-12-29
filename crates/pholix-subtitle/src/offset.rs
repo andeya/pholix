@@ -1,9 +1,8 @@
 //! 字幕/音轨偏移限制。
 //!
-//! 通过 Media3 `` 把主/副字幕偏移交给播放器；这里只实现
-//! 偏移累加、溢出与上限判断。
+//! 主/副字幕偏移的累加、溢出与上限判断。
 
-/// 主/副字幕偏移上限（毫秒）：`SubtitleOffsetUtil.MAX_OFFSET_MS`。
+/// 主/副字幕偏移上限（毫秒）。
 pub const MAX_OFFSET_MS: i64 = 300_000;
 
 /// 音轨翻译偏移上限（毫秒）：`SubtitleOffsetUtil.MAX_AUDIO_TRANSLATION_OFFSET_MS`。

@@ -21,7 +21,7 @@ pub struct ClientConfig {
     pub read_timeout: Duration,
     pub user_agent: String,
     pub cookie_store: bool,
-    /// `host=ip`，对应；支持包含/正则匹配。
+    /// `host=ip`，对应 `hosts`；支持包含/正则匹配。
     pub hosts: BTreeMap<String, String>,
     /// 可选 DoH；`hosts` 未命中时使用。
     pub doh: Option<DohConfig>,
@@ -207,7 +207,7 @@ impl std::fmt::Debug for HttpStream {
     }
 }
 
-/// 原生 HTTP 客户端；重定向开/关各持一个连接池，语义与对齐。
+/// 原生 HTTP 客户端；重定向开/关各持一个连接池，语义与 `client`/`noRedirect` 对齐。
 #[derive(Debug, Clone)]
 pub struct HttpClient {
     redirect: Client,
@@ -339,7 +339,7 @@ impl HttpClient {
         })
     }
 
-    /// 站点头 + 命中的配置头；配置头后写入，与拦截器一样覆盖同名值。
+    /// 站点头 + 命中的配置头；后写入的配置头覆盖同名值。
     fn headers(&self, request: &Request) -> Result<HeaderMap, NetError> {
         let mut headers = HeaderMap::new();
         insert_headers(&mut headers, &request.options.headers)?;

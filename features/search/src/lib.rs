@@ -13,7 +13,7 @@ const MAX_KEYWORD_CHARS: usize = 20;
 pub const MAX_RECORDS: usize = 9;
 /// TV 软键盘字符：A–Z + 0–9（TV 默认英文键盘）。
 const KEYBOARD_CHARS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-/// 注音键盘字符：`` 的 37 个注音符号 + 0–9。
+/// 注音键盘字符：37 个注音符号 + 0–9。
 const ZHUYIN_CHARS: &str =
     "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ0123456789";
 
@@ -729,7 +729,7 @@ impl SearchState {
         chips
     }
 
-    /// TV 软键盘（`` + ``）：控制行 + 7 列字符网格。
+    /// TV 软键盘：控制行 + 7 列字符网格。
     fn keyboard_view<S: 'static>(
         &self,
         theme: &pholix_ui::Theme,
@@ -828,7 +828,7 @@ impl SearchState {
     }
 }
 
-/// 搜索记录标签：的圆角胶囊。
+/// 搜索记录标签：`selector_item_round` 的圆角胶囊。
 fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     el().key(key)
@@ -847,7 +847,7 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
         )
 }
 
-/// 软键盘单键：34dp 高，的圆角与底色。
+/// 软键盘单键：34dp 高，圆角胶囊底色。
 fn search_key<S: 'static>(
     label: &str,
     key: String,

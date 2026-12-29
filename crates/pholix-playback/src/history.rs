@@ -1,7 +1,7 @@
 //! 观看历史策略。
 //!
 //! 只处理记录与剧集的匹配、进度写回和保存节流；落库与线程调度留在应用层。
-//! `position`/`duration`/`opening`/`ending` 与一样以毫秒存储。
+//! `position`/`duration`/`opening`/`ending` 与 `History` 一样以毫秒存储。
 
 use pholix_store::model::HistoryRecord;
 
@@ -23,7 +23,7 @@ pub fn matches_episode(record: &HistoryRecord, flag: &str, name: &str, url: &str
         && SourceUrl::same(previous, url)
 }
 
-/// 切换剧集：不匹配时把进度置为 `-1`。
+/// 切换剧集：不匹配时把进度置为 `-1`（齐）。
 pub fn update_episode(
     record: &mut HistoryRecord,
     flag: &str,

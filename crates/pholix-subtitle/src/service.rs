@@ -1,6 +1,5 @@
 //! 字幕站搜索协议：请求构造与响应解析。
 //!
-//! 对应。
 //! 这里只产出 `Request` 与解析结果，HTTP 收发由调用方负责，便于离线语料测试。
 
 use std::fmt;
@@ -65,7 +64,7 @@ static XUNLEI_DOWNLOAD_BASE: LazyLock<Url> =
 static XUNLEI_URL_BASE: LazyLock<Url> =
     LazyLock::new(|| Url::parse(XUNLEI_URL).expect("静态 URL 合法"));
 
-/// 字幕站；顺序与一致。
+/// 字幕站；顺序保持一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     Xunlei,
@@ -155,7 +154,7 @@ impl Service {
         Self::SubSource,
     ];
 
-    /// 全部字幕站（枚举顺序，用于按 key 查找）。
+    /// 全部字幕站（用于按 key 查找）。
     pub const ALL: [Self; 9] = [
         Self::Xunlei,
         Self::Shooter,
@@ -168,7 +167,7 @@ impl Service {
         Self::SubSource,
     ];
 
-    /// 显示名。
+    /// 显示名（中文文案）。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -815,7 +814,7 @@ pub fn parse_subtis(status: u16, body: &str) -> Result<Page, ParseError> {
     })
 }
 
-/// OpenSubtitles 搜索请求；`%20` 换成 `+` 与的规范 URL 一致。
+/// OpenSubtitles 搜索请求；`%20` 换成 `+` 与规范 URL 一致。
 #[must_use]
 pub fn open_subtitles_request(api_key: &str, query: &Query) -> Request {
     let mut url = OPEN_SUBTITLES_BASE.clone();

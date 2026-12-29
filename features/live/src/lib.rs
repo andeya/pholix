@@ -108,7 +108,7 @@ impl LiveState {
             .map_or(&[], |group| group.channel.as_slice())
     }
 
-    /// 当前频道的节目单；由宿主按 EPG 刷新。
+    /// 当前频道的节目单（直播页 `epgData` 列）；由宿主按 EPG 刷新。
     pub fn set_programs(&mut self, programs: Vec<ProgramPreview>) {
         self.programs = programs;
     }

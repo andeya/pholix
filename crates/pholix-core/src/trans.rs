@@ -1,4 +1,4 @@
-//! 简繁转换表，逐字符对应的内置表。
+//! 简繁转换表（逐字符映射）。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;

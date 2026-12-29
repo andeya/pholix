@@ -410,7 +410,7 @@ impl SpiderTestService {
         }
     }
 
-    /// 枚举 JAR 里实现 CatVod `Spider` 的类（的类扫描，不需要 JVM）。
+    /// 枚举 JAR 里实现 CatVod `Spider` 的类（类扫描，不需要 JVM）。
     fn list_spiders(&self, body: &Map<String, Value>) -> Result<Response, Failure> {
         const MAX_JAR_BYTES: u64 = 64 * 1024 * 1024;
         let path = body
@@ -732,7 +732,7 @@ fn resolve_source(root: &str, path: &str) -> Result<PathBuf, Failure> {
     Ok(file)
 }
 
-/// 源码错误映射为 HTTP 失败。
+/// 源码错误映射为 HTTP 失败（→ 400/403/409/500）。
 fn source_failure(error: SourceError) -> Failure {
     match error.status() {
         400 => Failure::BadRequest(error.to_string()),

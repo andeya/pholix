@@ -1,6 +1,6 @@
 //! WebSocket 传输：单消息请求（[`request`]）与长连接会话（[`WsSession`]）。
 //!
-//! 对应的两条用法：``（拿首条回复即断开）与实时翻译的长期双向流。
+//! 两条用法：单次请求（拿首条回复即断开）与实时翻译的长期双向流。
 
 use std::collections::BTreeMap;
 use std::fmt;

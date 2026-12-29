@@ -1,8 +1,8 @@
 //! XMLTV 节目单：`<tv>` 下的 `channel`/`icon`/`programme`。
 //!
-//! 只解析 `EpgParser` 用到的字段：频道 id、显示名、台标，以及节目的
+//! 只解析需要的字段：频道 id、显示名、台标，以及节目的
 //! 标题/起止时间。时区缺失时按调用方给的默认偏移解释；缺 `stop` 的节目
-//! 直接丢弃，与里结束时间未知的节目一致。
+//! 直接丢弃，与结束时间未知的节目一致。
 
 use chrono::{FixedOffset, NaiveDateTime, TimeZone};
 use quick_xml::Reader;
@@ -328,7 +328,7 @@ pub fn format_clock(millis: i64) -> String {
     })
 }
 
-/// 本地时刻 `HH:MM:SS`（TV 首页工具栏时钟）。
+/// 本地时刻 `HH:MM:SS`（工具栏时钟）。
 pub fn format_clock_seconds(millis: i64) -> String {
     chrono::DateTime::from_timestamp_millis(millis).map_or_else(String::new, |instant| {
         instant
@@ -424,7 +424,7 @@ mod tests {
         assert_eq!(channels[0].id, "cctv1");
         assert_eq!(channels[0].display_names, ["CCTV-1", "央视一套"]);
         assert_eq!(channels[0].icon, "http://logo/1.png");
-        // 没有 stop 的节目丢弃，与里“结束时间未知”的节目一致。
+        // 没有 stop 的节目丢弃，与“结束时间未知”的节目一致。
         assert_eq!(channels[0].programs.len(), 1);
         assert_eq!(channels[0].programs[0].title, "新闻联播");
         assert_eq!(

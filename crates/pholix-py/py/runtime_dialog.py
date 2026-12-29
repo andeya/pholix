@@ -1,4 +1,4 @@
-"""runtime.dialog 垫片：的 DialogAdapter。
+"""runtime.dialog 垫片：`runtime/dialog.py` 的 DialogAdapter。
 
 Python 插件运行在工作线程，没有同步的宿主对话框桥；调用时显式报错。
 """

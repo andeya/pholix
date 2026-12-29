@@ -1,12 +1,9 @@
 //! TV 视觉 token 与调色板：全产品颜色、圆角、字号与间距的单一来源。
 //!
-//! 取值依据：
-//! - （black_XX / white_XX 透明度阶梯、#141218 底色）
-//! - （4/8/28dp 圆角、1.5dp 白色焦点描边、12×8 内边距）
-//! - （24dp 页边距、24sp 标题/分节、16/18sp 正文）
-//! - （默认海报比例 0.75、列间距 16dp）
+//! 设计参数：黑/白透明度阶梯与 #141218 底色；4/8/28dp 圆角、1.5dp 白色焦点描边、
+//! 12×8 内边距；24dp 页边距、24sp 标题/分节、16/18sp 正文；默认海报比例 0.75、列间距 16dp。
 //!
-//! 深色以的黑/白透明度阶梯为底，浅色为其反相变体；两套外观共用同一组语义角色：
+//! 深色以黑/白透明度阶梯为底，浅色为其反相变体；两套外观共用同一组语义角色：
 //! - 文本：`ink` / `ink_muted` / `ink_faint`；
 //! - 表面：`screen`（页面底）/ `sheet`（侧栏、导航、浮层）；
 //! - 中性填充：`fill_normal` / `fill_hover` / `fill_active` / `fill_focus`（选中）；
@@ -20,7 +17,7 @@
 
 use rune::{Color, TextStyle};
 
-/// 页面左右/上下边距（的 24dp）。
+/// 页面左右/上下边距（24dp）。
 pub const PAGE_PAD: f32 = 24.0;
 /// 手机竖屏边距（保留原设计系统的 16pt，避免窄屏被 24pt 挤爆）。
 pub const PAGE_PAD_COMPACT: f32 = 16.0;
@@ -36,11 +33,11 @@ pub const RADIUS_CARD: f32 = 12.0;
 pub const RADIUS_SHEET: f32 = 20.0;
 /// 胶囊圆角：按钮、标签、输入框（高度的一半以上，实际渲染为两端半圆）。
 pub const RADIUS_PILL: f32 = 999.0;
-/// 焦点描边宽度（的 1.5dp）。
+/// 焦点描边宽度（1.5dp）。
 pub const FOCUS_STROKE: f32 = 1.5;
 /// 默认海报比例：宽 / 高（`Style.rect().getRatio() == 0.75`，3:4 竖版）。
 pub const POSTER_ASPECT: f32 = 0.75;
-/// TV 首页工具栏标志（`` 48dp）。
+/// 首页工具栏标志（48dp）。
 pub const LOGO_SIZE: f32 = 48.0;
 
 /// 深色外观的品牌主色：在 #141218 底上足够亮，配深色文字。
@@ -97,9 +94,9 @@ pub struct Palette {
     pub on_badge: Color,
     /// 侧栏、导航、浮层等表面底色。
     pub sheet: Color,
-    /// 顶部遮罩（的 `black_90`）。
+    /// 顶部遮罩（`black_90`）。
     pub scrim_top: Color,
-    /// 页面底色（ #141218）。
+    /// 页面底色（#141218）。
     pub screen: Color,
 }
 

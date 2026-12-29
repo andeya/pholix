@@ -59,7 +59,7 @@ impl DialogField {
         }
     }
 
-    /// 实现：必填优先，再查上下限；0 长度不触发上下限。
+    /// 必填优先，再查上下限；0 长度不触发上下限。
     pub(crate) fn validation_error(&self) -> Option<String> {
         let (length, empty) = match self.kind {
             DialogKind::MultiSelect => (
@@ -442,7 +442,7 @@ impl DialogState {
         }
     }
 
-    /// 实现：应用插件回调补丁；返回 `true` 表示已关闭。
+    /// 应用插件回调补丁；返回 `true` 表示已关闭。
     pub(crate) fn apply_patch(
         &mut self,
         button: &DialogButton,

@@ -42,8 +42,8 @@ pub(crate) fn is_node_config_url(url: &str) -> bool {
     decoded.ends_with("/index.js.md5") || decoded == "index.js.md5"
 }
 
-/// 按 node 配置契约加载：下载 `index.js`（配置地址去掉 `.md5`）与同目录 `index.config.js`，
-/// 启动 bundle 后 `GET /config`，再按 `NodeConfigMapper` 规则映射为普通站点列表；映射出的站点
+/// node 配置契约加载：下载 `index.js`（配置地址去掉 `.md5`）与同目录 `index.config.js`，
+/// 启动 bundle 后 `GET /config`，再映射为普通站点列表；映射出的站点
 /// 都记下同一个 bundle 地址（`Site.bundle`），供 `catalog::node_bundle_url` 复用。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn fetch_node_config(url: &str) -> Result<ConfigDocument, String> {

@@ -26,7 +26,6 @@ workspace = true
 [workspace]
 members = ["features/*", "crates/pholix-*"]
 exclude = [
-    "oracle",
     # vendored 补丁 crate：rustpython-host_env 0.6.0 把 macOS 专有 libc 符号按
     # `target_vendor = "apple"` 导出，导致 iOS 编译失败（见 vendor/rustpython-host_env/README.md）。
     "vendor/rustpython-host_env",

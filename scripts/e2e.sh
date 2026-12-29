@@ -7,7 +7,7 @@
 #   bash scripts/e2e.sh android    # 只跑 Android 模拟器
 #   bash scripts/e2e.sh web        # 只跑 Web（wasm 构建与产物检查）
 #
-# 各端检查什么（依据见 docs/evidence/「下一步计划」P0.2）：
+# 各端检查什么：
 #   mac      真实点击链路（cargo test fixture_site_end_to_end）+ headless 首屏
 #   android  构建、安装、启动，并确认应用从语料站点取到了配置
 #   web      wasm 能构建且产物齐全；浏览器内交互本机无自动化，不在此覆盖
@@ -81,7 +81,7 @@ if [[ " $TARGETS " == *" mac "* ]]; then
   log ""
   log "== mac =="
 
-  # 1) 真实点击链路：配置 → 三个站点规则（XML/JSON/ Demo JS）→ 每页点击与返回。
+  # 1) 真实点击链路：配置 → 三个站点规则（XML/JSON/Demo JS）→ 每页点击与返回。
   if cargo test -p pholix-app --lib fixture_site >"$OUT/mac-e2e.log" 2>&1; then
     pass "mac: fixture site end-to-end and click matrix passed"
   else

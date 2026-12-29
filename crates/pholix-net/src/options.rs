@@ -46,7 +46,7 @@ pub enum OptionsError {
     InvalidTimeout,
     InvalidBody,
     InvalidHeaders,
-    /// 会用该字段，但当前网络层尚未接入。
+    /// 该字段会被解析，但当前网络层尚未接入。
     Unsupported(&'static str),
 }
 
@@ -66,7 +66,7 @@ impl std::fmt::Display for OptionsError {
 impl std::error::Error for OptionsError {}
 
 impl RequestOptions {
-    /// 解析的 `NetOptions` JSON；空文本等价于默认值。
+    /// 解析 JSON；空文本等价于默认值。
     ///
     /// # Errors
     /// 非对象、字段类型错误，或包含尚未接入的字段（`buffer`/`proxy`/`ping` 等）。

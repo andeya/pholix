@@ -1,4 +1,4 @@
-//! 进程内 DEX 宿主：用 `dexvm` 执行CatVod `Spider` 插件。
+//! 进程内 DEX 宿主：用 `dexvm` 执行 CatVod `Spider` 插件。
 //!
 //! `dexvm::Context` 不是 `Send`，因此与 `pholix-py` 一样由独立工作线程持有解释器，
 //! 主线程只投递调用；[`JarSpider`] 是线程安全句柄，实现 [`pholix_spider::Spider`]。
@@ -15,7 +15,7 @@ use pholix_spider::{Spider, SpiderError};
 
 use crate::host;
 
-/// CatVod JAR 插件的类包名：`csp_Demo` → `com.github.catvod.spider.Demo`。
+/// JAR 插件的类包名：`csp_Demo` → `com.github.catvod.spider.Demo`。
 const SPIDER_PACKAGE: &str = "com.github.catvod.spider.";
 const CONTEXT_CLASS: &str = "Landroid/content/Context;";
 const ARRAY_LIST_CLASS: &str = "Ljava/util/ArrayList;";

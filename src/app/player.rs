@@ -748,7 +748,7 @@ impl AppState {
         };
         self.set_opening(position, duration)
     }
-    /// 校验并写入片头手写值；超出限制时提示并拒绝。
+    /// 校验并写入片头手写值；超出既定限制时提示并拒绝。
     pub(crate) fn set_opening(&mut self, position_ms: i64, duration_ms: i64) -> bool {
         if !self.can_record_history() {
             return false;
@@ -892,7 +892,7 @@ impl AppState {
         self.persist_play_prefs();
         true
     }
-    /// 长按画面的倍速档位（ ``）。
+    /// 长按画面的倍速档位。
     pub(crate) fn hold_speed_rate(&self) -> f32 {
         self.settings.speed_long_press()
     }
@@ -1023,7 +1023,7 @@ impl AppState {
         }
         true
     }
-    /// 切换单集循环并轻提示（ `repeat` 按钮）。
+    /// 切换单集循环并轻提示。
     pub(crate) fn toggle_repeat_one(&mut self) -> bool {
         let next = !self.repeat_one;
         if !self.set_repeat_one(next) {
@@ -1036,7 +1036,7 @@ impl AppState {
         });
         true
     }
-    /// 从头重播当前剧集（ `replay` 按钮）：回到开头并播放。
+    /// 从头重播当前剧集：回到开头并播放。
     pub(crate) fn replay_player(&mut self) -> bool {
         let Some(clip) = self.media.as_ref() else {
             return false;
@@ -1100,7 +1100,7 @@ impl AppState {
         });
         true
     }
-    /// 字幕样式浮层开关（ ``）。
+    /// 字幕样式浮层开关。
     pub(crate) fn toggle_player_subtitle_style(&mut self) -> bool {
         if self.screen != Screen::Player {
             return false;
@@ -1139,7 +1139,7 @@ impl AppState {
                 self.settings
                     .set_subtitle_background(defaults.subtitle_background);
                 self.settings.set_subtitle_edge(defaults.subtitle_edge);
-                // `` 连字体一起恢复为内置。
+                // 连字体一起恢复为内置。
                 let mut prefs = self.settings.settings();
                 prefs.subtitle_font_file.clear();
                 self.settings.replace_settings(prefs);
@@ -1150,7 +1150,7 @@ impl AppState {
         save_settings(self.settings.settings());
         true
     }
-    /// 弹幕样式浮层开关（ ``）。
+    /// 弹幕样式浮层开关。
     pub(crate) fn toggle_player_danmaku_style(&mut self) -> bool {
         if self.screen != Screen::Player {
             return false;
@@ -1192,7 +1192,7 @@ impl AppState {
         save_settings(self.settings.settings());
         true
     }
-    /// 播放信息浮层开关（ ``）。
+    /// 播放信息浮层开关。
     pub(crate) fn toggle_player_info(&mut self) -> bool {
         if self.screen != Screen::Player {
             return false;
@@ -1208,7 +1208,7 @@ impl AppState {
             until: None,
         });
     }
-    /// 定时关闭：`0` 取消，其余为分钟数；从下一帧起倒计时，到期暂停（ ``）。
+    /// 定时关闭：`0` 取消，其余为分钟数；从下一帧起倒计时，到期暂停。
     pub(crate) fn set_player_sleep(&mut self, minutes: u16) -> bool {
         if self.screen != Screen::Player {
             return false;

@@ -154,7 +154,7 @@ impl AppState {
         ));
         true
     }
-    /// 发起手动弹幕库搜索：无地址时先打开地址设置，与一致。
+    /// 发起手动弹幕库搜索：无地址时先打开地址设置，保持一致。
     pub(crate) fn start_manual_danmaku_search(&mut self, keyword: &str, episode: &str) -> bool {
         let keyword = keyword.trim();
         if keyword.is_empty() {

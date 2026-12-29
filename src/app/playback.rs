@@ -171,8 +171,7 @@ pub(crate) fn clock(seconds: f64) -> String {
     }
 }
 
-/// 垂直拖动换算的音量：半屏满幅（ `` 的
-/// `deltaY * 2 / height`；向上拖增大）。
+/// 垂直拖动换算的音量：半屏满幅（`deltaY * 2 / height`；向上拖增大）。
 pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
     if height <= 0.0 {
         return start;
@@ -180,8 +179,8 @@ pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
     (start - dy * 2.0 / height).clamp(0.0, 1.0)
 }
 
-/// 垂直拖动换算的画面亮度：半屏满幅（ ``；向上拖变亮）。
-/// 倍速滑杆的合法区间与步长（ `.MIN/MAX/STEP`，与设置页同一口径）。
+/// 垂直拖动换算的画面亮度：半屏满幅（向上拖变亮）。
+/// 倍速滑杆的合法区间与步长（与设置页同一口径）。
 pub(crate) const RATE_MIN: f32 = pholix_feature_settings::SPEED_MIN;
 pub(crate) const RATE_MAX: f32 = pholix_feature_settings::SPEED_MAX;
 

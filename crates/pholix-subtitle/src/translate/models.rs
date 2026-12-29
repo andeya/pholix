@@ -144,7 +144,7 @@ pub fn models_request(config: &Config, url: &Url) -> Request {
     }
 }
 
-/// 解析一页模型列表（的单页部分）。
+/// 解析一页模型列表（单页部分）。
 ///
 /// `first` 是首页地址，`page` 从 1 开始；返回本页去重后的模型与下一页地址。
 ///

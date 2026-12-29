@@ -1,6 +1,6 @@
 //! 弹幕获取与解析。
 //!
-//! 实现范围：B 站网页取 `cid`、拉 `comment.bilibili.com/<cid>.xml` 并解析
+//! 范围：B 站网页取 `cid`、拉 `comment.bilibili.com/<cid>.xml` 并解析
 //! `<d p="时间,模式,字号,颜色,...">文本</d>`。渲染由播放器 UI 负责，
 //! 本 crate 只产出按时间排序的条目。
 
@@ -155,7 +155,7 @@ pub fn headers() -> [(&'static str, &'static str); 3] {
 /// 弹幕响应上限（8 MiB，`FetcherUtil.MAX_RESPONSE_BYTES`）。
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-/// 从 B 站视频页 HTML 提取 `cid`（`BiliFetcher.RE_CID`）。
+/// 从 B 站视频页 HTML 提取 `cid`。
 #[must_use]
 pub fn cid_from_html(html: &str) -> Option<String> {
     let mut rest = html;

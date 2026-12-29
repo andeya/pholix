@@ -1,4 +1,4 @@
-//! ChatGPT 账号登录（的纯协议部分）。
+//! ChatGPT 账号登录（纯协议部分）。
 //!
 //! 只构造授权/令牌/吊销请求、解析回调与令牌响应、校验 ID token；
 //! 本地回调监听、凭据落盘、网络与令牌刷新编排由调用方负责。
@@ -44,7 +44,7 @@ pub const INVALID_REFRESH_CODES: [&str; 6] = [
     "refresh_token_reused",
 ];
 
-/// 登录协议错误（的异常文案）。
+/// 登录协议错误（文案）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     /// 响应不是合法 JSON 对象。
@@ -126,7 +126,7 @@ pub struct Token {
     pub expiry_ms: u64,
 }
 
-/// 令牌响应里的 ID token（的 `id_token` 字段）。
+/// 令牌响应里的 ID token（`id_token` 字段）。
 ///
 /// # Errors
 /// 响应不是 JSON 对象（[`AuthError::InvalidResponse`]）；字段缺失返回空串，由
@@ -267,7 +267,7 @@ fn single_param(url: &Url, name: &str) -> Option<String> {
     Some(value)
 }
 
-/// 授权码换令牌的表单（的 ``）。
+/// 授权码换令牌的表单。
 #[must_use]
 pub fn code_form(client_id: &str, code: &str, verifier: &str, redirect_uri: &str) -> String {
     token_form(
@@ -568,7 +568,7 @@ pub struct AccountState {
 }
 
 impl AccountState {
-    /// 新建空状态（的纯状态部分）。
+    /// 新建空状态（纯状态部分）。
     #[must_use]
     pub fn new(host_id: &str) -> Self {
         Self {
@@ -614,7 +614,7 @@ impl AccountState {
         })
     }
 
-    /// 序列化为保存用的 JSON（的 Gson 字段名，空值省略）。
+    /// 序列化为保存用的 JSON（Gson 字段名，空值省略）。
     #[must_use]
     pub fn to_json(&self) -> String {
         let registrations: Map<String, Value> = self
