@@ -1,6 +1,6 @@
 //! SQLite 实现，schema 与 Room v36 逐列一致。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -66,6 +66,54 @@ const META_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS WorkMeta (`key` TEXT NOT N
 /// 作品元数据：(年份, 类别)。
 type WorkMeta = (Option<String>, Option<String>);
 
+/// 删除库中全部用户表并按当前 `SCHEMA` 重建。
+fn rebuild_schema(conn: &Connection) -> Result<()> {
+    let names = table_names(conn)?;
+    for name in names {
+        let escaped = name.replace('"', "\"\"");
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{escaped}\""))?;
+    }
+    conn.execute_batch(SCHEMA)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+/// 现有库是否覆盖当前 `SCHEMA` 的全部表与列。
+fn schema_matches(conn: &Connection) -> Result<bool> {
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(SCHEMA)?;
+    let expected = table_columns(&reference)?;
+    let actual = table_columns(conn)?;
+    Ok(expected.iter().all(|(table, columns)| {
+        actual
+            .get(table)
+            .is_some_and(|have| columns.iter().all(|column| have.contains(column)))
+    }))
+}
+
+fn table_names(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    let names = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names)
+}
+
+fn table_columns(conn: &Connection) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut tables = BTreeMap::new();
+    for name in table_names(conn)? {
+        let escaped = name.replace('"', "\"\"");
+        let mut info = conn.prepare(&format!("PRAGMA table_info(\"{escaped}\")"))?;
+        let columns = info
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        tables.insert(name, columns);
+    }
+    Ok(tables)
+}
+
 /// 单写连接的 SQLite 库。
 pub struct Database {
     conn: Connection,
@@ -104,11 +152,13 @@ impl Database {
 
     fn init(conn: Connection) -> Result<Self> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 0 {
-            conn.execute_batch(SCHEMA)?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        } else if version > SCHEMA_VERSION {
+        if version > SCHEMA_VERSION {
             return Err(StoreError::UnsupportedVersion(version));
+        }
+        // 本地库只保留当前结构：旧版本号或同版本号但缺列（旧构建写下的表）都直接重建，
+        // 不做迁移；否则后续读写会因缺列静默失败（收藏点不动、历史写不进去）。
+        if version != SCHEMA_VERSION || !schema_matches(&conn)? {
+            rebuild_schema(&conn)?;
         }
         conn.execute_batch(META_SCHEMA)?;
         Ok(Self { conn })
@@ -1231,6 +1281,48 @@ mod tests {
         assert_eq!(database.all_live().unwrap()[0].name, "新直播");
         assert!(database.history("h").unwrap().is_some(), "历史不受影响");
         assert!(database.keep("k").unwrap().is_some(), "收藏不受影响");
+    }
+
+    #[test]
+    fn stale_schema_columns_are_rebuilt() {
+        let conn = Connection::open_in_memory().unwrap();
+        // 旧构建写下的 v36 库：Keep/History 缺 siteKey/vodId/episodeName 列。
+        conn.execute_batch(
+            "CREATE TABLE Keep (`key` TEXT NOT NULL, siteName TEXT, vodName TEXT, vodPic TEXT, createTime INTEGER NOT NULL, type INTEGER NOT NULL, cid INTEGER NOT NULL, PRIMARY KEY(`key`));
+             CREATE TABLE History (`key` TEXT NOT NULL, vodPic TEXT, vodName TEXT, vodFlag TEXT, vodRemarks TEXT, episodeUrl TEXT, revSort INTEGER NOT NULL, revPlay INTEGER NOT NULL, createTime INTEGER NOT NULL, opening INTEGER NOT NULL, ending INTEGER NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL, speed REAL NOT NULL, scale INTEGER NOT NULL, cid INTEGER NOT NULL, PRIMARY KEY(`key`));
+             INSERT INTO Keep VALUES ('old', NULL, '旧收藏', NULL, 1, 0, 0);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+
+        let database = Database::init(conn).unwrap();
+        assert!(database.keeps().unwrap().is_empty(), "旧结构库直接重建");
+        let record = KeepRecord {
+            key: "k".into(),
+            site_name: Some("站".into()),
+            vod_name: Some("收藏".into()),
+            create_time: 2,
+            ..KeepRecord::default()
+        };
+        database.save_keep(&record).unwrap();
+        assert_eq!(database.keep("k").unwrap(), Some(record));
+    }
+
+    #[test]
+    fn older_schema_version_is_rebuilt() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 35).unwrap();
+        let database = Database::init(conn).unwrap();
+        assert_eq!(database.version().unwrap(), SCHEMA_VERSION);
+        database
+            .save_keep(&KeepRecord {
+                key: "k".into(),
+                create_time: 1,
+                ..KeepRecord::default()
+            })
+            .unwrap();
+        assert!(database.keep("k").unwrap().is_some());
     }
 
     #[test]
