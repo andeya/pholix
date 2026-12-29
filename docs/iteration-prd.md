@@ -1,8 +1,8 @@
 # Pholix 发布差距审查与迭代 PRD（Jobs 视角 · v3）
 
-> 2026-12-27。本文取代 v2（信息架构重做版）；v2 的方向已落地，执行记录见 `docs/product-plan.md` 与 `docs/evidence/`。
+> 2026-12-27。本文取代 v2（信息架构重做版）；v2 的方向已落地，执行记录见 `docs/product-plan.md`。
 > 依据：30 个 headless 场景验收（`docs/evidence/accept-2026-12-27/`，布局树 30/30 `warnings: []`）、
-> `docs/platform-matrix.md`、`docs/gaps.md`、`docs/gaps.md`、`docs/runtimes.md`、
+> `docs/platform-matrix.md`、`docs/gaps.md`、`docs/runtimes.md`、
 > 改动 crate 测试（`pholix-app --lib` 275 passed / 4 ignored）与工作区测试全绿、`dist/` 现有产物。
 
 ## 0. 一句话结论
@@ -29,15 +29,15 @@
 | 直播 / EPG | 直播列表/分组/节目单/换线；空态文案人话；直播页首屏只有换台+静音 | ① 健康检查与超时换线未在真实直播源验证（死源会等待）；② EPG 已结束节目未弱化；③ 电视遥控切台/EPG 未验 | P1 真机直播 10 条源起播与换线；P0 电视遥控直播页可达 |
 | 历史 / 收藏 / 我的 | 三导航收敛完成；历史/收藏海报栅格、删除当前项；站名角标已从收藏去除；无封面重复标题已修 | ① 收藏/历史在手机端底部导航的「我的」高亮与返回层级仅 headless；② 删除无真机二次确认路径检查（历史/收藏删除按钮无确认？破坏性操作门禁要求二次确认） | **P0**：删除历史/收藏项加二次确认（产品门禁第 5 条）；真机返回层级测试 |
 | 设置 / 表单 | 一级 4 组；子页可达；输入框统一 44 高描边（config/UA/keys/弹幕/翻译/弹窗） | ① 翻译服务、字幕站点、ChatGPT 账号等子页无 headless 场景，仅单测；② 弹幕 API 等高级项文案仍是工程语言（收在子页可接受，但需发布版通读）；③ 「保存」按钮样式不统一（配置页整行、密钥页居中） | P1：统一保存按钮与返回位置；P1：补 6 个无场景页面 headless 场景 |
-| 插件运行时 | JS（rquickjs）完整，drpy `pdfh/pdfa/pd/jsp` 落地；Node `node:` 12 模块子集 + fs 写；Python 垫片 requests/bs4/pyquery/Crypto/cryptography；Jar 不实现 | ① Node `node:` 站点协议（真实 Node 进程）不做，社区 node 站点不可用；② Python 缺 numpy/lxml/pywasm；③ 插件错误日志直接显示 epoch + 长 URL（仅做了换行）；④ 插件异常没有「按站点降级并隐藏」的自动策略 | P1：错误日志转「时间+一句话」；P1：不可用站点从推荐聚合理性跳过并计数；明确不做项写进帮助页 |
-| 投屏 / 网页遥控 | 实现完成（DLNA 收发、WebSocket、配对、截图、`/remote`）；遥控服务默认关闭 | ① 真实电视互操作未验；② 局域网遥控的配对/鉴权未做发布安全审计；③ 无场景/真机证据 | P0：遥控服务保持默认关闭 + 真机配对/截图一次；P1：真实电视 DLNA 互操作 |
+| 插件运行时 | JS（rquickjs）完整，drpy `pdfh/pdfa/pd/jsp` 落地；Node `node:` 12 模块子集 + fs 写；Python 垫片 requests/bs4/pyquery/Crypto/cryptography；Jar 进程内 DEX 宿主可用 | ① Node `node:` 站点协议（真实 Node 进程）不做，社区 node 站点不可用；② Python 缺 numpy/lxml/pywasm；③ 插件错误日志直接显示 epoch + 长 URL（仅做了换行）；④ 插件异常没有「按站点降级并隐藏」的自动策略 | P1：错误日志转「时间+一句话」；P1：不可用站点从推荐聚合理性跳过并计数；明确不做项写进帮助页 |
+| 投屏 / 网页遥控 | 已完成（DLNA 收发、WebSocket、配对、截图、`/remote`）；遥控服务默认关闭 | ① 真实电视互操作未验；② 局域网遥控的配对/鉴权未做发布安全审计；③ 无场景/真机证据 | P0：遥控服务保持默认关闭 + 真机配对/截图一次；P1：真实电视 DLNA 互操作 |
 | Web | wasm 构建通过，Chrome 首屏验证；PWA manifest/SW 打包 | ① 视频播放/搜索/设置全链路在浏览器未回归；② PWA 离线策略未验；③ 无自动化浏览器证据 | P0：Chrome/Safari 网页版跑通首页→搜索→播放 |
 | macOS | 最低 13；plist 与二进制 `minos 13.0`；headless 场景齐全；Intel 自动 CPU 走音轨提示 | ① 没有 macOS 13 真机截图/视频画面证据（本机 12.6 已拒开）；② Apple Silicon 未测；③ 现有产物是 **adhoc 签名、x86_64 thin**，未公证、无 universal/arm64 包；④ 没有发布档体积/性能预算 | **P0 发布阻塞**：macOS 13+（Intel 与 Apple Silicon 各一台）实机播放 10 条 URL + 正式签名公证 |
 | Android 手机 | x86_64 模拟器装包、真实 HLS 起播 12.265s、三屏截图；APK 三 ABI（现有产物 101–135 MiB） | ① 无真机起播/崩溃/ANR 数据；② 后台音频无（需 Service 胶水，上游阻塞）；③ 手机横屏、安全区、系统返回键手势未验证；④ 锁屏/通知栏媒体控制无；⑤ 发布档体积未测、未设预算 | P0：真机 10 秒门禁与 30 分钟连续播放；P1：横屏/安全区；后台播放登记为已知降级 |
 | Android TV | leanback 导航、顶部方向键入口、软键盘、TV 规格 headless 渲染 | ① 真正的 Android TV AVD / 真机一次没跑；② **播放页遥控无选集/线路/字幕入口**（P0）；③ 遥控焦点链全站未验；④ 电视上「更多设置」不可操作 | **P0 发布阻塞**：TV AVD 遥控全路径（首页→搜索→详情→播放→选集→字幕→返回）录屏；P0：播放页遥控可达 |
 | iOS | 打包产物存在（`dist/ios`）；`rune::ios::view_app` 宿主；模拟器崩溃属 Rune 上游 `MTLSimSharedEvent` | ① 真机零证据；② 模拟器在 macOS 12 宿主机不可用；③ 后台音频缺 `UIBackgroundModes: audio`（宿模板）；④ 多音轨/DRM 上游阻塞；⑤ 签名/TestFlight 流程未建 | **P0 发布阻塞**：真机（或 macOS 13+ 宿主机模拟器）跑通全核心路径；后台音频登记降级 |
 | Windows / Linux | 无产物、无构建记录 | 打包、首屏、播放全部未验；Linux 需要 X11/Wayland、Windows 需要 WebView2 依赖说明 | **P0 发布阻塞**：各出一份 debug 包 + 一台机器首屏与播放证据 |
-| 数据与同步 | SQLite/Room v36 对齐、历史/收藏、备份格式兼容测试 | ① 跨设备同步无（本来就是本地产品，需在关于页说明）；② 备份/恢复入口在设置「数据与同步」，未在真机跑一次备份→恢复 | P1：三端备份/恢复实测一轮 |
+| 数据与同步 | SQLite 表结构沿用 v36 布局、历史/收藏、备份格式兼容测试 | ① 跨设备同步无（本来就是本地产品，需在关于页说明）；② 备份/恢复入口在设置「数据与同步」，未在真机跑一次备份→恢复 | P1：三端备份/恢复实测一轮 |
 | 发布工程 / 可观测性 / 合规 | GPL-3.0-or-later；更新检查代码存在；CI 只跑 fmt/arch-check/clippy/test | ① 版本号仍是 `0.1.0`；② 无 release 构建/签名/打包 CI；③ `first_play_ms` 只 `eprintln`，无持久化与汇总；④ 无崩溃率/ANR 统计；⑤ 应用内更新下载与安装未端到端；⑥ 需要随包提供 GPL 源码与第三方许可清单（含 vendored crates） | **P0 发布阻塞**：1.0.0 版本、release 三端构建 CI、更新检查可下载安装、GPL/许可页面、首播指标落盘并可在调试页读出 |
 
 ## 2. 发布差距分级
@@ -91,7 +91,7 @@
 
 ## 4. 迭代路线（v1.0）
 
-按顺序执行，每个里程碑结束跑 G 门禁相关项并回写 `docs/evidence/`。
+按顺序执行，每个里程碑结束跑 G 门禁相关项并回写本表状态与 `docs/evidence/`。
 
 ### M0：把「发布阻塞」清零（先做不会做假的）
 
