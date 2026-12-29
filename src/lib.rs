@@ -6,6 +6,21 @@
 
 pub mod app;
 mod catalog;
+
+/// 桌面开发工具（headless 取证、devtools/inspect、cpu-boot）是否编进本构建。
+///
+/// 由 `dev-tools` 特性经桌面目标下的 `pholix-dev-tools` 挂载 crate 打开。
+#[cfg(all(
+    feature = "dev-tools",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+pub const DEV_TOOLS: bool = pholix_dev_tools::ENABLED;
+/// 桌面开发工具（headless 取证、devtools/inspect、cpu-boot）是否编进本构建。
+#[cfg(not(all(
+    feature = "dev-tools",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+)))]
+pub const DEV_TOOLS: bool = false;
 mod report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod speech;

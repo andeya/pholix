@@ -1,0 +1,18 @@
+[package]
+name = "pholix-dev-tools"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "pholix_dev_tools"
+path = "src/lib.rs"
+
+[dependencies]
+# 只用于把桌面开发工具特性（headless 取证、devtools/inspect、cpu-boot）挂到 rune 上；
+# 根包把它声明为桌面目标下的可选依赖，移动端与 Web 因此天然不带这些特性。
+rune = { workspace = true, features = ["headless", "devtools", "cpu-boot"] }
+
+[lints]
+workspace = true

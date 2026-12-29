@@ -3470,6 +3470,7 @@ dependencies = [
  "pholix-core",
  "pholix-danmaku",
  "pholix-decode",
+ "pholix-dev-tools",
  "pholix-dlna",
  "pholix-feature-browse",
  "pholix-feature-detail",
@@ -3551,6 +3552,13 @@ version = "0.1.0"
 dependencies = [
  "symphonia",
  "url",
+]
+
+[[package]]
+name = "pholix-dev-tools"
+version = "0.1.0"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

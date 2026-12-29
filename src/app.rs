@@ -2045,11 +2045,17 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
 /// 初始状态：`PHOLIX_SCENE` 选中 `AppSpec::scenes` 里的场景（真机/模拟器上做布局取证用）。
 fn initial_state() -> AppState {
     let mut state = AppState::default();
-    if let Ok(name) = std::env::var("PHOLIX_SCENE")
-        && let Some((_, setup)) = spec(AppState::default)
-            .scenes
-            .iter()
-            .find(|(scene, _)| *scene == name.trim())
+    let Ok(name) = std::env::var("PHOLIX_SCENE") else {
+        return state;
+    };
+    if !crate::DEV_TOOLS {
+        eprintln!("pholix: PHOLIX_SCENE={name} ignored: dev tools are not built in");
+        return state;
+    }
+    if let Some((_, setup)) = spec(AppState::default)
+        .scenes
+        .iter()
+        .find(|(scene, _)| *scene == name.trim())
     {
         setup(&mut state);
     }
