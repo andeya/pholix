@@ -414,6 +414,10 @@ impl AppState {
             pholix_ui::Tap::PlayerInfo => self.toggle_player_info(),
             pholix_ui::Tap::PlayerScaleMode(mode) => self.set_scale(mode),
             pholix_ui::Tap::PlayerSleep(minutes) => self.set_player_sleep(minutes),
+            pholix_ui::Tap::PlayerRate(rate) => self.set_player_rate(f32::from(rate) / 10.0),
+            pholix_ui::Tap::PlayerHoldSpeed(rate) => {
+                self.set_player_hold_speed(f32::from(rate) / 10.0)
+            }
             _ => false,
         }
     }

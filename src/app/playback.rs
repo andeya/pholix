@@ -171,9 +171,6 @@ pub(crate) fn clock(seconds: f64) -> String {
     }
 }
 
-/// 长按画面加速的临时倍速（ `.LONG_PRESS` 默认 2.0）。
-pub(crate) const HOLD_SPEED_RATE: f32 = 2.0;
-
 /// 垂直拖动换算的音量：半屏满幅（ `` 的
 /// `deltaY * 2 / height`；向上拖增大）。
 pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
@@ -184,6 +181,21 @@ pub(crate) fn drag_volume_target(start: f32, dy: f32, height: f32) -> f32 {
 }
 
 /// 垂直拖动换算的画面亮度：半屏满幅（ ``；向上拖变亮）。
+/// 倍速滑杆的合法区间与步长（ `.MIN/MAX/STEP`）。
+pub(crate) const RATE_MIN: f32 = 0.1;
+pub(crate) const RATE_MAX: f32 = 5.0;
+
+/// 滑杆位置（0..1）→ 倍速，四舍五入到 0.1。
+pub(crate) fn rate_slider_target(fraction: f32) -> f32 {
+    let steps = ((fraction.clamp(0.0, 1.0) * (RATE_MAX - RATE_MIN)) / 0.1).round();
+    (RATE_MIN + steps * 0.1).clamp(RATE_MIN, RATE_MAX)
+}
+
+/// 倍速 → 滑杆位置（0..1）。
+pub(crate) fn rate_slider_fraction(rate: f32) -> f32 {
+    ((rate - RATE_MIN) / (RATE_MAX - RATE_MIN)).clamp(0.0, 1.0)
+}
+
 pub(crate) fn drag_brightness_target(start: f32, dy: f32, height: f32) -> f32 {
     if height <= 0.0 {
         return start;

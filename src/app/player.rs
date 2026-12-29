@@ -889,6 +889,61 @@ impl AppState {
         self.persist_play_prefs();
         true
     }
+    /// 长按画面的倍速档位（ ``）。
+    pub(crate) fn hold_speed_rate(&self) -> f32 {
+        self.settings.speed_long_press()
+    }
+    /// 设定长按倍速档位并落盘；返回是否变化。
+    pub(crate) fn set_player_hold_speed(&mut self, rate: f32) -> bool {
+        let rate = pholix_feature_settings::clamp_hold_speed(rate);
+        if (self.settings.speed_long_press() - rate).abs() < f32::EPSILON {
+            return false;
+        }
+        self.settings.set_speed_long_press(rate);
+        save_settings(self.settings.settings());
+        self.player_notice(pholix_ui::tf!(
+            "player.hold_speed_set",
+            ("speed", &super::view::rate_label(rate))
+        ));
+        true
+    }
+    /// 直接选定倍速（滑杆旁的常用档位），写入默认设置与历史。
+    pub(crate) fn set_player_rate(&mut self, rate: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let rate = rate.clamp(RATE_MIN, RATE_MAX);
+        clip.set_rate(rate);
+        self.play_rate = rate;
+        self.settings.set_speed(rate);
+        self.record_speed(rate);
+        self.persist_play_prefs();
+        true
+    }
+    /// 倍速滑杆拖动中：只改播放器，不落盘，松手再提交。
+    pub(crate) fn preview_player_rate(&mut self, rate: f32) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let rate = rate.clamp(RATE_MIN, RATE_MAX);
+        let rate = (rate * 10.0).round() / 10.0;
+        if (clip.rate() - rate).abs() < 0.01 {
+            return false;
+        }
+        clip.set_rate(rate);
+        self.play_rate = rate;
+        true
+    }
+    /// 倍速滑杆松手：把当前倍速写入默认设置与历史。
+    pub(crate) fn commit_player_rate(&mut self) {
+        let Some(clip) = self.media.as_ref() else {
+            return;
+        };
+        let rate = clip.rate();
+        self.settings.set_speed(rate);
+        self.record_speed(rate);
+        self.persist_play_prefs();
+    }
     /// 快退/快进：按秒相对跳转，结果夹在 0 与总时长之间。
     pub(crate) fn seek_by(&mut self, seconds: f64) -> bool {
         let Some(clip) = self.media.as_ref() else {

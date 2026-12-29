@@ -1213,11 +1213,12 @@ fn player_speed_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
                 return;
             }
             let rate = clip.rate();
-            if rate >= HOLD_SPEED_RATE - 0.01 {
+            let hold = state.hold_speed_rate();
+            if rate >= hold - 0.01 {
                 return;
             }
             state.player_speed_hold = Some(rate);
-            clip.set_rate(HOLD_SPEED_RATE);
+            clip.set_rate(hold);
         }
         Phase::Move => {}
         Phase::Up => {
@@ -1268,7 +1269,10 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
     let (key, title, level) = if state.player_speed_hold.is_some() {
         (
             "player-hud-speed",
-            pholix_ui::tf!("player.hold_speed", ("speed", &rate_label(HOLD_SPEED_RATE))),
+            pholix_ui::tf!(
+                "player.hold_speed",
+                ("speed", &rate_label(state.hold_speed_rate()))
+            ),
             None,
         )
     } else {
@@ -1729,6 +1733,48 @@ fn info_chip(label: &str, key: &str, theme: &pholix_ui::Theme) -> El {
                 .max_lines(1),
         )
 }
+/// 倍速滑杆：0.1–5.0，拖动即时生效，松手写入默认倍速与历史。
+fn rate_slider(rate: f32, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    el().key("player-rate-slider")
+        .grow(1.0)
+        .min_w(120.0)
+        .h(28.0)
+        .center_y()
+        .role("slider")
+        .label(pholix_ui::t!("player.rate"))
+        .range_value(f64::from(rate), f64::from(RATE_MIN), f64::from(RATE_MAX))
+        .range_step(0.1)
+        .on_drag(player_rate_drag)
+        .child(
+            row()
+                .key("player-rate-track")
+                .w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(pal.fill_active)
+                .items_center()
+                .child(
+                    row()
+                        .key("player-rate-fill")
+                        .h_full()
+                        .w_frac(rate_slider_fraction(rate))
+                        .min_w(12.0)
+                        .radius(2.0)
+                        .fill(pal.primary)
+                        .justify_end()
+                        .items_center()
+                        .child(
+                            el().key("player-rate-knob")
+                                .w(12.0)
+                                .h(12.0)
+                                .radius(6.0)
+                                .fill(pal.primary),
+                        ),
+                ),
+        )
+}
+
 /// 锁屏图标：锁体 + 锁梁；解锁时锁梁右移抬起。
 fn lock_icon(locked: bool) -> El {
     let (shackle_x, shackle_y) = if locked { (5.0, 1.0) } else { (9.0, 0.0) };
@@ -1838,6 +1884,19 @@ fn player_volume_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     state.set_player_volume(volume);
     if drag.phase == Phase::Up {
         state.persist_volume();
+    }
+}
+/// 倍速滑杆：位置直接映射到 0.1–5.0（0.1 一档），拖动中只改播放器，松手落盘。
+fn player_rate_drag(state: &mut AppState, drag: &mut Drag, tx: &mut Tx) {
+    if state.screen != Screen::Player || state.player_locked || drag.w <= 0.0 {
+        return;
+    }
+    if state.preview_player_rate(rate_slider_target(drag.x / drag.w)) {
+        tx.request_poll();
+    }
+    if drag.phase == Phase::Up {
+        state.commit_player_rate();
+        tx.request_poll();
     }
 }
 impl pholix_ui::player::PlayerHost for AppState {
@@ -2536,18 +2595,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         picture_controls = picture_controls
             .child(info_chip(&decode_label(clip), "player-decode-info", &theme))
             .child(player_chip(
-                pholix_ui::t!("player.slower"),
-                "player-slower",
-                &theme,
-                pholix_ui::Tap::PlayerSlower,
-            ))
-            .child(player_chip(
-                pholix_ui::t!("player.faster"),
-                "player-faster",
-                &theme,
-                pholix_ui::Tap::PlayerFaster,
-            ))
-            .child(player_chip(
                 pholix_ui::t!("player.audio_effect"),
                 "player-audio-effect",
                 &theme,
@@ -2700,6 +2747,60 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 el()
             },
         );
+    // 倍速（ ``）：滑杆 0.1–5.0 连续调 + 常用档位直选 + 长按倍速档位。
+    let rate = clip.rate();
+    let mut speed_controls = row()
+        .key("player-speed-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(rate_label(rate))
+                .key("player-rate-value")
+                .w(56.0)
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink),
+        )
+        .child(rate_slider(rate, &theme));
+    for (rate, key) in [(5, "05"), (10, "10"), (15, "15"), (20, "20"), (30, "30")] {
+        speed_controls = speed_controls.child(
+            pholix_ui::tap_button_selected(
+                &rate_label(f32::from(rate) / 10.0),
+                (clip.rate() * 10.0 - f32::from(rate)).abs() < 0.05,
+                format!("player-rate-{key}"),
+                &theme,
+                pholix_ui::Tap::PlayerRate(rate),
+            )
+            .h(36.0),
+        );
+    }
+    let mut hold_controls = row()
+        .key("player-hold-controls")
+        .flex_wrap()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(pholix_ui::t!("player.hold_speed_setting"))
+                .key("player-hold-label")
+                .font(pholix_ui::tv::label_style())
+                .color(pal.ink),
+        );
+    for steps in 0..7u16 {
+        let rate = pholix_feature_settings::HOLD_SPEED_MIN
+            + f32::from(steps) * pholix_feature_settings::HOLD_SPEED_STEP;
+        hold_controls = hold_controls.child(
+            pholix_ui::tap_button_selected(
+                &rate_label(rate),
+                (state.hold_speed_rate() - rate).abs() < 0.01,
+                format!("player-hold-{}", (rate * 10.0) as u16),
+                &theme,
+                pholix_ui::Tap::PlayerHoldSpeed((rate * 10.0) as u16),
+            )
+            .h(36.0),
+        );
+    }
     // 定时关闭（ ``）：关 / 15 / 30 / 60 分钟互斥，选中后显示倒计时。
     let mut timer_controls = row()
         .key("player-timer-controls")
@@ -2771,7 +2872,13 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .child(more_group(
                     "player-group-playback",
                     pholix_ui::t!("player.group_playback"),
-                    vec![skip_controls, frame_controls, timer_controls],
+                    vec![
+                        skip_controls,
+                        frame_controls,
+                        speed_controls,
+                        hold_controls,
+                        timer_controls,
+                    ],
                     pal,
                 )),
         )

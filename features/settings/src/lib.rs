@@ -13,6 +13,8 @@ pub struct Settings {
     pub danmaku: bool,
     pub subtitle: bool,
     pub speed: f32,
+    /// 长按画面的倍速：2.0–5.0，0.5 一档（ `.LONG_PRESS_*`）。
+    pub speed_long_press: f32,
     /// 局域网内接受 DLNA 投屏；只影响桌面宿主。
     pub cast_receive: bool,
     /// SubDL API key；空串表示不启用该站。
@@ -471,6 +473,7 @@ impl Default for Settings {
             danmaku: true,
             subtitle: true,
             speed: 1.0,
+            speed_long_press: 2.0,
             cast_receive: false,
             subdl_key: String::new(),
             opensubtitles_key: String::new(),
@@ -907,6 +910,17 @@ impl SettingsState {
 
     pub fn set_speed(&mut self, speed: f32) {
         self.settings.speed = speed;
+    }
+
+    /// 长按倍速当前档位（已夹到 2.0–5.0 并对齐 0.5）。
+    #[must_use]
+    pub fn speed_long_press(&self) -> f32 {
+        clamp_hold_speed(self.settings.speed_long_press)
+    }
+
+    /// 写入长按倍速档位并落盘。
+    pub fn set_speed_long_press(&mut self, speed: f32) {
+        self.settings.speed_long_press = clamp_hold_speed(speed);
     }
 
     /// 画面比例，越界夹到 0..=2。
@@ -3327,6 +3341,18 @@ fn nearest(values: &[u8], value: u8) -> u8 {
         .unwrap_or(value)
 }
 
+/// 长按倍速合法区间与步长（ ``）。
+pub const HOLD_SPEED_MIN: f32 = 2.0;
+pub const HOLD_SPEED_MAX: f32 = 5.0;
+pub const HOLD_SPEED_STEP: f32 = 0.5;
+
+/// 把任意倍速夹进长按档位：2.0–5.0，四舍五入到 0.5。
+#[must_use]
+pub fn clamp_hold_speed(speed: f32) -> f32 {
+    let steps = ((speed - HOLD_SPEED_MIN) / HOLD_SPEED_STEP).round();
+    (HOLD_SPEED_MIN + steps * HOLD_SPEED_STEP).clamp(HOLD_SPEED_MIN, HOLD_SPEED_MAX)
+}
+
 /// 在档位表中循环。
 fn cycle(values: &[u8], value: u8, step: i32) -> u8 {
     let index = values
@@ -4752,5 +4778,18 @@ mod tests {
         account.set_signing_out(true);
         assert!(!account.sign_out());
         let _ = account.view(&pholix_ui::Theme::new(true, &taps));
+    }
+}
+
+#[cfg(test)]
+mod hold_speed_tests {
+    use super::clamp_hold_speed;
+
+    #[test]
+    fn clamps_to_half_steps_between_two_and_five() {
+        assert!((clamp_hold_speed(1.0) - 2.0).abs() < f32::EPSILON);
+        assert!((clamp_hold_speed(2.26) - 2.5).abs() < f32::EPSILON);
+        assert!((clamp_hold_speed(2.24) - 2.0).abs() < f32::EPSILON);
+        assert!((clamp_hold_speed(9.0) - 5.0).abs() < f32::EPSILON);
     }
 }

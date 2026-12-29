@@ -5286,8 +5286,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-audio-effect",
         "player-subtitle-track",
         "player-scale-2",
-        "player-slower",
-        "player-faster",
+        "player-rate-slider",
     ] {
         assert!(rt.find(key).is_none(), "首屏保持克制，{key} 收进设置抽屉");
     }
@@ -5326,8 +5325,7 @@ fn player_controls_sit_inside_the_first_viewport() {
         "player-subtitle-track",
         "player-audio-effect",
         "player-scale-2",
-        "player-slower",
-        "player-faster",
+        "player-rate-slider",
         "player-share",
         "player-subtitle-controls",
         "player-local-subtitle",
@@ -10880,4 +10878,118 @@ fn picture_settings_offer_scale_segments_and_decode_info() {
     rt.click("player-scale-0");
     rt.frame(0.1);
     assert_eq!(rt.state.scale_mode(), 0);
+}
+
+#[test]
+fn rate_slider_targets_round_to_tenths() {
+    assert!((rate_slider_target(0.0) - 0.1).abs() < f32::EPSILON);
+    assert!((rate_slider_target(1.0) - 5.0).abs() < f32::EPSILON);
+    // 0.1 + round(24.5) * 0.1 = 2.6：区间从 0.1 起，半程不是整 2.5。
+    assert!((rate_slider_target(0.5) - 2.6).abs() < 1e-4);
+    assert!((rate_slider_fraction(1.0) - (0.9 / 4.9)).abs() < 1e-5);
+}
+
+#[test]
+fn speed_slider_and_presets_set_rate_and_hold_speed() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    for key in [
+        "player-rate-slider",
+        "player-rate-value",
+        "player-rate-15",
+        "player-hold-label",
+        "player-hold-25",
+        "player-sleep-30",
+    ] {
+        assert!(rt.find(key).is_some(), "更多设置里应有 {key}");
+    }
+    rt.click("player-rate-15");
+    rt.frame(0.1);
+    assert!(
+        (rt.state
+            .media
+            .as_ref()
+            .map(rune::Player::rate)
+            .unwrap_or(0.0)
+            - 1.5)
+            .abs()
+            < 0.01
+    );
+    assert!(
+        (rt.state.settings.settings().speed - 1.5).abs() < 0.01,
+        "档位写入默认倍速"
+    );
+    rt.click("player-hold-25");
+    rt.frame(0.1);
+    assert!(
+        (rt.state.hold_speed_rate() - 2.5).abs() < 0.01,
+        "长按倍速档位落盘"
+    );
+    assert!(rt.find("player-hud-notice").is_some(), "设定长按倍速有提示");
+    // 按住滑杆中点：位置约为一半 → 0.1 + 0.5 * 4.9 ≈ 2.5
+    let (x, y) = rt.find("player-rate-slider").expect("倍速滑杆应可定位");
+    rt.touch(1, TouchPhase::Started, x - 8.0, y, 0.0);
+    rt.touch(1, TouchPhase::Moved, x, y, 0.02);
+    rt.frame(0.03);
+    let rate = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::rate)
+        .unwrap_or(0.0);
+    assert!(rate > 2.0 && rate < 3.0, "拖动中即时生效，实际 {rate}");
+    rt.touch(1, TouchPhase::Ended, x, y, 0.04);
+    rt.frame(0.05);
+    assert!(
+        (rt.state.settings.settings().speed
+            - rt.state
+                .media
+                .as_ref()
+                .map(rune::Player::rate)
+                .unwrap_or(0.0))
+        .abs()
+            < 0.01,
+        "松手后才写入默认倍速"
+    );
+}
+
+#[test]
+fn long_press_speed_follows_configured_hold_rate() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.state.set_player_hold_speed(3.0);
+    rt.frame(0.05);
+    rt.pointer_down(480.0, 300.0);
+    rt.frame(0.7);
+    let rate = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::rate)
+        .unwrap_or(0.0);
+    assert!((rate - 3.0).abs() < 0.01, "长按用设定档位，实际 {rate}");
+    rt.pointer_up(480.0, 300.0);
+    rt.frame(0.05);
+    let rate = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::rate)
+        .unwrap_or(0.0);
+    assert!((rate - 1.0).abs() < 0.01, "松手恢复原倍速");
 }
