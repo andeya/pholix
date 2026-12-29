@@ -41,6 +41,8 @@ pub struct Settings {
     pub subtitle_color: u8,
     /// 字幕是否加半透明深色背景条（字幕背景开关）。
     pub subtitle_background: bool,
+    /// 字幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（ `` 边线类型）。
+    pub subtitle_edge: u8,
     /// 弹幕字号百分比（80/100/125/150）。
     pub danmaku_scale: u8,
     /// 弹幕不透明度百分比（40/60/80/100）。
@@ -493,6 +495,7 @@ impl Default for Settings {
             subtitle_bottom: 44,
             subtitle_color: 0,
             subtitle_background: false,
+            subtitle_edge: 1,
             danmaku_scale: 100,
             danmaku_alpha: 100,
             danmaku_seconds: 8,
@@ -656,6 +659,7 @@ const ROW_SKIP_SILENCE: usize = 53;
 const ROW_HOLD_SPEED: usize = 54;
 const ROW_SUBTITLE_COLOR: usize = 55;
 const ROW_SUBTITLE_BG: usize = 56;
+const ROW_SUBTITLE_EDGE: usize = 57;
 
 /// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -687,7 +691,7 @@ const MAIN_PAGES: [SettingsPage; 6] = [
 ];
 
 /// 播放偏好组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式。
-const PAGE_PLAYBACK: [usize; 17] = [
+const PAGE_PLAYBACK: [usize; 18] = [
     ROW_DANMAKU,
     ROW_SUBTITLE,
     ROW_SPEED,
@@ -699,6 +703,7 @@ const PAGE_PLAYBACK: [usize; 17] = [
     ROW_SUBTITLE_BOTTOM,
     ROW_SUBTITLE_COLOR,
     ROW_SUBTITLE_BG,
+    ROW_SUBTITLE_EDGE,
     ROW_DANMAKU_SIZE,
     ROW_DANMAKU_ALPHA,
     ROW_DANMAKU_SECONDS,
@@ -971,6 +976,32 @@ impl SettingsState {
     /// 开关字幕背景条。
     pub fn set_subtitle_background(&mut self, on: bool) {
         self.settings.subtitle_background = on;
+    }
+
+    /// 字幕边线样式档位（0 无、1 描边、2 阴影、3 描边+阴影）。
+    #[must_use]
+    pub fn subtitle_edge(&self) -> u8 {
+        self.settings.subtitle_edge.min(3)
+    }
+
+    /// 写入字幕边线样式档位。
+    pub fn set_subtitle_edge(&mut self, edge: u8) {
+        self.settings.subtitle_edge = edge.min(3);
+    }
+
+    /// 开关滚动弹幕显示。
+    pub fn set_danmaku_show_scroll(&mut self, on: bool) {
+        self.settings.danmaku_show_scroll = on;
+    }
+
+    /// 开关顶部弹幕显示。
+    pub fn set_danmaku_show_top(&mut self, on: bool) {
+        self.settings.danmaku_show_top = on;
+    }
+
+    /// 开关底部弹幕显示。
+    pub fn set_danmaku_show_bottom(&mut self, on: bool) {
+        self.settings.danmaku_show_bottom = on;
     }
 
     /// 写入长按倍速档位并落盘。
@@ -1328,6 +1359,7 @@ impl SettingsState {
             ROW_SKIP_SILENCE => self.toggle_skip_silence(),
             ROW_SUBTITLE_COLOR => self.cycle_subtitle_color(1),
             ROW_SUBTITLE_BG => self.toggle_subtitle_background(),
+            ROW_SUBTITLE_EDGE => self.cycle_subtitle_edge(1),
             ROW_PRELOAD => {
                 self.settings.preload_next = !self.settings.preload_next;
                 self.action = Some(SettingsAction::Changed);
@@ -1548,6 +1580,7 @@ impl SettingsState {
             ROW_SPEED => self.cycle_speed(step),
             ROW_HOLD_SPEED => self.cycle_hold_speed(step),
             ROW_SUBTITLE_COLOR => self.cycle_subtitle_color(step),
+            ROW_SUBTITLE_EDGE => self.cycle_subtitle_edge(step),
             ROW_SCALE => self.cycle_scale(step),
             ROW_SUBTITLE_SIZE => self.cycle_subtitle_size(step),
             ROW_SUBTITLE_BOTTOM => self.cycle_subtitle_bottom(step),
@@ -1701,6 +1734,13 @@ impl SettingsState {
 
     fn toggle_subtitle_background(&mut self) -> bool {
         self.settings.subtitle_background = !self.settings.subtitle_background;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_subtitle_edge(&mut self, step: i32) -> bool {
+        let current = i32::from(self.settings.subtitle_edge.min(3));
+        self.settings.subtitle_edge = (current + step).rem_euclid(4) as u8;
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -1890,6 +1930,10 @@ impl SettingsState {
             (
                 pholix_ui::t!("settings.subtitle_background"),
                 on_off(self.settings.subtitle_background),
+            ),
+            (
+                pholix_ui::t!("settings.subtitle_edge"),
+                subtitle_edge_text(self.settings.subtitle_edge).to_owned(),
             ),
         ];
         let selected = self.cursor_row();
@@ -3448,6 +3492,16 @@ fn nearest(values: &[u8], value: u8) -> u8 {
         .unwrap_or(value)
 }
 
+/// 字幕边线样式的显示文案。
+fn subtitle_edge_text(edge: u8) -> &'static str {
+    match edge.min(3) {
+        1 => pholix_ui::t!("settings.edge_outline"),
+        2 => pholix_ui::t!("settings.edge_shadow"),
+        3 => pholix_ui::t!("settings.edge_outline_shadow"),
+        _ => pholix_ui::t!("settings.edge_none"),
+    }
+}
+
 /// 字幕文字颜色档位的显示文案。
 fn subtitle_color_text(color: u8) -> &'static str {
     match color.min(3) {
@@ -3581,7 +3635,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(57), "越界选择被拒绝");
+        assert!(!state.select(58), "越界选择被拒绝");
     }
 
     #[test]
@@ -3869,6 +3923,7 @@ mod tests {
             ROW_SUBTITLE_BOTTOM,
             ROW_SUBTITLE_COLOR,
             ROW_SUBTITLE_BG,
+            ROW_SUBTITLE_EDGE,
             ROW_DANMAKU_SIZE,
             ROW_DANMAKU_ALPHA,
             ROW_DANMAKU_SECONDS,
@@ -3943,14 +3998,14 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
         }
-        // 57 个设置项都有归属，没有遗漏也没有重复。
+        // 58 个设置项都有归属，没有遗漏也没有重复。
         let mut seen = std::collections::BTreeSet::new();
         for page in MAIN_PAGES {
             for row in rows_of(page) {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 57, "应覆盖 0..=56 共 57 行");
+        assert_eq!(seen.len(), 58, "应覆盖 0..=57 共 58 行");
     }
 
     #[test]
@@ -4909,7 +4964,8 @@ mod hold_speed_tests {
     #[test]
     fn hold_speed_and_subtitle_style_rows_cycle() {
         use super::{
-            ROW_HOLD_SPEED, ROW_SKIP_SILENCE, ROW_SUBTITLE_BG, ROW_SUBTITLE_COLOR, SettingsState,
+            ROW_HOLD_SPEED, ROW_SKIP_SILENCE, ROW_SUBTITLE_BG, ROW_SUBTITLE_COLOR,
+            ROW_SUBTITLE_EDGE, SettingsState,
         };
         let mut state = SettingsState::new(super::Settings::default());
         assert!(state.select(ROW_HOLD_SPEED));
@@ -4924,6 +4980,26 @@ mod hold_speed_tests {
         assert!(state.select(ROW_SUBTITLE_BG));
         assert!(state.activate());
         assert!(state.settings().subtitle_background);
+        assert!(state.select(ROW_SUBTITLE_EDGE));
+        assert_eq!(state.subtitle_edge(), 1);
+        assert!(state.cycle(1));
+        assert_eq!(state.subtitle_edge(), 2);
+        assert!(state.cycle(2));
+        assert_eq!(state.subtitle_edge(), 0);
+    }
+
+    #[test]
+    fn subtitle_edge_clamps_and_danmaku_visibility_toggles() {
+        use super::SettingsState;
+        let mut state = SettingsState::new(super::Settings::default());
+        state.set_subtitle_edge(9);
+        assert_eq!(state.subtitle_edge(), 3);
+        state.set_danmaku_show_scroll(false);
+        state.set_danmaku_show_top(false);
+        state.set_danmaku_show_bottom(false);
+        assert!(!state.settings().danmaku_show_scroll);
+        assert!(!state.settings().danmaku_show_top);
+        assert!(!state.settings().danmaku_show_bottom);
     }
 
     #[test]

@@ -432,8 +432,30 @@ impl AppState {
             pholix_ui::Tap::SubtitleStyleBackground(on) => {
                 self.set_player_subtitle_style(super::player::SubtitleStyleChange::Background(on))
             }
+            pholix_ui::Tap::SubtitleStyleEdge(edge) => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::Edge(edge))
+            }
+            pholix_ui::Tap::SubtitleStyleFontPick => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::FontPick)
+            }
+            pholix_ui::Tap::SubtitleStyleFontReset => {
+                self.set_player_subtitle_style(super::player::SubtitleStyleChange::FontReset)
+            }
             pholix_ui::Tap::SubtitleStyleReset => {
                 self.set_player_subtitle_style(super::player::SubtitleStyleChange::Reset)
+            }
+            pholix_ui::Tap::PlayerDanmakuStyle => self.toggle_player_danmaku_style(),
+            pholix_ui::Tap::DanmakuStyleScale(scale) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Scale(scale))
+            }
+            pholix_ui::Tap::DanmakuStyleAlpha(alpha) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Alpha(alpha))
+            }
+            pholix_ui::Tap::DanmakuStyleSeconds(seconds) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Seconds(seconds))
+            }
+            pholix_ui::Tap::DanmakuStyleShow(which, on) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Show(which, on))
             }
             _ => false,
         }

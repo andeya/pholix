@@ -479,6 +479,8 @@ pub struct AppState {
     cast_back: Screen,
     /// 播放页「字幕样式」浮层是否展开。
     player_subtitle_style: bool,
+    /// 播放页「弹幕样式」浮层是否展开。
+    player_danmaku_style: bool,
     /// 跳过静音扫描出的静音段（秒，起止）。
     silence_gaps: Vec<(f64, f64)>,
     /// 已发起静音扫描的播放地址；同地址不重复扫。
@@ -1646,6 +1648,26 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.player_artist = "第1集".to_owned();
                 s.screen = Screen::Player;
                 s.player_more = true;
+            }),
+            // 字幕样式浮层：字号/位置/颜色/背景/边线/字体一次看全。
+            ("player-subtitle-style", |s: &mut AppState| {
+                demo_player_detail(s);
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_more = true;
+                s.player_subtitle_style = true;
+            }),
+            // 弹幕样式浮层：字号/不透明度/屏显时长/显示范围。
+            ("player-danmaku-style", |s: &mut AppState| {
+                demo_player_detail(s);
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_more = true;
+                s.player_danmaku_style = true;
             }),
             // 选集浮层：底部抽屉 + 线路标签 + 剧集网格 + 范围分页（36 集两页）。
             ("picker", |s: &mut AppState| {

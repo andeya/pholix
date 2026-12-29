@@ -2395,7 +2395,19 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     let stage_title = if state.player_title.is_empty() {
         String::new()
     } else {
-        title.clone()
+        state.player_title.clone()
+    };
+    let stage_meta = {
+        let mut parts: Vec<String> = Vec::new();
+        if !state.player_artist.is_empty() && state.player_artist != state.player_title {
+            parts.push(state.player_artist.clone());
+        }
+        if let Some(site) = state.current_site.as_ref()
+            && !site.name.is_empty()
+        {
+            parts.push(site.name.clone());
+        }
+        parts.join(" · ")
     };
     // 沉浸式舞台：视频占满剩余高度，返回/标题叠在顶部，字幕贴视频下缘。
     // 缓冲 spinner 只在「确实想播但还没出帧」时出现；用户暂停在缓冲帧上时让位给中央播放键。
@@ -2487,6 +2499,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     subtitle_style,
                     state.settings.subtitle_color(),
                     state.settings.subtitle_background(),
+                    state.settings.subtitle_edge(),
                 )),
         )
         .child(player_danmaku_layer(state, clip, stage_height));
@@ -2575,6 +2588,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             "player-danmaku-search",
             &theme,
             pholix_ui::Tap::PlayerDanmakuSearch,
+        ));
+        advanced_controls = advanced_controls.child(player_chip(
+            pholix_ui::t!("player.danmaku_style"),
+            "player-danmaku-style",
+            &theme,
+            pholix_ui::Tap::PlayerDanmakuStyle,
         ));
         for (mode, label) in [
             (0, pholix_ui::t!("player.scale_fit_short")),
@@ -3133,15 +3152,30 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                         &theme,
                         pholix_ui::Tap::Back,
                     ))
-                    .child(
-                        text(stage_title)
-                            .key("player-title")
+                    .child({
+                        let mut heading = col()
+                            .key("player-heading")
                             .grow(1.0)
                             .min_w(0.0)
-                            .max_lines(1)
-                            .font(pholix_ui::tv::section_style())
-                            .color(Color::WHITE),
-                    )
+                            .gap(1.0)
+                            .child(
+                                text(stage_title)
+                                    .key("player-title")
+                                    .max_lines(1)
+                                    .font(pholix_ui::tv::section_style())
+                                    .color(Color::WHITE),
+                            );
+                        if !stage_meta.is_empty() {
+                            heading = heading.child(
+                                text(stage_meta)
+                                    .key("player-meta")
+                                    .max_lines(1)
+                                    .font(pholix_ui::tv::badge_style())
+                                    .color(Color::WHITE.alpha(0.72)),
+                            );
+                        }
+                        heading
+                    })
                     .child(actions),
             );
     }
@@ -3184,6 +3218,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     if state.player_subtitle_style {
         page = page.child(player_subtitle_style_sheet(state, &theme));
     }
+    if state.player_danmaku_style {
+        page = page.child(player_danmaku_style_sheet(state, &theme));
+    }
     page
 }
 
@@ -3198,12 +3235,25 @@ pub(super) fn subtitle_text_color(index: u8) -> Color {
     }
 }
 
-/// 字幕节点：文字 + 可选半透明深色背景条。
-fn subtitle_element(text_value: &str, style: rune::TextStyle, color: u8, background: bool) -> El {
-    let label = text(text_value.to_owned())
+/// 字幕节点：文字 + 边线（描边/阴影）+ 可选半透明深色背景条。
+/// `edge` 对齐 `` 的边线档位：0 无、1 描边、2 阴影、3 描边+阴影。
+fn subtitle_element(
+    text_value: &str,
+    style: rune::TextStyle,
+    color: u8,
+    background: bool,
+    edge: u8,
+) -> El {
+    let mut label = text(text_value.to_owned())
         .key("player-subtitle")
         .font(style)
         .color(subtitle_text_color(color));
+    if edge == 1 || edge == 3 {
+        label = label.text_stroke(2.0, Color::BLACK.alpha(0.9));
+    }
+    if edge == 2 || edge == 3 {
+        label = label.text_shadow(1.5, 1.5, 3.0, Color::BLACK.alpha(0.85));
+    }
     if background {
         el().key("player-subtitle-bg")
             .px(10.0)
@@ -3309,6 +3359,27 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
             )
             .h(44.0),
         );
+    let mut edges = row()
+        .key("subtitle-style-edge-options")
+        .flex_wrap()
+        .gap(8.0);
+    for (index, label) in [
+        (0u8, pholix_ui::t!("settings.edge_none")),
+        (1, pholix_ui::t!("settings.edge_outline")),
+        (2, pholix_ui::t!("settings.edge_shadow")),
+        (3, pholix_ui::t!("settings.edge_outline_shadow")),
+    ] {
+        edges = edges.child(
+            pholix_ui::tap_button_selected(
+                label,
+                state.settings.subtitle_edge() == index,
+                format!("subtitle-edge-{index}"),
+                theme,
+                pholix_ui::Tap::SubtitleStyleEdge(index),
+            )
+            .h(44.0),
+        );
+    }
     let font = state
         .subtitle_font_family
         .clone()
@@ -3334,6 +3405,11 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
             pholix_ui::t!("player.subtitle_style_background"),
             backgrounds,
         ),
+        (
+            "subtitle-style-edge",
+            pholix_ui::t!("player.subtitle_style_edge"),
+            edges,
+        ),
     ] {
         body = body.child(
             row()
@@ -3351,24 +3427,53 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
         );
     }
     body = body.child(
-        row()
+        col()
             .key("subtitle-style-font")
             .w_full()
-            .items_center()
-            .gap(12.0)
+            .gap(8.0)
             .child(
-                text(pholix_ui::t!("player.subtitle_style_font"))
-                    .w(96.0)
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(12.0)
+                    .child(
+                        text(pholix_ui::t!("player.subtitle_style_font"))
+                            .w(96.0)
+                            .font(pholix_ui::tv::badge_style())
+                            .color(pal.ink_muted),
+                    )
+                    .child(
+                        text(font)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .max_lines(1)
+                            .font(pholix_ui::tv::label_style())
+                            .color(pal.ink),
+                    ),
             )
             .child(
-                text(font)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .max_lines(1)
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink),
+                row()
+                    .w_full()
+                    .pl(108.0)
+                    .gap(8.0)
+                    .child(
+                        pholix_ui::tap_button(
+                            pholix_ui::t!("player.subtitle_style_font_pick"),
+                            "subtitle-style-font-pick".to_owned(),
+                            theme,
+                            pholix_ui::Tap::SubtitleStyleFontPick,
+                        )
+                        .h(44.0),
+                    )
+                    .child(
+                        pholix_ui::tap_button(
+                            pholix_ui::t!("player.subtitle_style_font_reset"),
+                            "subtitle-style-font-reset".to_owned(),
+                            theme,
+                            pholix_ui::Tap::SubtitleStyleFontReset,
+                        )
+                        .h(44.0),
+                    ),
             ),
     );
     col()
@@ -3414,6 +3519,169 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
                         pholix_ui::Tap::SubtitleStyleReset,
                     )
                     .h(44.0),
+                ),
+        )
+        .child(body)
+}
+
+/// 弹幕样式浮层（对齐 ``）：字号、不透明度、屏显时长与显示范围。
+fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let mut body = col()
+        .key("danmaku-style-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(14.0)
+        .scroll(rune::ScrollSpec::default());
+    let mut scales = row()
+        .key("danmaku-style-scale-options")
+        .flex_wrap()
+        .gap(8.0);
+    for scale in [80u8, 100, 125, 150] {
+        scales = scales.child(
+            pholix_ui::tap_button_selected(
+                &format!("{scale}%"),
+                state.settings.danmaku_scale() == scale,
+                format!("danmaku-style-scale-{scale}"),
+                theme,
+                pholix_ui::Tap::DanmakuStyleScale(scale),
+            )
+            .h(44.0),
+        );
+    }
+    let mut alphas = row()
+        .key("danmaku-style-alpha-options")
+        .flex_wrap()
+        .gap(8.0);
+    for alpha in [40u8, 60, 80, 100] {
+        alphas = alphas.child(
+            pholix_ui::tap_button_selected(
+                &format!("{alpha}%"),
+                state.settings.danmaku_alpha() == alpha,
+                format!("danmaku-style-alpha-{alpha}"),
+                theme,
+                pholix_ui::Tap::DanmakuStyleAlpha(alpha),
+            )
+            .h(44.0),
+        );
+    }
+    let mut seconds = row()
+        .key("danmaku-style-seconds-options")
+        .flex_wrap()
+        .gap(8.0);
+    for value in [4u8, 6, 8, 10, 12] {
+        seconds = seconds.child(
+            pholix_ui::tap_button_selected(
+                &pholix_ui::tf!("settings.seconds", ("seconds", &value)),
+                state.settings.danmaku_seconds() == value,
+                format!("danmaku-style-seconds-{value}"),
+                theme,
+                pholix_ui::Tap::DanmakuStyleSeconds(value),
+            )
+            .h(44.0),
+        );
+    }
+    let mut shows = row().key("danmaku-style-show-options").flex_wrap().gap(8.0);
+    for (which, label, on) in [
+        (
+            0u8,
+            pholix_ui::t!("settings.danmaku_scroll"),
+            state.settings.danmaku_show_scroll(),
+        ),
+        (
+            1,
+            pholix_ui::t!("settings.danmaku_top"),
+            state.settings.danmaku_show_top(),
+        ),
+        (
+            2,
+            pholix_ui::t!("settings.danmaku_bottom"),
+            state.settings.danmaku_show_bottom(),
+        ),
+    ] {
+        shows = shows.child(
+            pholix_ui::tap_button_selected(
+                label,
+                on,
+                format!("danmaku-style-show-{which}"),
+                theme,
+                pholix_ui::Tap::DanmakuStyleShow(which, !on),
+            )
+            .h(44.0),
+        );
+    }
+    for (key, label, options) in [
+        (
+            "danmaku-style-scale",
+            pholix_ui::t!("settings.danmaku_size"),
+            scales,
+        ),
+        (
+            "danmaku-style-alpha",
+            pholix_ui::t!("player.danmaku_style_alpha"),
+            alphas,
+        ),
+        (
+            "danmaku-style-seconds",
+            pholix_ui::t!("player.danmaku_style_seconds"),
+            seconds,
+        ),
+        (
+            "danmaku-style-show",
+            pholix_ui::t!("player.danmaku_style_show"),
+            shows,
+        ),
+    ] {
+        body = body.child(
+            row()
+                .key(key)
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    text(label)
+                        .w(96.0)
+                        .font(pholix_ui::tv::badge_style())
+                        .color(pal.ink_muted),
+                )
+                .child(options.grow(1.0).min_w(0.0)),
+        );
+    }
+    col()
+        .key("player-danmaku-style-sheet")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(pal.screen)
+        .px(24.0)
+        .pt(16.0)
+        .pb(20.0)
+        .gap(14.0)
+        .transition(rune::Transition::move_edge(rune::Edge::Bottom))
+        .transition_motion(
+            rune::Curve::tween(0.22, rune::Easing::EASE_OUT),
+            rune::Curve::tween(0.16, rune::Easing::EASE_IN),
+        )
+        .child(
+            row()
+                .key("danmaku-style-header")
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(stage_button(
+                    &format!("← {}", pholix_ui::t!("player.info_close")),
+                    "danmaku-style-close",
+                    theme,
+                    pholix_ui::Tap::PlayerDanmakuStyle,
+                    StageTone::Glass,
+                ))
+                .child(
+                    text(pholix_ui::t!("player.danmaku_style"))
+                        .key("danmaku-style-title")
+                        .grow(1.0)
+                        .font(pholix_ui::tv::section_style())
+                        .color(pal.ink),
                 ),
         )
         .child(body)

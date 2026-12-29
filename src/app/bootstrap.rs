@@ -107,6 +107,7 @@ impl AppState {
             player_notice: None,
             cast_back: Screen::Settings,
             player_subtitle_style: false,
+            player_danmaku_style: false,
             silence_gaps: Vec::new(),
             silence_scan_url: String::new(),
             silence_pending: None,
@@ -1170,9 +1171,14 @@ impl AppState {
             }
             return true;
         }
-        // 展开的「更多设置」是播放页内的一层：返回先收起它，再退出播放。
-        if self.screen == Screen::Player && self.player_more {
-            self.player_more = false;
+        // 叠在「更多设置」上的浮层是最上层：返回按栈顶到栈底依次收起，
+        // 最后才收「更多设置」本身，再退出播放。
+        if self.screen == Screen::Player && self.player_danmaku_style {
+            self.player_danmaku_style = false;
+            return true;
+        }
+        if self.screen == Screen::Player && self.player_subtitle_style {
+            self.player_subtitle_style = false;
             return true;
         }
         // 播放信息浮层同理：返回先收起。
@@ -1180,8 +1186,9 @@ impl AppState {
             self.player_info = false;
             return true;
         }
-        if self.screen == Screen::Player && self.player_subtitle_style {
-            self.player_subtitle_style = false;
+        // 展开的「更多设置」是播放页内的一层：返回先收起它，再退出播放。
+        if self.screen == Screen::Player && self.player_more {
+            self.player_more = false;
             return true;
         }
         if self.screen == Screen::Settings && self.plugins.take().is_some() {

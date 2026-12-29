@@ -1366,8 +1366,24 @@ pub enum Tap {
     SubtitleStyleColor(u8),
     /// 字幕样式浮层：半透明深色背景条开关。
     SubtitleStyleBackground(bool),
-    /// 字幕样式浮层：恢复默认字号/位置/颜色/背景。
+    /// 字幕样式浮层：边线样式（0 无 / 1 描边 / 2 阴影 / 3 描边+阴影）。
+    SubtitleStyleEdge(u8),
+    /// 字幕样式浮层：选择本地字体文件。
+    SubtitleStyleFontPick,
+    /// 字幕样式浮层：恢复内置字体。
+    SubtitleStyleFontReset,
+    /// 字幕样式浮层：恢复默认字号/位置/颜色/背景/边线。
     SubtitleStyleReset,
+    /// 播放页「弹幕样式」浮层开关。
+    PlayerDanmakuStyle,
+    /// 弹幕样式浮层：字号百分比（80/100/125/150）。
+    DanmakuStyleScale(u8),
+    /// 弹幕样式浮层：不透明度百分比（40/60/80/100）。
+    DanmakuStyleAlpha(u8),
+    /// 弹幕样式浮层：滚动弹幕屏显秒数（4/6/8/10/12）。
+    DanmakuStyleSeconds(u8),
+    /// 弹幕样式浮层：显示开关；`0` 滚动、`1` 顶部、`2` 底部。
+    DanmakuStyleShow(u8, bool),
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。

@@ -263,6 +263,7 @@ impl AppState {
         self.skip_ending = pholix_playback::skip::TIME_UNSET;
         self.history_scale = None;
         self.player_subtitle_style = false;
+        self.player_danmaku_style = false;
         if self.detail.is_none() {
             self.rev_sort = false;
             self.rev_play = false;
@@ -1097,14 +1098,52 @@ impl AppState {
             SubtitleStyleChange::Bottom(bottom) => self.settings.set_subtitle_bottom(bottom),
             SubtitleStyleChange::Color(color) => self.settings.set_subtitle_color(color),
             SubtitleStyleChange::Background(on) => self.settings.set_subtitle_background(on),
+            SubtitleStyleChange::Edge(edge) => self.settings.set_subtitle_edge(edge),
+            SubtitleStyleChange::FontPick => {
+                self.pending_font_pick = Some(FontSlot::Subtitle);
+                return true;
+            }
+            SubtitleStyleChange::FontReset => {
+                let mut prefs = self.settings.settings();
+                prefs.subtitle_font_file.clear();
+                self.settings.replace_settings(prefs);
+                self.subtitle_font_family = None;
+                self.player_notice(pholix_ui::t!("player.subtitle_style_font_reset"));
+            }
             SubtitleStyleChange::Reset => {
                 self.settings.set_subtitle_size(defaults.subtitle_size);
                 self.settings.set_subtitle_bottom(defaults.subtitle_bottom);
                 self.settings.set_subtitle_color(defaults.subtitle_color);
                 self.settings
                     .set_subtitle_background(defaults.subtitle_background);
+                self.settings.set_subtitle_edge(defaults.subtitle_edge);
                 self.player_notice(pholix_ui::t!("player.subtitle_style_reset"));
             }
+        }
+        save_settings(self.settings.settings());
+        true
+    }
+    /// 弹幕样式浮层开关（ ``）。
+    pub(crate) fn toggle_player_danmaku_style(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        self.player_danmaku_style = !self.player_danmaku_style;
+        self.note_player_interaction();
+        true
+    }
+    /// 弹幕样式浮层的字号/透明度/屏显秒数/显示开关改动：写设置并落盘。
+    pub(crate) fn set_player_danmaku_style(&mut self, change: DanmakuStyleChange) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        match change {
+            DanmakuStyleChange::Scale(scale) => self.settings.set_danmaku_scale(scale),
+            DanmakuStyleChange::Alpha(alpha) => self.settings.set_danmaku_alpha(alpha),
+            DanmakuStyleChange::Seconds(seconds) => self.settings.set_danmaku_seconds(seconds),
+            DanmakuStyleChange::Show(0, on) => self.settings.set_danmaku_show_scroll(on),
+            DanmakuStyleChange::Show(1, on) => self.settings.set_danmaku_show_top(on),
+            DanmakuStyleChange::Show(_, on) => self.settings.set_danmaku_show_bottom(on),
         }
         save_settings(self.settings.settings());
         true
@@ -1235,6 +1274,7 @@ impl AppState {
             || self.seek_preview.is_some()
             || self.player_info
             || self.player_subtitle_style
+            || self.player_danmaku_style
             || self.player_sleep_minutes.is_some()
             || self.player_sleep_at.is_some()
             || self.player_sleep_remaining.is_some()
@@ -1247,6 +1287,7 @@ impl AppState {
         self.seek_preview = None;
         self.player_info = false;
         self.player_subtitle_style = false;
+        self.player_danmaku_style = false;
         self.player_sleep_minutes = None;
         self.player_sleep_at = None;
         self.player_sleep_remaining = None;
@@ -1265,7 +1306,20 @@ pub(crate) enum SubtitleStyleChange {
     Bottom(u8),
     Color(u8),
     Background(bool),
+    Edge(u8),
+    FontPick,
+    FontReset,
     Reset,
+}
+
+/// 弹幕样式浮层的一次改动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DanmakuStyleChange {
+    Scale(u8),
+    Alpha(u8),
+    Seconds(u8),
+    /// 第一项：`0` 滚动、`1` 顶部、`2` 底部。
+    Show(u8, bool),
 }
 
 /// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。

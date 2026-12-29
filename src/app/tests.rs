@@ -11063,6 +11063,148 @@ fn subtitle_style_sheet_changes_size_color_and_background() {
 }
 
 #[test]
+fn subtitle_style_sheet_changes_edge_and_font_choice() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    rt.click("player-subtitle-style");
+    rt.frame(0.1);
+    for key in [
+        "subtitle-edge-0",
+        "subtitle-edge-1",
+        "subtitle-edge-2",
+        "subtitle-edge-3",
+        "subtitle-style-font-pick",
+        "subtitle-style-font-reset",
+    ] {
+        assert!(rt.find(key).is_some(), "字幕样式浮层应有 {key}");
+    }
+    rt.click("subtitle-edge-2");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.subtitle_edge(), 2, "点选阴影档位");
+    let mut prefs = rt.state.settings.settings();
+    prefs.subtitle_font_file = "fancy.ttf".to_owned();
+    rt.state.settings.replace_settings(prefs);
+    rt.state.subtitle_font_family = Some("Fancy".to_owned());
+    rt.frame(0.05);
+    rt.click("subtitle-style-font-reset");
+    rt.frame(0.1);
+    assert!(
+        rt.state.subtitle_font_family.is_none(),
+        "内置字体清掉自定义字体"
+    );
+    assert_eq!(rt.state.settings.settings().subtitle_font_file, "");
+    rt.click("subtitle-style-font-pick");
+    rt.frame(0.1);
+    assert!(rt.file_dialog_handles(), "选择字体要弹出系统文件选择器");
+    rt.resolve_file_dialog_handle(None).unwrap();
+    rt.frame(0.05);
+    rt.click("subtitle-style-reset");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.subtitle_edge(), 1, "复位回到默认描边");
+}
+
+#[test]
+fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-danmaku-style").is_some(),
+        "更多设置里有弹幕样式入口"
+    );
+    rt.click("player-danmaku-style");
+    rt.frame(0.1);
+    assert!(rt.state.player_danmaku_style);
+    assert!(
+        rt.find("player-danmaku-style-sheet").is_some(),
+        "弹幕样式浮层打开"
+    );
+    for key in [
+        "danmaku-style-scale-150",
+        "danmaku-style-alpha-60",
+        "danmaku-style-seconds-10",
+        "danmaku-style-show-0",
+        "danmaku-style-show-1",
+        "danmaku-style-show-2",
+        "danmaku-style-close",
+    ] {
+        assert!(rt.find(key).is_some(), "弹幕样式浮层应有 {key}");
+    }
+    rt.click("danmaku-style-scale-150");
+    rt.click("danmaku-style-alpha-60");
+    rt.click("danmaku-style-seconds-10");
+    rt.click("danmaku-style-show-0");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.danmaku_scale(), 150);
+    assert_eq!(rt.state.settings.danmaku_alpha(), 60);
+    assert_eq!(rt.state.settings.danmaku_seconds(), 10);
+    assert!(!rt.state.settings.danmaku_show_scroll(), "关闭滚动弹幕");
+    assert!(rt.state.settings.danmaku_show_top(), "顶部弹幕保持开启");
+    rt.click("danmaku-style-show-0");
+    rt.frame(0.1);
+    assert!(rt.state.settings.danmaku_show_scroll(), "再点恢复滚动弹幕");
+    assert!(rt.state.back(), "返回先收起弹幕样式浮层");
+    assert!(!rt.state.player_danmaku_style);
+}
+
+#[test]
+fn player_topbar_shows_episode_and_site_under_title() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.player_title = "庆余年".to_owned();
+    state.player_artist = "第1集".to_owned();
+    state.current_site = Some(site("a", "甲站"));
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let title = elements
+        .iter()
+        .find(|info| info.key.as_deref() == Some("player-title"))
+        .and_then(|info| info.text.clone())
+        .unwrap_or_default();
+    assert_eq!(title, "庆余年", "顶栏主标题只放片名");
+    let meta = elements
+        .iter()
+        .find(|info| info.key.as_deref() == Some("player-meta"))
+        .and_then(|info| info.text.clone())
+        .unwrap_or_default();
+    assert_eq!(meta, "第1集 · 甲站", "副标题依次给集数与站点");
+}
+
+#[test]
+fn player_topbar_hides_meta_without_episode_or_site() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.player_title = "庆余年".to_owned();
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("player-meta").is_none(), "没有集数和站点时不占位");
+}
+
+#[test]
 fn skip_silence_toggles_and_jumps_over_scanned_gaps() {
     let mut state = AppState {
         screen: Screen::Player,
