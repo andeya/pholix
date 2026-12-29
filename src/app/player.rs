@@ -1139,6 +1139,11 @@ impl AppState {
                 self.settings
                     .set_subtitle_background(defaults.subtitle_background);
                 self.settings.set_subtitle_edge(defaults.subtitle_edge);
+                // `` 连字体一起恢复为内置。
+                let mut prefs = self.settings.settings();
+                prefs.subtitle_font_file.clear();
+                self.settings.replace_settings(prefs);
+                self.subtitle_font_family = None;
                 self.player_notice(pholix_ui::t!("player.subtitle_style_reset"));
             }
         }
@@ -1159,6 +1164,7 @@ impl AppState {
         if self.screen != Screen::Player {
             return false;
         }
+        let defaults = pholix_feature_settings::Settings::default();
         match change {
             DanmakuStyleChange::Scale(scale) => self.settings.set_danmaku_scale(scale),
             DanmakuStyleChange::Alpha(alpha) => self.settings.set_danmaku_alpha(alpha),
@@ -1168,6 +1174,20 @@ impl AppState {
             DanmakuStyleChange::Show(_, on) => self.settings.set_danmaku_show_bottom(on),
             DanmakuStyleChange::Edge(edge) => self.settings.set_danmaku_edge(edge),
             DanmakuStyleChange::Bold(on) => self.settings.set_danmaku_bold(on),
+            DanmakuStyleChange::Reset => {
+                self.settings.set_danmaku_scale(defaults.danmaku_scale);
+                self.settings.set_danmaku_alpha(defaults.danmaku_alpha);
+                self.settings.set_danmaku_seconds(defaults.danmaku_seconds);
+                self.settings
+                    .set_danmaku_show_scroll(defaults.danmaku_show_scroll);
+                self.settings
+                    .set_danmaku_show_top(defaults.danmaku_show_top);
+                self.settings
+                    .set_danmaku_show_bottom(defaults.danmaku_show_bottom);
+                self.settings.set_danmaku_edge(defaults.danmaku_edge);
+                self.settings.set_danmaku_bold(defaults.danmaku_bold);
+                self.player_notice(pholix_ui::t!("player.danmaku_style_reset"));
+            }
         }
         save_settings(self.settings.settings());
         true
@@ -1346,6 +1366,7 @@ pub(crate) enum DanmakuStyleChange {
     Show(u8, bool),
     Edge(u8),
     Bold(bool),
+    Reset,
 }
 
 /// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。

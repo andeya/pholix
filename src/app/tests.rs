@@ -11111,9 +11111,19 @@ fn subtitle_style_sheet_changes_edge_and_font_choice() {
     assert!(rt.file_dialog_handles(), "选择字体要弹出系统文件选择器");
     rt.resolve_file_dialog_handle(None).unwrap();
     rt.frame(0.05);
+    let mut prefs = rt.state.settings.settings();
+    prefs.subtitle_font_file = "fancy.ttf".to_owned();
+    rt.state.settings.replace_settings(prefs);
+    rt.state.subtitle_font_family = Some("Fancy".to_owned());
+    rt.frame(0.05);
     rt.click("subtitle-style-reset");
     rt.frame(0.1);
     assert_eq!(rt.state.settings.subtitle_edge(), 1, "复位回到默认描边");
+    assert!(
+        rt.state.subtitle_font_family.is_none(),
+        "复位同时回到内置字体"
+    );
+    assert_eq!(rt.state.settings.settings().subtitle_font_file, "");
 }
 
 #[test]
@@ -11152,6 +11162,7 @@ fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
         "danmaku-style-edge-3",
         "danmaku-style-bold-0",
         "danmaku-style-bold-1",
+        "danmaku-style-reset",
         "danmaku-style-close",
     ] {
         assert!(rt.find(key).is_some(), "弹幕样式浮层应有 {key}");
@@ -11173,6 +11184,13 @@ fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
     rt.click("danmaku-style-show-0");
     rt.frame(0.1);
     assert!(rt.state.settings.danmaku_show_scroll(), "再点恢复滚动弹幕");
+    rt.click("danmaku-style-reset");
+    rt.frame(0.1);
+    assert_eq!(rt.state.settings.danmaku_scale(), 100, "复位回默认字号");
+    assert_eq!(rt.state.settings.danmaku_alpha(), 100);
+    assert_eq!(rt.state.settings.danmaku_seconds(), 8);
+    assert_eq!(rt.state.settings.danmaku_edge(), 1, "复位回默认描边");
+    assert!(!rt.state.settings.danmaku_bold());
     assert!(rt.state.back(), "返回先收起弹幕样式浮层");
     assert!(!rt.state.player_danmaku_style);
 }

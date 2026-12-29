@@ -465,6 +465,9 @@ impl AppState {
             pholix_ui::Tap::DanmakuStyleBold(on) => {
                 self.set_player_danmaku_style(super::player::DanmakuStyleChange::Bold(on))
             }
+            pholix_ui::Tap::DanmakuStyleReset => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Reset)
+            }
             _ => false,
         }
     }

@@ -1392,6 +1392,8 @@ pub enum Tap {
     DanmakuStyleEdge(u8),
     /// 弹幕样式浮层：文字加粗开关。
     DanmakuStyleBold(bool),
+    /// 弹幕样式浮层：恢复默认字号/不透明度/屏显时长/显示范围/边线/加粗。
+    DanmakuStyleReset,
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。

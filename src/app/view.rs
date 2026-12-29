@@ -3759,6 +3759,15 @@ fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El 
                         .grow(1.0)
                         .font(pholix_ui::tv::section_style())
                         .color(pal.ink),
+                )
+                .child(
+                    pholix_ui::tap_button(
+                        pholix_ui::t!("player.danmaku_style_reset"),
+                        "danmaku-style-reset".to_owned(),
+                        theme,
+                        pholix_ui::Tap::DanmakuStyleReset,
+                    )
+                    .h(44.0),
                 ),
         )
         .child(body)
