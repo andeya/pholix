@@ -1276,8 +1276,9 @@ fn player_double_press(state: &mut AppState, tx: &mut Tx) {
     }
     state.toggle_player_fullscreen(tx);
 }
-/// 手势反馈浮层：快进/快退秒数、亮度/音量百分比、长按倍速。
+/// 手势反馈浮层：快进/快退秒数、亮度/音量百分比、长按倍速与轻提示，交给通用组件渲染。
 fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
+    use pholix_ui::player::{PlayerHud, PlayerHudKind};
     if state.player_locked {
         return None;
     }
@@ -1285,28 +1286,15 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
         && state.drag_axis.is_none()
         && state.player_speed_hold.is_none()
     {
-        return Some(
-            el().key("player-hud-notice")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(
-                    text(notice.text.clone())
-                        .key("player-hud-notice-text")
-                        .px(18.0)
-                        .py(10.0)
-                        .radius(pholix_ui::tv::RADIUS_SHEET)
-                        .fill(Color::BLACK.alpha(0.72))
-                        .border(1.0, Color::WHITE.alpha(0.16))
-                        .font(pholix_ui::tv::section_style())
-                        .color(Color::WHITE),
-                ),
-        );
+        return Some(pholix_ui::player::hud(&PlayerHud {
+            kind: PlayerHudKind::Notice,
+            text: &notice.text,
+            level: None,
+        }));
     }
-    let (key, title, level) = if state.player_speed_hold.is_some() {
+    let (kind, title, level) = if state.player_speed_hold.is_some() {
         (
-            "player-hud-speed",
+            PlayerHudKind::Speed,
             pholix_ui::tf!(
                 "player.hold_speed",
                 ("speed", &rate_label(state.hold_speed_rate()))
@@ -1327,13 +1315,13 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                     Some(duration) => format!("{} / {}", clock(target), clock(duration)),
                     None => clock(target),
                 };
-                ("player-hud-seek", format!("{label} · {time}"), None)
+                (PlayerHudKind::Seek, format!("{label} · {time}"), None)
             }
             DragAxis::Brightness => {
                 let level = state.player_brightness.clamp(0.0, 1.0);
                 let percent = (level * 100.0).round() as i32;
                 (
-                    "player-hud-brightness",
+                    PlayerHudKind::Brightness,
                     pholix_ui::tf!("player.brightness_percent", ("percent", &percent)),
                     Some(level),
                 )
@@ -1346,56 +1334,18 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                 };
                 let percent = (level * 100.0).round() as i32;
                 (
-                    "player-hud-volume",
+                    PlayerHudKind::Volume,
                     pholix_ui::tf!("player.volume_percent", ("percent", &percent)),
                     Some(level),
                 )
             }
         }
     };
-    let mut card = col()
-        .key(key)
-        .items_center()
-        .gap(10.0)
-        .px(20.0)
-        .py(14.0)
-        .radius(pholix_ui::tv::RADIUS_SHEET)
-        .fill(Color::BLACK.alpha(0.72))
-        .border(1.0, Color::WHITE.alpha(0.16))
-        .child(
-            text(title)
-                .key(format!("{key}-text"))
-                .font(pholix_ui::tv::section_style())
-                .color(Color::WHITE),
-        );
-    if let Some(level) = level {
-        card = card.child(level_bar(level));
-    }
-    Some(
-        el().key("player-hud")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .center()
-            .child(card),
-    )
-}
-/// 手势 HUD 的细进度条（亮度/音量 0..1）。
-fn level_bar(level: f32) -> El {
-    row()
-        .key("player-hud-bar")
-        .w(180.0)
-        .h(4.0)
-        .radius(2.0)
-        .fill(Color::WHITE.alpha(0.24))
-        .child(
-            row()
-                .key("player-hud-fill")
-                .h_full()
-                .w_frac(level.clamp(0.0, 1.0))
-                .radius(2.0)
-                .fill(Color::WHITE),
-        )
+    Some(pholix_ui::player::hud(&PlayerHud {
+        kind,
+        text: &title,
+        level,
+    }))
 }
 /// 进度条拖动：按下/移动用 `seek_fast` 预览，松手精确 seek。
 fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
@@ -1696,28 +1646,7 @@ fn player_order_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<E
         },
     )
 }
-/// 舞台上的圆形图标按钮（顶栏返回/投屏/信息/收藏/旋转/锁屏）：40pt 玻璃底 + 矢量图标。
-fn stage_icon_button_el(
-    label: &str,
-    icon: El,
-    key: &str,
-    theme: &pholix_ui::Theme,
-    tap: pholix_ui::Tap,
-) -> El {
-    el().key(key.to_owned())
-        .w(40.0)
-        .h(40.0)
-        .radius(20.0)
-        .fill(Color::BLACK.alpha(0.42))
-        .hover(Color::WHITE.alpha(0.16))
-        .press(Color::WHITE.alpha(0.26))
-        .border(1.0, Color::WHITE.alpha(0.18))
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(icon)
-        .on_press(theme.press(tap))
-}
+
 /// 设置面板里的只读信息胶囊（解码方式、倒计时），不可点。
 fn info_chip(label: &str, key: &str, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
@@ -1907,6 +1836,11 @@ impl pholix_ui::player::PlayerHost for AppState {
                 None
             }
             PlayerAction::Rotate => Some(pholix_ui::Tap::PlayerRotate),
+            PlayerAction::Back => Some(pholix_ui::Tap::Back),
+            PlayerAction::Cast => Some(pholix_ui::Tap::PlayerCast),
+            PlayerAction::Info => Some(pholix_ui::Tap::PlayerInfo),
+            PlayerAction::Favorite => Some(pholix_ui::Tap::PlayerFavorite),
+            PlayerAction::Lock => Some(pholix_ui::Tap::PlayerLock),
             PlayerAction::Toggle => Some(pholix_ui::Tap::PlayerToggle),
             PlayerAction::Prev => Some(pholix_ui::Tap::PlayerPrev),
             PlayerAction::Next => Some(pholix_ui::Tap::PlayerNext),
@@ -2346,7 +2280,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         state.subtitle_font_family.as_deref(),
     );
 
-    let back_label = format!("← {}", pholix_ui::t!("app.back"));
     let stage_title = if state.player_title.is_empty() {
         String::new()
     } else {
@@ -2462,49 +2395,18 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         .child(player_danmaku_layer(state, clip, stage_height));
     // 错误层已经给了结论，缓冲 spinner 不再叠在它后面。
     if buffering && picture && state.error.is_none() {
-        stage = stage.child(
-            el().key("player-buffering")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(
-                    col()
-                        .items_center()
-                        .gap(10.0)
-                        .child(pholix_ui::loading_indicator(&theme))
-                        .child(
-                            text(pholix_ui::t!("player.buffering"))
-                                .key("player-buffering-text")
-                                .font(pholix_ui::tv::label_style())
-                                .color(Color::WHITE.alpha(0.86)),
-                        ),
-                ),
-        );
+        let props = pholix_ui::player::PlayerBuffering {
+            label: pholix_ui::t!("player.buffering"),
+        };
+        stage = stage.child(pholix_ui::player::buffering(&props, &theme));
     }
     // 暂停时的中央大播放键：和主流播放器一样，点画面中央即可继续。
     let paused_overlay = shows_center_play(state, clip, buffering);
     if paused_overlay {
-        stage = stage.child(
-            el().key("player-center-play")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(
-                    el().w(72.0)
-                        .h(72.0)
-                        .radius(36.0)
-                        .fill(Color::WHITE.alpha(0.92))
-                        .hover_fill(Color::WHITE)
-                        .press_fill(Color::WHITE.alpha(0.82))
-                        .center()
-                        .role("button")
-                        .label(pholix_ui::t!("player.play"))
-                        .child(pholix_ui::icons::play(Color::BLACK).w(36.0).h(36.0))
-                        .on_press(theme.press(pholix_ui::Tap::PlayerToggle)),
-                ),
-        );
+        let props = pholix_ui::player::PlayerCenterPlay {
+            label: pholix_ui::t!("player.play"),
+        };
+        stage = stage.child(pholix_ui::player::center_play::<AppState>(&props));
     }
     if let Some(hud) = player_gesture_hud(state, clip) {
         stage = stage.child(hud);
@@ -3099,112 +3001,29 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             stage_height,
         ));
     }
-    if state.player_controls_visible && !state.player_locked {
-        let mut actions = row().key("player-top-actions").items_center().gap(8.0);
-        actions = actions.child(stage_icon_button_el(
-            pholix_ui::t!("cast.title"),
-            pholix_ui::icons::cast(Color::WHITE),
-            "player-cast",
-            &theme,
-            pholix_ui::Tap::PlayerCast,
-        ));
-        // 手机竖屏顶栏只留投屏/收藏/锁屏，给片名留出空间；播放信息收进「更多设置」，
-        // 旋转与全屏按钮放在底栏时间行（见 pholix_ui::player::chrome）。
-        if !compact || state.player_from_live {
-            actions = actions.child(stage_icon_button_el(
-                pholix_ui::t!("player.info"),
-                pholix_ui::icons::info(Color::WHITE),
-                "player-info",
-                &theme,
-                pholix_ui::Tap::PlayerInfo,
-            ));
-        }
-        if !state.player_from_live && !state.history_key.is_empty() {
-            actions = actions.child(stage_icon_button_el(
-                if state.player_favorite {
-                    pholix_ui::t!("detail.favorite_on")
-                } else {
-                    pholix_ui::t!("detail.favorite_off")
-                },
-                pholix_ui::icons::star(
-                    state.player_favorite,
-                    if state.player_favorite {
-                        pal.primary
-                    } else {
-                        Color::WHITE
-                    },
-                ),
-                "player-favorite",
-                &theme,
-                pholix_ui::Tap::PlayerFavorite,
-            ));
-        }
-        if !compact {
-            actions = actions.child(stage_icon_button_el(
-                pholix_ui::t!("player.rotate"),
-                pholix_ui::icons::rotate(Color::WHITE),
-                "player-rotate",
-                &theme,
-                pholix_ui::Tap::PlayerRotate,
-            ));
-        }
-        actions = actions.child(stage_icon_button_el(
-            pholix_ui::t!("player.lock"),
-            pholix_ui::icons::lock(false, Color::WHITE),
-            "player-lock",
-            &theme,
-            pholix_ui::Tap::PlayerLock,
-        ));
-        stage = stage
-            .child(
-                el().key("player-top-scrim")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h(72.0)
-                    .gradient(Color::BLACK.alpha(0.68), Color::TRANSPARENT),
-            )
-            .child(
-                row()
-                    .key("player-topbar")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .px(16.0)
-                    .pt(10.0)
-                    .gap(12.0)
-                    .items_center()
-                    .child(stage_icon_button_el(
-                        &back_label,
-                        pholix_ui::icons::back(Color::WHITE),
-                        "back",
-                        &theme,
-                        pholix_ui::Tap::Back,
-                    ))
-                    .child({
-                        let mut heading = col()
-                            .key("player-heading")
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(
-                                text(stage_title)
-                                    .key("player-title")
-                                    .max_lines(1)
-                                    .font(pholix_ui::tv::section_style())
-                                    .color(Color::WHITE),
-                            );
-                        if !stage_meta.is_empty() {
-                            heading = heading.child(
-                                text(stage_meta)
-                                    .key("player-meta")
-                                    .max_lines(1)
-                                    .font(pholix_ui::tv::badge_style())
-                                    .color(Color::WHITE.alpha(0.72)),
-                            );
-                        }
-                        heading
-                    })
-                    .child(actions),
-            );
+    // 顶栏（返回/标题/动作）与锁定条共用通用组件：锁定时只画右上角解锁按钮。
+    if state.player_locked || state.player_controls_visible {
+        let labels = pholix_ui::player::PlayerTopBarLabels {
+            back: pholix_ui::t!("app.back"),
+            cast: pholix_ui::t!("cast.title"),
+            info: pholix_ui::t!("player.info"),
+            favorite_on: pholix_ui::t!("detail.favorite_on"),
+            favorite_off: pholix_ui::t!("detail.favorite_off"),
+            rotate: pholix_ui::t!("player.rotate"),
+            lock: pholix_ui::t!("player.lock"),
+            unlock: pholix_ui::t!("player.unlock"),
+        };
+        let top = pholix_ui::player::PlayerTopBar {
+            title: &stage_title,
+            meta: &stage_meta,
+            compact,
+            live: state.player_from_live,
+            favorite: (!state.player_from_live && !state.history_key.is_empty())
+                .then_some(state.player_favorite),
+            locked: state.player_locked,
+            labels: &labels,
+        };
+        stage = stage.child(pholix_ui::player::topbar::<AppState>(&top, &theme));
     }
     if state.player_controls_visible
         && !state.player_locked
@@ -3213,24 +3032,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
     {
         stage = stage.child(player_skip_marks(state, &theme, stage_height, stage_w));
     }
-    if state.player_locked {
-        stage = stage.child(
-            row()
-                .key("player-lock-bar")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .px(16.0)
-                .pt(10.0)
-                .justify_end()
-                .child(stage_icon_button_el(
-                    pholix_ui::t!("player.unlock"),
-                    pholix_ui::icons::lock(true, Color::WHITE),
-                    "player-lock",
-                    &theme,
-                    pholix_ui::Tap::PlayerLock,
-                )),
-        );
-    }
+
     let mut page = col()
         .key("player")
         .w_full()

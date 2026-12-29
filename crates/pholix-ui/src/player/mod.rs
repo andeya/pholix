@@ -1,10 +1,16 @@
-//! 标准播放器控制坞：Rune 生态通用组件。
+//! 通用 Rune 播放器组件：底部控制坞、顶栏、手势 HUD 与舞台浮层。
 //!
-//! 只画底部 chrome（进度条 + 时间 + 主控 + 快捷开关），不持有播放器与业务状态：
-//! 宿主把播放数据包成 [`PlayerChrome`] 传入，并实现 [`PlayerHost`] 收接
-//! [`PlayerAction`]，任何 Rune 应用都可以用同一套布局与交互做播放页。
+//! 整套组件只画界面、不持有播放器与业务状态：宿主把一帧数据包成 props 传入，实现
+//! [`PlayerHost`] 收接 [`PlayerAction`]，任何 Rune 应用都能用同一套布局与交互做播放页。
 //!
-//! # 两种布局
+//! | 组件 | 入口 | 作用 |
+//! |---|---|---|
+//! | 底部控制坞 | [`chrome`] + [`PlayerChrome`] | 进度条、时间、主控、快捷开关与全屏/旋转 |
+//! | 顶栏 | [`topbar`] + [`PlayerTopBar`] | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
+//! | 手势 HUD | [`hud`] + [`PlayerHud`] | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
+//! | 舞台浮层 | [`center_play`] / [`buffering`] | 暂停时中央播放键、缓冲 spinner + 文案 |
+//!
+//! # 控制坞两种布局
 //!
 //! - `compact = false`（桌面 / 电视 / 宽屏）：单行底栏——进度条在上，下面依次是
 //!   上一集 / 快退 / 播放 / 快进 / 下一集、时间、静音（悬停展开音量滑块）、倍速、字幕、
@@ -12,6 +18,9 @@
 //! - `compact = true`（手机竖屏）：进度条独占一行；时间行左侧是时间，右侧是旋转与全屏
 //!   两个图标按钮；主控行两侧是快退/快进 10 秒（直播为上一台/下一台），右侧只留字幕 /
 //!   弹幕 / 选集 / 设置。
+//!
+//! 顶栏与手势 HUD 在两种布局下共用：手机顶栏隐藏信息与旋转按钮（信息保留在直播、旋转
+//! 在底栏时间行），收藏星标只在宿主给了可收藏对象时出现。
 //!
 //! # 视觉约定
 //!
@@ -22,9 +31,12 @@
 //! # 示例
 //!
 //! ```no_run
-//! use pholix_ui::player::{self, PlayerAction, PlayerChrome, PlayerHost, PlayerLabels};
+//! use pholix_ui::player::{
+//!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
+//!     PlayerLabels, PlayerTopBar, PlayerTopBarLabels,
+//! };
 //! use pholix_ui::{Taps, Theme};
-//! use rune::{Cx, Drag, El, Tx};
+//! use rune::{Cx, Drag, El, Tx, col};
 //!
 //! struct Host;
 //!
@@ -61,7 +73,27 @@
 //!         has_prev: false, has_next: true, fullscreen: false, more_open: false,
 //!         compact: true, labels: &labels,
 //!     };
-//!     player::chrome::<Host>(&props, &theme)
+//!     let top_labels = PlayerTopBarLabels {
+//!         back: "返回", cast: "投屏", info: "播放信息",
+//!         favorite_on: "已收藏", favorite_off: "收藏",
+//!         rotate: "旋转", lock: "锁定", unlock: "解锁",
+//!     };
+//!     let top = PlayerTopBar {
+//!         title: "示例影片", meta: "第 1 集 · 示例站点",
+//!         compact: true, live: false, favorite: Some(false), locked: false,
+//!         labels: &top_labels,
+//!     };
+//!     let hud = PlayerHud {
+//!         kind: PlayerHudKind::Seek,
+//!         text: "快进 15 秒 · 01:30 / 02:00",
+//!         level: None,
+//!     };
+//!     col()
+//!         .key("player")
+//!         .child(player::topbar::<Host>(&top, &theme))
+//!         .child(player::hud(&hud))
+//!         .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
+//!         .child(player::chrome::<Host>(&props, &theme))
 //! }
 //! ```
 
@@ -71,6 +103,14 @@ use rune::{Color, Drag, El, TextStyle, Tx, canvas, col, el, row, text};
 use crate::Theme;
 use crate::icons;
 use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
+
+mod hud;
+mod topbar;
+
+pub use hud::{
+    PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
+};
+pub use topbar::{PlayerTopBar, PlayerTopBarLabels, topbar};
 
 /// 控制条发出的用户动作；宿主把它映射成自己的事件或直接改状态。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,6 +147,16 @@ pub enum PlayerAction {
     SetFullscreen(bool),
     /// 旋转画面/屏幕方向。
     Rotate,
+    /// 返回：离开播放页或先收起最上层浮层，由宿主的返回栈决定。
+    Back,
+    /// 打开投屏面板。
+    Cast,
+    /// 打开播放信息浮层。
+    Info,
+    /// 切换收藏（顶栏星标）。
+    Favorite,
+    /// 锁定 / 解锁播放页控件。
+    Lock,
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -191,7 +241,7 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut Tx) + 'static {
+pub(super) fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |state: &mut S, tx: &mut Tx| state.player_action(action, tx)
 }
 
@@ -1126,5 +1176,258 @@ mod tests {
             Some(PlayerAction::SetFullscreen(false)),
             "全屏时全屏按钮发出退出全屏"
         );
+    }
+
+    fn topbar_of(compact: bool, live: bool, favorite: Option<bool>, locked: bool) -> El {
+        let labels = PlayerTopBarLabels {
+            back: "返回",
+            cast: "投屏",
+            info: "播放信息",
+            favorite_on: "已收藏",
+            favorite_off: "收藏",
+            rotate: "旋转",
+            lock: "锁定",
+            unlock: "解锁",
+        };
+        let props = PlayerTopBar {
+            title: "测试片",
+            meta: "第 1 集 · 测试站",
+            compact,
+            live,
+            favorite,
+            locked,
+            labels: &labels,
+        };
+        topbar::<Host>(&props, &Theme::new(true, &Taps::new()))
+    }
+
+    #[test]
+    fn topbar_emits_actions_for_its_buttons() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            topbar_of(false, false, Some(false), false)
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "player-top-scrim",
+            "player-topbar",
+            "back",
+            "player-title",
+            "player-meta",
+            "player-top-actions",
+            "player-cast",
+            "player-info",
+            "player-favorite",
+            "player-rotate",
+            "player-lock",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        for (key, expected) in [
+            ("back", PlayerAction::Back),
+            ("player-cast", PlayerAction::Cast),
+            ("player-info", PlayerAction::Info),
+            ("player-favorite", PlayerAction::Favorite),
+            ("player-rotate", PlayerAction::Rotate),
+            ("player-lock", PlayerAction::Lock),
+        ] {
+            rt.click(key);
+            rt.frame(0.1);
+            assert_eq!(actions.borrow().last().copied(), Some(expected), "{key}");
+        }
+    }
+
+    #[test]
+    fn compact_topbar_hides_desktop_only_buttons() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            topbar_of(true, false, Some(true), false)
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in [
+            "player-topbar",
+            "back",
+            "player-cast",
+            "player-favorite",
+            "player-lock",
+        ] {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 必须可定位"));
+            assert!(x < 390.0 && y < 844.0, "{key} 在手机首屏内");
+        }
+        assert!(rt.find("player-info").is_none(), "手机顶栏收起信息按钮");
+        assert!(rt.find("player-rotate").is_none(), "手机旋转在底栏时间行");
+
+        fn live_view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            topbar_of(true, true, None, false)
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            live_view,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-info").is_some(), "直播紧凑顶栏保留信息按钮");
+        assert!(
+            rt.find("player-favorite").is_none(),
+            "没有可收藏对象时不画星标"
+        );
+    }
+
+    #[test]
+    fn locked_topbar_shows_only_unlock_button() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            topbar_of(false, false, Some(true), true)
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("player-lock-bar").is_some(), "锁定只剩解锁条");
+        assert!(rt.find("player-topbar").is_none(), "锁定时不画顶栏");
+        assert!(rt.find("back").is_none(), "锁定时不画返回");
+        rt.click("player-lock");
+        rt.frame(0.1);
+        assert_eq!(actions.borrow().last().copied(), Some(PlayerAction::Lock));
+    }
+
+    #[test]
+    fn hud_renders_each_kind_with_stable_keys() {
+        fn notice(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            hud(&PlayerHud {
+                kind: PlayerHudKind::Notice,
+                text: "已收藏",
+                level: None,
+            })
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            notice,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-hud").is_some());
+        assert!(rt.find("player-hud-notice").is_some());
+        assert!(rt.find("player-hud-notice-text").is_some());
+        assert!(rt.find("player-hud-bar").is_none(), "纯文案不画等级条");
+
+        fn brightness(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            hud(&PlayerHud {
+                kind: PlayerHudKind::Brightness,
+                text: "亮度 40%",
+                level: Some(0.4),
+            })
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            brightness,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-hud-brightness").is_some());
+        assert!(rt.find("player-hud-brightness-text").is_some());
+        assert!(rt.find("player-hud-bar").is_some());
+        assert!(rt.find("player-hud-fill").is_some());
+
+        fn seek(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            hud(&PlayerHud {
+                kind: PlayerHudKind::Seek,
+                text: "快进 15 秒 · 01:30 / 02:00",
+                level: None,
+            })
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            seek,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-hud-seek-text").is_some());
+
+        fn speed(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            hud(&PlayerHud {
+                kind: PlayerHudKind::Speed,
+                text: "2x 倍速中",
+                level: None,
+            })
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            speed,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-hud-speed-text").is_some());
+
+        fn volume(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            hud(&PlayerHud {
+                kind: PlayerHudKind::Volume,
+                text: "音量 80%",
+                level: Some(0.8),
+            })
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            volume,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-hud-volume-text").is_some());
+        assert!(rt.find("player-hud-bar").is_some());
+    }
+
+    #[test]
+    fn center_play_emits_toggle_and_buffering_shows_spinner() {
+        fn center(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            center_play::<Host>(&PlayerCenterPlay { label: "播放" })
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, center, (390.0, 844.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("player-center-play").is_some());
+        rt.click("player-center-play");
+        rt.frame(0.1);
+        assert_eq!(
+            actions.borrow().last().copied(),
+            Some(PlayerAction::Toggle),
+            "中央播放键发出 Toggle"
+        );
+
+        fn loading(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let theme = Theme::new(true, &Taps::new());
+            buffering(
+                &PlayerBuffering {
+                    label: "正在缓冲…"
+                },
+                &theme,
+            )
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            loading,
+            (390.0, 844.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        for key in [
+            "player-buffering",
+            "player-buffering-text",
+            "loading-spinner",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
     }
 }

@@ -1,24 +1,38 @@
 # pholix-ui
 
-Pholix 的设计系统与 Rune 通用组件。核心是 [播放器控制坞](#播放器控制坞-playerchrome)：
-**只画底部控制坞，不持有播放器与业务状态**——宿主传入一帧播放数据、实现一个小 trait，
-就能得到桌面与手机两套自适应布局。
+Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画界面、不持有播放器与业务状态**——
+宿主传入一帧数据、实现一个小 trait，就能得到桌面与手机两套自适应布局的完整播放页外壳。
 
-## 播放器控制坞 `player::chrome`
+## 组件一览
+
+| 组件 | 入口 | 作用 |
+|---|---|---|
+| 底部控制坞 | `player::chrome` | 进度条、时间、主控、快捷开关与全屏/旋转 |
+| 顶栏 | `player::topbar` | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
+| 手势 HUD | `player::hud` | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
+| 舞台浮层 | `player::center_play` / `player::buffering` | 暂停时中央播放键、缓冲 spinner + 文案 |
+
+宿主动作统一从 `PlayerHost::player_action(action, tx)` 回来，组件不依赖宿主的状态类型。
+`PlayerHost` 还有 `player_scrub_drag` / `player_volume_drag` 两个拖动回调（见控制坞一节）。
+
+## 底部控制坞 `player::chrome`
 
 | 项 | 作用 |
 |---|---|
-| [`PlayerChrome`](src/player.rs) | 一帧输入：进度、时长、拖动预览、静音、音量、倍速、开关态、`compact`、`labels` |
-| [`PlayerLabels`](src/player.rs) | 全部按钮/无障碍文案，由宿主按当前语言传入（组件不读 i18n 目录） |
-| [`PlayerHost`](src/player.rs) | 宿主动作接收器：`player_action`、`player_scrub_drag`、`player_volume_drag` |
+| [`PlayerChrome`](src/player/mod.rs) | 一帧输入：进度、时长、拖动预览、静音、音量、倍速、开关态、`compact`、`labels` |
+| [`PlayerLabels`](src/player/mod.rs) | 全部按钮/无障碍文案，由宿主按当前语言传入（组件不读 i18n 目录） |
+| [`PlayerHost`](src/player/mod.rs) | 宿主动作接收器：`player_action`、`player_scrub_drag`、`player_volume_drag` |
 | `player::chrome::<S>(&props, &theme) -> El` | 产出控制坞的 `El` 树 |
 
 ### 最小接入
 
 ```rust,no_run
-use pholix_ui::player::{self, PlayerAction, PlayerChrome, PlayerHost, PlayerLabels};
+use pholix_ui::player::{
+    self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
+    PlayerLabels, PlayerTopBar, PlayerTopBarLabels,
+};
 use pholix_ui::{Taps, Theme};
-use rune::{Cx, Drag, El, Tx};
+use rune::{Cx, Drag, El, Tx, col};
 
 struct Host;
 
@@ -51,14 +65,34 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         has_prev: false, has_next: true, fullscreen: false, more_open: false,
         compact: true, labels: &labels,
     };
-    player::chrome::<Host>(&props, &theme)
+    let top_labels = PlayerTopBarLabels {
+        back: "返回", cast: "投屏", info: "播放信息",
+        favorite_on: "已收藏", favorite_off: "收藏",
+        rotate: "旋转", lock: "锁定", unlock: "解锁",
+    };
+    let top = PlayerTopBar {
+        title: "示例影片", meta: "第 1 集 · 示例站点",
+        compact: true, live: false, favorite: Some(false), locked: false,
+        labels: &top_labels,
+    };
+    let hud = PlayerHud {
+        kind: PlayerHudKind::Seek,
+        text: "快进 15 秒 · 01:30 / 02:00",
+        level: None,
+    };
+    col()
+        .key("player")
+        .child(player::topbar::<Host>(&top, &theme))
+        .child(player::hud(&hud))
+        .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
+        .child(player::chrome::<Host>(&props, &theme))
 }
 ```
 
 `compact` 一般取 `pholix_ui::responsive::current().uses_bottom_nav() || window_w < 880.0`：
 手机竖屏与窄横屏（如 796pt 宽的横屏手机）走紧凑两行，其余走桌面单行。
 
-## 两种布局
+### 两种布局
 
 | 区域 | `compact = false`（桌面/电视/宽屏） | `compact = true`（手机） |
 |---|---|---|
@@ -72,11 +106,36 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 桌面音量滑块只在 `volume_open = true` 时展开；鼠标进出音量区由组件发
   `PlayerAction::VolumeHover(bool)`，宿主据此改 `volume_open`。
 
+## 顶栏 `player::topbar`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerTopBar`](src/player/topbar.rs) | 一帧输入：`title`、`meta`（空串不占位）、`compact`、`live`、`favorite: Option<bool>`、`locked`、`labels` |
+| [`PlayerTopBarLabels`](src/player/topbar.rs) | 返回 / 投屏 / 信息 / 收藏（已收藏、未收藏）/ 旋转 / 锁定 / 解锁 |
+| `player::topbar::<S>(&props, &theme) -> El` | 返回绝对定位的顶部渐变层 + 顶栏（共 72pt 高）；`locked = true` 时只返回右上角解锁条 |
+
+- `compact = false`（桌面/电视/宽屏）：返回 + 标题/副标题 + 投屏、信息、收藏（有可收藏对象时）、旋转、锁定。
+- `compact = true`（手机竖屏）：给片名留空间，只留投屏、收藏与锁定；信息按钮仅直播（`live = true`）保留，旋转与全屏在底栏时间行。
+- 收藏星标 `favorite: None` 时不占位；`Some(true)` 实心主色星，`Some(false)` 白色空心星。
+- 锁定时不画返回/标题/其它动作，只剩右上角 `player-lock` 解锁按钮；宿主在 `locked || controls_visible` 时调用即可。
+
+## 手势 HUD 与舞台浮层 `player::{hud, center_play, buffering}`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerHud`](src/player/hud.rs) / [`PlayerHudKind`](src/player/hud.rs) | `Notice` / `Seek` / `Speed` / `Brightness` / `Volume` + 已格式化文案 `text` + 可选 `level: Option<f32>` |
+| `player::hud(&props) -> El` | 绝对定位居中提示卡；整层 key `player-hud`，卡片带类别 key |
+| [`PlayerCenterPlay`](src/player/hud.rs) + `player::center_play::<S>(&props) -> El` | 暂停时中央 72pt 白色圆形播放键，点按发 `PlayerAction::Toggle` |
+| [`PlayerBuffering`](src/player/hud.rs) + `player::buffering(&props, &theme) -> El` | 居中缓冲层：主题主色点阵 spinner + 文案 |
+
+- 文案由宿主格式化（语言与业务在宿主），例如 `快进 15 秒 · 01:30 / 02:00`、`2x 倍速中`、`亮度 40%`。
+- `level: Some(v)` 时在文案下方画 0..1 的 180×4pt 等级条（亮度/音量）；纯提示与时长为 `None`。
+
 ## 动作 `PlayerAction`
 
 | 动作 | 触发 |
 |---|---|
-| `Toggle` / `Prev` / `Next` | 主控、上一集/下一集（直播为上一台/下一台） |
+| `Toggle` / `Prev` / `Next` | 主控、中央播放键、上一集/下一集（直播为上一台/下一台） |
 | `SeekBy(i32)` | 快退/快进 10 秒（`-10` / `+10`） |
 | `Step(i32)` / `SeekTo(f64)` | 进度条无障碍步进 / 无障碍直接设值 |
 | `ToggleMute` / `ToggleRate` | 静音 / 倍速 |
@@ -85,7 +144,11 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | `ToggleMore` | 「更多设置」面板展开/收起 |
 | `VolumeHover(bool)` | 桌面音量区悬停进出 |
 | `SetFullscreen(bool)` | 全屏 / 退出全屏 |
-| `Rotate` | 旋转画面/屏幕方向 |
+| `Rotate` | 旋转画面/屏幕方向（桌面顶栏 / 手机底栏时间行） |
+| `Back` | 顶栏返回：离开播放页或先收起最上层浮层，由宿主的返回栈决定 |
+| `Cast` / `Info` | 打开投屏面板 / 播放信息浮层 |
+| `Favorite` | 切换收藏（顶栏星标） |
+| `Lock` | 锁定 / 解锁播放页控件 |
 
 进度条（`player-scrub`）与音量滑块（`player-volume`）的拖动不换算数值：组件把
 `&mut Drag` 交给 `player_scrub_drag` / `player_volume_drag`，横向位置换算进度由宿主做。
@@ -98,13 +161,16 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 进度条 | `player-scrub`（slider）、`player-scrub-hit`（28pt 热区）、`player-scrub-track`、`player-scrub-fill`、`player-scrub-knob` |
 | 时间 | `player-time-row`、`player-scrub-text`、`player-time-total` |
 | 主控 | `player-prev`、`player-rewind`、`player-toggle`、`player-forward`、`player-next` |
-| 快捷开关 | `player-sound`、`player-mute`、`player-speed`、`player-subtitle-toggle`、`player-danmaku-toggle`、`player-episodes`、`player-lines`、`player-more`、`player-fullscreen`、`player-rotate` |
+| 快捷开关 | `player-sound`、`player-mute`、`player-speed`、`player-subtitle-toggle`、`player-danmaku-toggle`、`player-episodes`、`player-lines`、`player-more`、`player-fullscreen`、`player-rotate`（桌面顶栏 / 手机底栏时间行） |
 | 音量滑块 | `player-volume`（slider）、`player-volume-track`、`player-volume-fill`、`player-volume-knob` |
+| 顶栏 | `player-top-scrim`（72pt 渐变层）、`player-topbar`、`player-heading`、`player-title`、`player-meta`、`player-top-actions`、`back`、`player-cast`、`player-info`、`player-favorite`、`player-lock`、`player-lock-bar`（锁定条） |
+| HUD | `player-hud`（整层）、`player-hud-{notice,seek,speed,brightness,volume}`、`player-hud-*-text`、`player-hud-bar`、`player-hud-fill` |
+| 舞台浮层 | `player-center-play`、`player-buffering`、`player-buffering-text`、`loading-spinner` |
 
 ## 视觉约定
 
 - **主操作**：全底栏唯一实心主色圆（桌面 56pt / 手机 48pt），图标取 `palette.on_primary`；
-  播放为圆角实心三角、暂停为两条圆角竖条，均由 `player.rs` 内 `play_pause_icon` 矢量绘制。
+  播放为圆角实心三角、暂停为两条圆角竖条，均由 `player/mod.rs` 内 `play_pause_icon` 矢量绘制。
 - **次控**：40pt 圆形热区、无常态底色；悬停 `WHITE.alpha(0.16)`、按下 `WHITE.alpha(0.26)`。
   图标为 24pt 网格矢量（`ICON_BOX = 24`），可用色 `WHITE.alpha(0.94)`、禁用 `0.28`。
   快退/快进是顶部开口的环形箭头 + 中央「10」，与片头/片尾的 `|<<` `>>|` 一眼可分。
@@ -115,6 +181,13 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 横滑快进/快退（宿主侧手势）期间把预览位置传进 `position` 与 `scrub_preview`，
   进度条与时间读数就会跟着预览走，与拖进度条一致。
 - **底栏**：左右边距桌面 24pt / 手机 16pt，上透明下黑的渐变遮罩，与舞台自然衔接。
+- **顶栏**：72pt 顶部渐变遮罩 `BLACK.alpha(0.68) → TRANSPARENT`；40pt 玻璃圆按钮
+  `BLACK.alpha(0.42)` 底 + `WHITE.alpha(0.18)` 描边，悬停/按下有反馈；标题 `section_style`
+  白色，副标题 `badge_style` 72% 白。
+- **HUD**：半透明深色圆角卡（`tv::RADIUS_SHEET`、`BLACK.alpha(0.72)`、16% 白描边）+ 白字
+  `section_style`；等级条 180×4pt、`WHITE.alpha(0.24)` 轨道 + 白色填充。
+- **中央播放键 / 缓冲**：72pt 白色圆（92% 不透明，悬停 100%、按下 82%）+ 黑色播放三角；
+  缓冲层是主题主色点阵 spinner + 86% 白文案。
 - 颜色全部取 `Theme::tv()` 的 `Palette` 语义角色（`primary` / `on_primary` / `screen` …），
   不硬编码主题色；深色/浅色共用同一组 token。
 
@@ -127,14 +200,17 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 ## 测试
 
-组件自带 5 项行为测试（`cargo test -p pholix-ui`）：每个控件的 key 与动作映射、桌面音量
-滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机布局保留换台、
-禁用上一集/下一集不发动作。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` +
+组件自带 10 项行为测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
+映射、桌面音量滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机
+布局保留换台、禁用上一集/下一集不发动作），外加顶栏 3 项（桌面动作映射、手机隐藏桌面
+专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁）、HUD 五类 key 与等级条、中央
+播放键发 Toggle 与缓冲层 key。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` +
 `rt.find(key)` / `rt.click(key)` 驱动，无需真实窗口。
 
 ## 依赖与拆出为独立 crate
 
-`player.rs`、`icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何
-`pholix-*` 领域 crate。要拆成独立开源 crate，取 `player.rs` + `icons.rs` + `tv.rs`，
-把 `PlayerChrome`/`PlayerLabels` 当作公开 API、`chrome::<S>` 当作唯一入口即可；
+`src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层）、
+`icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
+crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud`
+等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` 当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。
