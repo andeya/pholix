@@ -105,8 +105,8 @@ rune-media-av = { workspace = true, features = ["macos-media"] }
 rune-media-av = { workspace = true, features = ["windows-media"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# `web-browser` 会顺带启用 Rune 的 SVG 图标集与 uber-shaders；pholix 不用 Rune 图标，
-# 所以改为直接开 rune-image/rune-text 的浏览器后端。
+# `web-browser` 会顺带启用 Rune 的 SVG 图标集；pholix 不用 Rune 图标，
+# 所以改为直接开 rune-image/rune-text 的浏览器后端（`uber-shaders` 已在 workspace 公共特性里）。
 rune = { workspace = true, features = ["web-video"] }
 rune-image = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["web-browser"] }
 rune-text = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["web-browser"] }
@@ -119,7 +119,9 @@ web-sys = { version = "0.3", features = ["Location", "Performance", "Storage", "
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
 # 封面/台标实际是 JPEG 与 WebP；只开 png 时真实站点图片一律解码失败（封面全空）。
-rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["full-runtime", "text-full", "text-edit", "media", "png", "jpeg", "webp"] }
+# `uber-shaders` 不能省：Rune b07b195 缺少它时渲染器退回 FlatCore，只画矩形与紧凑文字，
+# 图片、视频表面等非扁平图元一律跳过（Android/iOS 上表现为封面全空、播放黑屏）。
+rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["full-runtime", "text-full", "text-edit", "media", "png", "jpeg", "webp", "uber-shaders"] }
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
 rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
