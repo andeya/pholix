@@ -942,10 +942,16 @@ pub(super) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64)
     }
     lanes
 }
-/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32。
-pub(super) fn danmaku_style(size: f32, scale: u8, family: Option<tok::Family>) -> TextStyle {
+/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32；加粗时字重 800（ ``）。
+pub(super) fn danmaku_style(
+    size: f32,
+    scale: u8,
+    family: Option<tok::Family>,
+    bold: bool,
+) -> TextStyle {
     let percent = f32::from(scale.clamp(50, 200)) / 100.0;
-    let style = TextStyle::new(size.clamp(16.0, 32.0) * percent, 600.0);
+    let weight = if bold { 800.0 } else { 600.0 };
+    let style = TextStyle::new(size.clamp(16.0, 32.0) * percent, weight);
     match family {
         Some(family) => style.family(family),
         None => style,
@@ -977,6 +983,8 @@ fn danmaku_layer(
         show_scroll,
         show_top,
         show_bottom,
+        edge,
+        bold,
         family,
     } = view;
     let mut layer = el()
@@ -995,14 +1003,21 @@ fn danmaku_layer(
         if message.is_empty() {
             continue;
         }
-        let style = danmaku_style(entry.size, scale, family);
+        let style = danmaku_style(entry.size, scale, family, bold);
+        let stroke_width = (style.size * 0.12).clamp(1.0, 4.0);
         let color = Color::srgb_u8(
             ((entry.color >> 16) & 0xff) as u8,
             ((entry.color >> 8) & 0xff) as u8,
             (entry.color & 0xff) as u8,
         )
         .alpha(danmaku_opacity(alpha));
-        let line = text(message.to_owned()).font(style).color(color);
+        let mut line = text(message.to_owned()).font(style).color(color);
+        if edge == 1 || edge == 3 {
+            line = line.text_stroke(stroke_width, Color::BLACK.alpha(0.9));
+        }
+        if edge == 2 || edge == 3 {
+            line = line.text_shadow(1.0, 1.0, 2.0, Color::BLACK.alpha(0.85));
+        }
         layer = match entry.mode {
             5 if show_top => {
                 let y = danmaku_fixed_top(top_slot);
@@ -1868,6 +1883,8 @@ fn player_danmaku_layer(state: &AppState, clip: &Player, stage_height: f32) -> E
             show_scroll: state.settings.danmaku_show_scroll(),
             show_top: state.settings.danmaku_show_top(),
             show_bottom: state.settings.danmaku_show_bottom(),
+            edge: state.settings.danmaku_edge(),
+            bold: state.settings.danmaku_bold(),
             family: state
                 .danmaku_font_family
                 .as_deref()
@@ -2748,6 +2765,22 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 pholix_ui::Tap::PlayerSkipSilence,
             )
             .h(44.0),
+        )
+        .child(player_chip(
+            pholix_ui::t!("player.replay"),
+            "player-replay",
+            &theme,
+            pholix_ui::Tap::PlayerReplay,
+        ))
+        .child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("player.repeat"),
+                state.repeat_one,
+                "player-repeat".to_owned(),
+                &theme,
+                pholix_ui::Tap::PlayerRepeat,
+            )
+            .h(44.0),
         );
     let frame_controls = row()
         .key("player-frame-controls")
@@ -3524,7 +3557,7 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
         .child(body)
 }
 
-/// 弹幕样式浮层（对齐 ``）：字号、不透明度、屏显时长与显示范围。
+/// 弹幕样式浮层（对齐 ``）：字号、不透明度、屏显时长、显示范围、边线与加粗。
 fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let mut body = col()
@@ -3611,6 +3644,40 @@ fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El 
             .h(44.0),
         );
     }
+    let mut edges = row().key("danmaku-style-edge-options").flex_wrap().gap(8.0);
+    for (index, label) in [
+        (0u8, pholix_ui::t!("settings.edge_none")),
+        (1, pholix_ui::t!("settings.edge_outline")),
+        (2, pholix_ui::t!("settings.edge_shadow")),
+        (3, pholix_ui::t!("settings.edge_outline_shadow")),
+    ] {
+        edges = edges.child(
+            pholix_ui::tap_button_selected(
+                label,
+                state.settings.danmaku_edge() == index,
+                format!("danmaku-style-edge-{index}"),
+                theme,
+                pholix_ui::Tap::DanmakuStyleEdge(index),
+            )
+            .h(44.0),
+        );
+    }
+    let mut bolds = row().key("danmaku-style-bold-options").flex_wrap().gap(8.0);
+    for (on, label) in [
+        (false, pholix_ui::t!("settings.off")),
+        (true, pholix_ui::t!("settings.on")),
+    ] {
+        bolds = bolds.child(
+            pholix_ui::tap_button_selected(
+                label,
+                state.settings.danmaku_bold() == on,
+                format!("danmaku-style-bold-{}", u8::from(on)),
+                theme,
+                pholix_ui::Tap::DanmakuStyleBold(on),
+            )
+            .h(44.0),
+        );
+    }
     for (key, label, options) in [
         (
             "danmaku-style-scale",
@@ -3631,6 +3698,16 @@ fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El 
             "danmaku-style-show",
             pholix_ui::t!("player.danmaku_style_show"),
             shows,
+        ),
+        (
+            "danmaku-style-edge",
+            pholix_ui::t!("player.danmaku_style_edge"),
+            edges,
+        ),
+        (
+            "danmaku-style-bold",
+            pholix_ui::t!("player.danmaku_style_bold"),
+            bolds,
         ),
     ] {
         body = body.child(

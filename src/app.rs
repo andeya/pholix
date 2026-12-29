@@ -1066,6 +1066,8 @@ struct DanmakuView {
     show_scroll: bool,
     show_top: bool,
     show_bottom: bool,
+    edge: u8,
+    bold: bool,
     family: Option<tok::Family>,
 }
 

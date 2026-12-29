@@ -1013,7 +1013,6 @@ impl AppState {
         save_settings(self.settings.settings());
     }
     /// 开关单集循环；同步到当前播放器，下一集起播沿用该状态。
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_repeat_one(&mut self, on: bool) -> bool {
         if self.repeat_one == on {
             return false;
@@ -1022,6 +1021,29 @@ impl AppState {
         if let Some(clip) = self.media.as_ref() {
             clip.set_looping(on);
         }
+        true
+    }
+    /// 切换单集循环并轻提示（ `repeat` 按钮）。
+    pub(crate) fn toggle_repeat_one(&mut self) -> bool {
+        let next = !self.repeat_one;
+        if !self.set_repeat_one(next) {
+            return false;
+        }
+        self.player_notice(if next {
+            pholix_ui::t!("player.repeat_on")
+        } else {
+            pholix_ui::t!("player.repeat_off")
+        });
+        true
+    }
+    /// 从头重播当前剧集（ `replay` 按钮）：回到开头并播放。
+    pub(crate) fn replay_player(&mut self) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        clip.seek(0.0);
+        clip.play();
+        self.player_notice(pholix_ui::t!("player.replayed"));
         true
     }
     /// 片尾自动下一集；没有下一集时留在播放页。
@@ -1144,6 +1166,8 @@ impl AppState {
             DanmakuStyleChange::Show(0, on) => self.settings.set_danmaku_show_scroll(on),
             DanmakuStyleChange::Show(1, on) => self.settings.set_danmaku_show_top(on),
             DanmakuStyleChange::Show(_, on) => self.settings.set_danmaku_show_bottom(on),
+            DanmakuStyleChange::Edge(edge) => self.settings.set_danmaku_edge(edge),
+            DanmakuStyleChange::Bold(on) => self.settings.set_danmaku_bold(on),
         }
         save_settings(self.settings.settings());
         true
@@ -1320,6 +1344,8 @@ pub(crate) enum DanmakuStyleChange {
     Seconds(u8),
     /// 第一项：`0` 滚动、`1` 顶部、`2` 底部。
     Show(u8, bool),
+    Edge(u8),
+    Bold(bool),
 }
 
 /// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。

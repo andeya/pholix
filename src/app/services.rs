@@ -137,10 +137,7 @@ impl AppState {
                 clip.pause();
                 clip.seek(0.0);
             }),
-            Command::Replay => self.with_media(|clip| {
-                clip.seek(0.0);
-                clip.play();
-            }),
+            Command::Replay => self.replay_player(),
             Command::Seek(millis) => self.with_media(|clip| {
                 let target = (*millis as f64 / 1000.0).max(0.0);
                 clip.seek(

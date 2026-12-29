@@ -1356,6 +1356,10 @@ pub enum Tap {
     PlayerHoldSpeed(u16),
     /// 播放页「更多设置」：开关跳过静音。
     PlayerSkipSilence,
+    /// 播放页「更多设置」：从头重播当前剧集。
+    PlayerReplay,
+    /// 播放页「更多设置」：单集循环开关。
+    PlayerRepeat,
     /// 播放页「字幕样式」浮层开关。
     PlayerSubtitleStyle,
     /// 字幕样式浮层：字号百分比（80/100/125/150/175）。
@@ -1384,6 +1388,10 @@ pub enum Tap {
     DanmakuStyleSeconds(u8),
     /// 弹幕样式浮层：显示开关；`0` 滚动、`1` 顶部、`2` 底部。
     DanmakuStyleShow(u8, bool),
+    /// 弹幕样式浮层：边线样式（0 无 / 1 描边 / 2 阴影 / 3 描边+阴影）。
+    DanmakuStyleEdge(u8),
+    /// 弹幕样式浮层：文字加粗开关。
+    DanmakuStyleBold(bool),
     /// 播放页内错误层：重试当前剧集/频道。
     PlayerRetry,
     /// 播放页内错误层：换一个片源。

@@ -419,6 +419,8 @@ impl AppState {
                 self.set_player_hold_speed(f32::from(rate) / 10.0)
             }
             pholix_ui::Tap::PlayerSkipSilence => self.toggle_skip_silence(),
+            pholix_ui::Tap::PlayerReplay => self.replay_player(),
+            pholix_ui::Tap::PlayerRepeat => self.toggle_repeat_one(),
             pholix_ui::Tap::PlayerSubtitleStyle => self.toggle_player_subtitle_style(),
             pholix_ui::Tap::SubtitleStyleSize(size) => {
                 self.set_player_subtitle_style(super::player::SubtitleStyleChange::Size(size))
@@ -456,6 +458,12 @@ impl AppState {
             }
             pholix_ui::Tap::DanmakuStyleShow(which, on) => {
                 self.set_player_danmaku_style(super::player::DanmakuStyleChange::Show(which, on))
+            }
+            pholix_ui::Tap::DanmakuStyleEdge(edge) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Edge(edge))
+            }
+            pholix_ui::Tap::DanmakuStyleBold(on) => {
+                self.set_player_danmaku_style(super::player::DanmakuStyleChange::Bold(on))
             }
             _ => false,
         }

@@ -3116,12 +3116,17 @@ fn cover_cache_accepts_only_image_bytes() {
 
 #[test]
 fn danmaku_style_follows_size_and_opacity() {
-    assert!((view::danmaku_style(20.0, 100, None).size - 20.0).abs() < f32::EPSILON);
-    assert!((view::danmaku_style(20.0, 150, None).size - 30.0).abs() < 1e-6);
-    assert!((view::danmaku_style(8.0, 200, None).size - 32.0).abs() < 1e-6);
-    assert!((view::danmaku_style(40.0, 50, None).size - 16.0).abs() < 1e-6);
+    assert!((view::danmaku_style(20.0, 100, None, false).size - 20.0).abs() < f32::EPSILON);
+    assert!((view::danmaku_style(20.0, 150, None, false).size - 30.0).abs() < 1e-6);
+    assert!((view::danmaku_style(8.0, 200, None, false).size - 32.0).abs() < 1e-6);
+    assert!((view::danmaku_style(40.0, 50, None, false).size - 16.0).abs() < 1e-6);
+    assert!((view::danmaku_style(20.0, 100, None, false).weight - 600.0).abs() < f32::EPSILON);
+    assert!((view::danmaku_style(20.0, 100, None, true).weight - 800.0).abs() < f32::EPSILON);
     let family = tok::Family::intern("思源黑体");
-    assert_eq!(view::danmaku_style(20.0, 100, Some(family)).family, family);
+    assert_eq!(
+        view::danmaku_style(20.0, 100, Some(family), false).family,
+        family
+    );
     assert!((view::danmaku_opacity(100) - 1.0).abs() < f32::EPSILON);
     assert!((view::danmaku_opacity(40) - 0.4).abs() < 1e-6);
     assert!((view::danmaku_opacity(0) - 0.2).abs() < 1e-6);
@@ -11141,6 +11146,12 @@ fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
         "danmaku-style-show-0",
         "danmaku-style-show-1",
         "danmaku-style-show-2",
+        "danmaku-style-edge-0",
+        "danmaku-style-edge-1",
+        "danmaku-style-edge-2",
+        "danmaku-style-edge-3",
+        "danmaku-style-bold-0",
+        "danmaku-style-bold-1",
         "danmaku-style-close",
     ] {
         assert!(rt.find(key).is_some(), "弹幕样式浮层应有 {key}");
@@ -11149,17 +11160,56 @@ fn danmaku_style_sheet_changes_scale_alpha_seconds_and_visibility() {
     rt.click("danmaku-style-alpha-60");
     rt.click("danmaku-style-seconds-10");
     rt.click("danmaku-style-show-0");
+    rt.click("danmaku-style-edge-2");
+    rt.click("danmaku-style-bold-1");
     rt.frame(0.1);
     assert_eq!(rt.state.settings.danmaku_scale(), 150);
     assert_eq!(rt.state.settings.danmaku_alpha(), 60);
     assert_eq!(rt.state.settings.danmaku_seconds(), 10);
     assert!(!rt.state.settings.danmaku_show_scroll(), "关闭滚动弹幕");
     assert!(rt.state.settings.danmaku_show_top(), "顶部弹幕保持开启");
+    assert_eq!(rt.state.settings.danmaku_edge(), 2, "弹幕切到阴影边线");
+    assert!(rt.state.settings.danmaku_bold(), "弹幕加粗");
     rt.click("danmaku-style-show-0");
     rt.frame(0.1);
     assert!(rt.state.settings.danmaku_show_scroll(), "再点恢复滚动弹幕");
     assert!(rt.state.back(), "返回先收起弹幕样式浮层");
     assert!(!rt.state.player_danmaku_style);
+}
+
+#[test]
+fn replay_restarts_and_repeat_toggles_loop() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(rt.find("player-replay").is_some(), "更多设置里有重播");
+    assert!(rt.find("player-repeat").is_some(), "更多设置里有循环");
+    rt.state.media.as_ref().expect("clip").seek(0.5);
+    rt.frame(0.05);
+    rt.click("player-replay");
+    rt.frame(0.05);
+    let clip = rt.state.media.as_ref().expect("clip");
+    assert!(clip.time() < 0.3, "重播回到开头，实际 {}", clip.time());
+    assert!(clip.is_playing(), "重播后继续播放");
+    assert!(rt.find("player-hud-notice").is_some(), "重播有轻提示");
+    rt.click("player-repeat");
+    rt.frame(0.05);
+    assert!(rt.state.repeat_one, "点击开启单集循环");
+    assert!(
+        rt.state.media.as_ref().expect("clip").looping(),
+        "播放器进入循环"
+    );
+    rt.click("player-repeat");
+    rt.frame(0.05);
+    assert!(!rt.state.repeat_one);
+    assert!(!rt.state.media.as_ref().expect("clip").looping());
 }
 
 #[test]

@@ -55,6 +55,10 @@ pub struct Settings {
     pub danmaku_show_top: bool,
     /// 显示底部固定弹幕。
     pub danmaku_show_bottom: bool,
+    /// 弹幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（ `` 样式档位）。
+    pub danmaku_edge: u8,
+    /// 弹幕文字加粗（ ``）。
+    pub danmaku_bold: bool,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
     /// 上次播放音量百分比（0–100）。
@@ -502,6 +506,8 @@ impl Default for Settings {
             danmaku_show_scroll: true,
             danmaku_show_top: true,
             danmaku_show_bottom: true,
+            danmaku_edge: 1,
+            danmaku_bold: false,
             theme: 0,
             volume: 100,
             audio_preset: 0,
@@ -660,6 +666,8 @@ const ROW_HOLD_SPEED: usize = 54;
 const ROW_SUBTITLE_COLOR: usize = 55;
 const ROW_SUBTITLE_BG: usize = 56;
 const ROW_SUBTITLE_EDGE: usize = 57;
+const ROW_DANMAKU_EDGE: usize = 58;
+const ROW_DANMAKU_BOLD: usize = 59;
 
 /// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -691,7 +699,7 @@ const MAIN_PAGES: [SettingsPage; 6] = [
 ];
 
 /// 播放偏好组（顺序即组页内顺序）：播放行为 → 画面/字幕/弹幕样式。
-const PAGE_PLAYBACK: [usize; 18] = [
+const PAGE_PLAYBACK: [usize; 20] = [
     ROW_DANMAKU,
     ROW_SUBTITLE,
     ROW_SPEED,
@@ -710,6 +718,8 @@ const PAGE_PLAYBACK: [usize; 18] = [
     ROW_DANMAKU_SCROLL,
     ROW_DANMAKU_TOP,
     ROW_DANMAKU_BOTTOM,
+    ROW_DANMAKU_EDGE,
+    ROW_DANMAKU_BOLD,
 ];
 
 /// 字幕与弹幕组：字体 → 翻译 → 弹幕匹配 → 字幕/弹幕源与密钥。
@@ -1064,6 +1074,28 @@ impl SettingsState {
         self.settings.danmaku_seconds.clamp(3, 15)
     }
 
+    /// 弹幕边线样式档位（0 无、1 描边、2 阴影、3 描边+阴影）。
+    #[must_use]
+    pub fn danmaku_edge(&self) -> u8 {
+        self.settings.danmaku_edge.min(3)
+    }
+
+    /// 写入弹幕边线样式档位。
+    pub fn set_danmaku_edge(&mut self, edge: u8) {
+        self.settings.danmaku_edge = edge.min(3);
+    }
+
+    /// 弹幕是否加粗。
+    #[must_use]
+    pub const fn danmaku_bold(&self) -> bool {
+        self.settings.danmaku_bold
+    }
+
+    /// 开关弹幕加粗。
+    pub fn set_danmaku_bold(&mut self, on: bool) {
+        self.settings.danmaku_bold = on;
+    }
+
     /// 主题，越界回落到跟随系统。
     #[must_use]
     pub fn theme(&self) -> u8 {
@@ -1374,6 +1406,8 @@ impl SettingsState {
             ROW_DANMAKU_SCROLL => self.toggle_danmaku_show_scroll(),
             ROW_DANMAKU_TOP => self.toggle_danmaku_show_top(),
             ROW_DANMAKU_BOTTOM => self.toggle_danmaku_show_bottom(),
+            ROW_DANMAKU_EDGE => self.cycle_danmaku_edge(1),
+            ROW_DANMAKU_BOLD => self.toggle_danmaku_bold(),
             ROW_LIVE_ACROSS => {
                 self.settings.live_across = !self.settings.live_across;
                 self.action = Some(SettingsAction::Changed);
@@ -1566,6 +1600,7 @@ impl SettingsState {
             | ROW_DANMAKU_SCROLL
             | ROW_DANMAKU_TOP
             | ROW_DANMAKU_BOTTOM
+            | ROW_DANMAKU_BOLD
             | ROW_LIVE_ACROSS
             | ROW_LIVE_CHANGE
             | ROW_LIVE_INVERT
@@ -1587,6 +1622,7 @@ impl SettingsState {
             ROW_DANMAKU_SIZE => self.cycle_danmaku_scale(step),
             ROW_DANMAKU_ALPHA => self.cycle_danmaku_alpha(step),
             ROW_DANMAKU_SECONDS => self.cycle_danmaku_seconds(step),
+            ROW_DANMAKU_EDGE => self.cycle_danmaku_edge(step),
             ROW_TRANSLATE_LANG => self.cycle_translate_lang(step),
             ROW_THEME => self.cycle_theme(step),
             ROW_LANGUAGE => self.cycle_language(step),
@@ -1741,6 +1777,19 @@ impl SettingsState {
     fn cycle_subtitle_edge(&mut self, step: i32) -> bool {
         let current = i32::from(self.settings.subtitle_edge.min(3));
         self.settings.subtitle_edge = (current + step).rem_euclid(4) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn cycle_danmaku_edge(&mut self, step: i32) -> bool {
+        let current = i32::from(self.settings.danmaku_edge.min(3));
+        self.settings.danmaku_edge = (current + step).rem_euclid(4) as u8;
+        self.action = Some(SettingsAction::Changed);
+        true
+    }
+
+    fn toggle_danmaku_bold(&mut self) -> bool {
+        self.settings.danmaku_bold = !self.settings.danmaku_bold;
         self.action = Some(SettingsAction::Changed);
         true
     }
@@ -1933,7 +1982,15 @@ impl SettingsState {
             ),
             (
                 pholix_ui::t!("settings.subtitle_edge"),
-                subtitle_edge_text(self.settings.subtitle_edge).to_owned(),
+                edge_text(self.settings.subtitle_edge).to_owned(),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_edge"),
+                edge_text(self.settings.danmaku_edge).to_owned(),
+            ),
+            (
+                pholix_ui::t!("settings.danmaku_bold"),
+                on_off(self.settings.danmaku_bold),
             ),
         ];
         let selected = self.cursor_row();
@@ -3493,7 +3550,7 @@ fn nearest(values: &[u8], value: u8) -> u8 {
 }
 
 /// 字幕边线样式的显示文案。
-fn subtitle_edge_text(edge: u8) -> &'static str {
+fn edge_text(edge: u8) -> &'static str {
     match edge.min(3) {
         1 => pholix_ui::t!("settings.edge_outline"),
         2 => pholix_ui::t!("settings.edge_shadow"),
@@ -3635,7 +3692,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(58), "越界选择被拒绝");
+        assert!(!state.select(60), "越界选择被拒绝");
     }
 
     #[test]
@@ -3930,6 +3987,8 @@ mod tests {
             ROW_DANMAKU_SCROLL,
             ROW_DANMAKU_TOP,
             ROW_DANMAKU_BOTTOM,
+            ROW_DANMAKU_EDGE,
+            ROW_DANMAKU_BOLD,
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::Playback), "row {row}");
         }
@@ -3998,14 +4057,14 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
         }
-        // 58 个设置项都有归属，没有遗漏也没有重复。
+        // 60 个设置项都有归属，没有遗漏也没有重复。
         let mut seen = std::collections::BTreeSet::new();
         for page in MAIN_PAGES {
             for row in rows_of(page) {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 58, "应覆盖 0..=57 共 58 行");
+        assert_eq!(seen.len(), 60, "应覆盖 0..=59 共 60 行");
     }
 
     #[test]
@@ -4964,8 +5023,8 @@ mod hold_speed_tests {
     #[test]
     fn hold_speed_and_subtitle_style_rows_cycle() {
         use super::{
-            ROW_HOLD_SPEED, ROW_SKIP_SILENCE, ROW_SUBTITLE_BG, ROW_SUBTITLE_COLOR,
-            ROW_SUBTITLE_EDGE, SettingsState,
+            ROW_DANMAKU_BOLD, ROW_DANMAKU_EDGE, ROW_HOLD_SPEED, ROW_SKIP_SILENCE, ROW_SUBTITLE_BG,
+            ROW_SUBTITLE_COLOR, ROW_SUBTITLE_EDGE, SettingsState,
         };
         let mut state = SettingsState::new(super::Settings::default());
         assert!(state.select(ROW_HOLD_SPEED));
@@ -4986,6 +5045,13 @@ mod hold_speed_tests {
         assert_eq!(state.subtitle_edge(), 2);
         assert!(state.cycle(2));
         assert_eq!(state.subtitle_edge(), 0);
+        assert!(state.select(ROW_DANMAKU_EDGE));
+        assert_eq!(state.danmaku_edge(), 1);
+        assert!(state.cycle(1));
+        assert_eq!(state.danmaku_edge(), 2);
+        assert!(state.select(ROW_DANMAKU_BOLD));
+        assert!(state.activate());
+        assert!(state.settings().danmaku_bold);
     }
 
     #[test]
@@ -5000,6 +5066,10 @@ mod hold_speed_tests {
         assert!(!state.settings().danmaku_show_scroll);
         assert!(!state.settings().danmaku_show_top);
         assert!(!state.settings().danmaku_show_bottom);
+        state.set_danmaku_edge(9);
+        assert_eq!(state.danmaku_edge(), 3);
+        state.set_danmaku_bold(true);
+        assert!(state.danmaku_bold());
     }
 
     #[test]
