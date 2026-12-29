@@ -896,157 +896,6 @@ pub(super) fn danmaku_target<'a>(sources: &'a [Danmaku], source: &'a str) -> &'a
         .find(|url| is_danmaku_source(url))
         .unwrap_or(source)
 }
-pub(super) fn danmaku_x(age: f64, seconds: f64) -> f32 {
-    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
-    DANMAKU_TRAVEL.mul_add(-progress, DANMAKU_TRAVEL * 0.75)
-}
-/// 反向滚动弹幕的横坐标：与 `danmaku_x` 镜像，从左向右。
-pub(super) fn danmaku_reverse_x(age: f64, seconds: f64) -> f32 {
-    let progress = (age / seconds.max(0.1)).clamp(0.0, 1.0) as f32;
-    DANMAKU_TRAVEL.mul_add(progress, -DANMAKU_TRAVEL * 0.75)
-}
-/// 估算弹幕宽度：ASCII 按半角，其余按全角；只用于选轨，不参与绘制。
-pub(super) fn danmaku_text_width(entry: &pholix_danmaku::Entry) -> f32 {
-    let size = entry.size.clamp(16.0, 32.0);
-    entry
-        .text
-        .chars()
-        .map(|ch| if ch.is_ascii() { 0.55 } else { 1.0 })
-        .sum::<f32>()
-        * size
-}
-/// 按出现顺序为每条滚动弹幕分配空轨道。
-///
-/// 一条弹幕只在「文字完全进入画面」前占用轨道；之后下一条可以紧跟其后进入，
-/// 因此同一轨道可以连续承载多条。固定顶部/底部弹幕不占滚动轨道。
-pub(super) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usize> {
-    let mut free = [0.0_f64; DANMAKU_LANES];
-    let speed = f64::from(DANMAKU_TRAVEL) / seconds.max(0.1);
-    let mut lanes = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if !matches!(entry.mode, 1 | 6) || entry.text.trim().is_empty() {
-            lanes.push(0);
-            continue;
-        }
-        let occupation = f64::from(danmaku_text_width(entry) + DANMAKU_GAP) / speed;
-        let lane = (0..DANMAKU_LANES)
-            .filter(|lane| free[*lane] <= entry.time)
-            .min_by(|a, b| free[*a].total_cmp(&free[*b]))
-            .unwrap_or_else(|| {
-                (0..DANMAKU_LANES)
-                    .min_by(|a, b| free[*a].total_cmp(&free[*b]))
-                    .unwrap_or(0)
-            });
-        free[lane] = entry.time + occupation;
-        lanes.push(lane);
-    }
-    lanes
-}
-/// 弹幕字号：源字号乘设置百分比，源字号先夹到 16..=32；加粗时字重 800。
-pub(super) fn danmaku_style(
-    size: f32,
-    scale: u8,
-    family: Option<tok::Family>,
-    bold: bool,
-) -> TextStyle {
-    let percent = f32::from(scale.clamp(50, 200)) / 100.0;
-    let weight = if bold { 800.0 } else { 600.0 };
-    let style = TextStyle::new(size.clamp(16.0, 32.0) * percent, weight);
-    match family {
-        Some(family) => style.family(family),
-        None => style,
-    }
-}
-/// 弹幕不透明度：20%..=100%，越界夹取。
-pub(super) fn danmaku_opacity(alpha: u8) -> f32 {
-    f32::from(alpha.clamp(20, 100)) / 100.0
-}
-/// 顶部固定弹幕第 `slot` 条的纵坐标；超过可用行数后叠在最后一行。
-pub(super) fn danmaku_fixed_top(slot: usize) -> f32 {
-    12.0 + slot.min(DANMAKU_LANES - 1) as f32 * 30.0
-}
-/// 底部固定弹幕第 `slot` 条的纵坐标，从字幕上方往上叠。
-pub(super) fn danmaku_fixed_bottom(slot: usize, stage_height: f32) -> f32 {
-    (stage_height - 36.0 - slot.min(DANMAKU_LANES - 1) as f32 * 30.0).max(12.0)
-}
-fn danmaku_layer(
-    entries: &[pholix_danmaku::Entry],
-    lanes: &[usize],
-    now: f64,
-    stage_height: f32,
-    view: DanmakuView,
-) -> El {
-    let DanmakuView {
-        scale,
-        alpha,
-        seconds,
-        show_scroll,
-        show_top,
-        show_bottom,
-        edge,
-        bold,
-        family,
-    } = view;
-    let mut layer = el()
-        .key("player-danmaku-layer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full();
-    let mut top_slot = 0;
-    let mut bottom_slot = 0;
-    let end = entries.partition_point(|entry| entry.time <= now);
-    let start = entries[..end]
-        .partition_point(|entry| entry.time < now - seconds)
-        .max(end.saturating_sub(DANMAKU_MAX_ON_SCREEN));
-    for (offset, entry) in entries[start..end].iter().enumerate() {
-        let message = entry.text.trim();
-        if message.is_empty() {
-            continue;
-        }
-        let style = danmaku_style(entry.size, scale, family, bold);
-        let stroke_width = (style.size * 0.12).clamp(1.0, 4.0);
-        let color = Color::srgb_u8(
-            ((entry.color >> 16) & 0xff) as u8,
-            ((entry.color >> 8) & 0xff) as u8,
-            (entry.color & 0xff) as u8,
-        )
-        .alpha(danmaku_opacity(alpha));
-        let mut line = text(message.to_owned()).font(style).color(color);
-        if edge == 1 || edge == 3 {
-            line = line.text_stroke(stroke_width, Color::BLACK.alpha(0.9));
-        }
-        if edge == 2 || edge == 3 {
-            line = line.text_shadow(1.0, 1.0, 2.0, Color::BLACK.alpha(0.85));
-        }
-        layer = match entry.mode {
-            5 if show_top => {
-                let y = danmaku_fixed_top(top_slot);
-                top_slot += 1;
-                layer.child(el().absolute(0.0, y).w_full().center().child(line))
-            }
-            5 => layer,
-            4 if show_bottom => {
-                let y = danmaku_fixed_bottom(bottom_slot, stage_height);
-                bottom_slot += 1;
-                layer.child(el().absolute(0.0, y).w_full().center().child(line))
-            }
-            4 => layer,
-            1 | 6 if show_scroll => {
-                let lane = lanes.get(start + offset).copied().unwrap_or_default();
-                let top = 12.0 + lane.min(DANMAKU_LANES - 1) as f32 * 30.0;
-                let age = now - entry.time;
-                let left = if entry.mode == 6 {
-                    danmaku_reverse_x(age, seconds)
-                } else {
-                    danmaku_x(age, seconds)
-                };
-                layer.child(line.absolute(left, top))
-            }
-            _ => layer,
-        };
-    }
-    layer
-}
 fn depot_view(depot: &DepotState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     if depot.pending.is_some() {
@@ -1374,17 +1223,6 @@ fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             clip.seek(final_time);
         }
     }
-}
-/// 字幕字号百分比到 Rune 文本样式（缩放档位）。
-///
-/// `family` 为已注册的外部字体族名；`None` 用内置字体。
-pub(super) fn subtitle_style(size: u8, family: Option<&str>) -> TextStyle {
-    let mut style = pholix_ui::tv::caption_style();
-    style.size *= f32::from(size.clamp(50, 200)) / 100.0;
-    if let Some(family) = family {
-        style = style.family(tok::Family::intern(family));
-    }
-    style
 }
 pub(super) fn scale_label(mode: u8) -> &'static str {
     match mode {
@@ -1767,26 +1605,26 @@ fn player_danmaku_layer(state: &AppState, clip: &Player, stage_height: f32) -> E
     if !state.danmaku_on {
         return el().key("player-danmaku-layer");
     }
-    danmaku_layer(
-        &state.danmaku,
-        &state.danmaku_lanes,
-        clip.time(),
+    let items = danmaku_items(&state.danmaku);
+    let style = pholix_ui::player::PlayerDanmakuStyle {
+        scale: state.settings.danmaku_scale(),
+        alpha: state.settings.danmaku_alpha(),
+        seconds: f64::from(state.settings.danmaku_seconds()),
+        show_scroll: state.settings.danmaku_show_scroll(),
+        show_top: state.settings.danmaku_show_top(),
+        show_bottom: state.settings.danmaku_show_bottom(),
+        edge: state.settings.danmaku_edge(),
+        bold: state.settings.danmaku_bold(),
+        family: state.danmaku_font_family.as_deref(),
+    };
+    let props = pholix_ui::player::PlayerDanmaku {
+        items: &items,
+        lanes: &state.danmaku_lanes,
+        now: clip.time(),
         stage_height,
-        DanmakuView {
-            scale: state.settings.danmaku_scale(),
-            alpha: state.settings.danmaku_alpha(),
-            seconds: f64::from(state.settings.danmaku_seconds()),
-            show_scroll: state.settings.danmaku_show_scroll(),
-            show_top: state.settings.danmaku_show_top(),
-            show_bottom: state.settings.danmaku_show_bottom(),
-            edge: state.settings.danmaku_edge(),
-            bold: state.settings.danmaku_bold(),
-            family: state
-                .danmaku_font_family
-                .as_deref()
-                .map(tok::Family::intern),
-        },
-    )
+        style: &style,
+    };
+    pholix_ui::player::danmaku(&props)
 }
 /// 音量滑块拖动：横向位置即音量（0..1），松手落盘。
 fn player_volume_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
@@ -2278,10 +2116,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         .caption_at(clip.time())
         .map_or_else(|| state.subtitle_at(clip.time()).to_owned(), str::to_owned);
     let fit = player_fit(state.scale_mode());
-    let subtitle_style = subtitle_style(
-        state.settings.subtitle_size(),
-        state.subtitle_font_family.as_deref(),
-    );
 
     let stage_title = if state.player_title.is_empty() {
         String::new()
@@ -2378,23 +2212,17 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .fill(Color::BLACK.alpha(dim)),
         );
     }
+    let subtitle_props = pholix_ui::player::PlayerSubtitle {
+        text: &subtitle,
+        size: state.settings.subtitle_size(),
+        family: state.subtitle_font_family.as_deref(),
+        color: state.settings.subtitle_color(),
+        background: state.settings.subtitle_background(),
+        edge: state.settings.subtitle_edge(),
+        bottom: f32::from(state.settings.subtitle_bottom()),
+    };
     stage = stage
-        .child(
-            el().key("player-subtitle-layer")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .justify_end()
-                .items_center()
-                .pb(f32::from(state.settings.subtitle_bottom()).clamp(0.0, 120.0))
-                .child(subtitle_element(
-                    &subtitle,
-                    subtitle_style,
-                    state.settings.subtitle_color(),
-                    state.settings.subtitle_background(),
-                    state.settings.subtitle_edge(),
-                )),
-        )
+        .child(pholix_ui::player::subtitle(&subtitle_props))
         .child(player_danmaku_layer(state, clip, stage_height));
     // 错误层已经给了结论，缓冲 spinner 不再叠在它后面。
     if buffering && picture && state.error.is_none() {
@@ -3075,48 +2903,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         page = page.child(player_skip_sheet(state, &theme));
     }
     page
-}
-
-/// 桌面「更多设置」整屏上滑抽屉：标题栏（收起 + 片名）→ 选集/线路 → 三组设置一次看全。
-/// 字幕文字颜色档位 → 颜色（0 白、1 黄、2 绿、3 蓝，色板）。
-pub(super) fn subtitle_text_color(index: u8) -> Color {
-    match index {
-        1 => Color::srgb_u8(0xff, 0xe0, 0x82),
-        2 => Color::srgb_u8(0xaa, 0xff, 0xbe),
-        3 => Color::srgb_u8(0xaa, 0xd7, 0xff),
-        _ => Color::WHITE,
-    }
-}
-
-/// 字幕节点：文字 + 边线（描边/阴影）+ 可选半透明深色背景条。
-/// `edge` 是边线档位：0 无、1 描边、2 阴影、3 描边+阴影。
-fn subtitle_element(
-    text_value: &str,
-    style: rune::TextStyle,
-    color: u8,
-    background: bool,
-    edge: u8,
-) -> El {
-    let mut label = text(text_value.to_owned())
-        .key("player-subtitle")
-        .font(style)
-        .color(subtitle_text_color(color));
-    if edge == 1 || edge == 3 {
-        label = label.text_stroke(2.0, Color::BLACK.alpha(0.9));
-    }
-    if edge == 2 || edge == 3 {
-        label = label.text_shadow(1.5, 1.5, 3.0, Color::BLACK.alpha(0.85));
-    }
-    if background {
-        el().key("player-subtitle-bg")
-            .px(10.0)
-            .py(4.0)
-            .radius(6.0)
-            .fill(Color::BLACK.alpha(0.62))
-            .child(label)
-    } else {
-        label
-    }
 }
 
 /// 字幕样式浮层：字号、位置、颜色、背景与当前字体。

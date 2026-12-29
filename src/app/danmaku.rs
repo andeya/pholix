@@ -2,6 +2,28 @@
 
 use super::*;
 
+/// 把弹幕条目映射为通用弹幕组件的输入项。
+pub(crate) fn danmaku_items(
+    entries: &[pholix_danmaku::Entry],
+) -> Vec<pholix_ui::player::PlayerDanmakuItem<'_>> {
+    entries
+        .iter()
+        .map(|entry| pholix_ui::player::PlayerDanmakuItem {
+            time: entry.time,
+            mode: entry.mode,
+            size: entry.size,
+            color: entry.color,
+            text: &entry.text,
+        })
+        .collect()
+}
+
+/// 按设置的滚动秒数预计算每条弹幕的滚动轨道（组件逐帧按轨道定位）。
+pub(crate) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64) -> Vec<usize> {
+    let items = danmaku_items(entries);
+    pholix_ui::player::danmaku::lane_plan(&items, seconds)
+}
+
 impl AppState {
     /// 起播时拉弹幕；优先用插件下发的弹幕源，其次按播放地址识别平台。
     pub(crate) fn load_danmaku(&mut self, source: &str) {

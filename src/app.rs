@@ -52,6 +52,7 @@ pub(crate) use cast::*;
 pub(crate) use chatgpt::*;
 pub(crate) use config::*;
 pub(crate) use covers::*;
+pub(crate) use danmaku::{danmaku_items, danmaku_lane_plan};
 pub(crate) use data_transfer::*;
 pub(crate) use dialog_state::*;
 pub(crate) use fonts::*;
@@ -73,7 +74,7 @@ use keys::on_key;
 #[cfg(not(target_arch = "wasm32"))]
 use keys::{remote_media_key, remote_nav_key};
 use poll::poll;
-use view::{danmaku_lane_plan, danmaku_target, install_url, run_install, view};
+use view::{danmaku_target, install_url, run_install, view};
 
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
@@ -93,10 +94,9 @@ use pholix_feature_settings::{
     TranslationServiceEditState, TranslationServicesAction, TranslationServicesState,
 };
 use pholix_platform::update::{InstallAction, ReleaseInfo};
-use rune::tok;
 use rune::{
     App, AppSpec, Color, Cx, Drag, El, Key, KeyEvent, MediaKey, MediaStream, Phase, Player,
-    SurfaceFit, TextEdit, TextStyle, Tx, Waker, col, el, row, text, text_input,
+    SurfaceFit, TextEdit, Tx, Waker, col, el, row, text, text_input,
 };
 
 use crate::catalog::{self, Loaded};
@@ -1019,16 +1019,9 @@ fn save_settings(settings: Settings) {
     }
 }
 
-/// 弹幕横向行程（逻辑像素）：从右侧进入，到左侧完全离场。
 /// 遥控日志最多保留的条数。
 const LOG_CAPACITY: usize = 200;
-const DANMAKU_TRAVEL: f32 = 1200.0;
 
-/// 播放舞台高度；弹幕层与视频共用这个高度。
-#[cfg(test)]
-const PLAYER_STAGE_HEIGHT: f32 = 300.0;
-
-/// 滚动弹幕的横坐标；`age` 为已出现的秒数。
 /// 优先第一条能识别的插件弹幕源；都不识别时用播放地址。
 fn is_danmaku_source(url: &str) -> bool {
     url.starts_with("spider://") || pholix_danmaku::Source::for_url(url).is_some()
@@ -1057,27 +1050,6 @@ fn insert_inline_danmaku(
         let drop = entries.len() - 2000;
         entries.drain(..drop);
     }
-}
-
-/// 滚动弹幕轨道数；舞台高 300pt，每行 30pt，留出顶部固定弹幕的空间。
-const DANMAKU_LANES: usize = 7;
-/// 两段滚动弹幕之间的最小水平间隔（逻辑像素）。
-const DANMAKU_GAP: f32 = 24.0;
-/// 同屏最多绘制条数。
-const DANMAKU_MAX_ON_SCREEN: usize = 150;
-
-/// 把弹幕画在视频上方；顶部/底部固定弹幕居中，其余横向滚动。
-#[derive(Debug, Clone, Copy)]
-struct DanmakuView {
-    scale: u8,
-    alpha: u8,
-    seconds: f64,
-    show_scroll: bool,
-    show_top: bool,
-    show_bottom: bool,
-    edge: u8,
-    bold: bool,
-    family: Option<tok::Family>,
 }
 
 /// 播放页片头/片尾按钮文案：手写值显示时长，自动模式显示「自动」。

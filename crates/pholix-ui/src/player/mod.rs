@@ -10,6 +10,8 @@
 //! | 手势 HUD | [`hud`] + [`PlayerHud`] | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 //! | 舞台浮层 | [`center_play`] / [`buffering`] | 暂停时中央播放键、缓冲 spinner + 文案 |
 //! | 片头片尾标记 | [`skip_marks`] + [`PlayerSkipMarks`] | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
+//! | 弹幕层 | [`danmaku`] + [`PlayerDanmaku`] | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
+//! | 字幕层 | [`subtitle`] + [`PlayerSubtitle`] | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 //!
 //! # 控制坞两种布局
 //!
@@ -33,8 +35,9 @@
 //!
 //! ```no_run
 //! use pholix_ui::player::{
-//!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
-//!     PlayerLabels, PlayerSkipMarkLabels, PlayerSkipMarks, PlayerTopBar, PlayerTopBarLabels,
+//!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
+//!     PlayerDanmakuStyle, PlayerHost, PlayerHud, PlayerHudKind, PlayerLabels, PlayerSkipMarkLabels,
+//!     PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 //! };
 //! use pholix_ui::{Taps, Theme};
 //! use rune::{Cx, Drag, El, Tx, col};
@@ -95,8 +98,27 @@
 //!         opening_active: false, ending_active: false,
 //!         labels: &mark_labels,
 //!     };
+//!     let items = [PlayerDanmakuItem {
+//!         time: 0.0, mode: 1, size: 24.0, color: 0xff_ffff, text: "前排",
+//!     }];
+//!     let lanes = player::danmaku::lane_plan(&items, 8.0);
+//!     let danmaku_style = PlayerDanmakuStyle {
+//!         scale: 100, alpha: 100, seconds: 8.0,
+//!         show_scroll: true, show_top: true, show_bottom: true,
+//!         edge: 1, bold: false, family: None,
+//!     };
+//!     let danmaku = PlayerDanmaku {
+//!         items: &items, lanes: &lanes, now: 2.0, stage_height: 600.0,
+//!         style: &danmaku_style,
+//!     };
+//!     let subtitle = PlayerSubtitle {
+//!         text: "示例字幕", size: 100, family: None,
+//!         color: 0, background: false, edge: 1, bottom: 44.0,
+//!     };
 //!     col()
 //!         .key("player")
+//!         .child(player::subtitle(&subtitle))
+//!         .child(player::danmaku(&danmaku))
 //!         .child(player::topbar::<Host>(&top, &theme))
 //!         .child(player::skip_marks::<Host>(&marks, &theme))
 //!         .child(player::hud(&hud))
@@ -112,14 +134,18 @@ use crate::Theme;
 use crate::icons;
 use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 
+pub mod danmaku;
 mod hud;
 mod marks;
+pub mod subtitle;
 mod topbar;
 
+pub use danmaku::{PlayerDanmaku, PlayerDanmakuItem, PlayerDanmakuStyle, danmaku};
 pub use hud::{
     PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
 };
 pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks, skip_marks};
+pub use subtitle::{PlayerSubtitle, subtitle};
 pub use topbar::{PlayerTopBar, PlayerTopBarLabels, topbar};
 
 /// 控制条发出的用户动作；宿主把它映射成自己的事件或直接改状态。
@@ -1505,5 +1531,139 @@ mod tests {
             actions.borrow().contains(&PlayerAction::OpenSkipSheet),
             "长按标记按钮打开时长浮层"
         );
+    }
+
+    fn danmaku_of() -> El {
+        let items = [
+            PlayerDanmakuItem {
+                time: 0.0,
+                mode: 1,
+                size: 24.0,
+                color: 0xff_ffff,
+                text: "滚动弹幕",
+            },
+            PlayerDanmakuItem {
+                time: 0.0,
+                mode: 6,
+                size: 24.0,
+                color: 0xff_ffff,
+                text: "反向弹幕",
+            },
+            PlayerDanmakuItem {
+                time: 0.0,
+                mode: 5,
+                size: 24.0,
+                color: 0xff_ffff,
+                text: "顶部弹幕",
+            },
+            PlayerDanmakuItem {
+                time: 0.0,
+                mode: 4,
+                size: 24.0,
+                color: 0xff_ffff,
+                text: "底部弹幕",
+            },
+        ];
+        let lanes = danmaku::lane_plan(&items, 8.0);
+        let style = PlayerDanmakuStyle {
+            scale: 100,
+            alpha: 100,
+            seconds: 8.0,
+            show_scroll: true,
+            show_top: true,
+            show_bottom: true,
+            edge: 1,
+            bold: false,
+            family: None,
+        };
+        let props = PlayerDanmaku {
+            items: &items,
+            lanes: &lanes,
+            now: 4.0,
+            stage_height: 600.0,
+            style: &style,
+        };
+        super::danmaku(&props)
+    }
+
+    #[test]
+    fn danmaku_layer_spans_the_stage_and_renders_entries() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col().key("stage").w(960.0).h(600.0).child(danmaku_of())
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find("player-danmaku-layer")
+            .unwrap_or_else(|| panic!("弹幕层可定位"));
+        assert!(
+            (x - 480.0).abs() < 1.0 && (y - 300.0).abs() < 1.0,
+            "弹幕层铺满舞台"
+        );
+    }
+
+    fn subtitle_of(background: bool) -> El {
+        let props = PlayerSubtitle {
+            text: "示例字幕",
+            size: 100,
+            family: None,
+            color: 0,
+            background,
+            edge: 1,
+            bottom: 44.0,
+        };
+        subtitle(&props)
+    }
+
+    #[test]
+    fn subtitle_layer_renders_text_and_optional_background() {
+        fn plain(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(subtitle_of(false))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            plain,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let (x, _) = rt
+            .find("player-subtitle-layer")
+            .unwrap_or_else(|| panic!("字幕层可定位"));
+        assert!((x - 480.0).abs() < 1.0, "字幕层水平居中");
+        let (x, y) = rt
+            .find("player-subtitle")
+            .unwrap_or_else(|| panic!("字幕文字可定位"));
+        assert!(
+            (x - 480.0).abs() < 1.0 && y > 400.0 && y < 600.0,
+            "字幕贴舞台下缘居中: ({x}, {y})"
+        );
+        assert!(rt.find("player-subtitle-bg").is_none(), "默认不加背景条");
+
+        fn boxed(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(subtitle_of(true))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            boxed,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-subtitle-bg").is_some(), "开启背景后带底条");
+        assert!(rt.find("player-subtitle").is_some());
     }
 }

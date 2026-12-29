@@ -3115,44 +3115,6 @@ fn cover_cache_accepts_only_image_bytes() {
 }
 
 #[test]
-fn danmaku_style_follows_size_and_opacity() {
-    assert!((view::danmaku_style(20.0, 100, None, false).size - 20.0).abs() < f32::EPSILON);
-    assert!((view::danmaku_style(20.0, 150, None, false).size - 30.0).abs() < 1e-6);
-    assert!((view::danmaku_style(8.0, 200, None, false).size - 32.0).abs() < 1e-6);
-    assert!((view::danmaku_style(40.0, 50, None, false).size - 16.0).abs() < 1e-6);
-    assert!((view::danmaku_style(20.0, 100, None, false).weight - 600.0).abs() < f32::EPSILON);
-    assert!((view::danmaku_style(20.0, 100, None, true).weight - 800.0).abs() < f32::EPSILON);
-    let family = tok::Family::intern("思源黑体");
-    assert_eq!(
-        view::danmaku_style(20.0, 100, Some(family), false).family,
-        family
-    );
-    assert!((view::danmaku_opacity(100) - 1.0).abs() < f32::EPSILON);
-    assert!((view::danmaku_opacity(40) - 0.4).abs() < 1e-6);
-    assert!((view::danmaku_opacity(0) - 0.2).abs() < 1e-6);
-}
-
-#[test]
-fn subtitle_style_follows_the_size_setting() {
-    let normal = view::subtitle_style(100, None);
-    assert!((normal.size - pholix_ui::tv::caption_style().size).abs() < f32::EPSILON);
-    assert_eq!(normal.family, tok::Family::Sans);
-    let large = view::subtitle_style(175, None);
-    assert!((large.size - pholix_ui::tv::caption_style().size * 1.75).abs() < 1e-6);
-    assert!(
-        (view::subtitle_style(200, None).size - pholix_ui::tv::caption_style().size * 2.0).abs()
-            < 1e-6
-    );
-    assert!(
-        (view::subtitle_style(0, None).size - pholix_ui::tv::caption_style().size * 0.5).abs()
-            < 1e-6
-    );
-    assert_eq!(large.weight, pholix_ui::tv::caption_style().weight);
-    let custom = view::subtitle_style(100, Some("思源黑体"));
-    assert_eq!(custom.family, tok::Family::Named("思源黑体"));
-}
-
-#[test]
 fn volume_keys_change_and_remember_the_level() {
     let mut state = AppState {
         screen: Screen::Player,
@@ -6237,24 +6199,22 @@ fn drag_brightness_maps_height_like_volume() {
 }
 
 #[test]
-fn danmaku_scrolls_from_right_to_left_inside_eight_seconds() {
-    assert_eq!(view::danmaku_x(0.0, 8.0), DANMAKU_TRAVEL * 0.75);
-    assert_eq!(view::danmaku_x(4.0, 8.0), DANMAKU_TRAVEL * 0.25);
-    assert_eq!(view::danmaku_x(8.0, 8.0), -DANMAKU_TRAVEL * 0.25);
-    assert_eq!(view::danmaku_x(100.0, 8.0), -DANMAKU_TRAVEL * 0.25);
+fn danmaku_lane_plan_maps_domain_entries_for_the_component() {
+    let entry = |time: f64, mode: u8, text: &str| pholix_danmaku::Entry {
+        time,
+        mode,
+        size: 24.0,
+        color: 0xff_ff_ff,
+        text: text.to_owned(),
+    };
+    let lanes = danmaku_lane_plan(&[entry(0.0, 5, "顶部"), entry(0.0, 1, "滚动")], 8.0);
+    assert_eq!(lanes[1], 0, "固定弹幕不占滚动轨道，滚动弹幕从第 0 轨开始");
+    let entries: Vec<_> = (0..7).map(|_| entry(0.0, 1, "测试")).collect();
     assert_eq!(
-        view::danmaku_x(4.0, 4.0),
-        -DANMAKU_TRAVEL * 0.25,
-        "4 秒档在 4 秒时已完全离场"
+        danmaku_lane_plan(&entries, 8.0),
+        vec![0, 1, 2, 3, 4, 5, 6],
+        "同时出现的滚动弹幕按轨道分配"
     );
-}
-
-#[test]
-fn reverse_danmaku_mirrors_the_forward_travel() {
-    assert_eq!(view::danmaku_reverse_x(0.0, 8.0), -DANMAKU_TRAVEL * 0.75);
-    assert_eq!(view::danmaku_reverse_x(4.0, 8.0), -DANMAKU_TRAVEL * 0.25);
-    assert_eq!(view::danmaku_reverse_x(8.0, 8.0), DANMAKU_TRAVEL * 0.25);
-    assert_eq!(view::danmaku_reverse_x(100.0, 8.0), DANMAKU_TRAVEL * 0.25);
 }
 
 #[test]
@@ -6282,72 +6242,6 @@ fn inline_danmaku_inserts_at_playback_time_and_prunes_old_entries() {
     insert_inline_danmaku(&mut many, entry(0.0, "新"), 200.0);
     assert_eq!(many.len(), 2000);
     assert_eq!(many.last().map(|entry| entry.text.as_str()), Some("新"));
-}
-
-#[test]
-fn fixed_danmaku_stack_instead_of_overlapping() {
-    assert_eq!(view::danmaku_fixed_top(0), 12.0);
-    assert_eq!(view::danmaku_fixed_top(2), 72.0);
-    assert_eq!(
-        view::danmaku_fixed_top(DANMAKU_LANES + 3),
-        view::danmaku_fixed_top(DANMAKU_LANES - 1)
-    );
-    assert_eq!(
-        view::danmaku_fixed_bottom(0, PLAYER_STAGE_HEIGHT),
-        PLAYER_STAGE_HEIGHT - 36.0
-    );
-    assert!(
-        view::danmaku_fixed_bottom(1, PLAYER_STAGE_HEIGHT)
-            < view::danmaku_fixed_bottom(0, PLAYER_STAGE_HEIGHT)
-    );
-    assert_eq!(view::danmaku_fixed_bottom(99, 60.0), 12.0);
-}
-
-#[test]
-fn danmaku_lanes_spread_simultaneous_messages_and_are_stable() {
-    let entry = |time: f64, text: &str| pholix_danmaku::Entry {
-        time,
-        mode: 1,
-        size: 24.0,
-        color: 0xff_ff_ff,
-        text: text.to_owned(),
-    };
-    let entries: Vec<_> = (0..DANMAKU_LANES)
-        .map(|index| entry(0.0, &format!("弹幕{index}")))
-        .collect();
-    let lanes = danmaku_lane_plan(&entries, 8.0);
-    let mut unique = lanes.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    assert_eq!(unique.len(), DANMAKU_LANES, "同时出现应各占一行");
-    assert_eq!(
-        lanes,
-        danmaku_lane_plan(&entries, 8.0),
-        "同一输入轨道必须稳定"
-    );
-    assert_eq!(lanes[0], 0);
-    assert_eq!(lanes[DANMAKU_LANES - 1], DANMAKU_LANES - 1);
-}
-
-#[test]
-fn fixed_danmaku_do_not_consume_scrolling_lanes_and_lanes_are_reused() {
-    let entry = |time: f64, mode: u8| pholix_danmaku::Entry {
-        time,
-        mode,
-        size: 24.0,
-        color: 0xff_ff_ff,
-        text: "测试".to_owned(),
-    };
-    let lanes = danmaku_lane_plan(&[entry(0.0, 5), entry(0.0, 1)], 8.0);
-    assert_eq!(lanes[1], 0, "顶部固定弹幕不占滚动轨道");
-    let mut entries: Vec<_> = (0..DANMAKU_LANES).map(|_| entry(0.0, 1)).collect();
-    entries.extend((0..DANMAKU_LANES).map(|_| entry(10.0, 1)));
-    let lanes = danmaku_lane_plan(&entries, 8.0);
-    assert_eq!(
-        &lanes[DANMAKU_LANES..DANMAKU_LANES * 2],
-        &lanes[..DANMAKU_LANES],
-        "空闲后应复用"
-    );
 }
 
 #[test]
@@ -11549,6 +11443,51 @@ fn subtitle_style_sheet_changes_edge_and_font_choice() {
         "复位同时回到内置字体"
     );
     assert_eq!(rt.state.settings.settings().subtitle_font_file, "");
+}
+
+#[test]
+fn player_renders_danmaku_and_subtitle_from_state() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.subtitle_on = true;
+    state.subtitles = vec![pholix_subtitle::Cue {
+        start: 0.0,
+        end: 5.0,
+        text: "你好".to_owned(),
+    }];
+    state.danmaku_on = true;
+    state.danmaku = vec![
+        pholix_danmaku::Entry {
+            time: 0.0,
+            mode: 1,
+            size: 24.0,
+            color: 0xff_ffff,
+            text: "滚动".to_owned(),
+        },
+        pholix_danmaku::Entry {
+            time: 0.0,
+            mode: 5,
+            size: 24.0,
+            color: 0xff_ffff,
+            text: "顶部".to_owned(),
+        },
+    ];
+    state.danmaku_lanes = danmaku_lane_plan(&state.danmaku, 8.0);
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-danmaku-layer").is_some(),
+        "弹幕开启时渲染弹幕层"
+    );
+    let (x, y) = rt
+        .find("player-subtitle")
+        .unwrap_or_else(|| panic!("字幕开启时渲染字幕文字"));
+    assert!((x - 480.0).abs() < 2.0, "字幕水平居中: {x}");
+    assert!(y > 300.0, "字幕贴舞台下缘: {y}");
 }
 
 #[test]

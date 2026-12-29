@@ -12,6 +12,8 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 | 手势 HUD | `player::hud` | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 | 舞台浮层 | `player::center_play` / `player::buffering` | 暂停时中央播放键、缓冲 spinner + 文案 |
 | 片头片尾标记 | `player::skip_marks` | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
+| 弹幕层 | `player::danmaku` | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
+| 字幕层 | `player::subtitle` | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 
 宿主动作统一从 `PlayerHost::player_action(action, tx)` 回来，组件不依赖宿主的状态类型。
 `PlayerHost` 还有 `player_scrub_drag` / `player_volume_drag` 两个拖动回调（见控制坞一节）。
@@ -29,8 +31,9 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 
 ```rust,no_run
 use pholix_ui::player::{
-    self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerHost, PlayerHud, PlayerHudKind,
-    PlayerLabels, PlayerSkipMarkLabels, PlayerSkipMarks, PlayerTopBar, PlayerTopBarLabels,
+    self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
+    PlayerDanmakuStyle, PlayerHost, PlayerHud, PlayerHudKind, PlayerLabels, PlayerSkipMarkLabels,
+    PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 };
 use pholix_ui::{Taps, Theme};
 use rune::{Cx, Drag, El, Tx, col};
@@ -87,8 +90,27 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         opening_active: false, ending_active: false,
         labels: &mark_labels,
     };
+    let items = [PlayerDanmakuItem {
+        time: 0.0, mode: 1, size: 24.0, color: 0xff_ffff, text: "前排",
+    }];
+    let lanes = player::danmaku::lane_plan(&items, 8.0);
+    let danmaku_style = PlayerDanmakuStyle {
+        scale: 100, alpha: 100, seconds: 8.0,
+        show_scroll: true, show_top: true, show_bottom: true,
+        edge: 1, bold: false, family: None,
+    };
+    let danmaku = PlayerDanmaku {
+        items: &items, lanes: &lanes, now: 2.0, stage_height: 600.0,
+        style: &danmaku_style,
+    };
+    let subtitle = PlayerSubtitle {
+        text: "示例字幕", size: 100, family: None,
+        color: 0, background: false, edge: 1, bottom: 44.0,
+    };
     col()
         .key("player")
+        .child(player::subtitle(&subtitle))
+        .child(player::danmaku(&danmaku))
         .child(player::topbar::<Host>(&top, &theme))
         .child(player::skip_marks::<Host>(&marks, &theme))
         .child(player::hud(&hud))
@@ -151,6 +173,24 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 点按分别发 `PlayerAction::MarkOpening` / `PlayerAction::MarkEnding`；长按任一个发 `PlayerAction::OpenSkipSheet`（自定义时长浮层）。
 - 已手动设定的标记变主色实心圆（图标取 `on_primary`）；未设定为 `BLACK.alpha(0.42)` 玻璃底 + 18% 白描边。
 
+## 弹幕层与字幕层 `player::{danmaku, subtitle}`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerDanmaku`](src/player/danmaku.rs) | 一帧输入：`items`（按时间升序）、`lanes`（与条目一一对应）、`now`、`stage_height`、`style` |
+| [`PlayerDanmakuItem`](src/player/danmaku.rs) | 中性弹幕条目：`time` / `mode`（1 滚动、4 底部、5 顶部、6 反向）/ `size` / `color` / `text` |
+| [`PlayerDanmakuStyle`](src/player/danmaku.rs) | 样式档位：`scale`、`alpha`、`seconds`、`show_scroll` / `show_top` / `show_bottom`、`edge`、`bold`、`family` |
+| `player::danmaku(&props) -> El` | 绝对铺满舞台的弹幕层（key `player-danmaku-layer`） |
+| `player::danmaku::lane_plan(&items, seconds)` | 按出现顺序预计算滚动轨道（宿主在加载弹幕或改样式时算一次） |
+| [`PlayerSubtitle`](src/player/subtitle.rs) | 一帧输入：`text`、`size`、`family`、`color`、`background`、`edge`、`bottom` |
+| `player::subtitle(&props) -> El` | 贴舞台下缘居中的字幕层（key `player-subtitle-layer`） |
+
+- 弹幕条目由宿主自己的弹幕结构映射进 `PlayerDanmakuItem`；轨道用 `lane_plan` 预计算后随每帧传入，保证同一条弹幕逐帧轨道稳定。
+- 滚动弹幕从右向左（模式 1），反向滚动从左向右（模式 6）；顶部/底部固定弹幕（5/4）各自居中叠放，不占滚动轨道。`show_*` 可按类别隐藏。
+- 样式：字号档位 50..=200%、不透明度 20..=100%、`seconds` 是一条滚动弹幕的完整行程；`edge` 0 无 / 1 描边 / 2 阴影 / 3 描边+阴影；`bold` 字重 800、否则 600；`family` 为已注册的外部字体族名。
+- 字幕字号档位 50..=200%（基准 `tv::caption_style()`）；颜色档位 0 白、1 黄、2 绿、3 蓝；`background` 加 `BLACK.alpha(0.62)` 圆角底条（key `player-subtitle-bg`）；`bottom` 夹到 0..=120pt。
+- 两个组件都是纯展示层：弹幕开关、字幕轨切换、音轨译文覆盖由宿主决定（关闭弹幕时宿主可保留同名空占位）。
+
 ## 动作 `PlayerAction`
 
 | 动作 | 触发 |
@@ -189,6 +229,8 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | HUD | `player-hud`（整层）、`player-hud-{notice,seek,speed,brightness,volume}`、`player-hud-*-text`、`player-hud-bar`、`player-hud-fill` |
 | 舞台浮层 | `player-center-play`、`player-buffering`、`player-buffering-text`、`loading-spinner` |
 | 片头片尾标记 | `player-skip-marks`、`player-mark-opening`、`player-mark-ending` |
+| 弹幕层 | `player-danmaku-layer` |
+| 字幕层 | `player-subtitle-layer`、`player-subtitle`、`player-subtitle-bg`（开启深色底条时） |
 
 ## 视觉约定
 
@@ -214,6 +256,12 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - **片头/片尾标记**：40pt 圆形玻璃按钮（与顶栏同款 `BLACK.alpha(0.42)` + 18% 白描边）；
   设定后主色实心圆 + `on_primary` 图标，悬停 88% 主色 / 按下 12% 前景；图标为
   `icons::skip_start` / `icons::skip_end`（`|<<` `>>|`）。
+- **弹幕**：源字号夹到 16..=32 再乘档位；默认字重 600、加粗 800；默认描边
+  `(字号 × 0.12).clamp(1, 4)` 黑色 90%，阴影 1×1 模糊 2 黑色 85%；颜色取条目 RGB × 不透明度。
+  滚动轨道 7 行、行高 30pt、顶距 12pt；顶部/底部固定弹幕按出现顺序叠行（最多 7 行），
+  底部从舞台下缘 36pt 起往上叠。
+- **字幕**：基准 `tv::caption_style()`（13pt / 400），字号按档位缩放；默认描边 2pt 黑色 90%、
+  阴影 1.5×1.5 模糊 3 黑色 85%；贴舞台下缘居中，底留白 `bottom`（默认 44pt，最多 120pt）。
 - 颜色全部取 `Theme::tv()` 的 `Palette` 语义角色（`primary` / `on_primary` / `screen` …），
   不硬编码主题色；深色/浅色共用同一组 token。
 
@@ -226,20 +274,22 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 ## 测试
 
-组件自带 11 项行为测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
+播放器组件自带 22 项测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
 映射、桌面音量滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机
-布局保留换台、禁用上一集/下一集不发动作），外加顶栏 3 项（桌面动作映射、手机隐藏桌面
-专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁）、HUD 五类 key 与等级条、中央
-播放键发 Toggle 与缓冲层 key、片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
-OpenSkipSheet、位于舞台右侧）。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` +
-`rt.find(key)` / `rt.click(key)` 驱动，无需真实窗口。
+布局保留换台、禁用上一集/下一集不发动作）与 `clock` 格式，顶栏 3 项（桌面动作映射、手机
+隐藏桌面专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁），HUD 五类 key 与等级条，
+中央播放键发 Toggle 与缓冲层 key，片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
+OpenSkipSheet、位于舞台右侧），弹幕 7 项（字号/不透明度、滚动与反向坐标、固定弹幕叠放、
+轨道分配与复用、整层铺满渲染），字幕 3 项（字号样式、颜色档位、底条与底缘居中渲染）。
+测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` + `rt.find(key)` / `rt.click(key)`
+驱动，无需真实窗口。
 
 ## 依赖与拆出为独立 crate
 
 `src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层、
-`marks.rs` 片头片尾标记）、
+`marks.rs` 片头片尾标记、`danmaku.rs` 弹幕层、`subtitle.rs` 字幕层）、
 `icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
-crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud`
-等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` / `skip_marks`
-当作入口即可；
+crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud` / `PlayerDanmaku` / `PlayerSubtitle`
+等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` / `skip_marks` /
+`danmaku` / `subtitle` 当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。
