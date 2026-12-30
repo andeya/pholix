@@ -29,7 +29,7 @@
 | Android armeabi-v7a APK | 同上 | 96.0 MB | 同上 |
 | Web wasm | `cargo pkg wasm`（debug） | 25.2 MB | 同上 |
 | Web release wasm | `cargo pkg wasm`（release，wasm-bindgen + `wasm-opt -Oz`） | **16,201,722 B (15.45 MiB)** | `wasm-opt` 前 18,103,408 B (−10.5%)；`pholix.js` 141,799 B、`snippets` 735,255 B；比优化前 21,982,171 B (20.96 MiB) 小 **26.3%（−5.51 MiB）**；构建 4m03s |
-| iOS release zip | `cargo pkg ios` | **108,362,628 B (103.3 MiB)** | 含 `Pholix.xcframework` 403,353,411 B (384.7 MiB，device + simulator 静态库各 ~201.7 MB 未 strip)；比优化前 111,079,027 B (105.9 MiB) 小 **2.4%**；`bitcode_strip` 后 `xcodebuild -create-xcframework` + `ditto` zip；构建 11m56s |
+| iOS release zip | `cargo pkg ios` | **105,193,876 B (100.3 MiB)** | 含 `Pholix.xcframework` 360,783,699 B (344.1 MiB)；`bitcode_strip -r` 后再 `strip -x` 裁掉局部符号（静态库 201.7→180.4 MB，−10.6%）；zip 比优化前 111,079,027 B (105.9 MiB) 小 **5.3%**；`xcodebuild -create-xcframework` + `ditto` zip；构建 11m56s |
 | `dist/` 汇总 | `cargo pkg size` | ios 735 MB / android 336 MB / mac 132 MB / web 25 MB | 均为当前目录内产物（含 debug） |
 
 **优化前基线（2026-12-30 补测，旧 `opt-level=3` 发布档）**：桌面 `--no-default-features`
@@ -46,7 +46,7 @@ iOS release zip 111,079,027 B (105.9 MiB，xcframework 317,826,539 B / 303.1 MiB
 | 桌面 release（含 dev-tools） | `cargo build --release && ls -l target/release/pholix` | ✅ 57.7 MiB（2026-12-30） |
 | 桌面 release + `--no-default-features` | `cargo build --release --no-default-features && ls -l target/release/pholix` | ✅ 56.7 MiB（−25.3%，2026-12-30） |
 | Android **release** APK（arm64） | `cargo pkg android --abi arm64-v8a` | ✅ 31.6 MiB（`libpholix.so` 64.3 MiB + dex 367 KiB，2026-12-30） |
-| iOS release zip | `cargo pkg ios` | ✅ 103.3 MiB（xcframework 384.7 MiB，2026-12-30） |
+| iOS release zip | `cargo pkg ios` | ✅ 100.3 MiB（xcframework 344.1 MiB，2026-12-30） |
 | Web release wasm | `cargo pkg wasm` | ✅ 15.45 MiB（wasm-opt −10.5%，2026-12-30） |
 
 ## 4. 性能侧
