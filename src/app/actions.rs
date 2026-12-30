@@ -66,6 +66,57 @@ impl AppState {
         }
     }
 
+    /// 清空当前历史或收藏：第一次点击只进入确认态，第二次才真正清空全部。
+    pub(crate) fn clear_library(&mut self) -> bool {
+        match self.screen {
+            Screen::History => {
+                let Some(state) = self.history_state.as_mut() else {
+                    return false;
+                };
+                if state.records.is_empty() {
+                    return false;
+                }
+                if !state.clear_armed {
+                    state.clear_armed = true;
+                    return true;
+                }
+                self.clear_history_all();
+                true
+            }
+            Screen::Favorites => {
+                let Some(state) = self.favorites_state.as_mut() else {
+                    return false;
+                };
+                if state.records.is_empty() {
+                    return false;
+                }
+                if !state.clear_armed {
+                    state.clear_armed = true;
+                    return true;
+                }
+                self.clear_favorites_all();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 清空全部观看历史：清库、丢弃页面状态与在途封面，并刷新首页最近观看。
+    pub(crate) fn clear_history_all(&mut self) {
+        self.history_db.clear_history();
+        self.history_state = None;
+        self.reset_covers();
+        self.refresh_home_history();
+    }
+
+    /// 清空全部收藏：清库、丢弃页面状态与在途封面，并同步各卡片星标。
+    pub(crate) fn clear_favorites_all(&mut self) {
+        self.history_db.clear_favorites();
+        self.favorites_state = None;
+        self.reset_covers();
+        self.sync_card_favorites();
+    }
+
     /// 行内删除第 `index` 条历史：立即生效，保留最近一次删除供撤销。
     pub(crate) fn delete_history_at(&mut self, index: usize) -> bool {
         let Some((record, index)) = self
@@ -77,6 +128,7 @@ impl AppState {
         };
         let key = record.key.clone();
         if let Some(state) = self.history_state.as_mut() {
+            state.clear_armed = false;
             state.undo = Some(HistoryUndo {
                 record,
                 index,
@@ -99,6 +151,7 @@ impl AppState {
         };
         let key = record.key.clone();
         if let Some(state) = self.favorites_state.as_mut() {
+            state.clear_armed = false;
             state.undo = Some(FavoriteUndo {
                 record,
                 index,

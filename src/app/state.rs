@@ -71,8 +71,10 @@ pub(crate) struct HistoryState {
     pub(crate) cursor: pholix_ui::ListCursor,
     /// 搜索词、正倒序与按天/按月分组。
     pub(crate) filter: LibraryFilter,
-    /// 已进入「再次点击确认」状态的记录 key；换选或删除后失效。
+    /// Del 键删除当前项的确认态：记录已进入「再次点击确认」的 key；换选或删除后失效。
     pub(crate) delete_pending: Option<String>,
+    /// 工具栏清空按钮的确认态：第一次点击只置位，第二次点击才清空全部历史。
+    pub(crate) clear_armed: bool,
     /// 最近一次删除的记录；超时或撤销后清空。
     pub(crate) undo: Option<HistoryUndo>,
 }
@@ -86,8 +88,10 @@ pub(crate) struct FavoritesState {
     pub(crate) cursor: pholix_ui::ListCursor,
     /// 搜索词、正倒序与按天/按月分组。
     pub(crate) filter: LibraryFilter,
-    /// 已进入「再次点击确认」状态的收藏 key。
+    /// Del 键删除当前项的确认态：已进入「再次点击确认」的收藏 key。
     pub(crate) delete_pending: Option<String>,
+    /// 工具栏清空按钮的确认态：第一次点击只置位，第二次点击才清空全部收藏。
+    pub(crate) clear_armed: bool,
     /// 最近一次删除的收藏；超时或撤销后清空。
     pub(crate) undo: Option<FavoriteUndo>,
 }

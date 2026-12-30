@@ -3412,7 +3412,7 @@ fn cast_volume_without_rendering_control_stays_local() {
 }
 
 #[test]
-fn history_delete_row_removes_the_selected_record() {
+fn history_clear_button_empties_all_records_after_confirmation() {
     use pholix_store::model::HistoryRecord;
     let database = pholix_store::Database::open_in_memory().unwrap();
     for key in ["site@@@1@@@0", "site@@@2@@@0"] {
@@ -3431,7 +3431,7 @@ fn history_delete_row_removes_the_selected_record() {
     };
     assert!(state.open_history());
     assert!(
-        state.apply_tap(pholix_ui::Tap::HistoryDelete),
+        state.apply_tap(pholix_ui::Tap::HistoryClear),
         "第一次只是进入确认态"
     );
     assert_eq!(
@@ -3440,24 +3440,25 @@ fn history_delete_row_removes_the_selected_record() {
             .as_ref()
             .map(|history| history.records.len()),
         Some(2),
-        "第一次点击不能直接删掉历史"
+        "第一次点击不能直接清空历史"
     );
-    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
-    assert_eq!(
+    assert!(
         state
             .history_state
             .as_ref()
-            .map(|history| history.records.len()),
-        Some(1)
+            .is_some_and(|history| history.clear_armed)
     );
-    state.history_state = None;
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryClear));
+    assert!(state.history_state.is_none(), "清空后页面回到空态");
+    assert_eq!(state.screen, Screen::History);
     assert!(state.open_history());
     assert_eq!(
         state
             .history_state
             .as_ref()
             .map(|history| history.records.len()),
-        Some(1)
+        Some(0),
+        "数据库里的历史也一并清空"
     );
 }
 
@@ -5837,7 +5838,7 @@ fn hovering_a_pressable_control_shows_the_pointing_hand() {
 }
 
 #[test]
-fn deleting_a_second_selected_item_needs_a_fresh_confirmation() {
+fn row_delete_resets_clear_confirmation() {
     use pholix_store::model::HistoryRecord;
     let database = pholix_store::Database::open_in_memory().unwrap();
     for key in ["site@@@1@@@0", "site@@@2@@@0"] {
@@ -5855,8 +5856,15 @@ fn deleting_a_second_selected_item_needs_a_fresh_confirmation() {
         ..AppState::default()
     };
     assert!(state.open_history());
-    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
-    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryClear));
+    assert!(
+        state
+            .history_state
+            .as_ref()
+            .is_some_and(|history| history.clear_armed)
+    );
+    // 行内删掉一条会取消清空确认态：剩下的一条必须重新点两次才能清空。
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryDeleteAt(0)));
     assert_eq!(
         state
             .history_state
@@ -5864,23 +5872,73 @@ fn deleting_a_second_selected_item_needs_a_fresh_confirmation() {
             .map(|history| history.records.len()),
         Some(1)
     );
-    // 剩下一项：确认态已重置，要再点两次才能删。
-    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert!(
+        !state
+            .history_state
+            .as_ref()
+            .is_some_and(|history| history.clear_armed)
+    );
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryClear));
     assert_eq!(
         state
             .history_state
             .as_ref()
             .map(|history| history.records.len()),
         Some(1),
-        "换了一项后第一次点击只进入确认态"
+        "第一次点击只进入确认态"
     );
-    assert!(state.apply_tap(pholix_ui::Tap::HistoryDelete));
+    assert!(state.apply_tap(pholix_ui::Tap::HistoryClear));
+    assert!(state.history_state.is_none());
+}
+
+#[test]
+fn favorites_clear_button_empties_all_records_after_confirmation() {
+    use pholix_store::model::KeepRecord;
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    for key in ["site@@@1@@@0", "site@@@2@@@0"] {
+        database
+            .save_keep(&KeepRecord {
+                key: key.to_owned(),
+                vod_name: Some(key.to_owned()),
+                create_time: now_millis(),
+                ..KeepRecord::default()
+            })
+            .unwrap();
+    }
+    let mut state = AppState {
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.open_favorites());
+    assert!(
+        state.apply_tap(pholix_ui::Tap::FavoriteClear),
+        "第一次只是进入确认态"
+    );
     assert_eq!(
         state
-            .history_state
+            .favorites_state
             .as_ref()
-            .map(|history| history.records.len()),
-        Some(0)
+            .map(|favorites| favorites.records.len()),
+        Some(2),
+        "第一次点击不能直接清空收藏"
+    );
+    assert!(
+        state
+            .favorites_state
+            .as_ref()
+            .is_some_and(|favorites| favorites.clear_armed)
+    );
+    assert!(state.apply_tap(pholix_ui::Tap::FavoriteClear));
+    assert!(state.favorites_state.is_none(), "清空后页面回到空态");
+    assert_eq!(state.screen, Screen::Favorites);
+    assert!(state.open_favorites());
+    assert_eq!(
+        state
+            .favorites_state
+            .as_ref()
+            .map(|favorites| favorites.records.len()),
+        Some(0),
+        "数据库里的收藏也一并清空"
     );
 }
 
@@ -10250,7 +10308,7 @@ fn history_toolbar_sorts_groups_and_fuzzy_searches() {
         "history-search",
         "history-group",
         "history-sort",
-        "history-delete",
+        "history-clear",
     ] {
         assert!(rt.find(key).is_some(), "历史页应渲染 {key}");
     }
@@ -10422,7 +10480,7 @@ fn favorites_toolbar_sorts_groups_and_fuzzy_searches() {
         "favorites-search",
         "favorites-group",
         "favorites-sort",
-        "favorites-delete",
+        "favorites-clear",
     ] {
         assert!(rt.find(key).is_some(), "收藏页应渲染 {key}");
     }

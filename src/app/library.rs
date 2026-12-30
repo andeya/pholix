@@ -316,6 +316,7 @@ impl HistoryState {
             cursor,
             filter: LibraryFilter::default(),
             delete_pending: None,
+            clear_armed: false,
             undo: None,
         }
     }
@@ -392,6 +393,7 @@ impl HistoryState {
         let selected = self.selected().map(|record| record.key.clone());
         self.filter.sort_desc = !self.filter.sort_desc;
         self.reselect(selected.as_deref());
+        self.clear_armed = false;
         true
     }
 
@@ -401,6 +403,7 @@ impl HistoryState {
             LibraryGroup::Day => LibraryGroup::Month,
             LibraryGroup::Month => LibraryGroup::Day,
         };
+        self.clear_armed = false;
         true
     }
 
@@ -433,6 +436,7 @@ impl HistoryState {
             let _ = self.cursor.select(position.min(len - 1));
         }
         self.delete_pending = None;
+        self.clear_armed = false;
         Some((record, index))
     }
 
@@ -444,6 +448,7 @@ impl HistoryState {
         self.covers.insert(index.min(self.covers.len()), None);
         self.reselect(Some(&key));
         self.delete_pending = None;
+        self.clear_armed = false;
     }
 
     /// 删除当前项并返回其 key（测试辅助）。
@@ -482,15 +487,26 @@ impl HistoryState {
             return pholix_ui::tab_page(pholix_ui::t!("history.title"), theme, body);
         }
         let pal = theme.tv();
-        let delete = pholix_ui::tap_button_danger(
-            if self.delete_pending.as_deref() == self.selected().map(|record| record.key.as_str()) {
-                pholix_ui::t!("settings.confirm_again")
+        let clear_label = if self.clear_armed {
+            pholix_ui::t!("library.clear_confirm")
+        } else {
+            pholix_ui::t!("settings.clear_history")
+        };
+        let clear_icon = pholix_ui::icons::trash(
+            18.0,
+            if self.clear_armed {
+                Color::WHITE
             } else {
-                pholix_ui::t!("history.delete")
+                pal.danger
             },
-            "history-delete".to_owned(),
+        );
+        let clear = pholix_ui::tap_icon_button_danger(
+            clear_label,
+            clear_icon,
+            "history-clear".to_owned(),
             theme,
-            pholix_ui::Tap::HistoryDelete,
+            pholix_ui::Tap::HistoryClear,
+            self.clear_armed,
         );
         let mut body = col().key("history").gap(16.0);
         if let Some(undo) = &self.undo {
@@ -501,7 +517,7 @@ impl HistoryState {
             &self.filter,
             theme,
             history_query,
-            delete,
+            clear,
         ));
         let visible = self.visible();
         if visible.is_empty() {
@@ -594,6 +610,7 @@ impl FavoritesState {
             cursor,
             filter: LibraryFilter::default(),
             delete_pending: None,
+            clear_armed: false,
             undo: None,
         }
     }
@@ -664,6 +681,7 @@ impl FavoritesState {
         let selected = self.selected().map(|record| record.key.clone());
         self.filter.sort_desc = !self.filter.sort_desc;
         self.reselect(selected.as_deref());
+        self.clear_armed = false;
         true
     }
 
@@ -672,6 +690,7 @@ impl FavoritesState {
             LibraryGroup::Day => LibraryGroup::Month,
             LibraryGroup::Month => LibraryGroup::Day,
         };
+        self.clear_armed = false;
         true
     }
 
@@ -704,6 +723,7 @@ impl FavoritesState {
             let _ = self.cursor.select(position.min(len - 1));
         }
         self.delete_pending = None;
+        self.clear_armed = false;
         Some((record, index))
     }
 
@@ -715,6 +735,7 @@ impl FavoritesState {
         self.covers.insert(index.min(self.covers.len()), None);
         self.reselect(Some(&key));
         self.delete_pending = None;
+        self.clear_armed = false;
     }
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
@@ -744,15 +765,26 @@ impl FavoritesState {
             return pholix_ui::tab_page(pholix_ui::t!("favorites.title"), theme, body);
         }
         let pal = theme.tv();
-        let delete = pholix_ui::tap_button_danger(
-            if self.delete_pending.as_deref() == self.selected().map(|record| record.key.as_str()) {
-                pholix_ui::t!("settings.confirm_again")
+        let clear_label = if self.clear_armed {
+            pholix_ui::t!("library.clear_confirm")
+        } else {
+            pholix_ui::t!("settings.clear_favorites")
+        };
+        let clear_icon = pholix_ui::icons::trash(
+            18.0,
+            if self.clear_armed {
+                Color::WHITE
             } else {
-                pholix_ui::t!("history.delete")
+                pal.danger
             },
-            "favorites-delete".to_owned(),
+        );
+        let clear = pholix_ui::tap_icon_button_danger(
+            clear_label,
+            clear_icon,
+            "favorites-clear".to_owned(),
             theme,
-            pholix_ui::Tap::FavoriteDelete,
+            pholix_ui::Tap::FavoriteClear,
+            self.clear_armed,
         );
         let mut body = col().key("favorites").gap(16.0);
         if let Some(undo) = &self.undo {
@@ -763,7 +795,7 @@ impl FavoritesState {
             &self.filter,
             theme,
             favorites_query,
-            delete,
+            clear,
         ));
         let visible = self.visible();
         if visible.is_empty() {
@@ -889,13 +921,13 @@ fn library_clear_query(state: &mut AppState) -> bool {
     }
 }
 
-/// 历史/收藏顶部工具条：搜索框 + 分组切换 + 正倒序切换 + 删除当前项。
+/// 历史/收藏顶部工具条：搜索框 + 分组切换 + 正倒序切换 + 清空全部（二次确认）。
 fn library_toolbar(
     page: &str,
     filter: &LibraryFilter,
     theme: &pholix_ui::Theme,
     access: fn(&mut AppState) -> Option<&mut TextEdit>,
-    delete: El,
+    clear: El,
 ) -> El {
     let pal = theme.tv();
     let search = pholix_ui::field_box_state(
@@ -966,7 +998,7 @@ fn library_toolbar(
                     .gap(8.0)
                     .items_center()
                     .child(controls.grow(1.0))
-                    .child(delete),
+                    .child(clear),
             )
     } else {
         row()
@@ -977,7 +1009,7 @@ fn library_toolbar(
             .items_center()
             .child(search_slot.min_w(220.0))
             .child(controls)
-            .child(delete)
+            .child(clear)
     }
 }
 

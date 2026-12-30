@@ -640,7 +640,7 @@ impl AppState {
     }
     pub(crate) fn tap_history(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
-            pholix_ui::Tap::HistoryDelete => self.delete_selected(),
+            pholix_ui::Tap::HistoryClear => self.clear_library(),
             pholix_ui::Tap::HistoryDeleteAt(index) => self.delete_history_at(index),
             pholix_ui::Tap::History(index) => {
                 self.history_state
@@ -653,7 +653,7 @@ impl AppState {
     }
     pub(crate) fn tap_favorites(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
-            pholix_ui::Tap::FavoriteDelete => self.delete_selected(),
+            pholix_ui::Tap::FavoriteClear => self.clear_library(),
             pholix_ui::Tap::FavoriteDeleteAt(index) => self.delete_favorite_at(index),
             pholix_ui::Tap::Favorite(index) => {
                 self.favorites_state

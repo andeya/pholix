@@ -1251,13 +1251,10 @@ impl AppState {
                 self.reload_config();
             }
             SettingsAction::ClearHistory => {
-                self.history_db.clear_history();
-                self.history_state = None;
+                self.clear_history_all();
             }
             SettingsAction::ClearFavorites => {
-                self.history_db.clear_favorites();
-                self.favorites_state = None;
-                self.sync_card_favorites();
+                self.clear_favorites_all();
             }
             SettingsAction::ExportAppData => {
                 self.queue_data_transfer(DataScope::App, false);

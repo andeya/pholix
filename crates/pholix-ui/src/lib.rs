@@ -1574,13 +1574,13 @@ pub enum Tap {
     LiveSource,
     Search(usize),
     History(usize),
-    /// 历史页底部的「删除当前项」。
-    HistoryDelete,
+    /// 历史页工具栏的「清空观看历史」图标按钮（需二次点击确认）。
+    HistoryClear,
     /// 历史卡片右上角的行内删除：移除第几条并进入可撤销状态。
     HistoryDeleteAt(usize),
     Favorite(usize),
-    /// 收藏页底部的「删除当前项」。
-    FavoriteDelete,
+    /// 收藏页工具栏的「清空收藏」图标按钮（需二次点击确认）。
+    FavoriteClear,
     /// 收藏卡片右上角的行内删除。
     FavoriteDeleteAt(usize),
     /// 撤销最近一次历史/收藏删除。
@@ -1837,6 +1837,73 @@ pub fn tap_button_danger(label: &str, key: String, theme: &Theme, tap: Tap) -> E
         color: pal.danger,
     })
     .on_press(theme.press(tap))
+}
+
+/// 图标按钮：40pt 圆形矢量图标按钮（透明热区补到 44pt），用于工具栏里的单个图标操作。
+#[must_use]
+pub fn tap_icon_button(label: &str, icon: El, key: String, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    el().key(key)
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, pal.stroke_control)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .child(icon)
+        .on_press(theme.press(tap))
+}
+
+/// 危险图标按钮：常态为透明底 + 危险色描边与图标；`armed=true` 时实心危险色底，
+/// 提示需要再次点击确认才执行。
+#[must_use]
+pub fn tap_icon_button_danger(
+    label: &str,
+    icon: El,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+    armed: bool,
+) -> El {
+    let pal = theme.tv();
+    let (fill, hover, press, border) = if armed {
+        (
+            pal.danger,
+            Color::WHITE.alpha(0.14),
+            Color::BLACK.alpha(0.12),
+            pal.danger,
+        )
+    } else {
+        (
+            Color::TRANSPARENT,
+            pal.danger.alpha(0.12),
+            pal.danger.alpha(0.20),
+            pal.danger.alpha(0.36),
+        )
+    };
+    el().key(key)
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
+        .fill(fill)
+        .hover(hover)
+        .press(press)
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, border)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .child(icon)
+        .on_press(theme.press(tap))
 }
 
 /// 主操作按钮：实心高对比底色 + 柔和主色光晕，一屏只放一个，放在页面/详情的首要动作位。
