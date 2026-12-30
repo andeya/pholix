@@ -17,6 +17,9 @@ pub struct Caption {
 /// 相邻片段合并的时间上限：间隔小于它就认为是同一行。
 pub const MERGE_GAP_MS: u64 = 400;
 
+/// 字幕行补足的最短显示时长（毫秒）；服务端未给结束时间时也不会一闪而过。
+pub const MIN_HOLD_MS: u64 = 1_500;
+
 /// 规范化文本：去首尾空白、压缩连续空白；空串返回 `None`。
 pub fn normalize(text: &str) -> Option<String> {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -61,9 +64,25 @@ impl Captions {
         self.segments.push((start_ms, end_ms, text.into()));
     }
 
-    /// 取出并清空当前的字幕行。
+    /// 取当前字幕行的非破坏快照：按起点排序合并，并补足显示时长。
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<Caption> {
+        finalize(self.segments.clone())
+    }
+
+    /// 取出并清空当前的字幕行；同样排序合并并补足显示时长。
     pub fn take(&mut self) -> Vec<Caption> {
-        merge(std::mem::take(&mut self.segments))
+        finalize(std::mem::take(&mut self.segments))
+    }
+
+    /// 丢弃起点不早于 `start_ms` 的片段（播放跳转后重译该位置之后的音频）。
+    pub fn truncate_from(&mut self, start_ms: u64) {
+        self.segments.retain(|(start, _, _)| *start < start_ms);
+    }
+
+    /// 清空全部片段。
+    pub fn clear(&mut self) {
+        self.segments.clear();
     }
 
     /// 已累积的片段数。
@@ -75,6 +94,21 @@ impl Captions {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
+}
+
+/// 排序 → 合并 → 补足显示时长；行尾不越过下一行起点，避免上一行遮住下一行。
+fn finalize(mut segments: Vec<(u64, u64, String)>) -> Vec<Caption> {
+    segments.sort_by_key(|(start_ms, _, _)| *start_ms);
+    let mut captions = merge(segments);
+    for index in 0..captions.len() {
+        let start = captions[index].start_ms;
+        let mut end = captions[index].end_ms.max(start + MIN_HOLD_MS);
+        if let Some(next) = captions.get(index + 1) {
+            end = end.min(next.start_ms).max(start + 1);
+        }
+        captions[index].end_ms = end;
+    }
+    captions
 }
 
 #[cfg(test)]
@@ -125,8 +159,60 @@ mod tests {
         captions.push(0, 400, "a");
         captions.push(450, 800, "b");
         let taken = captions.take();
-        assert_eq!(taken, vec![cap(0, 800, "a b")]);
+        assert_eq!(
+            taken,
+            vec![cap(0, MIN_HOLD_MS, "a b")],
+            "末行补足最短显示时长"
+        );
         assert!(captions.is_empty(), "取走后应清空");
+    }
+
+    #[test]
+    fn snapshot_keeps_segments_and_sorts_by_start() {
+        let mut captions = Captions::default();
+        captions.push(2_000, 2_400, "later");
+        captions.push(0, 300, "first");
+        let snap = captions.snapshot();
+        assert_eq!(snap.len(), 2);
+        assert_eq!(snap[0].text, "first");
+        assert_eq!(snap[1].text, "later");
+        assert_eq!(captions.len(), 2, "快照不破坏累积器");
+        assert_eq!(captions.snapshot(), snap, "重复快照结果一致");
+    }
+
+    #[test]
+    fn held_lines_stop_at_the_next_line() {
+        let captions = merge(vec![
+            (0, 0, "one".to_owned()),
+            (700, 700, "two".to_owned()),
+            (5_000, 5_000, "three".to_owned()),
+        ]);
+        let mut accumulator = Captions::default();
+        for (start, end, text) in [(0, 0, "one"), (700, 700, "two"), (5_000, 5_000, "three")] {
+            accumulator.push(start, end, text);
+        }
+        let snap = accumulator.snapshot();
+        assert_eq!(captions.len(), 3);
+        assert_eq!(
+            snap,
+            vec![
+                cap(0, 700, "one"),
+                cap(700, 2_200, "two"),
+                cap(5_000, 6_500, "three"),
+            ]
+        );
+    }
+
+    #[test]
+    fn truncate_from_drops_segments_at_or_after_the_position() {
+        let mut captions = Captions::default();
+        captions.push(0, 200, "keep");
+        captions.push(500, 700, "drop");
+        captions.push(900, 1_100, "also drop");
+        captions.truncate_from(500);
+        assert_eq!(captions.snapshot(), vec![cap(0, MIN_HOLD_MS, "keep")]);
+        captions.clear();
+        assert!(captions.is_empty());
     }
 
     #[test]
