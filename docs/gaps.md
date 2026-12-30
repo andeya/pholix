@@ -92,6 +92,9 @@
 | 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台，按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集。**封面字节已补**：复用 `covers` 下载管线（data URI 直接解码；仅 PNG/JPEG/WebP，≤16 MiB；失败按地址记 miss），Apple/Android 传 `MediaArtwork::Bytes`，Linux 用 URL，其余平台优先字节回退 URL；真机锁屏/控制中心交互待验 |
 | Android Auto | 无 | 需 Car App Service + 清单声明 | **需平台胶水** |
 | 多音轨切换 | **已提供**：`Player::audio_tracks()` / `active_audio_track()` / `select_audio_track(id)`（macOS/iOS/Windows/Linux/Android；Web 返回空） | — | **已落地**：播放页 `player-audio-track` chip（`player.audio_track_n(_named)`，显示「序号/总数[ · 轨名]」）与遥控菜单「画面与声音」组循环调用 `select_audio_track`；不足两条轨不显示入口，Web 无接口自然降级默认音轨；真机多音轨片源手测待验 |
+| 画中画（iOS/Android 桌面小浮窗） | 无实现（iOS 的 PiP 模块是空实现，Android 后端无 PiP） | 需上游补齐 PiP 生命周期（Android 还需 PiP 期间保持帧调度，Rune 宿主在 `Activity.onPause` 停帧） | **上游阻塞**；播放页 `player-pip` 入口按 `can_enter_picture_in_picture()` 自动隐藏，macOS 与 Web 已具备 |
+| 桌面单实例 / 重复打开恢复 | 已提供 `single_instance_with` 与默认 `on_reopen` 恢复 | — | **已落地**：`run()` 接入单实例守卫，重复启动把链接转发给 `on_open_url` 或无链接触发重新打开，窗口回前台并保留当前页面 |
+| 桌面窗口置顶 | 已提供 `WindowOptions::always_on_top` / `WindowHandle::set_always_on_top` | — | **已落地**：设置「窗口置顶」落盘并即时切换；Wayland 下为 no-op |
 | DRM | 无 | 需 Widevine/PlayReady SDK | **上游阻塞** |
 
 ### 结论与降级路径
