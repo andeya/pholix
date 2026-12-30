@@ -2083,11 +2083,28 @@ pub fn app() -> App<AppState> {
     app
 }
 
+/// 桌面应用的包标识：单实例守卫的名字，也是打包配置里的反向域名 ID。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+const APP_ID: &str = "dev.pholix.app";
+
 /// 启动桌面/移动端事件循环。
 pub fn run() {
     #[cfg(not(target_arch = "wasm32"))]
     rune::url_schemes(["pholix"]);
+    // 桌面单实例：重复启动时，链接交给已运行实例的 `on_open_url`，无链接的启动触发 Rune
+    // 默认的重新打开（把最小化/隐藏的窗口恢复并把窗口带回前台）。已有进程保留全部页面
+    // 状态，所以回到前台时仍停在原来的页面；次进程在此直接返回。macOS 打包应用也接上
+    // socket，这样从命令行直接启动可执行文件时同样转发给已运行实例。
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    if !rune::single_instance_with(
+        APP_ID,
+        rune::SingleInstanceOptions::new().macos_bundled(true),
+    ) {
+        return;
+    }
     app().run();
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    rune::release_instance();
 }
 
 #[cfg(test)]
