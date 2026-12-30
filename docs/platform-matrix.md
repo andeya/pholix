@@ -12,16 +12,15 @@
 |---|---|---|---|---|
 | iOS 后台音频 | 发布模板已具备条件，真机待验 | Rune 已激活 `AVAudioSessionCategoryPlayback`；`packaging/ios/Info.plist` 补 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `dist/ios/Template` 直接复制该 plist）。`rune-pkg ios run` 的模拟器调试包由工具另行生成 plist，不读本文件 | 调试包仅前台播放 | 真机验收；`ios run` 调试 plist 由 rune-pkg 侧同步 |
 | Android 后台播放 | 不支持 | 需要前台 `Service`（`foregroundServiceType=mediaPlayback`）+ 清单声明 + Java/Kotlin 类；按 §1 不得自写平台胶水。Rune 已提供 `Player::set_background_playback` 供自带前台 Service 的应用跨 `onStop` 保持音频 | 前台播放（锁屏后音频中断） | Rune 提供 Service 宿主 API |
-| 媒体会话：macOS / iOS | 已接 | `src/app/media_session.rs` 经 Rune `rune::media::MediaSession`（`MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`）：按上下集可用性注册 Play/Pause/Toggle/Stop/Next/Previous/SeekTo，写标题/剧集/专辑/时长/进度；系统命令（媒体键与锁屏/控制中心按钮）回传播放器 | 应用只传封面 URL，Apple 后端只接受 `MediaArtwork::Bytes` → macOS/iOS 锁屏与控制中心不显示封面；不启用 Repeat/PlaybackRate/Skip 动作 | 封面字节下载（`MediaArtwork::bytes`）；真机锁屏/控制中心交互验收 |
+| 媒体会话：macOS / iOS | 已接（封面字节待补） | `src/app/media_session.rs` 经 Rune `rune::media::MediaSession`（`MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`）：按上下集可用性注册 Play/Pause/Toggle/Stop/Next/Previous/SeekTo，写标题/剧集/专辑/时长/进度；系统命令（媒体键与锁屏/控制中心按钮）回传播放器 | 应用只传封面 URL，Apple 后端只接受 `MediaArtwork::Bytes` → macOS/iOS 锁屏与控制中心不显示封面；不启用 Repeat/PlaybackRate/Skip 动作 | 封面字节下载（`MediaArtwork::bytes`）；真机锁屏/控制中心交互验收 |
 | 媒体会话：Windows | 已接（交叉编译验证） | 经 Rune `MediaSession` 接 SMTC（`rune-media-av` 的 `windows-media` 特性）：标题/剧集/专辑/时长/封面（URL 或字节）、播放状态与时间线；按钮回传 Play/Pause/Stop/Next/Previous、快进/快退（→`SeekBy(±15s)`）与时间线拖动（→`SeekTo`）；`windows_hwnd: None` 由 Rune 取本进程活动或首个可见顶层窗口，拿不到时跳过同步 | 应用内控件 | 真机交互验收 |
 | 媒体会话：Linux | 已接（交叉编译验证） | 经 Rune `MediaSession` 提供 MPRIS2（`org.mpris.MediaPlayer2.pholix`）：元数据/封面 URL、`PlaybackStatus`、位置，回传 Play/Pause/Toggle/Stop/Next/Previous/SeekBy/SeekTo | 无会话总线时 `MediaSession::open` 返回不可用，应用内控件仍可用 | 真机交互验收 |
 | 媒体会话：Web | 已接 | 经 Rune `MediaSession` 包 `navigator.mediaSession`：`MediaMetadata`（标题/剧集/封面 URL）、`playbackState`、`setPositionState`、`setActionHandler`（play/pause/stop/nexttrack/previoustrack/seekto/seekforward/seekbackward）；浏览器无 `mediaSession` 时降级为无会话 | — | — |
 | 播放页屏幕方向（旋转） | Android 真机验证通过（2026-12-30 荣耀 X40i：竖屏点旋转 → `cur=2388x1080`，横屏 796×360 走紧凑两行底栏、控件全在窗口内，再点回到 `cur=1080x2388`）；iOS 已接，待真机复验 | `pholix-platform::orientation::set_landscape`：Android 从进程级 Application 的 ClassLoader `loadClass` 找 `PholixActivity` 再调 `setRequestedOrientation`（`SENSOR_LANDSCAPE=6` / `SENSOR_PORTRAIT=7` / `UNSPECIFIED=-1`，任意线程可用）；iOS 用 Rune `Tx::set_system_chrome(SystemChrome::new().orientations(...))`；桌面/Web 没有系统方向 API，改为把画面旋转 90°（`El::rotate` + 按窗口比例缩放）。每次点击在「请求横屏 / 请求竖屏」间翻转（按 `player_landscape` 记账——轮询线程里 `rune::memo::window_size()` 恒为 `None`） | 桌面/Web 只旋转画面，不改窗口 | — |
 | 画面亮度 | 已接（遮罩降级） | 跨平台没有统一的屏幕亮度 API；播放页左半屏上下滑改 `player_brightness`，舞台盖一层 `BLACK.alpha((1 - brightness) * 0.85)` 遮罩 | 只压暗应用内画面，不改系统亮度 | 系统亮度 API（Rune 宿主） |
-| 媒体会话：Android 通知栏/锁屏 | 已接 | 经 Rune `MediaSession`（`dev.rune.RuneMediaSession`，API 21+，AndroidX-free）：`PlaybackState`（状态/进度/可用动作）与 `MediaMetadata`（标题/剧集/时长），`setCallback` 由 Kotlin 宿主实现，传输键回传播放器 | 应用只传封面 URL，Android 系统媒体面板不抓 `http(s)://`，需 `MediaArtwork::Bytes` 才有封面；无前台 Service → 锁屏后不继续后台播放 | 前台 `mediaPlayback` Service 宿主（上游未提供）；封面字节下载 |
-
+| 媒体会话：Android 通知栏/锁屏 | 已接（封面字节待补） | 经 Rune `MediaSession`（`dev.rune.RuneMediaSession`，API 21+，AndroidX-free）：`PlaybackState`（状态/进度/可用动作）与 `MediaMetadata`（标题/剧集/时长），`setCallback` 由 Kotlin 宿主实现，传输键回传播放器 | 应用只传封面 URL，Android 系统媒体面板不抓 `http(s)://`，需 `MediaArtwork::Bytes` 才有封面；无前台 Service → 锁屏后不继续后台播放 | 前台 `mediaPlayback` Service 宿主（上游未提供）；封面字节下载 |
 | Android Auto / Car App | 不支持 | 需 Car App Service + 清单声明（同上，平台胶水） | 手机/平板直连 | 上游 |
-| 多音轨切换（`AVMediaSelectionGroup` / `TrackSelectionOverride`） | 不支持 | Rune `Player` 未暴露音轨枚举与选择 | 使用默认音轨；文档记"多音轨不可用" | 上游 |
+| 多音轨切换 | Rune 已提供 `audio_tracks()` / `active_audio_track()` / `select_audio_track()`（macOS/iOS/Windows/Linux/Android；Web 返回空）；应用未接 | 应用侧缺音轨入口与状态同步 | 使用默认音轨 | 应用接入播放页（见 `docs/gaps.md` §2） |
 | DRM（Widevine/PlayReady） | 不支持 | 需商业 SDK 与平台集成 | 只播无 DRM 内容 | 上游 / 商业授权 |
 | 自解码 PCM 抽样（音效、实时语音） | 解码已就绪，未接入播放页 | `crates/pholix-decode`（AAC/ISO-MP4、HLS 列表）+ `src/speech.rs`（地址 → 16 kHz 单声道 → 分窗），回环站点测试覆盖；`PcmPlayer` 未接入播放页 | 平台解码无音效 | 播放页接入自解码（静音平台播放、`PcmPlayer` 出声），见 `docs/gaps.md` §1 |
 | 解码器覆盖 | **AAC（ISO-MP4 / 裸 ADTS）+ MP3 + MPEG-TS 解复用** | ADTS 读取器随 symphonia `aac` 特性注册；`pholix-decode::ts` 自带 PAT/PMT/PES 解复用；MPEG-2 ADTS（Apple 编码器）按 ID 位规范成 MPEG-4；MP3 解码器随 `mp3` 特性注册但**无素材**因而未验证解码 | AC-3/E-AC-3、H.265 视频、DRM 不在范围（上游无解码器） | 新增格式同步本行并在测试里加素材 |
@@ -31,7 +30,7 @@
 | 运行时 | Android/iOS/桌面 | Web | 现状 |
 |---|---|---|---|
 | JS 插件 | `rquickjs` + `pholix-js` | 同（Worker） | 完整 |
-| Node 插件 | `node:` 子集：`path`/`querystring`/`events`/`buffer`/`crypto`/`url`/`http(s)`/`fs`（含写入）/`zlib` | 同 | `stream`/`child_process`/`worker_threads` **明确不提供** |
+| Node 插件 | `node:` 子集：`path`/`querystring`/`events`/`buffer`/`crypto`/`url`/`http(s)`/`fs`（含写入）/`zlib`/`stream` | 同 | `child_process` 真实执行、`worker_threads` 线程、原始 `net`/`tls` 套接字**明确不提供**（调用即抛错） |
 | Python 插件 | `rustpython-vm` + `pholix_host`（`http_get`/`http_post`/`b64_encode`/`b64_decode`/`log`） | 不支持 | 生态受限：仅白名单函数，无 `requests`/`numpy` |
 | Jar 插件 | `pholix-jar` 进程内 DEX 宿主（`dexvm`），可运行 CatVod `Spider` 插件 | 不支持（无 DEX 运行时） | 原生端可用；Web 端降级为仅枚举类名 |
 

@@ -1,6 +1,6 @@
-# 三块硬缺口：技术方案
+# 三块硬缺口：现状、方案与落点
 
-> 架构与分层以 `docs/architecture.md` 为准；本文只登记状态与缺口。
+> 架构与分层以 `docs/architecture.md` 为准；本文只登记尚未闭合的缺口与既有方案。
 
 > 约束：`AGENTS.md` §1（100% Rust，禁止自写平台语言胶水）、§2（Rune 优先，先核对 `Cargo.toml`
 > 当前 pin 的 Rune 源码）、§5（七平台一等）。
@@ -10,25 +10,45 @@
 
 ### 现状与卡点
 
-- `rune::Player`（平台解码）**不暴露 PCM 抽样点**：`src/app/actions.rs` 的
-  `audio_pcm_available()` 恒为 `false`，音效面板因此禁用。
-- 可用的 PCM 只有**自解码路径**：`pholix-platform/src/audio.rs` 的
-  `AudioOutputSpec::on_render` 拉模式 + `pholix_audio::EqChain`。
-- `crates/pholix-decode` 负责「容器/码流 → PCM」（symphonia AAC + ISO-MP4、裸 ADTS、MP3、
-  MPEG-TS 解复用），`src/speech.rs` 负责「播放地址 → 语音段」：解析直连音频或 HLS 主/媒体列表
-  （`EXT-X-MEDIA TYPE=AUDIO` 优先 `DEFAULT=YES`）、取数、解码、折算 16 kHz 单声道、过
-  `pholix_audio::windows`。回环站点测试覆盖直连、主列表展开、媒体列表直用、404、加密列表、请求头透传。
-- 仍缺：AC-3 与 DRM（上游无解码器）；把 PCM 送进设备播放（`PcmPlayer` 已有，未接入播放页）。
+- `rune::Player`（平台解码）**不暴露 PCM 抽样点**：`src/app/core.rs` 的
+  `audio_pcm_available()` 恒为 `false`，音效面板因此禁用，播放页与遥控菜单的
+  「音轨翻译」入口也按同一门控隐藏。
+- 自解码链路已就绪（纯 Rust）：
+  - 解码：`crates/pholix-decode` 负责「容器/码流 → PCM」（symphonia AAC + ISO-MP4、裸 ADTS、
+    MP3、MPEG-TS 解复用）；HLS 主/媒体列表解析支持独立音轨（`EXT-X-MEDIA TYPE=AUDIO`
+    优先 `DEFAULT=YES`）与 `EXT-X-MAP` 初始化段，加密/字节范围按不支持拒绝。
+    MP3 解码器随 `mp3` 特性注册，但仓库内没有真实 MP3 素材，解码路径未实测。
+  - 宿主输出：`crates/pholix-platform/src/audio.rs` 的 `PcmPlayer` / `PcmSink`
+    （`AudioOutputSpec::on_render` 拉模式 + `pholix_audio::EqChain`，250 ms 环形缓冲，
+    `open_silent` 供无设备与 CI 使用）已可独立测试；**尚未接入播放页**。
+  - 语音链路：`src/speech.rs` 提供 `resolve`（直连或 HLS 主/媒体列表展开）、
+    `speech_windows`（解码 → 16 kHz 单声道 → 分窗）、`translate`（实时协议整轨翻译）与
+    `silence_gaps`；回环站点测试覆盖直连、主列表展开、媒体列表直用、404、加密列表、
+    请求头透传与逐段流式解码。
+  - 协议与字幕：`pholix-audio::realtime` 覆盖 OpenAI、Gemini（含 `goAway`/断线恢复句柄重连）、
+    豆包 v4 AST v2 protobuf 与自定义 `start`/`caption`/`finish`，传输走
+    `pholix-net::ws::WsSession`（`WsError` 类型化错误与读超时）；`pholix-audio::vad` 目前只有
+    能量 VAD（`EnergyVad`，模型版未实现）；`pholix-audio::caption` 把转写片段累积成带时间的
+    `Caption` 行。
+- 播放页已有入口面板：`src/app/voice_subtitle.rs` 按提供方优先级选路（OpenAI / Gemini /
+  豆包 / 自定义），`Screen::VoiceSubtitle` 面板与译文覆盖已接；但 `speech::translate` 是
+  **整轨后台任务**（整段处理完才拿到字幕），译文经 `voice.caption_at(clip.time())` 覆盖字幕层，
+  不写入 `sub_tracks`、不落盘；不是随播放进度边播边出的流式转写。
+- 仍缺：
+  1. 把自解码 PCM 接入播放页（`PcmPlayer` 出声、平台播放器静音并同步），音效与音轨翻译
+     才有真实可听闭环；
+  2. AC-3/E-AC-3 与 DRM 无解码器（上游无解码器）；
+  3. 带真实 key 的真机手测（转写/翻译链路）。
 
-### 方案（纯 Rust）
+### 方案与落点（纯 Rust）
 
 1. **可插拔分窗**：`pholix-audio::vad` + `pholix-audio::windows`
    - 输入：单声道 16 kHz i16，512 样本/帧（32 ms），逐帧 `Scorer` 给出语音概率。
    - 切点：语音起点 0.5、静音终点 0.35 且连续 13 帧、尾部保护 1 600 ms。
    - 输出：`SpeechWindow { start_ms, end_ms, pcm }` 与「静音间隙」标记。
-   - `Scorer` 默认实现为能量 VAD（零依赖、可测）；模型版（Silero ONNX）作为第二实现，
-     后续用 `tract`（纯 Rust ONNX）加载，模型文件按需下载，不进仓库。
-2. **转写/翻译客户端**：`pholix-audio::realtime`（协议编解码 + 长连接会话）
+   - 已实现能量 VAD；模型版（Silero ONNX）作为第二实现，后续用 `tract`（纯 Rust ONNX）加载，
+     模型文件按需下载，不进仓库。
+2. **转写/翻译客户端**：`pholix-audio::realtime`（协议编解码 + 长连接会话，已实现）
    - OpenAI：`session.update` / `session.input_audio_buffer.append` / `session.close` 与
      `session.updated` / `delta` / `error` / `session.closed` 事件；`error.code` 折算为
      `Limit`（额度/频率）与 `Access`（key/权限）。
@@ -36,9 +56,15 @@
      `goAway` 或断线后用 `sessionResumption` 句柄重连并继续送剩余帧。
    - 豆包：v4 AST v2 的 protobuf 二进制包；自定义：`start` / `caption` / `finish` + 二进制 PCM。
    - 传输由 `pholix-net::ws::WsSession` 提供（带 `WsError` 类型化错误与读超时）。
-3. **字幕落地**：`pholix-audio::caption` 把转写片段拼成带时间的 `Cue`，接到现有 `sub_tracks`
-   作为「实时轨道」，不写历史、不落盘；`src/app/voice_subtitle.rs` 按提供方采样率/帧长分帧并
-   把 `Delta`/`Final`/`Caption` 拼成实时字幕轨，`realtime_config` 按翻译服务优先级选路。
+3. **字幕落地**：`pholix-audio::caption` + `src/app/voice_subtitle.rs`
+   - 现状：整轨翻译完成后产出 `Caption` 时间行，`voice.caption_at(clip.time())` 在字幕层覆盖
+     显示，不写 `sub_tracks`、不落盘；`realtime_config` 按翻译服务优先级选路。
+   - 若要真正「边播边出」，还需把 `speech::translate` 改成按播放时钟流式送帧。
+4. **PCM 播放接线（待做）**：
+   - 播放页用 `PcmPlayer` 输出自解码音频、平台 `Player` 静音保留画面；按播放进度/暂停/跳转
+     同步，音量/静音同步，解码不可用时回退平台音频；
+   - 音效设置变更时重建 `EqChain` 并 `PcmPlayer::set_eq`，`audio_pcm_available()` 改读
+     自解码会话是否就绪，音效面板与音轨翻译入口随之开放。
 
 ## 2. 系统级集成（后台播放、媒体会话、Android Auto、多音轨、DRM）
 
@@ -46,11 +72,11 @@
 
 | 能力 | Rune | 纯 Rust 可行路径 | 结论 |
 |---|---|---|---|
-| iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **已落地**：`rune-pkg ios` 产出的 `Template` 复制 `packaging/ios/Info.plist`，已补 `UIBackgroundModes: audio`；`ios run` 调试包 plist 待工具侧同步；真机待验 |
-| Android 后台播放 | 无 | 需前台 `Service`（`mediaPlayback` 类型） | **需平台胶水**（Service 类 + Manifest），按 §1 禁止 |
-| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台（Apple Now Playing、Windows SMTC、Linux MPRIS2、Android `MediaSession`、Web `navigator.mediaSession`），按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集 |
+| iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **发布模板已落地**：`packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `Template` 复制该文件）；`rune-pkg ios run` 调试包 plist 仍由工具单独生成、未含该项（待工具侧同步）；真机待验 |
+| Android 后台播放 | 提供 `Player::set_background_playback`（仅音频播放器） | 仍需前台 `Service`（`mediaPlayback` 类型）+ 清单声明 | **需平台胶水**（Service 类 + Manifest），按 §1 禁止；本应用无前台 Service，降级为前台播放 |
+| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台，按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集。**仍缺封面字节**：应用只传 `MediaArtwork::url`，Apple/Android 不抓远程 URL，需补 `MediaArtwork::bytes`（Linux 只认 URL）；macOS/iOS 真机锁屏/控制中心交互待验 |
 | Android Auto | 无 | 需 Car App Service + 清单声明 | **需平台胶水** |
-| 多音轨切换 | 无 | 需 `AVMediaSelectionGroup` / `TrackSelectionOverride` 等宿主接口 | **上游阻塞** |
+| 多音轨切换 | **已提供**：`Player::audio_tracks()` / `active_audio_track()` / `select_audio_track(id)`（macOS/iOS/Windows/Linux/Android；Web 返回空） | — | **上游已解除**；应用尚未接入切换入口与状态（待做） |
 | DRM | 无 | 需 Widevine/PlayReady SDK | **上游阻塞** |
 
 ### 结论与降级路径
@@ -58,32 +84,43 @@
 - 能力矩阵见 `docs/platform-matrix.md`：每格写「现状 / 原因 / 降级 / 上游依赖」。
 - 系统媒体会话（`src/app/media_session.rs`）：统一走 `rune::media::MediaSession`，按可用性注册
   Play/Pause/Toggle/Stop/Next/Previous/SeekTo，按秒节流同步元数据与进度，系统命令（含快进/快退）
-  回传到播放器/剧集；离开播放页清空并释放会话。
+  回传到播放器/剧集；离开播放页清空并释放会话。Apple/Android 的封面需传字节，Linux 用 URL。
 - Android 后台播放：Rune 提供 `Player::set_background_playback` 供自带前台 `mediaPlayback`
   Service 的应用跨 `onStop` 保持音频；本应用没有前台 Service，仍以前台播放为降级路径。
 - iOS 后台音频：发布模板 `packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`；
   `rune-pkg ios run` 调试包的 plist 待工具侧同步。
-- 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听仍需前台服务宿主接口，
-  传输键回调已由 Rune `MediaSession` 提供。
+- 多音轨：Rune pin 已提供音轨枚举与切换接口，应用侧待接入播放页；Web 无接口时降级默认音轨。
+- 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听仍需前台服务宿主接口；
+  Android Auto、DRM 保持不支持。
 
 ## 3. Node / Python 运行时子集
 
-### 现状
+### 现状（已落地）
 
-- `pholix-node` 提供 `node:` 内置模块垫片（`path`/`fs`/`zlib`/`crypto`/`http`/`stream`/`url`/`os`/
-  `process`/`timers` 等），`http.createServer` 为内存服务端；`pholix-js::NodeSpider` 进程内执行
+- `pholix-node` 提供 `node:` 内置模块垫片（`path`/`querystring`/`events`/`buffer`/`crypto`/`http(s)`/
+  `url`/`os`/`process`/`timers`/`stream`/`assert`/`util`/`tty`/`dns`/`module`/`async_hooks`/`axios`
+  与 `fs`/`zlib`）；`http.createServer` 为内存服务端；`pholix-js::NodeSpider` 进程内执行
   `node:` bundle。
-- `pholix-py` 用 `rustpython-vm`，已补 `base.spider` 常用面、`runtime.net`/`runtime.dialog`/`runtime.format`
-  与 `getDependence` 依赖加载。
+  - `node:fs` 写入族（`writeFileSync`/`appendFileSync`/`mkdirSync`/`existsSync`/`unlinkSync`/
+    `readdirSync`）已落地，根目录沿用既有沙箱（插件数据目录），含越界拒绝测试。
+  - `node:zlib`（`gzipSync`/`gunzipSync`/`deflateSync`/`inflateSync` 及回调形式）与
+    `node:stream` 最小实现（`Stream`/`Readable`/`Writable`/`Duplex`/`Transform`/`PassThrough`/
+    `pipeline`）已落地；`pholix-js` 测试覆盖写入、越界、zlib 往返与 `PassThrough` 管道。
+- `pholix-py` 用 `rustpython-vm`，已补 `base.spider` 常用面、`runtime.net`/`runtime.dialog`/
+  `runtime.format` 与 `getDependence` 依赖加载；`pholix_host` 提供 `http_get`/`http_post`/
+  `net_request`/Cookie/UA/base64/日志；`json`/`re`/`base64`/`time` 由 RustPython 冻结标准库提供，
+  插件可直接 `import`；回环 HTTP 测试覆盖 `http_post`，生态垫片覆盖 `requests`/`bs4`/`pyquery`/
+  `Crypto`/`cryptography`。
 
-### 方案（按插件实际用法补齐，不做「全量 Node」）
+### 明确不做
 
-1. `node:fs` 写入族（`writeFileSync`/`appendFileSync`/`mkdirSync`/`existsSync`/`unlinkSync`/`readdirSync`），
-   根目录沿用既有沙箱（应用数据目录）。
-2. `node:zlib`（`deflateSync/inflateSync/gzipSync/gunzipSync`）与 `node:stream` 垫片。
-3. Python 宿主补齐 `base.spider` 常用面：`http_post`、`json`、`re`、`base64`、`time`。
-4. 明确不做：`child_process` 真实执行、`worker_threads`（安全与体积代价大于收益），在文档里记为「插件不支持」。
+- `child_process` 真实执行：`node:child_process` 模块存在，但 `spawn`/`exec`/`execFile`/`fork`/
+  `execSync`/`execFileSync` 调用即抛错；
+- `worker_threads` 真实线程：只提供主线程标识（`isMainThread=true`、`threadId=0`），`Worker`
+  构造即抛错；
+- 原始 TCP/TLS 套接字：`net.connect`/`tls.connect` 调用即抛错，HTTP 统一走 `pholix-net`；
+- 原生 npm 二进制包；Python 依赖 Android/Java 桥的方法（`getActivity`/`proxyUrl`/`danmakuUrl`）。
 
-### 验收
+### 验收（已满足）
 
 - `node:fs` 写入族 + `pholix-py` 的 `http_post` 各带测试（真实临时目录 / 回环 HTTP）。
