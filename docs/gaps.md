@@ -10,10 +10,20 @@
 
 ### 现状与卡点
 
-- `rune::Player`（平台解码）**不暴露 PCM 抽样点**：`src/app/core.rs` 的
-  `audio_pcm_available()` 恒为 `false`，音效面板因此禁用，播放页与遥控菜单的
-  「音轨翻译」入口也按同一门控隐藏。
-- 自解码链路已就绪（纯 Rust）：
+- `rune::Player`（平台解码）**不暴露 PCM 抽样点**，但自解码 PCM 已接入播放页，音效与音轨
+  翻译有了可听闭环：
+  - `src/pcm.rs`：后台会话（`PcmSession` / `PcmControl`）从播放地址取流——直连走 HTTP Range
+    （服务器不支持 Range 时退化为从头流式；`pholix-decode::stream::StreamDecoder` 增量解码，
+    可定位容器用 symphonia `seek` 跳转）；HLS 按 `EXTINF` 累计时长选段、逐段
+    `decode_media`（TS/ADTS/fMP4）；按首块实际采样率/声道打开 `PcmPlayer`。
+  - `src/app/pcm.rs`：起播登记 http(s) 点播源并起会话；就绪后系统静音平台 `Player`
+    （画面/时间轴不变），用户音量与静音由 `AppState::{player_volume,player_muted}` 持有并
+    同步到 PCM 输出（`set_volume`/`set_muted`、`set_eq`）；每帧同步进度/播放态，进度偏差
+    >500 ms 重定位解码器；倍速 ≠1x 时停会话并回退平台音频、回到 1x 自动重开；取流/解码/
+    开输出失败按源记一次失败并回退平台音频（不循环重试）；离开播放页/换集关闭会话。
+  - `audio_pcm_available()` 改读 PCM 会话是否就绪：音效面板（`audio_effect_step` 改设置后
+    重建 `EqChain` 并 `set_eq`）与播放页/遥控菜单的「音轨翻译」入口随就绪开放。
+- 自解码链路（纯 Rust）：
   - 解码：`crates/pholix-decode` 负责「容器/码流 → PCM」（symphonia AAC + ISO-MP4、裸 ADTS、
     MP3、MPEG-TS 解复用）；HLS 主/媒体列表解析支持独立音轨（`EXT-X-MEDIA TYPE=AUDIO`
     优先 `DEFAULT=YES`）与 `EXT-X-MAP` 初始化段，加密/字节范围按不支持拒绝。
@@ -35,10 +45,11 @@
   **整轨后台任务**（整段处理完才拿到字幕），译文经 `voice.caption_at(clip.time())` 覆盖字幕层，
   不写入 `sub_tracks`、不落盘；不是随播放进度边播边出的流式转写。
 - 仍缺：
-  1. 把自解码 PCM 接入播放页（`PcmPlayer` 出声、平台播放器静音并同步），音效与音轨翻译
-     才有真实可听闭环；
-  2. AC-3/E-AC-3 与 DRM 无解码器（上游无解码器）；
-  3. 带真实 key 的真机手测（转写/翻译链路）。
+  1. AC-3/E-AC-3 与 DRM 无解码器（上游无解码器）；
+  2. 自解码 PCM 未覆盖场景：直播（走平台播放器）、非 1x 倍速（回退平台音频、无音效）、
+     直连 MPEG-TS（增量解码不认 TS；HLS `.ts` 分段仍走 `decode_media` 解复用）；
+  3. 「音轨翻译」仍是整轨后台任务，不是随播放时钟边播边出的流式转写；
+  4. 带真实 key 的真机手测（转写/翻译链路）与真机试听验收。
 
 ### 方案与落点（纯 Rust）
 
@@ -60,11 +71,15 @@
    - 现状：整轨翻译完成后产出 `Caption` 时间行，`voice.caption_at(clip.time())` 在字幕层覆盖
      显示，不写 `sub_tracks`、不落盘；`realtime_config` 按翻译服务优先级选路。
    - 若要真正「边播边出」，还需把 `speech::translate` 改成按播放时钟流式送帧。
-4. **PCM 播放接线（待做）**：
-   - 播放页用 `PcmPlayer` 输出自解码音频、平台 `Player` 静音保留画面；按播放进度/暂停/跳转
-     同步，音量/静音同步，解码不可用时回退平台音频；
-   - 音效设置变更时重建 `EqChain` 并 `PcmPlayer::set_eq`，`audio_pcm_available()` 改读
-     自解码会话是否就绪，音效面板与音轨翻译入口随之开放。
+4. **PCM 播放接线（已落地）**：
+   - `src/pcm.rs` + `src/app/pcm.rs`：后台会话解码直连流（HTTP Range + `StreamDecoder`）或 HLS
+     分段（`EXTINF` 时长定位）→ `PcmPlayer` 出声；平台 `Player` 静音保留画面与时间轴。
+     进度/暂停/跳转（偏差 >500 ms 重定位）、音量/静音与均衡链同步；失败与倍速 ≠1x 回退
+     平台音频；`audio_pcm_available()` 读会话就绪状态。
+   - 覆盖：`pholix-decode` 的 `stream` 增量解码（含 seek 测试）与 `hls` `EXTINF` 时长测试；
+     `pcm` 模块 6 项（Range 定位/忽略 Range 退化、直连解码与跳转、HLS 选段、会话就绪/失败）；
+     app 侧 4 项（接管静音与面板解锁、失败回退不重试、倍速回退与恢复、直播/本地源跳过）。
+   - 仍未做：按播放时钟边播边出的流式转写（见上「仍缺」第 3 条）。
 
 ## 2. 系统级集成（后台播放、媒体会话、Android Auto、多音轨、DRM）
 
@@ -74,9 +89,9 @@
 |---|---|---|---|
 | iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **发布模板已落地**：`packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `Template` 复制该文件）；`rune-pkg ios run` 调试包 plist 仍由工具单独生成、未含该项（待工具侧同步）；真机待验 |
 | Android 后台播放 | 提供 `Player::set_background_playback`（仅音频播放器） | 仍需前台 `Service`（`mediaPlayback` 类型）+ 清单声明 | **需平台胶水**（Service 类 + Manifest），按 §1 禁止；本应用无前台 Service，降级为前台播放 |
-| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台，按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集。**仍缺封面字节**：应用只传 `MediaArtwork::url`，Apple/Android 不抓远程 URL，需补 `MediaArtwork::bytes`（Linux 只认 URL）；macOS/iOS 真机锁屏/控制中心交互待验 |
+| 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台，按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集。**封面字节已补**：复用 `covers` 下载管线（data URI 直接解码；仅 PNG/JPEG/WebP，≤16 MiB；失败按地址记 miss），Apple/Android 传 `MediaArtwork::Bytes`，Linux 用 URL，其余平台优先字节回退 URL；真机锁屏/控制中心交互待验 |
 | Android Auto | 无 | 需 Car App Service + 清单声明 | **需平台胶水** |
-| 多音轨切换 | **已提供**：`Player::audio_tracks()` / `active_audio_track()` / `select_audio_track(id)`（macOS/iOS/Windows/Linux/Android；Web 返回空） | — | **上游已解除**；应用尚未接入切换入口与状态（待做） |
+| 多音轨切换 | **已提供**：`Player::audio_tracks()` / `active_audio_track()` / `select_audio_track(id)`（macOS/iOS/Windows/Linux/Android；Web 返回空） | — | **已落地**：播放页 `player-audio-track` chip（`player.audio_track_n(_named)`，显示「序号/总数[ · 轨名]」）与遥控菜单「画面与声音」组循环调用 `select_audio_track`；不足两条轨不显示入口，Web 无接口自然降级默认音轨；真机多音轨片源手测待验 |
 | DRM | 无 | 需 Widevine/PlayReady SDK | **上游阻塞** |
 
 ### 结论与降级路径
@@ -84,12 +99,14 @@
 - 能力矩阵见 `docs/platform-matrix.md`：每格写「现状 / 原因 / 降级 / 上游依赖」。
 - 系统媒体会话（`src/app/media_session.rs`）：统一走 `rune::media::MediaSession`，按可用性注册
   Play/Pause/Toggle/Stop/Next/Previous/SeekTo，按秒节流同步元数据与进度，系统命令（含快进/快退）
-  回传到播放器/剧集；离开播放页清空并释放会话。Apple/Android 的封面需传字节，Linux 用 URL。
+  回传到播放器/剧集；离开播放页清空并释放会话。封面字节经 `covers` 管线下载后传入
+  （Apple/Android 必须字节，Linux 只用 URL），下载失败回退 URL。
 - Android 后台播放：Rune 提供 `Player::set_background_playback` 供自带前台 `mediaPlayback`
   Service 的应用跨 `onStop` 保持音频；本应用没有前台 Service，仍以前台播放为降级路径。
 - iOS 后台音频：发布模板 `packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`；
   `rune-pkg ios run` 调试包的 plist 待工具侧同步。
-- 多音轨：Rune pin 已提供音轨枚举与切换接口，应用侧待接入播放页；Web 无接口时降级默认音轨。
+- 多音轨：Rune pin 已提供音轨枚举与切换接口，播放页与遥控菜单已接入；单轨或 Web 无接口时
+  隐藏入口、使用默认音轨。
 - 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听仍需前台服务宿主接口；
   Android Auto、DRM 保持不支持。
 

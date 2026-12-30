@@ -21,6 +21,7 @@ Linux、Web。硬约束（`scripts/arch-check.sh` 每次机检）：
 入口        src/lib.rs（桌面 run / wasm start / iOS view_app / Android android_main!）
 装配层      src/app.rs + src/app/*（AppState、分派、通道、视图装配）
             src/catalog.rs（站点用例编排）、src/speech.rs（自解码语音链路）、src/webparse.rs
+            src/pcm.rs（自解码 PCM 播放会话：直连流 / HLS 分段 → PcmPlayer，与平台播放器同步）
 页面层      features/*（每屏的纯视图；只读 AppState 的切片 + Theme）
 领域层      crates/pholix-*（22 个 crate，见 §3）
 运行时补丁  vendor/（rustpython-host_env 只改 cfg 不改行为；rune-android 是 Android 宿主 Kotlin 最小补丁，经 rune.toml 的 rune_kotlin_dir 覆盖）
@@ -105,12 +106,15 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 2. **自解码语音链路**（音频翻译输入侧）：播放地址 → `src/speech.rs` 解析 HLS 主/媒体列表 →
    直连字节或分段拼接 → `pholix-decode::decode_media`（TS 解复用 / 裸 ADTS 规范 / 容器解码）→
    16 kHz 单声道 → `pholix-audio::windows` 分窗 → `pholix-audio::realtime`（OpenAI 实时翻译）。
-3. **直播**：`pholix-live` 解析 M3U/TXT → EPG（XMLTV）→ 频道/节目双列表 → 播放。
-4. **插件**：`pholix-js`（rquickjs，含 `node:fs`/`node:zlib` 子集）与 `pholix-py`（rustpython 白名单）
+3. **自解码 PCM 播放**：起播源 → `src/pcm.rs`（直连 HTTP `StreamDecoder` / HLS 分段按 `EXTINF`
+   定位 → `PcmPlayer`，250 ms 环形缓冲 + `EqChain`）与平台 `rune::Player` 并行（画面/时间轴，
+   系统静音）；进度/暂停/跳转/音量/静音由 `src/app/pcm.rs` 每帧同步，失败或倍速 ≠1x 回退平台音频。
+4. **直播**：`pholix-live` 解析 M3U/TXT → EPG（XMLTV）→ 频道/节目双列表 → 播放。
+5. **插件**：`pholix-js`（rquickjs，含 `node:fs`/`node:zlib` 子集）与 `pholix-py`（rustpython 白名单）
    共用同一份 `fl`/`net`/`local` 语义；类式插件按 `Spider` 子类约定实例化。
-5. **遥控/投屏**：`pholix-server`（HTTP + `/proxy` + 上传 + 调试）→ `pholix-remote`（配对/动作/状态）
+6. **遥控/投屏**：`pholix-server`（HTTP + `/proxy` + 上传 + 调试）→ `pholix-remote`（配对/动作/状态）
    → `AppState` 应用动作；DLNA 由 `pholix-dlna` 提供搜索/控制/媒体代理。
-6. **网页解析**：`src/webparse.rs` + `pholix-webview`（wry 子视图，四平台同一 `cfg` 集合）。
+7. **网页解析**：`src/webparse.rs` + `pholix-webview`（wry 子视图，四平台同一 `cfg` 集合）。
 
 ## 6. 验证体系
 
@@ -174,3 +178,4 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | ~~D. 重复消除~~ **已完成** | `dup_ge_090` 10 → 4：store 列清单/写语句/历史查询、cast Web 桩、EPG 抓取、字体测试夹具均已收敛；余 4 组为跨域同名匹配与薄委托，保留 | `dryer` ≥0.90 只剩已解释的组 |
 | ~~E. 长片语音流式解码~~ **已完成** | `speech_windows` 逐段解码喂同一 `Windows`，内存上界＝「初始化段＋单段」 | `hls_segments_are_streamed_one_at_a_time`（逐段请求、顺序、不预取） |
 | ~~F. 音频翻译~~ **已完成（除真机手测）** | `speech::translate` 已串起「解码→24 kHz 分帧→会话→字幕」；播放页新增「音轨翻译」入口与 `Screen::VoiceSubtitle` 面板（目标语言三选一、状态、开始/停止），译文覆盖字幕层；服务按提供方路由取 OpenAI / 自定义 `wss://` | `translate` 回环 WS 端到端（`translate_streams_the_whole_clip_and_returns_captions`）+ 面板与字幕覆盖的 app 测试；带真实 key 的真机手测未做 |
+| ~~G. PCM 播放接线~~ **已完成** | `src/pcm.rs` + `src/app/pcm.rs`：直连 HTTP `StreamDecoder`（Range 定位）/ HLS 分段（`EXTINF` 时长）→ `PcmPlayer`（250 ms 环形缓冲 + `EqChain`）；平台播放器系统静音保留画面，进度/暂停/跳转/音量/静音同步；失败与倍速 ≠1x 回退平台音频；`audio_pcm_available()` 读会话就绪，音效面板与音轨翻译入口随之开放 | `pcm` 模块 6 项（Range/直连/HLS/会话）、app 侧 4 项（接管/回退/倍速/源过滤）+ 既有全量测试；真机试听与带 key 翻译手测未做 |
