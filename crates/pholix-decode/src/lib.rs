@@ -8,6 +8,7 @@ pub mod adts;
 pub mod container;
 pub mod hls;
 pub mod speech;
+pub mod stream;
 pub mod ts;
 
 /// 语音识别（转写/翻译）要求的采样率：16 kHz。
