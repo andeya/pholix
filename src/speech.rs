@@ -28,7 +28,7 @@ pub enum AudioSource {
     /// HLS 媒体列表：初始化段（fMP4 才有）与分段，按播放顺序。
     Segments {
         init: Option<String>,
-        segments: Vec<String>,
+        segments: Vec<hls::Segment>,
     },
 }
 
@@ -187,7 +187,7 @@ pub fn speech_windows(
 fn segmented_windows(
     client: &HttpClient,
     init: Option<String>,
-    segments: &[String],
+    segments: &[hls::Segment],
     headers: &[(String, String)],
 ) -> Result<Vec<SpeechWindow>, SpeechError> {
     let (windows, _duration) = segmented_windows_with_duration(client, init, segments, headers)?;
@@ -198,7 +198,7 @@ fn segmented_windows(
 fn segmented_windows_with_duration(
     client: &HttpClient,
     init: Option<String>,
-    segments: &[String],
+    segments: &[hls::Segment],
     headers: &[(String, String)],
 ) -> Result<(Vec<SpeechWindow>, u64), SpeechError> {
     let init_body = match init {
@@ -209,7 +209,7 @@ fn segmented_windows_with_duration(
     let mut speech_windows = Vec::new();
     let mut duration_ms = 0u64;
     for segment in segments {
-        let body = fetch(client, segment, headers)?.body;
+        let body = fetch(client, &segment.url, headers)?.body;
         if body.len() > MAX_SOURCE_BYTES {
             return Err(SpeechError::TooLarge);
         }
@@ -302,7 +302,7 @@ pub fn translate(
                 None => None,
             };
             for segment in segments {
-                let body = fetch(client, &segment, headers)?.body;
+                let body = fetch(client, &segment.url, headers)?.body;
                 let blob = match &init_body {
                     Some(init) => [init.as_slice(), body.as_slice()].concat(),
                     None => body,
@@ -854,8 +854,14 @@ seg-2.m4s
             "初始化段要按媒体列表的相对地址解析"
         );
         assert_eq!(
-            segments,
-            vec![site.url("/audio/seg-1.m4s"), site.url("/audio/seg-2.m4s")]
+            segments
+                .iter()
+                .map(|segment| (segment.url.as_str(), segment.duration_ms))
+                .collect::<Vec<_>>(),
+            vec![
+                (site.url("/audio/seg-1.m4s").as_str(), Some(4000)),
+                (site.url("/audio/seg-2.m4s").as_str(), Some(2000)),
+            ]
         );
         assert_eq!(
             site.requests(),
@@ -877,7 +883,13 @@ seg-2.m4s
             panic!("媒体列表应展开成分段");
         };
         assert_eq!(init, None);
-        assert_eq!(segments, vec![site.url("/seg-1.m4s")]);
+        assert_eq!(
+            segments,
+            vec![hls::Segment {
+                url: site.url("/seg-1.m4s"),
+                duration_ms: Some(4000),
+            }]
+        );
         assert_eq!(
             site.requests(),
             vec!["/list.m3u8"],

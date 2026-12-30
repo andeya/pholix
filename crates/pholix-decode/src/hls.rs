@@ -50,13 +50,22 @@ pub struct Variant {
     pub uri: String,
 }
 
+/// 媒体列表里的一个分段。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    /// 分段绝对地址。
+    pub url: String,
+    /// 前一条 `#EXTINF` 给出的时长（毫秒）；缺失或无法解析时为 `None`。
+    pub duration_ms: Option<u64>,
+}
+
 /// 媒体列表。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Media {
     /// `EXT-X-MAP` 的初始化段（fMP4 才需要）。
     pub init: Option<String>,
     /// 分段绝对地址，按播放顺序。
-    pub segments: Vec<String>,
+    pub segments: Vec<Segment>,
 }
 
 impl Playlist {
@@ -121,6 +130,7 @@ pub fn parse(text: &str, base: &Url) -> Result<Playlist, PlaylistError> {
     let mut media = Media::default();
     let mut pending_stream: Option<Variant> = None;
     let mut awaiting_variant_uri = false;
+    let mut pending_duration_ms: Option<u64> = None;
     for line in rest {
         if let Some(attributes) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let attrs = parse_attributes(attributes);
@@ -155,6 +165,15 @@ pub fn parse(text: &str, base: &Url) -> Result<Playlist, PlaylistError> {
             media.init = Some(resolve(base, uri)?);
             continue;
         }
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let seconds = rest.split(',').next().unwrap_or_default().trim();
+            pending_duration_ms = seconds
+                .parse::<f64>()
+                .ok()
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                .map(|seconds| (seconds * 1000.0).round() as u64);
+            continue;
+        }
         if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE") {
             return Err(PlaylistError::Unsupported);
         }
@@ -169,7 +188,10 @@ pub fn parse(text: &str, base: &Url) -> Result<Playlist, PlaylistError> {
             awaiting_variant_uri = false;
             continue;
         }
-        media.segments.push(resolve(base, line)?);
+        media.segments.push(Segment {
+            url: resolve(base, line)?,
+            duration_ms: pending_duration_ms.take(),
+        });
     }
     if !master.variants.is_empty() || !master.audio.is_empty() {
         if awaiting_variant_uri {
@@ -299,12 +321,39 @@ https://other.example.com/seg-2.m4s
             Some("https://cdn.example.com/vod/init.mp4")
         );
         assert_eq!(media.segments.len(), 3);
-        assert_eq!(media.segments[0], "https://cdn.example.com/vod/seg-1.m4s");
-        assert_eq!(media.segments[1], "https://other.example.com/seg-2.m4s");
         assert_eq!(
-            media.segments[2], "https://cdn.example.com/segments/seg-3.m4s?token=abc",
+            media.segments[0],
+            Segment {
+                url: "https://cdn.example.com/vod/seg-1.m4s".to_owned(),
+                duration_ms: Some(4000),
+            }
+        );
+        assert_eq!(media.segments[1].url, "https://other.example.com/seg-2.m4s");
+        assert_eq!(media.segments[1].duration_ms, Some(4000));
+        assert_eq!(
+            media.segments[2].url, "https://cdn.example.com/segments/seg-3.m4s?token=abc",
             "相对上级目录与查询串都要保留"
         );
+        assert_eq!(media.segments[2].duration_ms, Some(2000));
+    }
+
+    #[test]
+    fn segments_without_extinf_have_no_duration() {
+        let text = "\
+#EXTM3U
+seg-1.m4s
+#EXTINF:not-a-number,
+seg-2.m4s
+#EXTINF:3.5,
+seg-3.m4s
+";
+        let playlist = parse(text, &base()).unwrap();
+        let Playlist::Media(media) = playlist else {
+            panic!("应解析成媒体列表");
+        };
+        assert_eq!(media.segments[0].duration_ms, None);
+        assert_eq!(media.segments[1].duration_ms, None);
+        assert_eq!(media.segments[2].duration_ms, Some(3500));
     }
 
     #[test]
