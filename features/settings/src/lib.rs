@@ -827,6 +827,20 @@ fn page_label(page: SettingsPage) -> &'static str {
         SettingsPage::About => pholix_ui::t!("settings.group_about"),
     }
 }
+
+/// 设置一级分组的前置矢量图标。
+fn page_icon(page: SettingsPage, pal: pholix_ui::tv::Palette) -> El {
+    let color = pal.ink_muted;
+    match page {
+        SettingsPage::Main => pholix_ui::icons::sliders(18.0, color),
+        SettingsPage::Playback => pholix_ui::icons::play_circle(18.0, color),
+        SettingsPage::Subtitles => pholix_ui::icons::captions(18.0, color),
+        SettingsPage::Sources => pholix_ui::icons::folder(18.0, color),
+        SettingsPage::Live => pholix_ui::icons::live(18.0, color),
+        SettingsPage::Data => pholix_ui::icons::stack(18.0, color),
+        SettingsPage::About => pholix_ui::icons::sliders(18.0, color),
+    }
+}
 const SUBTITLE_SIZES: [u8; 5] = [80, 100, 125, 150, 175];
 const SUBTITLE_BOTTOMS: [u8; 5] = [20, 32, 44, 60, 76];
 const HOLD_SPEEDS: [f32; 7] = [2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
@@ -1991,7 +2005,7 @@ impl SettingsState {
             ),
         ];
         let selected = self.cursor_row();
-        let mut body = col().w_full().gap(2.0);
+        let mut group_rows = Vec::new();
         for &row in rows_of(self.page) {
             let (name, value) = &rows[row];
             let (value, tone) = if self.confirms(row) {
@@ -2004,7 +2018,7 @@ impl SettingsState {
             } else {
                 (value.clone(), pholix_ui::RowTone::Normal)
             };
-            body = body.child(pholix_ui::setting_row_toned(
+            group_rows.push(pholix_ui::setting_row_toned(
                 name,
                 &value,
                 selected == Some(row),
@@ -2014,32 +2028,51 @@ impl SettingsState {
                 pholix_ui::Tap::Settings(row),
             ));
         }
+        let mut body = col()
+            .w_full()
+            .max_w(760.0)
+            .gap(16.0)
+            .child(pholix_ui::card_group(
+                &format!("settings-rows-{}", page_label(self.page)),
+                group_rows,
+                theme,
+            ));
         body = body.child(self.footer(theme));
         pholix_ui::page(page_label(self.page), theme, body)
     }
 
     /// 一级设置：六个分组入口（播放偏好 / 字幕与弹幕 / 内容源 / 直播 / 数据与备份 / 外观与通用）。
     fn main_view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
         let selected = self.cursor.selected();
-        let mut body = col().w_full().gap(8.0);
-        for (index, page) in MAIN_PAGES.into_iter().enumerate() {
-            body = body.child(pholix_ui::setting_row(
-                page_label(page),
-                "›",
-                selected == Some(index),
-                format!("settings-group-{index}"),
-                theme,
-                pholix_ui::Tap::SettingsGroup(index),
-            ));
-        }
+        let rows = MAIN_PAGES
+            .into_iter()
+            .enumerate()
+            .map(|(index, page)| {
+                pholix_ui::setting_row_icon(
+                    page_label(page),
+                    "",
+                    page_icon(page, pal),
+                    selected == Some(index),
+                    pholix_ui::RowTone::Normal,
+                    format!("settings-group-{index}"),
+                    theme,
+                    pholix_ui::Tap::SettingsGroup(index),
+                )
+            })
+            .collect();
+        let mut body = col()
+            .w_full()
+            .max_w(760.0)
+            .gap(16.0)
+            .child(pholix_ui::card_group("settings-groups", rows, theme));
         if pholix_ui::responsive::show_shortcuts() {
-            let pal = theme.tv();
             body = body.child(
                 text(pholix_ui::t!("settings.help"))
                     .key("settings-help")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::label_style())
+                    .font(pholix_ui::tv::caption_style())
                     .color(pal.ink_faint),
             );
         }
@@ -2050,7 +2083,7 @@ impl SettingsState {
     /// 页脚：一次性提示（备份结果、默认字体等）。
     fn footer(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
-        let mut footer = col().w_full().gap(6.0);
+        let mut footer = col().w_full().gap(8.0);
         if !self.note.is_empty() {
             footer = footer.child(
                 text(self.note.clone())
@@ -2329,14 +2362,7 @@ impl SubtitleServicesState {
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
         let index = self.cursor.index();
-        let mut body = col().w_full().gap(2.0).child(
-            text(pholix_ui::t!("settings.subtitle_sites_help"))
-                .key("subtitle-services-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::badge_style())
-                .color(pal.ink_muted),
-        );
+        let mut service_rows = Vec::new();
         for (row, service) in pholix_subtitle::service::Service::ORDERED
             .into_iter()
             .enumerate()
@@ -2349,7 +2375,7 @@ impl SubtitleServicesState {
                 pholix_ui::t!("settings.subtitle_site_needs_token")
             };
             let label = format!("{}    {status}", service.label());
-            body = body.child(pholix_ui::tap_row(
+            service_rows.push(pholix_ui::tap_row(
                 &label,
                 row == index,
                 format!("subtitle-service-{row}"),
@@ -2357,6 +2383,23 @@ impl SubtitleServicesState {
                 pholix_ui::Tap::SubtitleService(row),
             ));
         }
+        let mut body = col()
+            .w_full()
+            .max_w(760.0)
+            .gap(16.0)
+            .child(
+                text(pholix_ui::t!("settings.subtitle_sites_help"))
+                    .key("subtitle-services-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
+            )
+            .child(pholix_ui::card_group(
+                "subtitle-services-list",
+                service_rows,
+                theme,
+            ));
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
                 text(pholix_ui::t!("settings.subtitle_sites_footer"))
@@ -2470,26 +2513,28 @@ impl SubtitleKeysState {
             pholix_ui::t!("settings.subtitle_key_subsource"),
             pholix_ui::t!("settings.subtitle_key_assrt"),
         ];
-        let mut body = col().w_full().gap(8.0);
+        let mut body = col().w_full().max_w(760.0).gap(16.0);
         body = body.child(
             text(pholix_ui::t!("settings.subtitle_keys_help"))
                 .key("keys-help")
                 .w_full()
                 .wrap()
-                .font(pholix_ui::tv::badge_style())
+                .font(pholix_ui::tv::caption_style())
                 .color(pal.ink_muted),
         );
         for (index, label) in labels.into_iter().enumerate() {
+            let focused = index == self.focus;
             body = body.child(
                 text(label)
                     .key(format!("keys-label-{index}"))
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::group_style())
+                    .color(if focused { pal.ink } else { pal.ink_muted }),
             );
             body = body.child(pholix_ui::field_box_state(
-                text_input(&self.edits[index], pholix_ui::tv::caption_style().lh(24.0))
+                text_input(&self.edits[index], pholix_ui::tv::body_style().lh(24.0))
                     .key(format!("keys-field-{index}"))
                     .w_full()
+                    .label(label)
                     .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| {
                         access(root).map(|state| &mut state.edits[index])
@@ -2509,7 +2554,7 @@ impl SubtitleKeysState {
                 index == self.focus,
             ));
         }
-        body = body.child(row().w_full().gap(8.0).child(pholix_ui::tap_button(
+        body = body.child(row().w_full().gap(12.0).child(pholix_ui::tap_button(
             pholix_ui::t!("settings.save"),
             "keys-save".to_owned(),
             theme,
@@ -2521,8 +2566,8 @@ impl SubtitleKeysState {
                     .key("keys-footer")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::caption_style())
+                    .color(pal.ink_faint),
             );
         }
         pholix_ui::page(pholix_ui::t!("settings.subtitle_keys"), theme, body)
@@ -2689,18 +2734,11 @@ impl TranslationServicesState {
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
         let index = self.cursor.index();
-        let mut body = col().w_full().gap(2.0).child(
-            text(pholix_ui::t!("settings.translation_services_help"))
-                .key("translation-services-help")
-                .w_full()
-                .wrap()
-                .font(pholix_ui::tv::badge_style())
-                .color(pal.ink_muted),
-        );
+        let mut service_rows = Vec::new();
         for (row, service) in self.ordered_services().into_iter().enumerate() {
             let status = self.service_status(service);
             let label = format!("{}    {status}", translation_service_label(service));
-            body = body.child(pholix_ui::tap_row(
+            service_rows.push(pholix_ui::tap_row(
                 &label,
                 row == index,
                 format!("translation-service-{row}"),
@@ -2708,6 +2746,23 @@ impl TranslationServicesState {
                 pholix_ui::Tap::TranslationService(row),
             ));
         }
+        let mut body = col()
+            .w_full()
+            .max_w(760.0)
+            .gap(16.0)
+            .child(
+                text(pholix_ui::t!("settings.translation_services_help"))
+                    .key("translation-services-help")
+                    .w_full()
+                    .wrap()
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
+            )
+            .child(pholix_ui::card_group(
+                "translation-services-list",
+                service_rows,
+                theme,
+            ));
         if self.sorting {
             body = body.child(
                 text(pholix_ui::t!("settings.translation_services_sorting"))
@@ -2900,7 +2955,7 @@ impl ChatGptAccountState {
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
-        let mut body = col().w_full().gap(2.0).child(
+        let mut body = col().w_full().max_w(760.0).gap(16.0).child(
             text(pholix_ui::t!("settings.chatgpt_help"))
                 .key("chatgpt-account-help")
                 .font(pholix_ui::tv::badge_style())
@@ -2932,14 +2987,26 @@ impl ChatGptAccountState {
                     .color(pal.ink_muted),
             );
         }
-        for (index, (_, label)) in self.profiles.iter().enumerate() {
-            let selected = self.active.as_deref() == Some(label.as_str());
-            body = body.child(pholix_ui::tap_row(
-                label,
-                selected,
-                format!("chatgpt-profile-{index}"),
+        let profile_rows: Vec<El> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(index, (_, label))| {
+                let selected = self.active.as_deref() == Some(label.as_str());
+                pholix_ui::tap_row(
+                    label,
+                    selected,
+                    format!("chatgpt-profile-{index}"),
+                    theme,
+                    pholix_ui::Tap::ChatGptProfile(index),
+                )
+            })
+            .collect();
+        if !profile_rows.is_empty() {
+            body = body.child(pholix_ui::card_group(
+                "chatgpt-profiles",
+                profile_rows,
                 theme,
-                pholix_ui::Tap::ChatGptProfile(index),
             ));
         }
         let mut actions = row().gap(8.0);
@@ -3254,24 +3321,27 @@ impl TranslationServiceEditState {
             .map_or(pholix_ui::t!("settings.translation_edit_empty"), |field| {
                 field.help.as_str()
             });
-        let mut body = col().w_full().gap(8.0).child(
+        let mut body = col().w_full().max_w(760.0).gap(16.0).child(
             text(help.to_owned())
                 .key("translation-edit-help")
-                .font(pholix_ui::tv::badge_style())
+                .w_full()
+                .wrap()
+                .font(pholix_ui::tv::caption_style())
                 .color(pal.ink_muted),
         );
         for (index, field) in self.fields.iter().enumerate() {
-            let marker = if index == self.focus { "▶ " } else { "  " };
+            let focused = index == self.focus;
             body = body.child(
-                text(format!("{marker}{}", field.label))
+                text(field.label)
                     .key(format!("translation-label-{index}"))
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::group_style())
+                    .color(if focused { pal.ink } else { pal.ink_muted }),
             );
-            body = body.child(pholix_ui::field_box(
-                text_input(&field.edit, pholix_ui::tv::caption_style().lh(24.0))
+            body = body.child(pholix_ui::field_box_state(
+                text_input(&field.edit, pholix_ui::tv::body_style().lh(24.0))
                     .key(field.key)
                     .w_full()
+                    .label(field.label.to_owned())
                     .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| {
                         access(root).map(|state| &mut state.fields[index].edit)
@@ -3288,6 +3358,7 @@ impl TranslationServiceEditState {
                         }
                     }),
                 theme,
+                focused,
             ));
         }
         if !self.fields.is_empty() {
@@ -3335,19 +3406,29 @@ impl TranslationServiceEditState {
                         .font(pholix_ui::tv::badge_style())
                         .color(pal.ink_muted),
                 );
-                for (index, model) in self.models.iter().enumerate() {
-                    let selected = self.model() == *model;
-                    body = body.child(pholix_ui::tap_row(
-                        model,
-                        selected,
-                        format!("translation-model-{index}"),
-                        theme,
-                        pholix_ui::Tap::TranslationModel(index),
-                    ));
-                }
+                let model_rows: Vec<El> = self
+                    .models
+                    .iter()
+                    .enumerate()
+                    .map(|(index, model)| {
+                        let selected = self.model() == *model;
+                        pholix_ui::tap_row(
+                            model,
+                            selected,
+                            format!("translation-model-{index}"),
+                            theme,
+                            pholix_ui::Tap::TranslationModel(index),
+                        )
+                    })
+                    .collect();
+                body = body.child(pholix_ui::card_group(
+                    "translation-models",
+                    model_rows,
+                    theme,
+                ));
             }
         }
-        body = body.child(row().w_full().gap(8.0).child(pholix_ui::tap_button(
+        body = body.child(row().w_full().gap(12.0).child(pholix_ui::tap_button(
             pholix_ui::t!("settings.save"),
             "translation-save".to_owned(),
             theme,
@@ -3357,8 +3438,8 @@ impl TranslationServiceEditState {
             body = body.child(
                 text(pholix_ui::t!("settings.translation_edit_footer"))
                     .key("translation-edit-footer")
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::caption_style())
+                    .color(pal.ink_faint),
             );
         }
         pholix_ui::page(
@@ -3472,19 +3553,21 @@ impl TextSettingState {
         let (title, key, help, footer) = self.copy();
         let mut body = col()
             .w_full()
-            .gap(8.0)
+            .max_w(760.0)
+            .gap(16.0)
             .child(
                 text(help)
                     .key(format!("{key}-help"))
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::badge_style())
+                    .font(pholix_ui::tv::caption_style())
                     .color(pal.ink_muted),
             )
-            .child(pholix_ui::field_box(
-                text_input(&self.edit, pholix_ui::tv::caption_style().lh(24.0))
+            .child(pholix_ui::field_box_state(
+                text_input(&self.edit, pholix_ui::tv::body_style().lh(24.0))
                     .key(format!("{key}-field"))
                     .w_full()
+                    .label(title.to_owned())
                     .color(pal.ink)
                     .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.edit))
                     .on_input_key(move |root: &mut S, event: &KeyEvent, _tx: &mut Tx| {
@@ -3498,9 +3581,10 @@ impl TextSettingState {
                         false
                     }),
                 theme,
+                true,
             ))
             .child({
-                let mut actions = row().w_full().gap(8.0).child(pholix_ui::tap_button(
+                let mut actions = row().w_full().gap(12.0).child(pholix_ui::tap_button(
                     pholix_ui::t!("settings.save"),
                     format!("{key}-save"),
                     theme,
@@ -3521,8 +3605,8 @@ impl TextSettingState {
             body = body.child(
                 text(footer)
                     .key(format!("{key}-footer"))
-                    .font(pholix_ui::tv::badge_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::caption_style())
+                    .color(pal.ink_faint),
             );
         }
         pholix_ui::page(title, theme, body)

@@ -66,7 +66,7 @@ pub fn subtitle(props: &PlayerSubtitle<'_>) -> El {
     }
     let content = if props.background {
         el().key("player-subtitle-bg")
-            .px(10.0)
+            .px(12.0)
             .py(4.0)
             .radius(6.0)
             .fill(Color::BLACK.alpha(0.62))

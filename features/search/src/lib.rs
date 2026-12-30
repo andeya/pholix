@@ -5,7 +5,7 @@
 
 use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{Align, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
 /// 关键词上限：20 个字符（`length() > 19` 拒绝继续输入）。
 const MAX_KEYWORD_CHARS: usize = 20;
@@ -426,17 +426,20 @@ impl SearchState {
         let submit = el()
             .key("search-submit")
             .h(36.0)
-            .px(14.0)
-            .radius(pholix_ui::tv::RADIUS_PILL)
-            .fill(pal.fill_focus)
-            .border(1.0, pal.stroke_soft)
+            .px(16.0)
+            .radius(pholix_ui::tv::RADIUS_ITEM)
+            .hit_slop(pholix_ui::tv::touch_slop(36.0))
+            .fill(pal.primary)
+            .hover(rune::Color::WHITE.alpha(0.14))
+            .press(rune::Color::BLACK.alpha(0.12))
+            .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
             .center()
             .role("button")
             .label(pholix_ui::t!("search.title"))
             .child(
                 text(pholix_ui::t!("search.title"))
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink)
+                    .font(rune::TextStyle::new(14.0, 700.0))
+                    .color(pal.on_primary)
                     .max_lines(1),
             )
             .on_press(move |root: &mut S, tx: &mut Tx| {
@@ -448,13 +451,17 @@ impl SearchState {
         let search_bar = row()
             .key("search-bar")
             .w_full()
-            .h(48.0)
+            .max_w(760.0)
+            .h(52.0)
             .px(16.0)
-            .gap(8.0)
+            .gap(12.0)
             .items_center()
-            .radius(pholix_ui::tv::RADIUS_PILL)
+            .radius(pholix_ui::tv::RADIUS_CARD)
+            .continuous_corners()
             .fill(pal.fill_normal)
-            .border(1.0, pal.stroke_soft)
+            .hover(pal.fill_hover)
+            .border(1.0, pal.stroke_control)
+            .child(pholix_ui::icons::search(18.0, pal.ink_muted))
             .child(field)
             .child(submit);
         let results = self.results_view::<S>(theme, access);
@@ -519,7 +526,12 @@ impl SearchState {
         text_input(&self.input, style)
             .key("search-input")
             .single_line()
+            // 输入框撑到 44pt 触控高度后，提示文案/光标/选区的垂直位置由 align_y 居中，
+            // 否则默认顶对齐会让占位文案明显偏上。
+            .align_y(Align::Center)
+            .min_h(pholix_ui::tv::TOUCH_MIN)
             .grow(1.0)
+            .label(pholix_ui::t!("search.placeholder"))
             .color(pal.ink)
             .placeholder(pholix_ui::t!("search.placeholder"), pal.ink_faint)
             .on_edit_opt(move |root: &mut S| access(root).map(|state| &mut state.input))
@@ -824,7 +836,7 @@ impl SearchState {
             .w_full()
             .gap(8.0)
             .child(controls)
-            .child(pholix_ui::grid_of(keys, 8, 4.0))
+            .child(pholix_ui::grid_of(keys, 8, 8.0))
     }
 }
 
@@ -833,15 +845,20 @@ fn search_chip(label: &str, key: String, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     el().key(key)
         .h(36.0)
-        .px(14.0)
+        .px(16.0)
         .radius(pholix_ui::tv::RADIUS_PILL)
+        .hit_slop(pholix_ui::tv::touch_slop(36.0))
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
+        .press(pal.fill_active)
+        .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
+        .border(1.0, pal.stroke_control)
         .center()
+        .role("button")
+        .label(label.to_owned())
         .child(
             text(label.to_owned())
-                .font(pholix_ui::tv::body_style())
+                .font(pholix_ui::tv::label_style())
                 .color(pal.ink)
                 .max_lines(1),
         )
@@ -857,14 +874,17 @@ fn search_key<S: 'static>(
 ) -> El {
     let pal = theme.tv();
     el().key(key)
-        .h(34.0)
+        .h(36.0)
         .min_w(34.0)
         .px(if label.chars().count() > 1 { 8.0 } else { 0.0 })
         .radius(pholix_ui::tv::RADIUS_ITEM)
+        .hit_slop(pholix_ui::tv::touch_slop(36.0))
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
+        .border(1.0, pal.stroke_control)
         .center()
+        .role("button")
+        .label(label.to_owned())
         .child(
             text(label.to_owned())
                 .font(pholix_ui::tv::body_style())

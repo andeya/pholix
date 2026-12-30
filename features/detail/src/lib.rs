@@ -305,24 +305,42 @@ impl DetailState {
             "detail.picker_episode_count",
             ("count", &flag.episodes.len())
         );
+        // 触发行的可见文案是线路名 + 来源 + 「共 N 集」，无障碍名称同步覆盖三者。
+        let trigger_source = self
+            .source_tag(index)
+            .unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
+        let trigger_label = format!("{} {trigger_source} {count}", flag.show_or_flag());
         view = view.child(
             row()
                 .key("detail-line-trigger")
                 .w_full()
-                .h(44.0)
+                .h(52.0)
                 .items_center()
-                .gap(10.0)
-                .px(12.0)
+                .gap(12.0)
+                .px(16.0)
                 .radius(pholix_ui::tv::RADIUS_CARD)
+                .continuous_corners()
                 .fill(if open {
-                    pal.fill_active
+                    pal.fill_focus
                 } else {
                     pal.fill_normal
                 })
                 .hover(pal.fill_hover)
-                .border(1.0, pal.stroke_soft)
+                .press_scale(pholix_ui::tv::PRESS_SCALE_SURFACE)
+                .border(
+                    if open {
+                        pholix_ui::tv::FOCUS_STROKE
+                    } else {
+                        1.0
+                    },
+                    if open {
+                        pal.stroke_focus
+                    } else {
+                        pal.stroke_control
+                    },
+                )
                 .role("button")
-                .label(self.flag_label(index))
+                .label(trigger_label)
                 .on_press(theme.press(pholix_ui::Tap::DetailLineMenu))
                 .child(
                     text(flag.show_or_flag().to_owned())
@@ -334,20 +352,16 @@ impl DetailState {
                 .child(el().grow(1.0).min_w(0.0))
                 .child(
                     text(count)
-                        .font(rune::TextStyle::new(13.0, 500.0))
+                        .font(rune::TextStyle::new(12.5, 500.0))
                         .color(pal.ink_muted)
                         .max_lines(1),
                 )
-                .child(
-                    text(if open { "▴" } else { "▾" }.to_owned())
-                        .font(rune::TextStyle::new(12.0, 600.0))
-                        .color(pal.ink_faint),
-                ),
+                .child(pholix_ui::icons::chevron_down(16.0, pal.ink_faint)),
         );
         if open {
             view = view.child(self.line_table_view(theme, pal).shadow(
-                6.0,
-                18.0,
+                pholix_ui::tv::SHADOW_POPOVER.0,
+                pholix_ui::tv::SHADOW_POPOVER.1,
                 Color::BLACK.alpha(if pal.dark { 0.45 } else { 0.16 }),
             ));
         }
@@ -361,7 +375,7 @@ impl DetailState {
         let mut table = table_frame("detail-flags", pal).child(
             row()
                 .w_full()
-                .h(30.0)
+                .h(32.0)
                 .items_center()
                 .fill(pal.fill_normal)
                 .border_sides([0.0, 0.0, 1.0, 0.0], table_line(pal))
@@ -438,18 +452,25 @@ impl DetailState {
                     label,
                     collapsed,
                 } => {
-                    let chevron = if collapsed { "▸" } else { "▾" };
+                    let chevron = if collapsed {
+                        pholix_ui::icons::chevron_right(14.0, pal.ink_faint)
+                    } else {
+                        pholix_ui::icons::chevron_down(14.0, pal.ink_faint)
+                    };
                     table = table.child(
                         row()
                             .key(format!("flag-group-{index}"))
                             .w_full()
-                            .h(30.0)
+                            .h(pholix_ui::tv::TOUCH_MIN)
                             .items_center()
                             .gap(8.0)
                             .px(12.0)
-                            .fill(pal.fill_normal)
+                            .continuous_corners()
+                            .radius(pholix_ui::tv::RADIUS_ITEM)
                             .hover(pal.fill_hover)
-                            .border_sides([0.0, 0.0, bottom, 0.0], table_line(pal))
+                            .press(pal.fill_active)
+                            .press_scale(pholix_ui::tv::PRESS_SCALE_SURFACE)
+                            .border_sides([0.0, 0.0, bottom, 0.0], pal.hairline)
                             .role("button")
                             .label(label.clone())
                             .on_press(theme.press(pholix_ui::Tap::LineGroup(index)))
@@ -458,14 +479,10 @@ impl DetailState {
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .max_lines(1)
-                                    .font(rune::TextStyle::new(12.0, 600.0))
+                                    .font(rune::TextStyle::new(14.0, 600.0))
                                     .color(pal.ink_muted),
                             )
-                            .child(
-                                text(chevron.to_owned())
-                                    .font(rune::TextStyle::new(12.0, 600.0))
-                                    .color(pal.ink_faint),
-                            ),
+                            .child(chevron),
                     );
                 }
                 Entry::Line { index } => {
@@ -490,7 +507,8 @@ impl DetailState {
         let selected = Some(index) == self.flag_cursor.selected();
         let ink = if selected { pal.on_primary } else { pal.ink };
         let muted = if selected {
-            pal.on_primary.alpha(0.78)
+            // 主色底上的次要文字也要 ≥4.5:1（浅色主色 #4050e0 上 0.88 实测 5.1:1）。
+            pal.on_primary.alpha(0.88)
         } else {
             pal.ink_muted
         };
@@ -506,12 +524,16 @@ impl DetailState {
             pal.fill_hover
         };
         let line_name = flag.show_or_flag().to_owned();
+        let source_label = self
+            .source_tag(index)
+            .unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
+        let row_label = format!("{line_name} {source_label} {}", flag.episodes.len());
         let cell = |grow: f32, divider: bool| {
             let borders = [0.0, 0.0, 0.0, if divider { 1.0 } else { 0.0 }];
             row()
                 .grow(grow)
                 .min_w(0.0)
-                .h(38.0)
+                .h(pholix_ui::tv::TOUCH_MIN)
                 .items_center()
                 .px(12.0)
                 .border_sides(borders, table_line(pal))
@@ -519,13 +541,13 @@ impl DetailState {
         row()
             .key(format!("flag-{index}"))
             .w_full()
-            .h(38.0)
+            .h(pholix_ui::tv::TOUCH_MIN)
             .items_center()
             .fill(row_fill)
             .hover(row_hover)
             .border_sides([0.0, 0.0, bottom, 0.0], table_line(pal))
             .role("button")
-            .label(self.flag_label(index))
+            .label(row_label)
             .on_press(theme.press(pholix_ui::Tap::Flag(index)))
             .child(
                 cell(1.6, false).child(
@@ -534,7 +556,7 @@ impl DetailState {
                         .min_w(0.0)
                         .max_lines(1)
                         .font(rune::TextStyle::new(
-                            13.0,
+                            14.0,
                             if selected { 700.0 } else { 500.0 },
                         ))
                         .color(ink),
@@ -542,14 +564,14 @@ impl DetailState {
             )
             .child(
                 cell(1.4, true)
-                    .px(10.0)
+                    .px(12.0)
                     .child(self.source_pill(index, selected, false, pal)),
             )
             .child(
                 cell(0.6, true).justify_end().child(
                     text(flag.episodes.len().to_string())
                         .max_lines(1)
-                        .font(rune::TextStyle::new(13.0, 500.0))
+                        .font(rune::TextStyle::new(12.5, 500.0))
                         .color(muted),
                 ),
             )
@@ -569,7 +591,8 @@ impl DetailState {
         let known = tag.is_some();
         let label = tag.unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
         let fill = if selected {
-            pal.on_primary.alpha(0.16)
+            // 选中行已铺主色，胶囊用中性加浓层：浅色压暗、深色提亮，两种外观都保住文字对比度。
+            pal.fill_active
         } else if raised {
             pal.fill_active
         } else {
@@ -588,14 +611,14 @@ impl DetailState {
             format!("flag-source-{index}")
         };
         el().key(key)
-            .h(22.0)
+            .h(24.0)
             .px(8.0)
             .radius(pholix_ui::tv::RADIUS_PILL)
             .fill(fill)
             .center()
             .child(
                 text(label)
-                    .font(rune::TextStyle::new(12.0, 500.0))
+                    .font(rune::TextStyle::new(12.5, 500.0))
                     .color(ink)
                     .max_lines(1),
             )
@@ -995,7 +1018,7 @@ impl DetailState {
             .max_h(sheet_max_h)
             .gap(12.0)
             .px(pad)
-            .pt(10.0)
+            .pt(12.0)
             .pb(pad)
             .radius(pholix_ui::tv::RADIUS_SHEET)
             .fill(pal.sheet)
@@ -1041,9 +1064,10 @@ impl DetailState {
             .key("picker-body")
             .w_full()
             .max_h(body_max_h)
-            .gap(10.0)
+            .gap(12.0)
             .scroll(rune::ScrollSpec::default());
-        let row_height = if compact { 38.0 } else { 34.0 };
+        // 选集/范围格统一 44pt 行高：整行都是可点目标，不用相邻重叠的热区扩展。
+        let row_height = pholix_ui::tv::TOUCH_MIN;
         match kind {
             PickerKind::Flag => {
                 if self.flags.is_empty() {
@@ -1079,7 +1103,7 @@ impl DetailState {
                                 "picker-ranges",
                                 cells,
                                 range_columns(),
-                                30.0,
+                                pholix_ui::tv::TOUCH_MIN,
                                 12.0,
                                 theme,
                                 pal,
@@ -1177,7 +1201,7 @@ impl DetailState {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-        let mut info = col().gap(8.0).child(
+        let mut info = col().gap(12.0).child(
             text(title)
                 .key("page-title")
                 .w_full()
@@ -1185,10 +1209,38 @@ impl DetailState {
                 .font(pholix_ui::tv::title_style())
                 .color(pal.ink),
         );
+        if !meta.is_empty() {
+            info = info.child(
+                text(meta)
+                    .key("detail-meta")
+                    .w_full()
+                    .wrap()
+                    .font(rune::TextStyle::new(12.5, 500.0))
+                    .color(pal.ink_muted),
+            );
+        }
+        if !self.vod.vod_remarks.is_empty() {
+            info = info.child(
+                row().w_full().items_center().child(
+                    el().h(24.0)
+                        .px(12.0)
+                        .radius(pholix_ui::tv::RADIUS_XS)
+                        .fill(pal.fill_focus)
+                        .center()
+                        .child(
+                            text(self.vod.vod_remarks.clone())
+                                .key("detail-remark")
+                                .font(rune::TextStyle::new(12.5, 600.0))
+                                .color(pal.ink)
+                                .max_lines(1),
+                        ),
+                ),
+            );
+        }
         let playable = self
             .selected_flag()
             .is_some_and(|flag| !flag.episodes.is_empty());
-        // 动作行：一个实心主 CTA（播放当前剧集）+ 次要动作（收藏/简介）。
+        // 动作行：一个实心主 CTA（播放当前剧集）+ 次要动作（收藏）。
         let favorite_label = if self.favorite {
             pholix_ui::t!("detail.favorite_on")
         } else {
@@ -1200,30 +1252,69 @@ impl DetailState {
         } else {
             pholix_ui::t!("detail.play_now")
         };
-        let mut actions = row().w_full().gap(8.0);
+        let mut actions = row().w_full().gap(12.0);
         if playable {
-            actions = actions.child(pholix_ui::tap_button_primary(
-                play_label,
-                "detail-play-action".to_owned(),
-                theme,
-                pholix_ui::Tap::Episode(self.episode_cursor.selected().unwrap_or(0)),
-            ));
+            actions = actions.child(
+                el().key("detail-play-action")
+                    .h(44.0)
+                    .px(24.0)
+                    .radius(pholix_ui::tv::RADIUS_PILL)
+                    .fill(pal.primary)
+                    .hover(rune::Color::WHITE.alpha(0.14))
+                    .press(rune::Color::BLACK.alpha(0.12))
+                    .hover_brightness(1.05)
+                    .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
+                    .shadow(
+                        pholix_ui::tv::SHADOW_POPOVER.0,
+                        pholix_ui::tv::SHADOW_POPOVER.1,
+                        pal.primary.alpha(if pal.dark { 0.22 } else { 0.16 }),
+                    )
+                    .gap(8.0)
+                    .items_center()
+                    .center()
+                    .role("button")
+                    .label(play_label)
+                    .child(pholix_ui::icons::play_at(17.0, pal.on_primary))
+                    .child(
+                        text(play_label)
+                            .font(rune::TextStyle::new(14.0, 700.0))
+                            .color(pal.on_primary)
+                            .max_lines(1),
+                    )
+                    .on_press(theme.press(pholix_ui::Tap::Episode(
+                        self.episode_cursor.selected().unwrap_or(0),
+                    ))),
+            );
         }
         actions = actions.child(
             el().key("detail-favorite")
-                .h(40.0)
+                .h(44.0)
                 .px(16.0)
                 .radius(pholix_ui::tv::RADIUS_PILL)
                 .fill(pal.fill_normal)
                 .hover(pal.fill_hover)
-                .border(1.0, pal.stroke_soft)
+                .press(pal.fill_active)
+                .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
+                .border(1.0, pal.stroke_control)
+                .gap(8.0)
+                .items_center()
                 .center()
                 .role("button")
                 .label(favorite_label)
+                .child(pholix_ui::icons::star_at(
+                    self.favorite,
+                    if self.favorite {
+                        pal.primary
+                    } else {
+                        pal.ink_muted
+                    },
+                    17.0,
+                ))
                 .child(
                     text(favorite_label)
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink),
+                        .font(rune::TextStyle::new(14.0, 500.0))
+                        .color(pal.ink)
+                        .max_lines(1),
                 )
                 .on_press(theme.press(pholix_ui::Tap::DetailFavorite)),
         );
@@ -1244,27 +1335,7 @@ impl DetailState {
                     .key("detail-resume-note")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
-            );
-        }
-        if !self.vod.vod_remarks.is_empty() {
-            info = info.child(
-                text(self.vod.vod_remarks.clone())
-                    .key("detail-remark")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
-                    .color(pal.ink_muted),
-            );
-        }
-        if !meta.is_empty() {
-            info = info.child(
-                text(meta)
-                    .key("detail-meta")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::body_style())
+                    .font(rune::TextStyle::new(12.5, 500.0))
                     .color(pal.ink_muted),
             );
         }
@@ -1286,7 +1357,7 @@ impl DetailState {
                     .key("detail-people")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::body_style())
+                    .font(pholix_ui::tv::label_style())
                     .color(pal.ink_muted),
             );
         }
@@ -1301,87 +1372,115 @@ impl DetailState {
                     .key("detail-plot")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::label_style())
+                    .font(pholix_ui::tv::label_style().lh(22.0))
                     .color(pal.ink_muted),
             );
             // 简介开关是次级文字操作，跟在简介下方；不与「播放/收藏」挤在同一排主操作里。
             info = info.child(
                 el().key("detail-plot-toggle")
-                    .h(28.0)
-                    .px(4.0)
+                    .h(32.0)
                     .radius(pholix_ui::tv::RADIUS_ITEM)
+                    .hit_slop(pholix_ui::tv::touch_slop(32.0))
                     .role("button")
+                    .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
                     .child(
                         text(if self.plot_expanded {
                             pholix_ui::t!("detail.plot_collapse")
                         } else {
                             pholix_ui::t!("detail.plot_expand")
                         })
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink_muted),
+                        .font(rune::TextStyle::new(14.0, 600.0))
+                        .color(pal.primary),
                     )
                     .on_press(theme.press(pholix_ui::Tap::DetailPlotToggle)),
             );
         }
-        // 左上 16:9 预览（点击播放当前选中剧集）。
+        // 主视觉：桌面/平板用 3:4 海报卡；手机竖屏用 16:9 舞台，点按播放当前选中剧集。
         let compact = pholix_ui::responsive::current().uses_bottom_nav();
-        let stage_width = if compact {
-            rune::memo::window_size().map_or(358.0, |(width, _)| {
+        let (stage_width, stage_height) = if compact {
+            let width = rune::memo::window_size().map_or(358.0, |(width, _)| {
                 (width - 2.0 * pholix_ui::tv::PAGE_PAD_COMPACT).max(160.0)
-            })
+            });
+            (width, width * 9.0 / 16.0)
         } else {
-            400.0
+            (204.0, 272.0)
         };
-        let stage_height = stage_width * 9.0 / 16.0;
+        let poster_radius = pholix_ui::tv::RADIUS_CARD;
         let mut preview = el()
             .key("detail-preview")
             .w(stage_width)
             .h(stage_height)
-            .radius(pholix_ui::tv::RADIUS_CARD)
+            .radius(poster_radius)
+            .continuous_corners()
+            .clip_rounded(poster_radius)
             .fill(pal.fill_normal)
+            .shadow(
+                pholix_ui::tv::SHADOW_HERO.0,
+                pholix_ui::tv::SHADOW_HERO.1,
+                pal.shadow,
+            )
+            .border(1.0, pal.stroke_control)
             .role("button")
-            .label(pholix_ui::t!("detail.play"));
+            .label(pholix_ui::t!("detail.play"))
+            .help(pholix_ui::t!("detail.play"));
         if playable {
             preview = preview.on_press(theme.press(pholix_ui::Tap::Episode(
                 self.episode_cursor.selected().unwrap_or(0),
             )));
         }
         if let Some(cover) = self.cover.as_ref() {
-            preview = preview.child(
-                el().key("detail-cover")
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(pholix_ui::tv::RADIUS_CARD)
-                    .pixels_fit(cover.pixels(), SurfaceFit::Fit),
-            );
+            preview = preview
+                .child(
+                    el().key("detail-cover")
+                        .absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(cover.pixels(), SurfaceFit::Fill),
+                )
+                .child(el().absolute(0.0, 0.0).w_full().h_full().linear_gradient(
+                    std::f32::consts::PI,
+                    [(0.45, Color::TRANSPARENT), (1.0, Color::BLACK.alpha(0.42))],
+                ));
+        } else {
+            preview = preview.child(el().absolute(0.0, 0.0).w_full().h_full().gradient(
+                Color::srgb_u8(0x2c, 0x33, 0x46),
+                Color::srgb_u8(0x12, 0x14, 0x1d),
+            ));
         }
         if playable {
             preview = preview.child(
-                el().absolute(0.0, 0.0).w_full().h_full().center().child(
-                    text("▶".to_owned())
-                        .key("detail-play")
-                        .font(rune::TextStyle::new(44.0, 700.0))
-                        .color(Color::WHITE.alpha(0.92)),
-                ),
+                el().key("detail-play")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .center()
+                    .child(
+                        el().w(56.0)
+                            .h(56.0)
+                            .radius(28.0)
+                            .fill(Color::BLACK.alpha(0.46))
+                            .border(1.0, pal.overlay_stroke)
+                            .center()
+                            .child(pholix_ui::icons::play_at(24.0, Color::WHITE)),
+                    ),
             );
         }
         let header = if compact {
-            col().w_full().gap(12.0).child(preview).child(info.w_full())
+            col().w_full().gap(16.0).child(preview).child(info.w_full())
         } else {
             row()
                 .w_full()
-                .gap(24.0)
+                .gap(32.0)
                 .items_start()
                 .child(preview)
                 .child(info.grow(1.0).min_w(0.0))
         };
-        let mut body = col().w_full().gap(16.0).child(header);
+        let mut body = col().w_full().max_w(980.0).gap(24.0).child(header);
         // 线路与来源：单线路也列出，来源站点标签与集数一目了然，且排在剧集之前保证首屏可见。
         body = body.child(
             col()
                 .w_full()
-                .gap(8.0)
+                .gap(12.0)
                 .child(
                     text(pholix_ui::t!("detail.lines"))
                         .key("flag-title")
@@ -1391,7 +1490,7 @@ impl DetailState {
                 .child(self.line_select_view(theme)),
         );
         // 剧集：范围分组与当前页剧集都用等宽紧凑表格网格，长剧集分页与选集浮层同一套 30 集范围。
-        let mut episodes = col().w_full().gap(8.0).child(
+        let mut episodes = col().w_full().gap(12.0).child(
             text(pholix_ui::t!("detail.episodes"))
                 .key("episode-title")
                 .font(pholix_ui::tv::section_style())
@@ -1425,7 +1524,7 @@ impl DetailState {
                         "detail-ranges",
                         cells,
                         range_columns(),
-                        30.0,
+                        pholix_ui::tv::TOUCH_MIN,
                         12.0,
                         theme,
                         pal,
@@ -1455,7 +1554,7 @@ impl DetailState {
                     "detail-episodes",
                     cells,
                     picker_columns(),
-                    if compact { 38.0 } else { 34.0 },
+                    pholix_ui::tv::TOUCH_MIN,
                     13.0,
                     theme,
                     pal,
@@ -1469,7 +1568,7 @@ impl DetailState {
 
 /// 表格细分隔线：比普通描边更轻，密集网格不显笨重。
 fn table_line(pal: pholix_ui::tv::Palette) -> Color {
-    pal.ink.alpha(if pal.dark { 0.14 } else { 0.12 })
+    pal.ink.alpha(if pal.dark { 0.085 } else { 0.08 })
 }
 
 /// 表格外框：圆角 + 细描边 + 圆角裁剪，内部行与单元格用细分隔线拼接。
@@ -1571,7 +1670,7 @@ fn line_header_cell(
     let mut cell = row()
         .grow(grow)
         .min_w(0.0)
-        .h(30.0)
+        .h(32.0)
         .items_center()
         .px(12.0)
         .border_sides(
@@ -1583,7 +1682,7 @@ fn line_header_cell(
     }
     cell.child(
         text(label.to_owned())
-            .font(rune::TextStyle::new(12.0, 600.0))
+            .font(rune::TextStyle::new(12.5, 600.0))
             .color(pal.ink_faint)
             .max_lines(1),
     )
@@ -1595,16 +1694,17 @@ fn picker_close_button(theme: &pholix_ui::Theme, pal: pholix_ui::tv::Palette) ->
         .w(36.0)
         .h(36.0)
         .radius(18.0)
+        .hit_slop(pholix_ui::tv::touch_slop(36.0))
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(pholix_ui::tv::PRESS_SCALE_ICON)
+        .border(1.0, pal.stroke_control)
         .center()
         .role("button")
         .label(pholix_ui::t!("detail.picker_close"))
-        .child(
-            text("×")
-                .font(rune::TextStyle::new(20.0, 600.0))
-                .color(pal.ink),
-        )
+        .help(pholix_ui::t!("detail.picker_close"))
+        .child(pholix_ui::icons::close(18.0, pal.ink))
         .on_press(theme.press(pholix_ui::Tap::Back))
 }
 

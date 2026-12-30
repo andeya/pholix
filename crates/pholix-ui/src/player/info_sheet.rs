@@ -3,9 +3,9 @@
 //! 行内容由宿主组装（片名、来源、分辨率、音轨、比例、倍速、地址等）；组件只统一
 //! 浮层容器、行布局与 key，关闭时发 [`PlayerAction::Back`] 由宿主收起最上层浮层。
 
-use rune::{El, row, text};
+use rune::{Color, El, row, text};
 
-use super::{PlayerAction, PlayerHost, glass_button};
+use super::{PlayerAction, PlayerHost, glass_icon_button};
 use crate::tv::{self, Palette};
 use crate::{Theme, sheet, sheet_body, sheet_header};
 
@@ -23,7 +23,7 @@ pub struct PlayerInfoRow<'a> {
 pub struct PlayerInfoSheet<'a> {
     /// 浮层标题（key `player-info-title`）。
     pub title: &'a str,
-    /// 关闭按钮文案（如「← 关闭」）。
+    /// 关闭按钮的无障碍文案（如「关闭」）。
     pub close: &'a str,
     /// 按显示顺序排列的信息行。
     pub rows: &'a [PlayerInfoRow<'a>],
@@ -44,7 +44,12 @@ pub fn info_sheet<S: PlayerHost>(props: &PlayerInfoSheet<'_>, theme: &Theme) -> 
         "player-info-header",
         "player-info-title",
         props.title,
-        glass_button::<S>(props.close, "player-info-close", PlayerAction::Back),
+        glass_icon_button::<S>(
+            props.close,
+            crate::icons::close(18.0, Color::WHITE),
+            "player-info-close",
+            PlayerAction::Back,
+        ),
         None,
         pal,
     );

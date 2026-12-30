@@ -8,6 +8,7 @@ use rune::{Color, El, PointerHandler, col, el};
 use super::{PlayerAction, PlayerHost, press};
 use crate::Theme;
 use crate::icons;
+use crate::tv;
 
 /// 片头/片尾标记的文案。
 pub struct PlayerSkipMarkLabels<'a> {
@@ -71,7 +72,7 @@ fn mark_button<S: PlayerHost>(
     } else {
         (
             Color::BLACK.alpha(0.42),
-            Color::WHITE.alpha(0.18),
+            Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA),
             Color::WHITE,
         )
     };
@@ -79,6 +80,7 @@ fn mark_button<S: PlayerHost>(
         .w(40.0)
         .h(40.0)
         .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
         .fill(fill)
         .hover(if active {
             pal.primary.alpha(0.88)
@@ -92,8 +94,10 @@ fn mark_button<S: PlayerHost>(
         })
         .border(1.0, border)
         .center()
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
         .role("button")
         .label(label.to_owned())
+        .help(label.to_owned())
         .child(icon(color))
         .on_press(press::<S>(action))
         .on_long_press_handler(PointerHandler::new::<S>(move |state, _event, tx| {

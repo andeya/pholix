@@ -3,7 +3,7 @@
 //! 播放器的字幕样式、弹幕样式、播放信息、片头片尾时长与「更多设置」共用同一套
 //! 视觉规格，避免每个浮层各写一遍定位、动效与头部布局。
 
-use rune::{Color, Curve, Easing, Edge, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
+use rune::{Curve, Easing, Edge, El, ScrollSpec, Transition, col, el, row, text};
 
 use crate::{Tap, Theme, tv};
 
@@ -19,35 +19,48 @@ pub fn sheet(key: &str, header: El, body: El, theme: &Theme) -> El {
         .fill(pal.screen)
         .px(24.0)
         .pt(16.0)
-        .pb(20.0)
-        .gap(14.0)
+        .pb(24.0)
+        .gap(16.0)
         .transition(Transition::move_edge(Edge::Bottom))
         .transition_motion(
-            Curve::tween(0.22, Easing::EASE_OUT),
-            Curve::tween(0.16, Easing::EASE_IN),
+            Curve::tween(tv::MOTION_SHEET_ENTER, Easing::EASE_OUT),
+            Curve::tween(tv::MOTION_SHEET_EXIT, Easing::EASE_IN),
         )
         .child(header)
         .child(body)
 }
 
-/// 浮层头部的关闭/返回胶囊：玻璃底、44pt 触摸高度。
+/// 浮层头部的关闭按钮：40pt 圆形底 + 矢量叉号（透明热区补到 44pt），文案只做无障碍标签。
 #[must_use]
 pub fn sheet_close(label: &str, key: &str, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    sheet_icon_close(crate::icons::close(18.0, pal.ink), label, key, theme, tap)
+}
+
+/// 浮层头部的返回按钮：40pt 圆形底 + 矢量返回箭头（透明热区补到 44pt）。
+#[must_use]
+pub fn sheet_back(label: &str, key: &str, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
+    sheet_icon_close(crate::icons::back_at(18.0, pal.ink), label, key, theme, tap)
+}
+
+fn sheet_icon_close(icon: El, label: &str, key: &str, theme: &Theme, tap: Tap) -> El {
+    let pal = theme.tv();
     el().key(key.to_owned())
-        .h(44.0)
-        .px(14.0)
-        .radius(22.0)
-        .fill(Color::BLACK.alpha(0.58))
-        .border(1.0, Color::WHITE.alpha(0.36))
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
+        .fill(pal.fill_normal)
+        .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, pal.stroke_control)
         .center()
         .role("button")
         .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(TextStyle::new(14.0, 600.0))
-                .color(Color::WHITE)
-                .max_lines(1),
-        )
+        .help(label.to_owned())
+        .child(icon)
         .on_press(theme.press(tap))
 }
 

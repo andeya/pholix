@@ -153,6 +153,8 @@ impl AppState {
             pholix_ui::Tap::ReloadConfig => return self.reload_config(),
             pholix_ui::Tap::OpenConfigUrl => return self.open_config_url(),
             pholix_ui::Tap::OpenSearch => return self.open_search(),
+            pholix_ui::Tap::OpenFavorites => return self.open_favorites(),
+            pholix_ui::Tap::OpenHistory => return self.open_history(),
             pholix_ui::Tap::BrowseSite(index) => return self.browse_site(index),
             pholix_ui::Tap::LiveRetry => {
                 self.live_error = None;

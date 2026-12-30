@@ -40,11 +40,11 @@ pub fn error_panel<S: PlayerHost>(props: &PlayerError<'_>, theme: &Theme) -> El 
         .items_center()
         .gap(12.0)
         .px(24.0)
-        .py(20.0)
+        .py(24.0)
         .max_w(520.0)
         .radius(tv::RADIUS_SHEET)
         .fill(Color::BLACK.alpha(0.72))
-        .border(1.0, Color::WHITE.alpha(0.18));
+        .border(1.0, Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA));
     if props.switching {
         panel = panel.child(crate::loading_indicator(theme));
     }
@@ -57,7 +57,7 @@ pub fn error_panel<S: PlayerHost>(props: &PlayerError<'_>, theme: &Theme) -> El 
             .color(Color::WHITE)
             .align(Align::Center),
     );
-    let mut actions = row().key("player-error-actions").gap(10.0).items_center();
+    let mut actions = row().key("player-error-actions").gap(12.0).items_center();
     if !props.switching {
         actions = actions.child(primary_button::<S>(
             props.labels.retry,
@@ -91,7 +91,7 @@ fn primary_button<S: PlayerHost>(
     let pal = theme.tv();
     el().key(key.to_owned())
         .h(44.0)
-        .px(22.0)
+        .px(24.0)
         .radius(22.0)
         .fill(pal.primary)
         .hover(pal.primary.alpha(0.88))
@@ -101,7 +101,7 @@ fn primary_button<S: PlayerHost>(
         .label(label.to_owned())
         .child(
             text(label.to_owned())
-                .font(TextStyle::new(15.0, 700.0))
+                .font(TextStyle::new(16.0, 700.0))
                 .color(pal.on_primary)
                 .max_lines(1),
         )

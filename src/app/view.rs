@@ -23,7 +23,7 @@ fn web_view(web: &WebState, theme: &pholix_ui::Theme) -> El {
             .w_full()
             .h_full()
             .fill(pal.screen)
-            .gap(10.0)
+            .gap(12.0)
             .px(16.0)
             .py(16.0)
             .child(
@@ -135,7 +135,8 @@ fn license_view(theme: &pholix_ui::Theme) -> El {
     let body = col()
         .key("license-body")
         .w_full()
-        .gap(10.0)
+        .max_w(760.0)
+        .gap(12.0)
         .child(
             text(pholix_ui::tf!("license.version", ("version", &version)))
                 .key("license-version")
@@ -199,14 +200,14 @@ fn live_loading_view(theme: &pholix_ui::Theme) -> El {
         col()
             .w_full()
             .items_center()
-            .gap(14.0)
-            .pt(28.0)
+            .gap(16.0)
+            .pt(64.0)
             .child(pholix_ui::loading_indicator(theme))
             .child(
                 text(pholix_ui::t!("live.loading"))
                     .key("live-loading")
                     .w_full()
-                    .font(pholix_ui::tv::badge_style())
+                    .font(pholix_ui::tv::label_style())
                     .color(pal.ink_muted)
                     .align(Align::Center),
             ),
@@ -240,7 +241,7 @@ fn live_error_view(theme: &pholix_ui::Theme, message: &str) -> El {
 fn sources_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let settings = state.settings.settings();
-    let mut rows = col().key("sources-list").w_full().gap(10.0);
+    let mut rows = col().key("sources-list").w_full().gap(12.0);
     let skipped = state.home.skipped_sites();
     if skipped > 0 {
         let java = state.home.skipped_java();
@@ -396,15 +397,15 @@ fn loading(theme: &pholix_ui::Theme, title: &str) -> El {
             .key("loading-state")
             .w_full()
             .items_center()
-            .gap(14.0)
-            .pt(28.0)
+            .gap(16.0)
+            .pt(64.0)
             .child(pholix_ui::loading_indicator(theme))
             .child(
                 text(pholix_ui::t!("app.loading"))
                     .key("loading")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::body_style())
+                    .font(pholix_ui::tv::label_style())
                     .color(theme.tv().ink_muted)
                     .align(Align::Center),
             ),
@@ -447,10 +448,10 @@ fn nav_active(screen: Screen) -> Option<pholix_ui::NavTarget> {
             NavTarget::Home
         }
         Screen::Live | Screen::Epg => NavTarget::Live,
+        Screen::Favorites => NavTarget::Favorites,
+        Screen::History => NavTarget::History,
         Screen::Me
         | Screen::Sources
-        | Screen::History
-        | Screen::Favorites
         | Screen::Settings
         | Screen::AudioEffect
         | Screen::VoiceSubtitle
@@ -545,7 +546,9 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         | Screen::ChatGptAccount
         | Screen::License => settings_view(state, &theme),
         Screen::Cast | Screen::Web | Screen::Dialog => modal_view(state, &theme),
-        _ => return special_view(state, dark, &theme, cx.is_full_screen()),
+        _ => {
+            return special_view(state, dark, &theme, cx.is_full_screen(), cx.chrome_insets());
+        }
     };
     if state.media_probe
         && let Some(clip) = &state.media
@@ -556,6 +559,7 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
                     .w_full()
                     .h(320.0)
                     .radius(pholix_ui::tv::RADIUS_CARD)
+                    .a11y_hidden()
                     .video(clip, SurfaceFit::Fit),
             );
         }
@@ -600,7 +604,7 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             ),
         );
     }
-    let mut body = col().key("browse").w_full().gap(14.0);
+    let mut body = col().key("browse").w_full().gap(16.0);
     let title = if sites.len() > 1 {
         let mut chips = row().key("browse-sources").w_full().flex_wrap().gap(8.0);
         for (index, site) in sites.iter().enumerate() {
@@ -628,7 +632,7 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             col()
                 .key("browse-sources-bar")
                 .w_full()
-                .gap(6.0)
+                .gap(8.0)
                 .child(
                     text(pholix_ui::t!("browse.sources"))
                         .key("browse-sources-label")
@@ -647,8 +651,8 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 .key("browse-loading")
                 .w_full()
                 .items_center()
-                .gap(14.0)
-                .pt(28.0)
+                .gap(16.0)
+                .pt(64.0)
                 .child(pholix_ui::loading_indicator(theme))
                 .child(
                     text(pholix_ui::t!("browse.loading"))
@@ -675,7 +679,17 @@ fn home_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             .as_ref()
             .map_or_else(|| home_category_loading(theme), |list| list.body(theme))
     });
-    state.home.view(theme, state.home_menu, category)
+    state.home.view_observed(
+        theme,
+        state.home_menu,
+        category,
+        |state: &mut AppState, visible, tx| {
+            // 搜索框滚出视口时页头出现搜索快捷入口；状态没变就跳过重建，避免滚动时反复重绘。
+            if !state.home.set_search_hidden(!visible) {
+                tx.live_only();
+            }
+        },
+    )
 }
 /// 分类标签的加载占位：spinner + 一句可读状态。
 fn home_category_loading(theme: &pholix_ui::Theme) -> El {
@@ -684,8 +698,8 @@ fn home_category_loading(theme: &pholix_ui::Theme) -> El {
         .key("home-category-loading")
         .w_full()
         .items_center()
-        .gap(14.0)
-        .pt(28.0)
+        .gap(16.0)
+        .pt(64.0)
         .child(pholix_ui::loading_indicator(theme))
         .child(
             text(pholix_ui::t!("browse.loading"))
@@ -850,7 +864,13 @@ fn modal_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     }
 }
 /// 播放、更新、选集浮层与弹幕搜索：这些页面自己处理外框。
-fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme, os_fullscreen: bool) -> El {
+fn special_view(
+    state: &AppState,
+    dark: bool,
+    theme: &pholix_ui::Theme,
+    os_fullscreen: bool,
+    chrome: rune::ChromeInsets,
+) -> El {
     match state.screen {
         Screen::Player => match &state.web_parse {
             Some(job) => parse_view(job, dark),
@@ -859,7 +879,12 @@ fn special_view(state: &AppState, dark: bool, theme: &pholix_ui::Theme, os_fulls
             {
                 loading(theme, pholix_ui::t!("player.title"))
             }
-            None => player_view(state, dark, state.player_fullscreen || os_fullscreen),
+            None => player_view(
+                state,
+                dark,
+                state.player_fullscreen || os_fullscreen,
+                chrome,
+            ),
         },
         Screen::Update => update_view(state, dark),
         Screen::Picker => match (state.picker, state.detail.as_ref()) {
@@ -1509,7 +1534,9 @@ fn rate_slider(rate: f32, theme: &pholix_ui::Theme) -> El {
         .grow(1.0)
         .min_w(120.0)
         .h(28.0)
+        .hit_slop_xy(0.0, pholix_ui::tv::touch_slop(28.0))
         .center_y()
+        .focusable(true)
         .role("slider")
         .label(pholix_ui::t!("player.rate"))
         .range_value(f64::from(rate), f64::from(RATE_MIN), f64::from(RATE_MAX))
@@ -1555,7 +1582,9 @@ fn player_volume_control(clip: &Player, width: f32) -> El {
     el().key("player-volume")
         .w(width)
         .h(28.0)
+        .hit_slop_xy(0.0, pholix_ui::tv::touch_slop(28.0))
         .center_y()
+        .focusable(true)
         .role("slider")
         .label(pholix_ui::t!("player.volume_label"))
         .range_value(f64::from(volume), 0.0, 1.0)
@@ -1756,19 +1785,23 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             theme,
             pholix_ui::Tap::VoiceToggle,
         )))
-        .child(pholix_ui::tap_row(
-            &language,
-            state.voice.cursor() == VOICE_LANGUAGE_ROW,
-            "voice-language".to_owned(),
+        .child(pholix_ui::card_group(
+            "voice-language-group",
+            vec![pholix_ui::tap_row(
+                &language,
+                state.voice.cursor() == VOICE_LANGUAGE_ROW,
+                "voice-language".to_owned(),
+                theme,
+                pholix_ui::Tap::VoiceLanguage,
+            )],
             theme,
-            pholix_ui::Tap::VoiceLanguage,
         ));
     let mut layout = col().key("voice-layout").gap(12.0).child(body).child(
         el().key("voice-status-box")
             .w_full()
             .max_w(520.0)
-            .px(14.0)
-            .py(10.0)
+            .px(16.0)
+            .py(12.0)
             .radius(pholix_ui::tv::RADIUS_CARD)
             .fill(pal.fill_normal)
             .child(
@@ -1859,8 +1892,8 @@ fn player_remote_menu_layer(
         let selected = group == active;
         tabs = tabs.child(
             el().key(format!("player-remote-group-{}", group.slug()))
-                .px(10.0)
-                .py(5.0)
+                .px(12.0)
+                .py(4.0)
                 .radius(pholix_ui::tv::RADIUS_ITEM)
                 .fill(if selected {
                     pal.fill_focus
@@ -1895,7 +1928,7 @@ fn player_remote_menu_layer(
                 .key(format!("player-remote-{index}"))
                 .w_full()
                 .h(ROW_H)
-                .px(14.0)
+                .px(16.0)
                 .items_center()
                 .radius(pholix_ui::tv::RADIUS_CARD)
                 .fill(if selected {
@@ -1932,7 +1965,7 @@ fn player_remote_menu_layer(
             col()
                 .key("player-remote-panel")
                 .w(320.0)
-                .gap(10.0)
+                .gap(12.0)
                 .px(12.0)
                 .py(12.0)
                 .radius(pholix_ui::tv::RADIUS_SHEET)
@@ -1963,7 +1996,7 @@ pub(super) fn shows_center_play(state: &AppState, clip: &Player, buffering: bool
         )
 }
 
-fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
+fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::ChromeInsets) -> El {
     let theme = pholix_ui::Theme::new(true, &state.taps);
     let pal = theme.tv();
     let title = player_title(state);
@@ -1990,9 +2023,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                     row()
                         .w_full()
                         .px(16.0)
-                        .pt(10.0)
-                        .child(pholix_ui::sheet_close(
-                            &format!("← {}", pholix_ui::t!("app.back")),
+                        .pt(12.0)
+                        .child(pholix_ui::sheet_back(
+                            pholix_ui::t!("app.back"),
                             "back",
                             &theme,
                             pholix_ui::Tap::Back,
@@ -2055,6 +2088,8 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         .key("player-video")
         .w_full()
         .h_full()
+        .role("button")
+        .label(pholix_ui::t!("player.title").to_owned())
         .on_drag(player_drag)
         .on_long_press_drag(player_speed_drag)
         .on_double_press(player_double_press)
@@ -2247,7 +2282,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             row()
                 .key("player-volume-row")
                 .items_center()
-                .gap(10.0)
+                .gap(12.0)
                 .h(44.0)
                 .child(
                     text(pholix_ui::t!("player.volume_label"))
@@ -2553,7 +2588,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             col()
                 .key("player-more-groups")
                 .w_full()
-                .gap(14.0)
+                .gap(16.0)
                 .child(more_group(
                     "player-group-subtitle",
                     pholix_ui::t!("player.group_subtitle"),
@@ -2689,7 +2724,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 col()
                     .key("player-more-panel")
                     .w_full()
-                    .gap(10.0)
+                    .gap(12.0)
                     .max_h(more_max_h)
                     .scroll(rune::ScrollSpec::default())
                     .child(groups),
@@ -2765,6 +2800,8 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
             favorite: (!state.player_from_live && !state.history_key.is_empty())
                 .then_some(state.player_favorite),
             locked: state.player_locked,
+            leading_inset: chrome.leading,
+            trailing_inset: chrome.trailing,
             labels: &labels,
         };
         stage = stage.child(pholix_ui::player::topbar::<AppState>(&top, &theme));
@@ -3014,7 +3051,7 @@ fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El
         "subtitle-style-title",
         pholix_ui::t!("player.subtitle_style"),
         pholix_ui::sheet_close(
-            &format!("← {}", pholix_ui::t!("player.info_close")),
+            pholix_ui::t!("player.info_close"),
             "subtitle-style-close",
             theme,
             pholix_ui::Tap::PlayerSubtitleStyle,
@@ -3187,7 +3224,7 @@ fn player_danmaku_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El 
         "danmaku-style-title",
         pholix_ui::t!("player.danmaku_style"),
         pholix_ui::sheet_close(
-            &format!("← {}", pholix_ui::t!("player.info_close")),
+            pholix_ui::t!("player.info_close"),
             "danmaku-style-close",
             theme,
             pholix_ui::Tap::PlayerDanmakuStyle,
@@ -3283,10 +3320,10 @@ fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) 
             value: value.as_str(),
         })
         .collect();
-    let close = format!("← {}", pholix_ui::t!("player.info_close"));
+    let close = pholix_ui::t!("player.info_close");
     let props = pholix_ui::player::PlayerInfoSheet {
         title: pholix_ui::t!("player.info"),
-        close: &close,
+        close,
         rows: &rows,
     };
     pholix_ui::player::info_sheet::<AppState>(&props, theme)
@@ -3356,6 +3393,7 @@ fn skip_duration_row(
         .key(format!("{prefix}-input"))
         .single_line()
         .w_full()
+        .label(label.to_owned())
         .color(pal.ink)
         .placeholder(
             pholix_ui::t!("player.skip_input_placeholder"),
@@ -3538,7 +3576,7 @@ fn player_skip_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
         "player-skip-title",
         pholix_ui::t!("player.skip_sheet_title"),
         pholix_ui::sheet_close(
-            &format!("← {}", pholix_ui::t!("player.info_close")),
+            pholix_ui::t!("player.info_close"),
             "player-skip-close",
             theme,
             pholix_ui::Tap::PlayerSkipSheet,
@@ -3556,7 +3594,7 @@ fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, g
         "player-more-title",
         title,
         pholix_ui::sheet_close(
-            &format!("← {}", pholix_ui::t!("player.less")),
+            pholix_ui::t!("player.less"),
             "player-more-close",
             theme,
             pholix_ui::Tap::PlayerMore,
@@ -3564,7 +3602,7 @@ fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, g
         None,
         pal,
     );
-    let mut content = col().w_full().grow(1.0).min_h(0.0).gap(14.0);
+    let mut content = col().w_full().grow(1.0).min_h(0.0).gap(16.0);
     if let Some(order_controls) = player_order_controls(state, theme) {
         content = content.child(order_controls);
     }

@@ -296,7 +296,7 @@ impl LiveState {
         } else {
             group.name.clone()
         };
-        let mut body = col().w_full().gap(16.0);
+        let mut body = col().w_full().max_w(920.0).gap(16.0);
         // 顶部工具条：直播源 + 当前分组（胶囊，触屏直接点）。
         let mut bar = row().w_full().gap(8.0).items_center().key("live-bar");
         if let Some((name, index, total)) = &self.source {
@@ -368,7 +368,14 @@ impl LiveState {
                         .h(44.0)
                         .px(12.0)
                         .radius(pholix_ui::tv::RADIUS_ITEM)
-                        .fill(pal.item_fill(selected))
+                        .continuous_corners()
+                        .fill(if selected {
+                            pal.fill_focus
+                        } else {
+                            rune::Color::TRANSPARENT
+                        })
+                        .hover(pal.fill_hover)
+                        .press(pal.fill_active)
                         .border(
                             pholix_ui::tv::Palette::focus_width(selected),
                             pal.stroke_focus,
@@ -399,11 +406,12 @@ impl LiveState {
                     col()
                         .key(format!("live-program-{index}"))
                         .w_full()
-                        .h(54.0)
+                        .h(56.0)
                         .px(12.0)
-                        .py(6.0)
+                        .py(8.0)
                         .gap(2.0)
                         .radius(pholix_ui::tv::RADIUS_ITEM)
+                        .continuous_corners()
                         .fill(if program.live {
                             pal.fill_focus
                         } else {

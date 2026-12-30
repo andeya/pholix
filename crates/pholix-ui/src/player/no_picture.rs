@@ -30,7 +30,7 @@ pub struct PlayerNoPicture<'a> {
 pub fn no_picture(props: &PlayerNoPicture<'_>, theme: &Theme) -> El {
     let mut column = col()
         .items_center()
-        .gap(10.0)
+        .gap(12.0)
         .px(24.0)
         .max_w(560.0)
         .child(

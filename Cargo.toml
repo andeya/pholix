@@ -116,6 +116,11 @@ js-sys = "0.3"
 console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = ["Location", "Performance", "Storage", "Url", "UrlSearchParams", "Window"] }
 
+# 测试可访问性审计（SmallTarget / LowTextContrast / 命名）需要 Rune 的 a11y-tree 特性；
+# 只影响测试构建，发布产物不启用。
+[dev-dependencies]
+rune = { workspace = true, features = ["a11y-tree"] }
+
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
 # 封面/台标实际是 JPEG 与 WebP；只开 png 时真实站点图片一律解码失败（封面全空）。

@@ -114,7 +114,7 @@ impl AudioEffectPanel {
     pub fn view(&self, state: &SettingsState, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
         let title = pholix_ui::t!("settings.audio_effect_title");
-        let mut body = col().gap(8.0);
+        let mut body = col().w_full().max_w(760.0).gap(16.0);
         if !self.available {
             return pholix_ui::page(
                 title,
@@ -131,20 +131,28 @@ impl AudioEffectPanel {
         }
         let bands = Bands::standard();
         let rows = self.rows(state);
+        let mut group_rows = Vec::new();
         for index in 0..rows {
             let (label, value) = if index < FIXED_ROWS {
                 self.fixed_row(state, index)
             } else {
                 band_row(state, &bands, index - FIXED_ROWS)
             };
-            body = body.child(pholix_ui::tap_row(
-                &format!("{label}  {value}"),
+            group_rows.push(pholix_ui::setting_row_toned(
+                &label,
+                &value,
                 index == self.cursor.index(),
+                pholix_ui::RowTone::Normal,
                 format!("audio-effect-{index}"),
                 theme,
                 Tap::AudioEffectRow(index),
             ));
         }
+        body = body.child(pholix_ui::card_group(
+            "audio-effect-list",
+            group_rows,
+            theme,
+        ));
         pholix_ui::page(title, theme, body)
     }
 

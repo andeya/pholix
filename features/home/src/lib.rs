@@ -32,6 +32,9 @@ pub struct PosterPreview {
     pub year: String,
 }
 
+/// 搜索框可见性回调：宿主状态 + 搜索框是否在视口内 + 事务。
+type SearchVisibilityObserver<S> = Box<dyn Fn(&mut S, bool, &mut rune::Tx) + 'static>;
+
 /// 首页一个推荐货架。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShelfPreview {
@@ -75,6 +78,8 @@ pub struct HomeState {
     tab_focus: bool,
     /// 已收藏作品的作品键；货架海报左上角五角星按它显示实心/空心。
     favorites: std::collections::HashSet<String>,
+    /// 搜索框已滚出视口：页头在「收藏」左侧补一个搜索快捷图标，搜索框可见时隐藏。
+    search_hidden: bool,
 }
 
 impl HomeState {
@@ -108,6 +113,7 @@ impl HomeState {
             active_tab: 0,
             tab_focus: false,
             favorites: std::collections::HashSet::new(),
+            search_hidden: false,
         }
     }
 
@@ -489,12 +495,48 @@ impl HomeState {
             .sum()
     }
 
+    /// 搜索框是否已滚出视口。
+    #[must_use]
+    pub fn search_hidden(&self) -> bool {
+        self.search_hidden
+    }
+
+    /// 记录搜索框是否已滚出视口；返回值表示状态是否发生变化。
+    pub fn set_search_hidden(&mut self, hidden: bool) -> bool {
+        let changed = self.search_hidden != hidden;
+        self.search_hidden = hidden;
+        changed
+    }
+
     /// 首页内容顺序：搜索 → 分类标签 → 继续观看 → 推荐货架；切到分类标签时，内容区换成分类网格。
     ///
     /// 桌面/手机由侧栏或底部导航承载直播/我的，首页只呈现内容；
     /// 电视等无实体键盘的大屏没有可点的侧栏，顶部保留一排方向键可达的入口。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>, category: Option<El>) -> El {
+        self.view_inner::<()>(theme, menu, category, None)
+    }
+
+    /// 与 [`Self::view`] 相同，另在搜索框滚入/滚出视口时回调宿主状态：
+    /// 首页据此在搜索框不可见时把搜索快捷图标放到页头「收藏」左侧，可见时隐藏。
+    #[must_use]
+    pub fn view_observed<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        menu: Option<usize>,
+        category: Option<El>,
+        on_search_visibility: impl Fn(&mut S, bool, &mut rune::Tx) + 'static,
+    ) -> El {
+        self.view_inner(theme, menu, category, Some(Box::new(on_search_visibility)))
+    }
+
+    fn view_inner<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        menu: Option<usize>,
+        category: Option<El>,
+        on_search_visibility: Option<SearchVisibilityObserver<S>>,
+    ) -> El {
         let pal = theme.tv();
         let leanback = pholix_ui::responsive::uses_leanback_nav();
         let mut rows = col().w_full().gap(16.0);
@@ -503,7 +545,18 @@ impl HomeState {
         }
         let has_content = !self.shelves.is_empty() || !self.history.is_empty();
         if !leanback && !self.source_loading && (has_content || !self.sites.is_empty()) {
-            rows = rows.child(search_entry(theme));
+            let search = search_entry(theme);
+            let search = if let Some(observe) = on_search_visibility {
+                search.on_intersection(
+                    rune::IntersectionSpec::new(),
+                    move |state: &mut S, entry: rune::IntersectionEntry, tx: &mut rune::Tx| {
+                        observe(state, entry.is_intersecting, tx);
+                    },
+                )
+            } else {
+                search
+            };
+            rows = rows.child(search);
         }
         if !self.source_loading && !self.categories.is_empty() {
             rows = rows.child(self.tab_strip(theme));
@@ -558,24 +611,28 @@ impl HomeState {
             }
         }
         // 电视没有系统状态栏，页头补一个时钟；桌面/手机的系统已经显示时间，不重复。
-        let clock = if leanback {
+        // 手机页头右上角放「收藏 / 历史」快捷入口：把最常用的两个内容入口从「我的」提到一触可达。
+        let compact = pholix_ui::responsive::current().uses_bottom_nav();
+        let trailing = if leanback {
             self.clock.as_ref().map(|clock| {
                 text(clock.clone())
                     .key("home-clock")
                     .font(rune::TextStyle::new(20.0, 600.0))
                     .color(pal.ink)
             })
+        } else if compact {
+            Some(header_shortcuts(theme, self.search_hidden))
         } else {
             None
         };
         // 桌面侧栏已经展示品牌标志与名称；页头只在没有侧栏的手机与电视保留标志，避免同一屏出现两次品牌。
-        let rail = !leanback && !pholix_ui::responsive::current().uses_bottom_nav();
+        let rail = !leanback && !compact;
         let logo = if rail { None } else { self.logo.as_ref() };
         pholix_ui::page_with_toolbar(
             theme,
             logo,
             pholix_ui::t!("home.title"),
-            clock,
+            trailing,
             rows,
             self.wall.as_ref(),
         )
@@ -660,36 +717,115 @@ fn flat_len(shelves: &[ShelfPreview]) -> usize {
     shelves.iter().map(|shelf| shelf.items.len()).sum()
 }
 
-/// 首页第一动作行：整行搜索入口（找片名）。
+/// 手机首页页眉的「收藏 / 历史」快捷入口；桌面侧栏与电视页头不重复放置。
+/// 搜索框滚出视口时，在「收藏」左侧补一个同样式的裸图标搜索入口；搜索框可见时隐藏，避免重复。
+fn header_shortcuts(theme: &pholix_ui::Theme, show_search: bool) -> El {
+    let pal = theme.tv();
+    let mut shortcuts = row()
+        .key("home-shortcuts")
+        .items_center()
+        // 44pt 触控盒 × 20pt 图标：盒距 0 让相邻图标中心距 44pt（可点热区下限），
+        // 图标上下左右各留 12pt 留白，紧凑且互不侵占热区。
+        .gap(0.0);
+    if show_search {
+        shortcuts = shortcuts.child(shortcut_button(
+            pholix_ui::t!("search.title"),
+            pholix_ui::icons::search(20.0, pal.ink),
+            "home-search-shortcut",
+            pholix_ui::Tap::OpenSearch,
+            theme,
+        ));
+    }
+    shortcuts
+        .child(shortcut_button(
+            pholix_ui::t!("me.favorites"),
+            pholix_ui::icons::star_at(false, pal.ink, 20.0),
+            "home-favorites",
+            pholix_ui::Tap::OpenFavorites,
+            theme,
+        ))
+        .child(shortcut_button(
+            pholix_ui::t!("me.history"),
+            pholix_ui::icons::history(20.0, pal.ink),
+            "home-history",
+            pholix_ui::Tap::OpenHistory,
+            theme,
+        ))
+}
+
+fn shortcut_button(
+    label: &str,
+    icon: El,
+    key: &str,
+    tap: pholix_ui::Tap,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let pal = theme.tv();
+    // 裸图标：44pt 触控热区，只在悬停/按下时出现圆形软底，不抢页头标题与品牌。
+    el().key(key.to_owned())
+        .w(pholix_ui::tv::TOUCH_MIN)
+        .h(pholix_ui::tv::TOUCH_MIN)
+        .radius(pholix_ui::tv::TOUCH_MIN / 2.0)
+        .hover(pal.fill_normal)
+        .press(pal.fill_active)
+        .press_scale(pholix_ui::tv::PRESS_SCALE_ICON)
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .child(icon)
+        .on_press(theme.press(tap))
+}
+
+/// 首页第一动作行：整行搜索入口（找片名）；矢量放大镜 + 右侧可点击暗示。
 fn search_entry(theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     el().key("home-search")
         .w_full()
-        .h(48.0)
+        .max_w(840.0)
+        .h(52.0)
         .px(16.0)
-        .gap(10.0)
+        .gap(12.0)
         .items_center()
-        .radius(pholix_ui::tv::RADIUS_PILL)
+        .radius(pholix_ui::tv::RADIUS_CARD)
+        .continuous_corners()
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
+        .hover_border(pal.stroke_focus.alpha(0.5))
+        .press_scale(pholix_ui::tv::PRESS_SCALE_SURFACE)
+        .border(1.0, pal.stroke_control)
         .role("button")
-        .label(pholix_ui::t!("home.search_placeholder"))
-        .child(
-            text("⌕")
-                .font(rune::TextStyle::new(20.0, 500.0))
-                .color(pal.ink_muted),
-        )
+        // 可见文案包含占位文案与右侧「搜索」提示，无障碍名称需覆盖两者（WCAG 2.5.3）。
+        .label(format!(
+            "{} {}",
+            pholix_ui::t!("home.search_placeholder"),
+            pholix_ui::t!("search.title")
+        ))
+        .child(pholix_ui::icons::search(19.0, pal.ink_muted))
         .child(
             text(pholix_ui::t!("home.search_placeholder"))
-                .font(pholix_ui::tv::label_style())
+                .font(pholix_ui::tv::body_style())
                 .color(pal.ink_muted)
+                .grow(1.0)
                 .max_lines(1),
+        )
+        .child(
+            el().h(32.0)
+                .px(12.0)
+                .radius(15.0)
+                .fill(pal.fill_focus)
+                .center()
+                .child(
+                    text(pholix_ui::t!("search.title"))
+                        .font(rune::TextStyle::new(12.5, 600.0))
+                        .color(pal.ink_muted)
+                        .max_lines(1),
+                ),
         )
         .on_press(theme.press(pholix_ui::Tap::OpenSearch))
 }
 
-/// 分类标签：选中为主色胶囊；键盘/遥控聚焦时外圈描边，避免白底上焦点不可见。
+/// 分类标签：选中为主色胶囊，未选中为呼吸态文字；键盘/遥控聚焦时加焦点描边。
 fn home_tab(
     label: &str,
     selected: bool,
@@ -700,48 +836,50 @@ fn home_tab(
 ) -> El {
     let pal = theme.tv();
     el().key(key)
-        .px(2.0)
-        .py(2.0)
+        .h(36.0)
+        .px(16.0)
         .radius(pholix_ui::tv::RADIUS_PILL)
+        .hit_slop(pholix_ui::tv::touch_slop(36.0))
+        .fill(if selected {
+            pal.primary
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover(if selected {
+            rune::Color::WHITE.alpha(0.12)
+        } else {
+            pal.fill_hover
+        })
+        .press_scale(pholix_ui::tv::PRESS_SCALE_SOFT)
         .border(
-            2.0,
+            if focused {
+                pholix_ui::tv::FOCUS_STROKE
+            } else if selected {
+                1.0
+            } else {
+                0.0
+            },
             if focused {
                 pal.stroke_focus
             } else {
-                rune::Color::TRANSPARENT
+                pal.primary
             },
         )
+        .center()
         .role("button")
         .label(label.to_owned())
         .child(
-            el().h(34.0)
-                .px(14.0)
-                .radius(pholix_ui::tv::RADIUS_PILL)
-                .fill(if selected {
-                    pal.primary
+            text(label.to_owned())
+                .font(rune::TextStyle::new(
+                    14.0,
+                    if selected { 700.0 } else { 500.0 },
+                ))
+                .color(if selected {
+                    pal.on_primary
                 } else {
-                    pal.fill_normal
+                    pal.ink_muted
                 })
-                .hover(pal.fill_hover)
-                .border(
-                    1.0,
-                    if selected {
-                        pal.primary
-                    } else {
-                        pal.stroke_soft
-                    },
-                )
-                .center()
-                .child(
-                    text(label.to_owned())
-                        .font(rune::TextStyle::new(14.0, 600.0))
-                        .color(if selected {
-                            pal.on_primary
-                        } else {
-                            pal.ink_muted
-                        })
-                        .max_lines(1),
-                ),
+                .max_lines(1),
         )
         .on_press(theme.press(tap))
 }
@@ -829,15 +967,15 @@ fn shelf_row(
     strip
 }
 
-/// 加载中占位：spinner + 一句可读状态。
+/// 加载中占位：居中 spinner + 一句可读状态。
 fn loading_block(theme: &pholix_ui::Theme, key: &str, message: &str) -> El {
     let pal = theme.tv();
     col()
         .key(key)
         .w_full()
         .items_center()
-        .gap(14.0)
-        .pt(28.0)
+        .gap(16.0)
+        .pt(64.0)
         .child(pholix_ui::loading_indicator(theme))
         .child(
             text(message.to_owned())
@@ -1144,6 +1282,25 @@ mod tests {
         assert!(rt.find("home-history-0").is_some());
         rt.click("home-history-0");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::HomeHistory(0)]);
+    }
+
+    #[test]
+    fn compact_header_offers_favorites_and_history_shortcuts() {
+        let state = (HomeState::new(vec![site("a", "A")]), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (390.0, 844.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in ["home-shortcuts", "home-favorites", "home-history"] {
+            assert!(rt.find(key).is_some(), "{key} 应在手机页头");
+        }
+        rt.click("home-history");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenHistory]);
+        rt.click("home-favorites");
+        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::OpenFavorites]);
+
+        let desktop = (HomeState::new(vec![site("a", "A")]), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(desktop, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-shortcuts").is_none(), "桌面侧栏不重复放入口");
     }
 
     #[test]

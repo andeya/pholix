@@ -903,6 +903,7 @@ fn library_toolbar(
             .key(format!("{page}-search"))
             .single_line()
             .w_full()
+            .label(pholix_ui::t!("library.search_placeholder"))
             .color(pal.ink)
             .placeholder(pholix_ui::t!("library.search_placeholder"), pal.ink_faint)
             .on_edit_opt(access)
@@ -956,6 +957,7 @@ fn library_toolbar(
         col()
             .key(format!("{page}-toolbar"))
             .w_full()
+            .max_w(760.0)
             .gap(8.0)
             .child(search_slot.w_full())
             .child(
@@ -970,6 +972,7 @@ fn library_toolbar(
         row()
             .key(format!("{page}-toolbar"))
             .w_full()
+            .max_w(760.0)
             .gap(8.0)
             .items_center()
             .child(search_slot.min_w(220.0))
@@ -985,15 +988,15 @@ fn library_group_header(key: String, label: &str, count: usize, theme: &pholix_u
         .key(key)
         .w_full()
         .items_center()
-        .gap(10.0)
-        .pt(4.0)
+        .gap(12.0)
+        .pt(8.0)
         .child(
             text(label.to_owned())
                 .font(pholix_ui::tv::group_style())
                 .color(pal.ink_muted)
                 .max_lines(1),
         )
-        .child(el().grow(1.0).h(1.0).fill(pal.stroke_soft))
+        .child(el().grow(1.0).h(1.0).fill(pal.hairline))
         .child(
             text(count.to_string())
                 .font(pholix_ui::tv::badge_style())
@@ -1008,7 +1011,7 @@ fn library_no_match(page: &str, theme: &pholix_ui::Theme) -> El {
         .key(format!("{page}-no-match"))
         .w_full()
         .items_center()
-        .gap(10.0)
+        .gap(12.0)
         .py(32.0)
         .child(
             text(pholix_ui::t!("library.no_match"))
@@ -1029,18 +1032,21 @@ fn library_undo_bar(message: String, theme: &pholix_ui::Theme) -> El {
     row()
         .key("library-undo")
         .w_full()
-        .h(44.0)
-        .px(14.0)
+        .max_w(760.0)
+        .h(48.0)
+        .px(16.0)
         .gap(12.0)
         .items_center()
-        .radius(pholix_ui::tv::RADIUS_ITEM)
-        .fill(pal.fill_normal)
+        .radius(pholix_ui::tv::RADIUS_CARD)
+        .continuous_corners()
+        .fill(pal.fill_focus)
+        .border(1.0, pal.stroke_soft)
         .child(
             text(message)
                 .key("library-undo-text")
                 .grow(1.0)
                 .min_w(0.0)
-                .font(pholix_ui::tv::body_style())
+                .font(pholix_ui::tv::label_style())
                 .color(pal.ink)
                 .max_lines(1),
         )
@@ -1094,14 +1100,6 @@ pub(crate) fn epg_tone(now_ms: i64, start_ms: i64, end_ms: i64) -> EpgTone {
 }
 
 /// 节目行的整体不透明度：已结束降低存在感，选中行保留可读性。
-pub(crate) fn epg_row_opacity(tone: EpgTone, selected: bool) -> f32 {
-    match tone {
-        EpgTone::Ended if selected => 0.78,
-        EpgTone::Ended => 0.52,
-        _ => 1.0,
-    }
-}
-
 impl EpgState {
     pub(crate) fn selection_key(&self) -> Option<String> {
         self.cursor.selected().map(|index| format!("epg-{index}"))
@@ -1222,7 +1220,7 @@ impl EpgState {
                 ),
             );
         }
-        let mut body = col().key("epg").gap(6.0);
+        let mut body = col().key("epg").gap(8.0);
         let pal = theme.tv();
         for (index, program) in self.rows.iter().enumerate() {
             let tone = epg_tone(self.now_ms, program.start_ms, program.end_ms);
@@ -1238,6 +1236,7 @@ impl EpgState {
                 pholix_live::epg::format_clock(program.end_ms)
             );
             let selected = self.cursor.selected() == Some(index);
+            // 已结束弱化只换文字/底色角色，不叠整行透明度：正文对比仍需 ≥4.5:1。
             let status_color = match tone {
                 EpgTone::Live => pal.primary,
                 EpgTone::Ended => pal.ink_faint,
@@ -1270,7 +1269,6 @@ impl EpgState {
                     .items_center()
                     .radius(pholix_ui::tv::RADIUS_ITEM)
                     .fill(fill)
-                    .opacity(epg_row_opacity(tone, selected))
                     .border(
                         pholix_ui::tv::Palette::focus_width(selected),
                         pal.stroke_focus,

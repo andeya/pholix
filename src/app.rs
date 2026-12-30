@@ -1527,6 +1527,10 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.search = Some(search);
                 s.screen = Screen::Search;
             }),
+            ("search-empty", |s: &mut AppState| {
+                s.search = Some(SearchState::with_keyword(""));
+                s.screen = Screen::Search;
+            }),
             ("search-live", |s: &mut AppState| {
                 let mut search = SearchState::with_keyword("示例");
                 search.begin_search("示例");

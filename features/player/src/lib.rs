@@ -192,6 +192,7 @@ impl DanmakuSearchState {
             .key("danmaku-keyword")
             .single_line()
             .w_full()
+            .label(pholix_ui::t!("danmaku_search.keyword"))
             .color(pal.ink)
             .placeholder(
                 pholix_ui::t!("danmaku_search.keyword_placeholder"),
@@ -210,6 +211,7 @@ impl DanmakuSearchState {
             .key("danmaku-episode")
             .single_line()
             .w_full()
+            .label(pholix_ui::t!("danmaku_search.episode"))
             .color(pal.ink)
             .placeholder(
                 pholix_ui::t!("danmaku_search.episode_placeholder"),
@@ -286,14 +288,22 @@ impl DanmakuSearchState {
                     .color(pal.ink_muted),
             );
         }
-        for (index, item) in self.results.iter().enumerate() {
-            body = body.child(pholix_ui::tap_row(
-                item.label(),
-                self.cursor.selected() == Some(index),
-                format!("danmaku-result-{index}"),
-                theme,
-                pholix_ui::Tap::DanmakuResult(index),
-            ));
+        let result_rows: Vec<El> = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                pholix_ui::tap_row(
+                    item.label(),
+                    self.cursor.selected() == Some(index),
+                    format!("danmaku-result-{index}"),
+                    theme,
+                    pholix_ui::Tap::DanmakuResult(index),
+                )
+            })
+            .collect();
+        if !result_rows.is_empty() {
+            body = body.child(pholix_ui::card_group("danmaku-results", result_rows, theme));
         }
         body = body.child(
             text(pholix_ui::t!("danmaku_search.footer"))

@@ -14,7 +14,7 @@ pub mod sheet;
 pub mod theme;
 pub mod tv;
 
-pub use sheet::{sheet, sheet_body, sheet_close, sheet_header, sheet_option_row};
+pub use sheet::{sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -146,27 +146,25 @@ pub fn page_with_background(
     page_root(theme, wall, Some(header), content)
 }
 
-/// 返回按钮：非 TV 平台用鼠标/触摸点返回，不依赖 Esc 或遥控器返回键。
+/// 返回按钮：40pt 圆形矢量图标按钮（透明热区补到 44pt），非 TV 平台用鼠标/触摸点返回。
 #[must_use]
 pub fn back_button(theme: &Theme) -> El {
     let pal = theme.tv();
-    let label = format!("← {}", crate::t!("app.back"));
     el().key("back")
-        .h(36.0)
-        .px(14.0)
-        .radius(tv::RADIUS_PILL)
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
         .fill(pal.fill_normal)
         .hover(pal.fill_hover)
-        .border(1.0, pal.stroke_soft)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, pal.stroke_control)
         .center()
         .role("button")
-        .label(label.clone())
-        .child(
-            text(label)
-                .font(tv::label_style())
-                .color(pal.ink)
-                .max_lines(1),
-        )
+        .label(crate::t!("app.back").to_owned())
+        .help(crate::t!("app.back").to_owned())
+        .child(icons::back(pal.ink))
         .on_press(theme.press(Tap::Back))
 }
 
@@ -320,33 +318,35 @@ pub fn loading_indicator(theme: &Theme) -> El {
         })
 }
 
-/// 居中状态卡片：图标 + 标题 + 说明 + 可选提示 + 操作按钮。
+/// 居中状态卡：徽记 + 标题 + 说明 + 可选提示 + 操作按钮；无边框，用留白与层次说话。
 #[must_use]
 pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El {
     let pal = theme.tv();
-    let icon_color = if state.danger { pal.danger } else { pal.ink };
+    let icon_color = if state.danger {
+        pal.danger
+    } else {
+        pal.primary
+    };
     let title_color = if state.danger { pal.danger } else { pal.ink };
     let mut card = col()
         .key(state.key)
         .w_full()
-        .max_w(520.0)
+        .max_w(460.0)
         .items_center()
         .gap(12.0)
-        .px(28.0)
-        .py(28.0)
-        .radius(tv::RADIUS_SHEET)
-        .fill(pal.fill_normal)
-        .border(1.0, pal.stroke_soft)
+        .px(24.0)
+        .py(48.0)
         .child(
-            el().w(60.0)
-                .h(60.0)
-                .radius(30.0)
+            el().w(64.0)
+                .h(64.0)
+                .radius(tv::RADIUS_SHEET)
                 .fill(pal.fill_focus)
+                .border(1.0, pal.stroke_soft)
                 .center()
                 .child(
                     text(state.icon.to_owned())
                         .key(format!("{}-icon", state.key))
-                        .font(rune::TextStyle::new(26.0, 700.0))
+                        .font(rune::TextStyle::new(26.0, 600.0))
                         .color(icon_color),
                 ),
         )
@@ -355,7 +355,7 @@ pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El
                 .key(format!("{}-title", state.key))
                 .w_full()
                 .wrap()
-                .font(tv::section_style())
+                .font(rune::TextStyle::new(20.0, 600.0))
                 .color(title_color)
                 .align(Align::Center),
         );
@@ -365,7 +365,7 @@ pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El
                 .key(format!("{}-desc", state.key))
                 .w_full()
                 .wrap()
-                .font(tv::body_style())
+                .font(tv::label_style())
                 .color(pal.ink_muted)
                 .align(Align::Center),
         );
@@ -376,7 +376,7 @@ pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El
                 .key(format!("{}-hint", state.key))
                 .w_full()
                 .wrap()
-                .font(tv::label_style())
+                .font(tv::caption_style())
                 .color(pal.ink_faint)
                 .align(Align::Center),
         );
@@ -388,7 +388,8 @@ pub fn empty_state(state: EmptyState<'_>, actions: Vec<El>, theme: &Theme) -> El
                 .w_full()
                 .flex_wrap()
                 .justify_center()
-                .gap(8.0)
+                .gap(12.0)
+                .pt(12.0)
                 .children(actions),
         );
     }
@@ -408,7 +409,7 @@ pub fn page_bare(theme: &Theme, body: El) -> El {
     )
 }
 
-/// 带 TV 工具栏的页面：48pt 标志 + 24sp 标题 + 可选右侧内容，支持壁纸。
+/// 带 TV 工具栏的页面：40pt 标志 + 26pt 标题 + 可选右侧内容，支持壁纸。
 #[must_use]
 pub fn page_with_toolbar(
     theme: &Theme,
@@ -431,7 +432,8 @@ pub fn page_with_toolbar(
 /// 固定页头容器：与内容列同宽、同边距，滚动内容时保持可见。
 fn header_frame(content: El) -> El {
     let class = responsive::current();
-    let pad = if class.uses_bottom_nav() {
+    let compact = class.uses_bottom_nav();
+    let pad = if compact {
         tv::PAGE_PAD_COMPACT
     } else {
         tv::PAGE_PAD
@@ -441,13 +443,14 @@ fn header_frame(content: El) -> El {
         .w_full()
         .max_w(class.content_max_width())
         .px(pad)
-        .pt(pad)
-        .pb(8.0)
+        // 桌面 24pt：避开 macOS 全尺寸内容窗口顶部的交通灯并留 4pt 间隙。
+        .pt(if compact { 16.0 } else { 24.0 })
+        .pb(12.0)
         .items_center()
         .child(content)
 }
 
-/// 内容列：24dp 页边距（手机 16pt），限宽居中，纵向 16pt 间距。
+/// 内容列：24pt 页边距（手机 16pt），限宽居中，分节间距手机 16pt / 桌面 24pt。
 fn content_column() -> El {
     let class = responsive::current();
     let pad = if class.uses_bottom_nav() {
@@ -459,9 +462,14 @@ fn content_column() -> El {
         .key("page-content")
         .w_full()
         .max_w(class.content_max_width())
-        .gap(tv::PAGE_GAP)
+        .gap(if class.uses_bottom_nav() {
+            tv::PAGE_GAP
+        } else {
+            tv::SECTION_GAP
+        })
         .px(pad)
-        .py(pad)
+        .pt(tv::SPACE_1)
+        .pb(pad)
 }
 
 /// 页面根：页面底色 + 可选壁纸 + 可滚动内容区。
@@ -501,7 +509,7 @@ fn page_root(theme: &Theme, wall: Option<&rune::Image>, header: Option<El>, cont
     )
 }
 
-/// 工具栏：48pt 标志 + 24sp 标题 + 可选右侧内容。
+/// 工具栏：40pt 标志 + 26pt 标题 + 可选右侧内容。
 #[must_use]
 pub fn tv_toolbar(
     theme: &Theme,
@@ -516,7 +524,8 @@ pub fn tv_toolbar(
             el().key("home-logo")
                 .w(tv::LOGO_SIZE)
                 .h(tv::LOGO_SIZE)
-                .radius(tv::RADIUS_CARD)
+                .radius(tv::RADIUS_ITEM)
+                .continuous_corners()
                 .pixels_fit(logo.pixels(), SurfaceFit::Fit),
         );
     }
@@ -551,7 +560,7 @@ pub fn leanback_tab(label: &str, selected: bool, key: String, theme: &Theme, tap
         .label(label.to_owned())
         .child(
             text(label.to_owned())
-                .font(rune::TextStyle::new(18.0, 600.0))
+                .font(rune::TextStyle::new(20.0, 600.0))
                 .color(pal.ink)
                 .max_lines(1),
         )
@@ -601,7 +610,7 @@ pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap:
                 .grow(1.0)
                 .min_w(0.0)
                 .max_lines(1)
-                .font(rune::TextStyle::new(17.0, 600.0))
+                .font(rune::TextStyle::new(16.0, 600.0))
                 .color(pal.ink),
         )
         .child(
@@ -612,18 +621,27 @@ pub fn source_card(title: &str, selected: bool, key: String, theme: &Theme, tap:
         .on_press(theme.press(tap))
 }
 
-/// 菜单行：列表项（`black_20` 普通 / `black_40` + 1.5dp 白描边选中）。
+/// 菜单行：列表项（普通透明 / 选中加浓底 + 主色描边 + 悬停反馈）。
 #[must_use]
 pub fn menu_row(label: &str, selected: bool, key: String, theme: &Theme) -> El {
     let pal = theme.tv();
     col()
         .key(key)
         .w_full()
-        .h(44.0)
+        .h(48.0)
+        .px(16.0)
         .radius(tv::RADIUS_ITEM)
-        .fill(pal.item_fill(selected))
+        .continuous_corners()
+        .fill(if selected {
+            pal.fill_focus
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_SURFACE)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
-        .center()
+        .justify_center()
         .child(
             text(label.to_owned())
                 .font(tv::body_style())
@@ -1059,24 +1077,36 @@ pub enum NavTarget {
     Live,
     /// 我的：历史、收藏、内容源、设置。
     Me,
+    /// 收藏：桌面侧栏二级入口；手机端归入底部「我的」。
+    Favorites,
+    /// 历史：桌面侧栏二级入口；手机端归入底部「我的」。
+    History,
 }
 
 /// 主导航项（供侧栏与底部导航共用）。
 const NAV_ITEMS: [NavTarget; 3] = [NavTarget::Home, NavTarget::Live, NavTarget::Me];
+
+/// 桌面侧栏的二级入口：收藏 / 历史（手机端由页头快捷入口与「我的」承载）。
+const LIBRARY_ITEMS: [NavTarget; 2] = [NavTarget::Favorites, NavTarget::History];
 
 fn nav_label(target: NavTarget) -> &'static str {
     match target {
         NavTarget::Home => crate::t!("nav.home"),
         NavTarget::Live => crate::t!("nav.live"),
         NavTarget::Me => crate::t!("nav.me"),
+        NavTarget::Favorites => crate::t!("nav.favorites"),
+        NavTarget::History => crate::t!("nav.history"),
     }
 }
 
-fn nav_glyph(target: NavTarget) -> &'static str {
+fn nav_icon(target: NavTarget, selected: bool, pal: tv::Palette) -> El {
+    let color = if selected { pal.primary } else { pal.ink_muted };
     match target {
-        NavTarget::Home => "⌂",
-        NavTarget::Live => "▷",
-        NavTarget::Me => "☰",
+        NavTarget::Home => icons::home(20.0, color),
+        NavTarget::Live => icons::live(20.0, color),
+        NavTarget::Me => icons::profile(20.0, color),
+        NavTarget::Favorites => icons::star_at(selected, color, 19.0),
+        NavTarget::History => icons::history(19.0, color),
     }
 }
 
@@ -1085,10 +1115,57 @@ fn nav_key(target: NavTarget) -> &'static str {
         NavTarget::Home => "nav-home",
         NavTarget::Live => "nav-live",
         NavTarget::Me => "nav-me",
+        NavTarget::Favorites => "nav-favorites",
+        NavTarget::History => "nav-history",
     }
 }
 
-/// 桌面/宽屏侧栏：品牌区 + 主导航入口；当前页高亮。
+/// 底部导航的选中判定：收藏/历史页没有自己的底座项，仍高亮「我的」。
+fn bottom_nav_selected(target: NavTarget, active: Option<NavTarget>) -> bool {
+    active == Some(target)
+        || (target == NavTarget::Me
+            && matches!(active, Some(NavTarget::Favorites | NavTarget::History)))
+}
+
+/// 侧栏单个导航行：透明常态、选中加浓底 + 主色图标与加重文字。
+fn rail_item(target: NavTarget, selected: bool, theme: &Theme) -> El {
+    let pal = theme.tv();
+    el().key(nav_key(target).to_owned())
+        .w_full()
+        .h(44.0)
+        .px(12.0)
+        .gap(12.0)
+        .items_center()
+        .radius(tv::RADIUS_ITEM)
+        .continuous_corners()
+        .fill(if selected {
+            pal.fill_focus
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if selected {
+            pal.fill_focus
+        } else {
+            pal.fill_hover
+        })
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_CARD)
+        .role("button")
+        .label(nav_label(target).to_owned())
+        .child(nav_icon(target, selected, pal))
+        .child(
+            text(nav_label(target).to_owned())
+                .font(rune::TextStyle::new(
+                    16.0,
+                    if selected { 600.0 } else { 500.0 },
+                ))
+                .color(if selected { pal.ink } else { pal.ink_muted })
+                .max_lines(1),
+        )
+        .on_press(theme.press(Tap::Nav(target)))
+}
+
+/// 桌面/宽屏侧栏：品牌区 + 主导航入口；当前页用主色图标与加浓底表达。
 ///
 /// `icon` 是应用品牌图标（圆角方形）；缺失时退回字母占位块（单测/尚未解码）。
 #[must_use]
@@ -1098,19 +1175,21 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
     let brand_tile = match icon {
         Some(image) => el()
             .key("nav-brand-icon")
-            .w(38.0)
-            .h(38.0)
-            .radius(tv::RADIUS_CARD)
+            .w(36.0)
+            .h(36.0)
+            .radius(tv::RADIUS_ITEM)
+            .continuous_corners()
             .pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => el()
-            .w(38.0)
-            .h(38.0)
-            .radius(tv::RADIUS_CARD)
+            .w(36.0)
+            .h(36.0)
+            .radius(tv::RADIUS_ITEM)
+            .continuous_corners()
             .fill(pal.fill_focus)
             .center()
             .child(
                 text("P".to_owned())
-                    .font(rune::TextStyle::new(22.0, 800.0))
+                    .font(rune::TextStyle::new(20.0, 700.0))
                     .color(pal.ink),
             ),
     };
@@ -1118,55 +1197,29 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
         .key("nav-brand")
         .w_full()
         .items_center()
-        .gap(10.0)
-        .px(6.0)
-        .py(6.0)
+        .gap(tv::SPACE_3)
+        .px(tv::SPACE_2)
+        .pt(tv::SPACE_2)
+        .pb(tv::SPACE_4)
         .child(brand_tile)
         .child(
             text("Pholix".to_owned())
-                .font(rune::TextStyle::new(18.0, 700.0))
+                .font(rune::TextStyle::new(20.0, 700.0))
                 .color(pal.ink),
         );
     let mut items = col().key("nav-rail-items").w_full().gap(4.0);
     for target in NAV_ITEMS {
-        let selected = active == Some(target);
-        items = items.child(
-            el().key(nav_key(target).to_owned())
-                .w_full()
-                .h(44.0)
-                .px(12.0)
-                .gap(10.0)
-                .items_center()
-                .radius(tv::RADIUS_CARD)
-                .fill(if selected {
-                    pal.fill_focus
-                } else {
-                    pal.fill_normal
-                })
-                .hover(if selected {
-                    pal.fill_focus
-                } else {
-                    pal.fill_hover
-                })
-                .border(if selected { 1.5 } else { 0.0 }, pal.stroke_focus)
-                .role("button")
-                .label(nav_label(target).to_owned())
-                .child(
-                    text(nav_glyph(target).to_owned())
-                        .font(rune::TextStyle::new(18.0, 600.0))
-                        .color(if selected { pal.ink } else { pal.ink_muted }),
-                )
-                .child(
-                    text(nav_label(target).to_owned())
-                        .font(rune::TextStyle::new(
-                            15.0,
-                            if selected { 600.0 } else { 400.0 },
-                        ))
-                        .color(if selected { pal.ink } else { pal.ink_muted })
-                        .max_lines(1),
-                )
-                .on_press(theme.press(Tap::Nav(target))),
-        );
+        items = items.child(rail_item(target, active == Some(target), theme));
+    }
+    // 二级资料库入口：收藏 / 历史固定在「我的」下方，PC 全页面一键可达。
+    let mut library = col().key("nav-library").w_full().gap(4.0).pt(8.0).child(
+        el().key("nav-library-divider")
+            .w_full()
+            .h(1.0)
+            .fill(pal.hairline),
+    );
+    for target in LIBRARY_ITEMS {
+        library = library.child(rail_item(target, active == Some(target), theme));
     }
     col()
         .key("nav-rail")
@@ -1174,31 +1227,32 @@ pub fn nav_rail(active: Option<NavTarget>, theme: &Theme, icon: Option<&rune::Im
         .h_full()
         .shrink()
         .fill(pal.sheet)
-        .border(1.0, pal.stroke_soft)
+        .border_sides([0.0, 1.0, 0.0, 0.0], pal.hairline)
         .px(12.0)
         .py(16.0)
-        .gap(16.0)
+        .gap(12.0)
         .child(brand)
         .child(items)
+        .child(library)
 }
 
-/// 手机/窄屏底部导航：三项等宽，当前页高亮。
+/// 手机/窄屏底部导航：三项等宽，当前页用主色图标与加重标签表达。
 #[must_use]
 pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
     let pal = theme.tv();
     let mut items = row().key("bottom-nav-items").w_full().gap(4.0);
     for target in NAV_ITEMS {
-        let selected = active == Some(target);
+        let selected = bottom_nav_selected(target, active);
         items = items.child(
             col()
                 .key(nav_key(target).to_owned())
                 .grow(1.0)
                 .min_w(0.0)
-                .h(52.0)
+                .h(56.0)
                 .items_center()
                 .justify_center()
-                .gap(1.0)
-                .radius(tv::RADIUS_CARD)
+                .gap(2.0)
+                .radius(tv::RADIUS_ITEM)
                 .fill(if selected {
                     pal.fill_focus
                 } else {
@@ -1209,19 +1263,15 @@ pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
                 } else {
                     pal.fill_hover
                 })
-                .border(if selected { 1.0 } else { 0.0 }, pal.stroke_soft)
+                .press(pal.fill_active)
                 .role("button")
                 .label(nav_label(target).to_owned())
-                .child(
-                    text(nav_glyph(target).to_owned())
-                        .font(rune::TextStyle::new(17.0, 600.0))
-                        .color(if selected { pal.ink } else { pal.ink_muted }),
-                )
+                .child(nav_icon(target, selected, pal))
                 .child(
                     text(nav_label(target).to_owned())
                         .font(rune::TextStyle::new(
                             10.0,
-                            if selected { 600.0 } else { 400.0 },
+                            if selected { 700.0 } else { 500.0 },
                         ))
                         .color(if selected { pal.ink } else { pal.ink_faint })
                         .max_lines(1),
@@ -1235,9 +1285,10 @@ pub fn bottom_nav(active: Option<NavTarget>, theme: &Theme) -> El {
         .h(64.0)
         .shrink()
         .fill(pal.sheet)
-        .border(1.0, pal.stroke_soft)
+        .border_sides([1.0, 0.0, 0.0, 0.0], pal.hairline)
         .px(8.0)
-        .py(6.0)
+        .pt(4.0)
+        .pb(4.0)
         .child(items)
 }
 
@@ -1277,6 +1328,10 @@ pub enum Tap {
     OpenConfigUrl,
     /// 首页搜索入口：跳到搜索页。
     OpenSearch,
+    /// 手机首页页眉快捷入口：打开收藏页。
+    OpenFavorites,
+    /// 手机首页页眉快捷入口：打开历史页。
+    OpenHistory,
     /// 分类页顶部的片源切换：第几个启用中的片源。
     BrowseSite(usize),
     /// 「我的」页的入口行：历史/收藏/内容源/设置。
@@ -1644,16 +1699,18 @@ struct PillSpec<'a> {
     color: Color,
 }
 
-/// 构建胶囊按钮：统一圆角、居中、无障碍角色与单行文字截断。
+/// 构建胶囊按钮：统一圆角、居中、无障碍角色、单行截断与按压缩放。
 fn pill(spec: PillSpec<'_>) -> El {
     let mut button = el()
         .key(spec.key)
         .h(spec.height)
         .px(spec.px)
         .radius(tv::RADIUS_PILL)
+        .hit_slop(tv::touch_slop(spec.height))
         .fill(spec.fill)
         .hover(spec.hover)
-        .press(spec.hover);
+        .press(spec.hover)
+        .press_scale(crate::tv::PRESS_SCALE_SOFT);
     if let Some(border) = spec.border {
         button = button.border(1.0, border);
     }
@@ -1680,8 +1737,8 @@ pub fn plain_button(label: &str, key: String, theme: &Theme) -> El {
         px: 16.0,
         fill: pal.fill_normal,
         hover: pal.fill_hover,
-        border: Some(pal.stroke_soft),
-        font: tv::label_style(),
+        border: Some(pal.stroke_control),
+        font: rune::TextStyle::new(14.0, 500.0),
         color: pal.ink,
     })
 }
@@ -1693,31 +1750,33 @@ pub fn field_box(input: El, theme: &Theme) -> El {
     field_box_state(input, theme, false)
 }
 
-/// 带焦点态的输入框外框：聚焦时换高亮描边，替代在标签前加三角符号的旧写法。
+/// 带焦点态的输入框外框：圆角矩形输入框，聚焦时换高亮描边。
 #[must_use]
 pub fn field_box_state(input: El, theme: &Theme, focused: bool) -> El {
     let pal = theme.tv();
     row()
         .w_full()
-        .min_h(44.0)
-        .px(14.0)
-        .py(8.0)
-        .radius(tv::RADIUS_PILL)
+        .min_h(48.0)
+        .px(16.0)
+        .py(2.0)
+        .radius(tv::RADIUS_CARD)
         .fill(if focused {
             pal.fill_focus
         } else {
             pal.fill_normal
         })
         .border(
-            if focused { 1.5 } else { 1.0 },
+            if focused { tv::FOCUS_STROKE } else { 1.0 },
             if focused {
                 pal.stroke_focus
             } else {
-                pal.stroke_soft
+                pal.stroke_control
             },
         )
         .items_center()
-        .child(input.w_full())
+        // 输入元素自身 44pt 高（透明外框补足 4pt 到 48）：点按热区与无障碍目标都过 44pt；
+        // 文本、占位文案与光标用 align_y 在 44pt 盒内垂直居中，否则默认顶对齐会明显偏上。
+        .child(input.align_y(Align::Center).w_full().min_h(tv::TOUCH_MIN))
 }
 
 /// 按钮/胶囊：28pt 圆角、1dp 柔描边、14sp 文字。
@@ -1740,7 +1799,7 @@ pub fn tap_button_selected(
     let (fill, border, color) = if selected {
         (pal.primary, pal.primary, pal.on_primary)
     } else {
-        (pal.fill_normal, pal.stroke_soft, pal.ink)
+        (pal.fill_normal, pal.stroke_control, pal.ink)
     };
     pill(PillSpec {
         label,
@@ -1749,12 +1808,12 @@ pub fn tap_button_selected(
         px: 16.0,
         fill,
         hover: if selected {
-            pal.primary.alpha(0.88)
+            Color::WHITE.alpha(0.14)
         } else {
             pal.fill_hover
         },
         border: Some(border),
-        font: tv::label_style(),
+        font: rune::TextStyle::new(14.0, if selected { 700.0 } else { 500.0 }),
         color,
     })
     .on_press(theme.press(tap))
@@ -1769,37 +1828,49 @@ pub fn tap_button_danger(label: &str, key: String, theme: &Theme, tap: Tap) -> E
         key,
         height: 36.0,
         px: 16.0,
-        fill: pal.fill_normal,
-        hover: pal.fill_hover,
-        border: Some(pal.stroke_soft),
-        font: tv::label_style(),
+        fill: Color::TRANSPARENT,
+        hover: pal.danger.alpha(0.12),
+        border: Some(pal.danger.alpha(0.36)),
+        font: rune::TextStyle::new(14.0, 500.0),
         color: pal.danger,
     })
     .on_press(theme.press(tap))
 }
 
-/// 主操作按钮：实心高对比底色，一屏只放一个，放在页面/详情的首要动作位。
+/// 主操作按钮：实心高对比底色 + 柔和主色光晕，一屏只放一个，放在页面/详情的首要动作位。
 #[must_use]
 pub fn tap_button_primary(label: &str, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
-    pill(PillSpec {
-        label,
-        key,
-        height: 40.0,
-        px: 20.0,
-        fill: pal.primary,
-        hover: pal.primary.alpha(0.88),
-        border: None,
-        font: rune::TextStyle::new(15.0, 700.0),
-        color: pal.on_primary,
-    })
-    .on_press(theme.press(tap))
+    el().key(key)
+        .h(44.0)
+        .px(24.0)
+        .radius(tv::RADIUS_PILL)
+        .fill(pal.primary)
+        .hover(Color::WHITE.alpha(0.14))
+        .press(Color::BLACK.alpha(0.12))
+        .hover_brightness(1.05)
+        .press_scale(crate::tv::PRESS_SCALE_SOFT)
+        .shadow(
+            tv::SHADOW_POPOVER.0,
+            tv::SHADOW_POPOVER.1,
+            pal.primary.alpha(if pal.dark { 0.22 } else { 0.16 }),
+        )
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(14.0, 700.0))
+                .color(pal.on_primary)
+                .max_lines(1),
+        )
+        .on_press(theme.press(tap))
 }
 
 /// 可点击的菜单行：点击只入队，不直接改状态。
 #[must_use]
 pub fn tap_row(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
-    tap_row_h(label, selected, key, theme, tap, 40.0)
+    tap_row_h(label, selected, key, theme, tap, tv::TOUCH_MIN)
 }
 
 /// 带 32×48 封面的可点行；没有封面时与原菜单行一致。
@@ -1858,13 +1929,14 @@ fn tap_row_with_image(
     tap: Tap,
 ) -> El {
     let pal = theme.tv();
-    let mut content = row().w_full().h_full().px(12.0).gap(12.0).items_center();
+    let mut content = row().w_full().h_full().px(16.0).gap(12.0).items_center();
     if let Some(image) = image {
         content = content.child(
             el().key(format!("{key}-cover"))
                 .w(size.0)
                 .h(size.1)
                 .radius(tv::RADIUS_ITEM)
+                .a11y_hidden()
                 .pixels_fit(image.pixels(), fit),
         );
     }
@@ -1879,7 +1951,15 @@ fn tap_row_with_image(
         .w_full()
         .h(56.0)
         .radius(tv::RADIUS_ITEM)
-        .fill(pal.item_fill(selected))
+        .continuous_corners()
+        .fill(if selected {
+            pal.fill_focus
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_SURFACE)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(content)
         .on_press(theme.press(tap))
@@ -1921,6 +2001,8 @@ pub fn setting_row(
 }
 
 /// 带语义色的设置行：`RowTone::Danger` 把标签染成危险色，用于清空/恢复等不可逆操作。
+///
+/// 常态透明，放在 [`card_group`] 里成为分组列表；选中行用加浓底 + 主色描边。
 #[must_use]
 pub fn setting_row_toned(
     label: &str,
@@ -1943,12 +2025,12 @@ pub fn setting_row_toned(
     let mut content = row()
         .w_full()
         .h_full()
-        .px(12.0)
+        .px(16.0)
         .gap(12.0)
         .items_center()
         .child(
             text(label.to_owned())
-                .font(tv::setting_style())
+                .font(rune::TextStyle::new(16.0, 500.0))
                 .color(label_color)
                 .grow(1.0)
                 .max_lines(1),
@@ -1956,20 +2038,125 @@ pub fn setting_row_toned(
     if !value.is_empty() {
         content = content.child(
             text(value.to_owned())
-                .font(tv::body_style())
+                .font(tv::label_style())
                 .color(value_color)
                 .max_lines(1),
         );
     }
     el().key(key)
         .w_full()
-        .h(52.0)
+        .h(56.0)
         .radius(tv::RADIUS_ITEM)
-        .fill(pal.item_fill(selected))
+        .continuous_corners()
+        .fill(if selected {
+            pal.fill_focus
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_SURFACE)
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(content)
         .on_press(theme.press(tap))
+}
+
+/// 带前置矢量图标的导航行：图标瓷 + 标题 + 可选摘要 + 右尖括号。
+#[allow(
+    clippy::too_many_arguments,
+    reason = "行构件：标签/摘要/图标/选中/语义色/键/主题/动作"
+)]
+#[must_use]
+pub fn setting_row_icon(
+    label: &str,
+    value: &str,
+    icon: El,
+    selected: bool,
+    tone: RowTone,
+    key: String,
+    theme: &Theme,
+    tap: Tap,
+) -> El {
+    let pal = theme.tv();
+    let (label_color, value_color) = match tone {
+        RowTone::Normal => (pal.ink, pal.ink_muted),
+        RowTone::Danger => (pal.danger, pal.danger),
+    };
+    let mut content = row()
+        .w_full()
+        .h_full()
+        .px(16.0)
+        .gap(12.0)
+        .items_center()
+        .child(
+            el().w(36.0)
+                .h(36.0)
+                .radius(tv::RADIUS_ITEM)
+                .fill(pal.fill_normal)
+                .center()
+                .child(icon),
+        )
+        .child(
+            text(label.to_owned())
+                .font(rune::TextStyle::new(16.0, 500.0))
+                .color(label_color)
+                .grow(1.0)
+                .max_lines(1),
+        );
+    if !value.is_empty() {
+        content = content.child(
+            text(value.to_owned())
+                .font(tv::label_style())
+                .color(value_color)
+                .max_lines(1),
+        );
+    }
+    content = content.child(icons::chevron_right(16.0, pal.ink_faint));
+    el().key(key)
+        .w_full()
+        .h(56.0)
+        .radius(tv::RADIUS_ITEM)
+        .continuous_corners()
+        .fill(if selected {
+            pal.fill_focus
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(pal.fill_hover)
+        .press(pal.fill_active)
+        .press_scale(crate::tv::PRESS_SCALE_SURFACE)
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .child(content)
+        .on_press(theme.press(tap))
+}
+
+/// 分组列表容器：抬升表面 + 圆角外框；行间用一条 8% 细线分隔。
+#[must_use]
+pub fn card_group(key: &str, rows: Vec<El>, theme: &Theme) -> El {
+    let pal = theme.tv();
+    let count = rows.len();
+    let mut group = col()
+        .key(key.to_owned())
+        .w_full()
+        .radius(tv::RADIUS_CARD)
+        .continuous_corners()
+        .fill(pal.surface)
+        .border(1.0, pal.stroke_soft)
+        .clip_rounded(tv::RADIUS_CARD)
+        .py(tv::SPACE_1);
+    for (index, row_el) in rows.into_iter().enumerate() {
+        group = group.child(row_el);
+        if index + 1 < count {
+            group = group.child(
+                row()
+                    .w_full()
+                    .h(1.0)
+                    .px(16.0)
+                    .child(el().w_full().h(1.0).fill(pal.hairline)),
+            );
+        }
+    }
+    group
 }
 
 /// 分节标题：大标题 + 可选右侧操作（「更多 / 加载下一页」）。
@@ -2025,20 +2212,22 @@ pub struct CardAction<'a> {
 
 /// 卡片右上角的行内操作按钮（如移除单条历史/收藏）。
 fn card_delete_button(key: String, action: CardAction<'_>, theme: &Theme) -> El {
+    let pal = theme.tv();
     el().key(key)
         .w(28.0)
         .h(28.0)
         .radius(14.0)
-        .fill(Color::BLACK.alpha(0.62))
-        .hover(Color::BLACK.alpha(0.86))
+        .hit_slop(tv::touch_slop(28.0))
+        .fill(Color::BLACK.alpha(0.68))
+        .hover(Color::BLACK.alpha(0.88))
+        .press(Color::BLACK.alpha(0.94))
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, pal.overlay_stroke)
         .center()
         .role("button")
         .label(action.label.to_owned())
-        .child(
-            text("✕".to_owned())
-                .font(rune::TextStyle::new(13.0, 700.0))
-                .color(Color::WHITE.alpha(0.92)),
-        )
+        .help(action.label.to_owned())
+        .child(icons::close(13.0, Color::WHITE.alpha(0.94)))
         .on_press(theme.press(action.tap))
 }
 
@@ -2048,8 +2237,8 @@ fn card_delete_row(key: String, action: CardAction<'_>, theme: &Theme) -> El {
         .absolute(0.0, 0.0)
         .w_full()
         .justify_end()
-        .pt(6.0)
-        .pr(6.0)
+        .pt(8.0)
+        .pr(8.0)
         .child(card_delete_button(key, action, theme))
 }
 
@@ -2079,7 +2268,7 @@ pub struct PosterCard<'a> {
     pub long_press: Option<Tap>,
 }
 
-/// TV 海报卡：3:4 封面 + 年份/站点/备注角标 + 底部名称条 + 焦点描边。
+/// 海报卡：3:4 封面 + 角标 + 封面下方片名；悬停浮起并浮出中央播放键。
 #[must_use]
 pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
@@ -2091,71 +2280,95 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
             .w_full()
             .h(cover_height)
             .radius(tv::RADIUS_CARD)
+            .continuous_corners()
+            .a11y_hidden()
             .pixels_fit(image.pixels(), SurfaceFit::Fill),
-        // 默认海报：固定的深色海报面，任何主题下都看得出是"待放的海报"，
-        // 不再用浅色主题的 5% 黑叠层（那会像一块白空框）。
+        // 默认海报：深色渐变面 + 线性播放三角，任何主题下都看得出是待放的海报。
         None => el()
             .w_full()
             .h(cover_height)
             .radius(tv::RADIUS_CARD)
+            .continuous_corners()
             .gradient(
-                Color::srgb_u8(0x36, 0x3d, 0x4d),
-                Color::srgb_u8(0x14, 0x17, 0x20),
+                Color::srgb_u8(0x2c, 0x33, 0x46),
+                Color::srgb_u8(0x12, 0x14, 0x1d),
             )
             .center()
-            .px(10.0)
             .child(
                 col()
-                    .w_full()
                     .items_center()
                     .gap(8.0)
+                    .child(icons::play(Color::WHITE.alpha(0.64)))
                     .child(
-                        text("▶")
-                            .font(rune::TextStyle::new(34.0, 600.0))
-                            .color(Color::WHITE.alpha(0.82)),
-                    )
-                    .child(
-                        el().w(28.0)
+                        el().w(24.0)
                             .h(2.0)
                             .radius(1.0)
-                            .fill(Color::WHITE.alpha(0.35)),
+                            .fill(Color::WHITE.alpha(0.22)),
                     ),
             ),
     };
-    let mut stack = col().w_full().h(cover_height).child(cover_box);
-    let mut tags = row().absolute(6.0, 6.0).gap(4.0).items_center();
+    let mut stack = col()
+        .w_full()
+        .h(cover_height)
+        .radius(tv::RADIUS_CARD)
+        .continuous_corners()
+        .clip_rounded(tv::RADIUS_CARD)
+        .fill(pal.fill_normal)
+        .shadow(tv::SHADOW_CARD.0, tv::SHADOW_CARD.1, pal.shadow)
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .child(cover_box);
+    // 悬停层：底部渐变压暗 + 中央玻璃播放键；常态完全透明，指针悬停时淡入。
+    let play_chip = el()
+        .w(44.0)
+        .h(44.0)
+        .radius(22.0)
+        .fill(Color::BLACK.alpha(0.52))
+        .border(1.0, pal.overlay_stroke)
+        .center()
+        .child(icons::play(Color::WHITE));
+    stack = stack.child(
+        col()
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .linear_gradient(
+                std::f32::consts::PI,
+                [(0.35, Color::TRANSPARENT), (1.0, Color::BLACK.alpha(0.58))],
+            )
+            .center()
+            .child(play_chip)
+            .group_opacity(0.0, 1.0),
+    );
+    let mut tags = row().absolute(8.0, 8.0).gap(4.0).items_center();
     let mut has_tags = false;
     if let Some(active) = card.favorite {
         let color = if active {
             Color::srgb_u8(0xff, 0xd1, 0x66)
         } else {
-            pal.on_badge
+            pal.on_badge.alpha(0.9)
         };
+        let star_label = if active {
+            crate::t!("detail.favorite_on")
+        } else {
+            crate::t!("detail.favorite_off")
+        }
+        .to_owned();
         let mut star = el()
             .key(format!("{key}-fav"))
-            .w(22.0)
-            .h(20.0)
-            .radius(tv::RADIUS_XS)
+            .w(24.0)
+            .h(24.0)
+            .radius(12.0)
             .fill(pal.badge)
             .center()
-            .child(
-                text(if active { "★" } else { "☆" })
-                    .font(tv::badge_style())
-                    .color(color)
-                    .max_lines(1),
-            );
+            .child(icons::star_at(active, color, 13.0));
         if let Some(tap) = card.favorite_tap {
             star = star
-                .hover(Color::BLACK.alpha(0.82))
+                .hit_slop(12.0)
+                .hover(Color::BLACK.alpha(0.9))
+                .press_scale(crate::tv::PRESS_SCALE_ICON)
                 .role("button")
-                .label(
-                    if active {
-                        crate::t!("detail.favorite_on")
-                    } else {
-                        crate::t!("detail.favorite_off")
-                    }
-                    .to_owned(),
-                )
+                .label(star_label.clone())
+                .help(star_label)
                 .on_press(theme.press(tap));
         }
         tags = tags.child(star);
@@ -2181,8 +2394,8 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                 .h_full()
                 .justify_end()
                 .items_end()
-                .pr(6.0)
-                .pb(6.0)
+                .pr(8.0)
+                .pb(8.0)
                 .child(badge),
         );
     }
@@ -2195,35 +2408,27 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
                 .h_full()
                 .justify_end()
                 .items_start()
-                .pl(6.0)
-                .pb(6.0)
+                .pl(8.0)
+                .pb(8.0)
                 .child(badge),
         );
     }
     if let Some(delete) = card.delete {
         stack = stack.child(card_delete_row(format!("{key}-delete"), delete, theme));
     }
-    let name = el()
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .fill(pal.fill_normal)
-        .center()
-        .child(
-            text(card.title.to_owned())
-                .w_full()
-                .font(tv::card_name_style())
-                .color(pal.ink)
-                .align(Align::Center)
-                .max_lines(1),
-        );
+    let name = col().w_full().px(2.0).pt(8.0).pb(2.0).child(
+        text(card.title.to_owned())
+            .w_full()
+            .font(tv::card_name_style())
+            .color(pal.ink)
+            .max_lines(1),
+    );
     let mut card_el = col()
         .key(key)
         .w(card_width)
-        .radius(tv::RADIUS_CARD)
-        .clip_rounded(tv::RADIUS_CARD)
-        .hover(pal.fill_hover)
-        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .hover_group()
+        .hover_scale(crate::tv::HOVER_SCALE_CARD)
+        .press_scale(crate::tv::PRESS_SCALE_CARD)
         .on_press(theme.press(tap))
         .child(stack)
         .child(name);
@@ -2316,6 +2521,8 @@ pub fn resume_card(
             .w_full()
             .h_full()
             .radius(tv::RADIUS_CARD)
+            .continuous_corners()
+            .a11y_hidden()
             .pixels_fit(image.pixels(), SurfaceFit::Fill),
         None => el()
             .absolute(0.0, 0.0)
@@ -2323,29 +2530,25 @@ pub fn resume_card(
             .h_full()
             .radius(tv::RADIUS_CARD)
             .gradient(
-                Color::srgb_u8(0x36, 0x3d, 0x4d),
-                Color::srgb_u8(0x14, 0x17, 0x20),
+                Color::srgb_u8(0x2c, 0x33, 0x46),
+                Color::srgb_u8(0x12, 0x14, 0x1d),
             )
             .center()
-            .child(
-                text("▶".to_owned())
-                    .font(rune::TextStyle::new(32.0, 600.0))
-                    .color(Color::WHITE.alpha(0.82)),
-            ),
+            .child(icons::play(Color::WHITE.alpha(0.6))),
     };
     let mut footer = col()
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .justify_end()
-        .px(12.0)
-        .pb(10.0)
-        .gap(2.0)
+        .px(16.0)
+        .pb(12.0)
+        .gap(4.0)
         .child(
             text(card.title.to_owned())
                 .key(format!("{key}-title"))
                 .w_full()
-                .font(rune::TextStyle::new(15.0, 700.0))
+                .font(rune::TextStyle::new(16.0, 700.0))
                 .color(Color::WHITE)
                 .max_lines(1),
         );
@@ -2354,51 +2557,82 @@ pub fn resume_card(
             text(card.subtitle.to_owned())
                 .key(format!("{key}-subtitle"))
                 .w_full()
-                .font(tv::label_style())
-                .color(Color::WHITE.alpha(0.78))
+                .font(tv::caption_style())
+                .color(Color::WHITE.alpha(0.84))
                 .max_lines(1),
         );
     }
     if card.progress > 0.0 {
         let progress = card.progress.clamp(0.0, 1.0);
         footer = footer.child(
-            row()
-                .key(format!("{key}-progress"))
-                .w_full()
-                .h(3.0)
-                .radius(1.5)
-                .fill(Color::WHITE.alpha(0.28))
-                .child(
-                    row()
-                        .h_full()
-                        .w_frac(progress)
-                        .radius(1.5)
-                        .fill(pal.on_badge),
-                ),
+            col().w_full().pt(4.0).child(
+                row()
+                    .key(format!("{key}-progress"))
+                    .w_full()
+                    .h(4.0)
+                    .radius(2.0)
+                    .fill(Color::WHITE.alpha(0.24))
+                    .child(
+                        row()
+                            .h_full()
+                            .w_frac(progress)
+                            .min_w(4.0)
+                            .radius(2.0)
+                            .fill(pal.primary),
+                    ),
+            ),
         );
     }
-    let label = if card.subtitle.is_empty() {
-        card.title.to_owned()
-    } else {
-        format!("{} {}", card.title, card.subtitle)
-    };
+    // 可见文案还包括封面上的来源/时间角标，无障碍名称按可见顺序拼全（WCAG 2.5.3）。
+    let mut label = card.title.to_owned();
+    if !card.subtitle.is_empty() {
+        label.push(' ');
+        label.push_str(card.subtitle);
+    }
+    if let Some(site) = card.site.filter(|value| !value.is_empty()) {
+        label.push(' ');
+        label.push_str(site);
+    }
+    if let Some(time) = card.time.filter(|value| !value.is_empty()) {
+        label.push(' ');
+        label.push_str(time);
+    }
+    let play_chip = el()
+        .w(44.0)
+        .h(44.0)
+        .radius(22.0)
+        .fill(Color::BLACK.alpha(0.5))
+        .border(1.0, pal.overlay_stroke)
+        .center()
+        .child(icons::play(Color::WHITE));
     let mut frame = el()
         .key(format!("{key}-frame"))
         .w_full()
         .h(height)
         .radius(tv::RADIUS_CARD)
+        .continuous_corners()
+        .clip_rounded(tv::RADIUS_CARD)
         .fill(pal.fill_normal)
+        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(cover)
         .child(
             el().key(format!("{key}-scrim"))
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .radius(tv::RADIUS_CARD)
-                .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.86)),
+                .linear_gradient(std::f32::consts::PI, tv::scrim_gradient(&tv::SCRIM_CARD)),
+        )
+        .child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .center()
+                .child(play_chip)
+                .group_opacity(0.0, 1.0),
         )
         .child(footer);
-    let mut tags = row().absolute(6.0, 6.0).gap(4.0);
+    let mut tags = row().absolute(8.0, 8.0).gap(4.0);
     let mut has_tags = false;
     if let Some(site) = card.site.filter(|value| !value.is_empty()) {
         tags = tags.child(card_badge(format!("{key}-site"), site, pal.badge_site, pal));
@@ -2416,10 +2650,10 @@ pub fn resume_card(
     }
     el().key(key.clone())
         .w(width)
-        .radius(tv::RADIUS_CARD)
-        .clip_rounded(tv::RADIUS_CARD)
-        .hover(pal.fill_hover)
-        .border(tv::Palette::focus_width(selected), pal.stroke_focus)
+        .hover_group()
+        .hover_scale(crate::tv::HOVER_SCALE_CARD)
+        .press_scale(crate::tv::PRESS_SCALE_CARD)
+        .shadow(tv::SHADOW_POSTER.0, tv::SHADOW_POSTER.1, pal.shadow)
         .role("button")
         .label(label)
         .on_press(theme.press(tap))
@@ -2429,10 +2663,11 @@ pub fn resume_card(
 /// 封面角标：半透明底 + 白字单行。
 fn card_badge(key: String, label: &str, fill: Color, pal: tv::Palette) -> El {
     el().key(key)
-        .px(6.0)
-        .py(2.0)
+        .h(20.0)
+        .px(8.0)
         .radius(tv::RADIUS_XS)
         .fill(fill)
+        .center()
         .child(
             text(label.to_owned())
                 .font(tv::badge_style())
@@ -2470,7 +2705,7 @@ pub fn grid_of(items: Vec<El>, columns: usize, gap: f32) -> El {
     rows
 }
 
-/// 标签（线路、剧集、分类）：8pt 圆角胶囊；选中态实心主色 + 加粗，与首页分类标签一致。
+/// 标签（线路、剧集、分类）：胶囊；选中态实心主色 + 加粗，与首页分类标签一致。
 #[must_use]
 pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Tap) -> El {
     let pal = theme.tv();
@@ -2484,11 +2719,15 @@ pub fn tap_chip(label: &str, selected: bool, key: String, theme: &Theme, tap: Ta
         } else {
             pal.fill_normal
         },
-        hover: pal.fill_hover,
+        hover: if selected {
+            Color::WHITE.alpha(0.12)
+        } else {
+            pal.fill_hover
+        },
         border: Some(if selected {
             pal.primary
         } else {
-            pal.stroke_soft
+            pal.stroke_control
         }),
         font: rune::TextStyle::new(14.0, if selected { 700.0 } else { 500.0 }),
         color: if selected { pal.on_primary } else { pal.ink },

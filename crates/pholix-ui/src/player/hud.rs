@@ -54,12 +54,12 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
     let mut card = col()
         .key(key)
         .items_center()
-        .gap(10.0)
-        .px(20.0)
-        .py(14.0)
+        .gap(12.0)
+        .px(24.0)
+        .py(16.0)
         .radius(tv::RADIUS_SHEET)
         .fill(Color::BLACK.alpha(0.72))
-        .border(1.0, Color::WHITE.alpha(0.16))
+        .border(1.0, Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA))
         .child(
             text(props.text.to_owned())
                 .key(format!("{key}-text"))
@@ -114,9 +114,11 @@ pub fn center_play<S: PlayerHost>(props: &PlayerCenterPlay<'_>) -> El {
                 .fill(Color::WHITE.alpha(0.92))
                 .hover_fill(Color::WHITE)
                 .press_fill(Color::WHITE.alpha(0.82))
+                .press_scale(crate::tv::PRESS_SCALE_ICON)
                 .center()
                 .role("button")
                 .label(props.label.to_owned())
+                .help(props.label.to_owned())
                 .child(icons::play(Color::BLACK).w(36.0).h(36.0))
                 .on_press(press::<S>(PlayerAction::Toggle)),
         )
@@ -137,7 +139,7 @@ pub fn buffering(props: &PlayerBuffering<'_>, theme: &Theme) -> El {
         .child(
             col()
                 .items_center()
-                .gap(10.0)
+                .gap(12.0)
                 .child(crate::loading_indicator(theme))
                 .child(
                     text(props.label.to_owned())

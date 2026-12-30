@@ -89,6 +89,7 @@
 //!     let top = PlayerTopBar {
 //!         title: "示例影片", meta: "第 1 集 · 示例站点",
 //!         compact: true, live: false, favorite: Some(false), locked: false,
+//!         leading_inset: 0.0, trailing_inset: 0.0,
 //!         labels: &top_labels,
 //!     };
 //!     let hud = PlayerHud {
@@ -136,7 +137,7 @@
 //!         id: "title", label: "片名", value: "示例影片",
 //!     }];
 //!     let info = PlayerInfoSheet {
-//!         title: "播放信息", close: "← 关闭", rows: &info_rows,
+//!         title: "播放信息", close: "关闭", rows: &info_rows,
 //!     };
 //!     col()
 //!         .key("player")
@@ -323,14 +324,17 @@ pub(super) fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut
     move |state: &mut S, tx: &mut Tx| state.player_action(action, tx)
 }
 
-/// 玻璃胶囊按钮：44pt 触摸高度、`BLACK.alpha(0.58)` 底 + 36% 白描边、14pt/600 白字。
+/// 玻璃胶囊按钮：44pt 触摸高度、`BLACK.alpha(0.54)` 底 + 36% 白描边、14pt/600 白字。
 pub(super) fn glass_button<S: PlayerHost>(label: &str, key: &str, action: PlayerAction) -> El {
     el().key(key.to_owned())
         .h(44.0)
-        .px(14.0)
+        .px(16.0)
         .radius(22.0)
-        .fill(Color::BLACK.alpha(0.58))
-        .border(1.0, Color::WHITE.alpha(0.36))
+        .fill(Color::BLACK.alpha(0.54))
+        .hover(Color::WHITE.alpha(0.14))
+        .press(Color::WHITE.alpha(0.22))
+        .press_scale(crate::tv::PRESS_SCALE_SOFT)
+        .border(1.0, Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA))
         .center()
         .role("button")
         .label(label.to_owned())
@@ -340,6 +344,31 @@ pub(super) fn glass_button<S: PlayerHost>(label: &str, key: &str, action: Player
                 .color(Color::WHITE)
                 .max_lines(1),
         )
+        .on_press(press::<S>(action))
+}
+
+/// 圆形玻璃图标按钮：40pt 视觉圆（透明热区补到 44pt），用于浮层关闭等单个图标动作。
+pub(super) fn glass_icon_button<S: PlayerHost>(
+    label: &str,
+    icon: El,
+    key: &str,
+    action: PlayerAction,
+) -> El {
+    el().key(key.to_owned())
+        .w(40.0)
+        .h(40.0)
+        .radius(20.0)
+        .hit_slop(tv::touch_slop(40.0))
+        .fill(Color::BLACK.alpha(0.54))
+        .hover(Color::WHITE.alpha(0.14))
+        .press(Color::WHITE.alpha(0.22))
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA))
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .child(icon)
         .on_press(press::<S>(action))
 }
 
@@ -361,7 +390,7 @@ fn skip_icon(back: bool, color: Color) -> El {
         "M14.4 10.8 Q15.7 12 14.4 13.2 L7.6 18.6 Q6.2 19.6 6.2 17.9 V6.1 Q6.2 4.4 7.6 5.4 Z"
     };
     shape = shape.fill_svg(triangle, color);
-    canvas(shape).w(ICON_BOX).h(ICON_BOX)
+    canvas(shape).w(ICON_BOX).h(ICON_BOX).a11y_hidden()
 }
 
 /// 快退/快进 10 秒图标：顶部开口的环形箭头 + 中央「10」；比字体箭头更利落、
@@ -404,7 +433,7 @@ fn seek_icon(forward: bool, color: Color) -> El {
     );
     el().w(ICON_BOX)
         .h(ICON_BOX)
-        .child(canvas(shape).w(ICON_BOX).h(ICON_BOX))
+        .child(canvas(shape).w(ICON_BOX).h(ICON_BOX).a11y_hidden())
         .child(
             col().absolute(0.0, 0.0).w_full().h_full().center().child(
                 text("10".to_owned())
@@ -427,10 +456,10 @@ fn play_pause_icon(playing: bool, color: Color) -> El {
             color,
         )
     };
-    canvas(shape).w(ICON_BOX).h(ICON_BOX)
+    canvas(shape).w(ICON_BOX).h(ICON_BOX).a11y_hidden()
 }
 
-/// 底栏图标按钮：40pt 圆形热区，无常态底色，悬停出现半透明圆底（对齐主流播放器）。
+/// 底栏图标按钮：40pt 圆形视觉盒（透明热区补到 44pt），无常态底色，悬停出现半透明圆底。
 ///
 /// `enabled=false` 时图标变灰且不挂点击处理（无上一集/下一集）。
 fn icon_button<S: PlayerHost>(
@@ -445,15 +474,20 @@ fn icon_button<S: PlayerHost>(
         .w(40.0)
         .h(40.0)
         .radius(crate::tv::RADIUS_PILL)
+        .hit_slop(crate::tv::touch_slop(40.0))
         .fill(Color::TRANSPARENT)
+        .disabled(!enabled)
         .center()
         .role("button")
         .label(label.to_owned())
+        .help(label.to_owned())
+        .help_above()
         .child(icon);
     if enabled {
         button = button
             .hover(Color::WHITE.alpha(0.16))
             .press(Color::WHITE.alpha(0.26))
+            .press_scale(crate::tv::PRESS_SCALE_ICON)
             .on_press(press::<S>(action));
     }
     button
@@ -462,6 +496,18 @@ fn icon_button<S: PlayerHost>(
 /// 次控图标颜色：可用为接近纯白，禁用时压暗到 0.28。
 fn icon_tint(enabled: bool) -> Color {
     Color::WHITE.alpha(if enabled { 0.94 } else { 0.28 })
+}
+
+/// 弹幕开关图标：行业惯例的「弹」字标记。
+fn danmaku_icon(color: Color) -> El {
+    // 「弹」是图标字形：对辅助技术隐藏，由按钮 label「弹幕」统一命名。
+    el().w(ICON_BOX).h(ICON_BOX).center().child(
+        text("弹".to_owned())
+            .font(TextStyle::new(16.0, 700.0))
+            .color(color)
+            .a11y_hidden()
+            .max_lines(1),
+    )
 }
 
 /// 主播放键：底栏唯一实心圆，桌面 56pt、手机 48pt。
@@ -480,16 +526,25 @@ fn primary_button<S: PlayerHost>(
         .h(size)
         .radius(size / 2.0)
         .fill(pal.primary)
-        .hover(Color::WHITE.alpha(0.08))
+        .hover(Color::WHITE.alpha(0.14))
         .press(Color::BLACK.alpha(0.12))
+        .hover_brightness(1.05)
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .shadow(
+            crate::tv::SHADOW_POPOVER.0,
+            crate::tv::SHADOW_POPOVER.1,
+            pal.primary.alpha(0.24),
+        )
         .center()
         .role("button")
         .label(label.to_owned())
+        .help(label.to_owned())
+        .help_above()
         .child(play_pause_icon(playing, pal.on_primary))
         .on_press(press::<S>(action))
 }
 
-/// 文字按钮：开启态用半透明底 + 主色加粗，其余透明底，不再整排实心胶囊。
+/// 倍速等必须显示数值的文字按钮：无常态底色，激活态用主色加粗。
 fn text_button<S: PlayerHost>(
     label: &str,
     key: &str,
@@ -500,29 +555,27 @@ fn text_button<S: PlayerHost>(
 ) -> El {
     let pal = theme.tv();
     el().key(key.to_owned())
-        .h(40.0)
+        .h(36.0)
         .px(if compact { 10.0 } else { 12.0 })
         .radius(crate::tv::RADIUS_PILL)
-        .fill(if active {
-            Color::WHITE.alpha(0.16)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(Color::WHITE.alpha(0.16))
-        .press(Color::WHITE.alpha(0.24))
+        .hit_slop(crate::tv::touch_slop(36.0))
+        .fill(Color::TRANSPARENT)
+        .hover(Color::WHITE.alpha(0.14))
+        .press(Color::WHITE.alpha(0.22))
+        .press_scale(crate::tv::PRESS_SCALE_SOFT)
         .center()
         .role("button")
         .label(label.to_owned())
         .child(
             text(label.to_owned())
                 .font(TextStyle::new(
-                    if compact { 13.0 } else { 14.0 },
+                    if compact { 13.0 } else { 13.5 },
                     if active { 700.0 } else { 500.0 },
                 ))
                 .color(if active {
                     pal.primary
                 } else {
-                    Color::WHITE.alpha(0.86)
+                    Color::WHITE.alpha(0.84)
                 })
                 .max_lines(1),
         )
@@ -544,7 +597,7 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         .w_full()
         .h(track_h)
         .radius(track_h / 2.0)
-        .fill(Color::WHITE.alpha(0.24))
+        .fill(Color::WHITE.alpha(0.20))
         .items_center()
         .child(
             row()
@@ -567,6 +620,7 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
     col()
         .key("player-scrub")
         .w_full()
+        .hit_slop_xy(0.0, tv::touch_slop(28.0))
         .role("slider")
         .label(props.labels.scrub.to_owned())
         .range_value(position, 0.0, duration.unwrap_or(0.0).max(1e-6))
@@ -597,7 +651,9 @@ fn volume_slider<S: PlayerHost>(props: &PlayerChrome<'_>) -> El {
     el().key("player-volume")
         .w(72.0)
         .h(24.0)
+        .hit_slop(tv::touch_slop(24.0))
         .center_y()
+        .focusable(true)
         .role("slider")
         .label(props.labels.volume.to_owned())
         .range_value(f64::from(volume), 0.0, 1.0)
@@ -638,33 +694,33 @@ fn time_row(props: &PlayerChrome<'_>) -> El {
     let time = row()
         .key("player-time-row")
         .items_center()
-        .gap(4.0)
+        .gap(8.0)
         .center_y();
     if props.live {
         return time.child(
             text(format!("LIVE  {}", clock(props.position)))
                 .key("player-scrub-text")
                 .font(tv::label_style())
-                .color(Color::WHITE.alpha(0.72)),
+                .color(Color::WHITE.alpha(0.86)),
         );
     }
     let total = props.duration.map_or_else(|| "--:--".to_owned(), clock);
     time.child(
         text(clock(props.position))
             .key("player-scrub-text")
-            .font(TextStyle::new(12.0, 600.0))
+            .font(TextStyle::new(12.5, 600.0))
             .color(Color::WHITE.alpha(0.92)),
     )
     .child(
         text("/")
-            .font(TextStyle::new(12.0, 500.0))
-            .color(Color::WHITE.alpha(0.45)),
+            .font(TextStyle::new(12.5, 500.0))
+            .color(Color::WHITE.alpha(0.74)),
     )
     .child(
         text(total)
             .key("player-time-total")
-            .font(tv::label_style())
-            .color(Color::WHITE.alpha(0.62)),
+            .font(TextStyle::new(12.5, 500.0))
+            .color(Color::WHITE.alpha(0.80)),
     )
 }
 
@@ -684,10 +740,7 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         props.labels.resume
     };
     let seek_tint = icon_tint(true);
-    let mut controls = row()
-        .key("player-controls")
-        .gap(if compact { 2.0 } else { 4.0 })
-        .items_center();
+    let mut controls = row().key("player-controls").gap(4.0).items_center();
     // 手机点播：主控两侧是快退/快进 10 秒（与主流手机播放器一致）；直播没有可拖进度，
     // 两侧保留上一台/下一台。桌面与电视保留完整五键：上一集/快退/播放/快进/下一集。
     if compact && !props.live {
@@ -751,27 +804,27 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         ));
     }
 
-    let mut actions = row()
-        .key("player-dock-actions")
-        .items_center()
-        .gap(if compact { 2.0 } else { 4.0 });
+    let mut actions = row().key("player-dock-actions").items_center().gap(4.0);
+    let pal = theme.tv();
+    let toggle_tint = |active: bool| {
+        if active { pal.primary } else { icon_tint(true) }
+    };
     if !compact {
-        // 桌面音量区：喇叭按钮 + 悬停原地展开的滑块（不悬停时不占位，底栏只有一条进度条）。
+        // 桌面音量区：喇叭图标 + 悬停原地展开的滑块（不悬停时不占位，底栏只有一条进度条）。
         let mut sound = row()
             .key("player-sound")
             .items_center()
             .gap(4.0)
-            .child(text_button::<S>(
+            .child(icon_button::<S>(
                 if props.muted {
                     props.labels.unmute
                 } else {
                     props.labels.mute
                 },
+                icons::volume(props.muted, toggle_tint(props.muted)),
                 "player-mute",
                 PlayerAction::ToggleMute,
-                props.muted,
-                compact,
-                theme,
+                true,
             ));
         if props.volume_open {
             sound = sound.child(volume_slider::<S>(props));
@@ -793,91 +846,87 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             ));
         }
         actions = actions
-            .child(text_button::<S>(
+            .child(icon_button::<S>(
                 props.labels.subtitle,
+                icons::captions(ICON_BOX, toggle_tint(props.subtitle_on)),
                 "player-subtitle-toggle",
                 PlayerAction::ToggleSubtitle,
-                props.subtitle_on,
-                compact,
-                theme,
+                true,
             ))
-            .child(text_button::<S>(
+            .child(icon_button::<S>(
                 props.labels.danmaku,
+                danmaku_icon(toggle_tint(props.danmaku_on)),
                 "player-danmaku-toggle",
                 PlayerAction::ToggleDanmaku,
-                props.danmaku_on,
-                compact,
-                theme,
+                true,
             ));
         if props.has_episodes {
-            actions = actions.child(text_button::<S>(
+            actions = actions.child(icon_button::<S>(
                 props.labels.episodes,
+                icons::episodes(ICON_BOX, icon_tint(true)),
                 "player-episodes",
                 PlayerAction::OpenEpisodes,
-                false,
-                compact,
-                theme,
+                true,
             ));
             if !compact {
-                actions = actions.child(text_button::<S>(
+                actions = actions.child(icon_button::<S>(
                     props.labels.lines,
+                    icons::lines(ICON_BOX, icon_tint(true)),
                     "player-lines",
                     PlayerAction::OpenLines,
-                    false,
-                    compact,
-                    theme,
+                    true,
                 ));
             }
         }
-        actions = actions.child(text_button::<S>(
+        actions = actions.child(icon_button::<S>(
             if props.more_open {
                 props.labels.less
             } else {
                 props.labels.more
             },
+            icons::sliders(ICON_BOX, toggle_tint(props.more_open)),
             "player-more",
             PlayerAction::ToggleMore,
-            props.more_open,
-            compact,
-            theme,
+            true,
         ));
     } else if compact {
-        actions = actions.child(text_button::<S>(
+        actions = actions.child(icon_button::<S>(
             if props.muted {
                 props.labels.unmute
             } else {
                 props.labels.mute
             },
+            icons::volume(props.muted, toggle_tint(props.muted)),
             "player-mute",
             PlayerAction::ToggleMute,
-            props.muted,
-            compact,
-            theme,
+            true,
         ));
     }
     if !compact {
-        actions = actions.child(text_button::<S>(
+        actions = actions.child(icon_button::<S>(
             if props.fullscreen {
                 props.labels.exit_fullscreen
             } else {
                 props.labels.fullscreen
             },
+            icons::fullscreen(props.fullscreen, toggle_tint(props.fullscreen)),
             "player-fullscreen",
             PlayerAction::SetFullscreen(!props.fullscreen),
-            props.fullscreen,
-            compact,
-            theme,
+            true,
         ));
     }
 
     let mut dock = col()
         .key("player-dock")
         .w_full()
-        .gap(if compact { 2.0 } else { 4.0 })
+        .gap(if compact { 2.0 } else { 6.0 })
         .px(pad)
-        .pt(10.0)
-        .pb(10.0)
-        .gradient(Color::TRANSPARENT, Color::BLACK)
+        .pt(if compact { 8.0 } else { 14.0 })
+        .pb(if compact { 10.0 } else { 14.0 })
+        .linear_gradient(
+            std::f32::consts::PI,
+            tv::scrim_gradient(&tv::SCRIM_PLAYER_DOCK),
+        )
         .child(scrub::<S>(props, theme));
     // 手机窄屏放不下主控旁的时间，单独一行：时间左对齐，右侧放旋转与全屏两个图标按钮
     // （手机竖屏底栏不再挤文字按钮，全屏/旋转始终可点）。
@@ -887,7 +936,7 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
                 .key("player-time-line")
                 .w_full()
                 .items_center()
-                .gap(2.0)
+                .gap(4.0)
                 .child(time_row(props))
                 .child(el().grow(1.0))
                 .child(icon_button::<S>(
@@ -1060,6 +1109,50 @@ mod tests {
             rt.frame(0.1);
             assert_eq!(actions.borrow().last().copied(), Some(expected), "{key}");
         }
+    }
+
+    #[test]
+    fn dock_icon_buttons_explain_themselves_on_hover() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            chrome_of(false)
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        for (key, label) in [
+            ("player-mute", "静音"),
+            ("player-subtitle-toggle", "字幕"),
+            ("player-danmaku-toggle", "弹幕"),
+            ("player-episodes", "选集"),
+            ("player-lines", "线路"),
+            ("player-more", "设置"),
+            ("player-fullscreen", "全屏"),
+            ("player-toggle", "暂停"),
+        ] {
+            let info = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} 必须可定位"));
+            assert_eq!(
+                info.help.as_deref(),
+                Some(label),
+                "{key} 应带悬停提示「{label}」"
+            );
+        }
+        let (x, y) = rt.find("player-danmaku-toggle").expect("弹幕按钮可定位");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.frame(rt.help_delay + 0.1);
+        assert_eq!(
+            rt.help_tooltip().map(|(text, _)| text),
+            Some("弹幕"),
+            "鼠标悬停后显示「弹幕」提示"
+        );
     }
 
     #[test]
@@ -1294,6 +1387,8 @@ mod tests {
             live,
             favorite,
             locked,
+            leading_inset: 0.0,
+            trailing_inset: 0.0,
             labels: &labels,
         };
         topbar::<Host>(&props, &Theme::new(true, &Taps::new()))
@@ -1335,6 +1430,105 @@ mod tests {
             rt.frame(0.1);
             assert_eq!(actions.borrow().last().copied(), Some(expected), "{key}");
         }
+    }
+
+    #[test]
+    fn topbar_clears_window_controls_at_both_edges() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = PlayerTopBarLabels {
+                back: "返回",
+                cast: "投屏",
+                info: "播放信息",
+                favorite_on: "已收藏",
+                favorite_off: "收藏",
+                rotate: "旋转",
+                lock: "锁定",
+                unlock: "解锁",
+            };
+            let props = PlayerTopBar {
+                title: "测试片",
+                meta: "第 1 集 · 测试站",
+                compact: false,
+                live: false,
+                favorite: Some(false),
+                locked: false,
+                leading_inset: 67.0,
+                trailing_inset: 12.0,
+                labels: &labels,
+            };
+            topbar::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let back = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("back"))
+            .expect("返回按钮可定位");
+        assert!(
+            back.rect[0] >= 67.0,
+            "返回按钮让开窗口左侧控件：{:?}",
+            back.rect
+        );
+        let lock = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("player-lock"))
+            .expect("锁定按钮可定位");
+        assert!(
+            lock.rect[0] + lock.rect[2] <= 960.0 - 12.0,
+            "右侧动作让开窗口右侧控件：{:?}",
+            lock.rect
+        );
+    }
+
+    #[test]
+    fn locked_topbar_clears_window_controls() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = PlayerTopBarLabels {
+                back: "返回",
+                cast: "投屏",
+                info: "播放信息",
+                favorite_on: "已收藏",
+                favorite_off: "收藏",
+                rotate: "旋转",
+                lock: "锁定",
+                unlock: "解锁",
+            };
+            let props = PlayerTopBar {
+                title: "测试片",
+                meta: "第 1 集 · 测试站",
+                compact: false,
+                live: false,
+                favorite: Some(false),
+                locked: true,
+                leading_inset: 67.0,
+                trailing_inset: 12.0,
+                labels: &labels,
+            };
+            topbar::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let unlock = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("player-lock"))
+            .expect("解锁按钮可定位");
+        assert!(
+            unlock.rect[0] + unlock.rect[2] <= 960.0 - 12.0,
+            "解锁按钮让开窗口右侧控件：{:?}",
+            unlock.rect
+        );
     }
 
     #[test]
@@ -1868,7 +2062,7 @@ mod tests {
         ];
         let props = PlayerInfoSheet {
             title: "播放信息",
-            close: "← 关闭",
+            close: "关闭",
             rows: &rows,
         };
         info_sheet::<Host>(&props, &Theme::new(true, &Taps::new()))

@@ -1,7 +1,7 @@
 //! `plugins` 页面：列出 type 3 JS 插件站点及磁盘缓存状态，供用户清理后重新下载。
 
 use pholix_ui::ListCursor;
-use rune::{El, col, row, text};
+use rune::{El, col, el, row, text};
 
 /// 一个 JS 插件的展示状态；由宿主从站点配置与插件缓存读取。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl PluginsState {
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
         let index = self.cursor.index();
-        let mut body = col().w_full().gap(2.0);
+        let mut body = col().w_full().max_w(760.0).gap(12.0);
         if self.entries.is_empty() {
             body = body.child(pholix_ui::empty_state(
                 pholix_ui::EmptyState {
@@ -267,18 +267,21 @@ impl PluginsState {
                 theme,
             ));
         }
+        let mut group_rows = Vec::new();
         for (row, entry) in self.entries.iter().enumerate() {
-            body = body.child(pholix_ui::setting_row(
+            group_rows.push(pholix_ui::setting_row_icon(
                 &entry.title(),
                 &entry.status(),
+                pholix_ui::icons::cube(18.0, pal.ink_muted),
                 row == index,
+                pholix_ui::RowTone::Normal,
                 format!("plugin-{row}"),
                 theme,
                 pholix_ui::Tap::Plugin(row),
             ));
         }
         if let Some(entry) = self.selected() {
-            body = body.child(pholix_ui::setting_row(
+            group_rows.push(pholix_ui::setting_row(
                 pholix_ui::t!("plugins.detail"),
                 if self.detail_open {
                     pholix_ui::t!("plugins.detail_hide")
@@ -290,14 +293,24 @@ impl PluginsState {
                 theme,
                 pholix_ui::Tap::PluginDetail,
             ));
+            if !group_rows.is_empty() {
+                body = body.child(pholix_ui::card_group("plugins-list", group_rows, theme));
+            }
             if self.detail_open {
                 body = body.child(
-                    text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
-                        .key("plugin-source")
-                        .w_full()
-                        .wrap()
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink_muted),
+                    el().w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .radius(pholix_ui::tv::RADIUS_ITEM)
+                        .fill(pal.fill_normal)
+                        .child(
+                            text(pholix_ui::tf!("plugins.source", ("url", &entry.api)))
+                                .key("plugin-source")
+                                .w_full()
+                                .wrap()
+                                .font(pholix_ui::tv::caption_style())
+                                .color(pal.ink_muted),
+                        ),
                 );
             }
         }
@@ -311,38 +324,51 @@ impl PluginsState {
         }
         if !self.crashes.is_empty() {
             body = body.child(
-                text(pholix_ui::t!("plugins.crashes"))
-                    .key("plugin-crashes-title")
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
+                col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        text(pholix_ui::t!("plugins.crashes"))
+                            .key("plugin-crashes-title")
+                            .font(pholix_ui::tv::group_style())
+                            .color(pal.ink_muted),
+                    )
+                    .child({
+                        // 同一站点同一原因反复失败（例如整晚离线）只保留最新一条并标次数，避免刷屏。
+                        let mut crash_col = col()
+                            .w_full()
+                            .gap(8.0)
+                            .px(16.0)
+                            .py(12.0)
+                            .radius(pholix_ui::tv::RADIUS_ITEM)
+                            .fill(pal.fill_normal);
+                        let mut index = 0;
+                        while index < self.crashes.len() {
+                            let crash = &self.crashes[index];
+                            let mut count = 1_usize;
+                            while self.crashes.get(index + count).is_some_and(|next| {
+                                next.site == crash.site && next.reason == crash.reason
+                            }) {
+                                count += 1;
+                            }
+                            let line = if count > 1 {
+                                format!("{} ×{count}", crash.line())
+                            } else {
+                                crash.line()
+                            };
+                            crash_col = crash_col.child(
+                                text(soft_wrap(&line))
+                                    .key(format!("plugin-crash-{index}"))
+                                    .w_full()
+                                    .wrap()
+                                    .font(pholix_ui::tv::caption_style())
+                                    .color(pal.ink_muted),
+                            );
+                            index += count;
+                        }
+                        crash_col
+                    }),
             );
-            // 同一站点同一原因反复失败（例如整晚离线）只保留最新一条并标次数，避免刷屏。
-            let mut index = 0;
-            while index < self.crashes.len() {
-                let crash = &self.crashes[index];
-                let mut count = 1_usize;
-                while self
-                    .crashes
-                    .get(index + count)
-                    .is_some_and(|next| next.site == crash.site && next.reason == crash.reason)
-                {
-                    count += 1;
-                }
-                let line = if count > 1 {
-                    format!("{} ×{count}", crash.line())
-                } else {
-                    crash.line()
-                };
-                body = body.child(
-                    text(soft_wrap(&line))
-                        .key(format!("plugin-crash-{index}"))
-                        .w_full()
-                        .wrap()
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink_muted),
-                );
-                index += count;
-            }
         }
         if pholix_ui::responsive::show_shortcuts() {
             body = body.child(
@@ -350,8 +376,8 @@ impl PluginsState {
                     .key("plugins-help")
                     .w_full()
                     .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(pal.ink_muted),
+                    .font(pholix_ui::tv::caption_style())
+                    .color(pal.ink_faint),
             );
         }
         if !self.note.is_empty() {

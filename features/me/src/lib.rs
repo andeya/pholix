@@ -3,7 +3,7 @@
 //! 顶层导航只留 首页 / 直播 / 我的；搜索由首页搜索入口承担，其余入口收在这里。
 
 use pholix_ui::ListCursor;
-use rune::{El, col};
+use rune::{El, el};
 
 /// 我的页入口。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,31 +84,33 @@ impl Default for MeState {
 }
 
 impl MeState {
-    /// 入口行右侧的摘要文案：数量 + 进入箭头。
+    /// 入口行右侧的摘要文案：数量；进入箭头由行组件统一绘制。
     fn entry_value(&self, entry: MeEntry) -> String {
         match entry {
-            MeEntry::History => format!(
-                "{} ›",
-                pholix_ui::tf!(
-                    "me.count_items",
-                    ("count", &self.summary.history.to_string())
-                )
+            MeEntry::History => pholix_ui::tf!(
+                "me.count_items",
+                ("count", &self.summary.history.to_string())
             ),
-            MeEntry::Favorites => format!(
-                "{} ›",
-                pholix_ui::tf!(
-                    "me.count_items",
-                    ("count", &self.summary.favorites.to_string())
-                )
+            MeEntry::Favorites => pholix_ui::tf!(
+                "me.count_items",
+                ("count", &self.summary.favorites.to_string())
             ),
-            MeEntry::Sources => format!(
-                "{} ›",
-                pholix_ui::tf!(
-                    "me.count_sources",
-                    ("count", &self.summary.sources.to_string())
-                )
+            MeEntry::Sources => pholix_ui::tf!(
+                "me.count_sources",
+                ("count", &self.summary.sources.to_string())
             ),
-            MeEntry::Settings => "›".to_owned(),
+            MeEntry::Settings => String::new(),
+        }
+    }
+
+    /// 入口行前置矢量图标。
+    fn entry_icon(entry: MeEntry, pal: pholix_ui::tv::Palette) -> El {
+        let color = pal.ink_muted;
+        match entry {
+            MeEntry::History => pholix_ui::icons::history(18.0, color),
+            MeEntry::Favorites => pholix_ui::icons::star_at(true, color, 17.0),
+            MeEntry::Sources => pholix_ui::icons::folder(18.0, color),
+            MeEntry::Settings => pholix_ui::icons::sliders(18.0, color),
         }
     }
 
@@ -156,19 +158,30 @@ impl MeState {
     /// 渲染「我的」顶层页。
     #[must_use]
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        let pal = theme.tv();
         let selected = self.cursor.selected();
-        let mut rows = col().w_full().gap(8.0);
-        for entry in ENTRIES {
-            rows = rows.child(pholix_ui::setting_row(
-                entry.label(),
-                &self.entry_value(entry),
-                selected == Some(entry.index()),
-                entry.key().to_owned(),
-                theme,
-                pholix_ui::Tap::MeRow(entry.index()),
-            ));
-        }
-        pholix_ui::tab_page(pholix_ui::t!("me.title"), theme, rows)
+        let rows = ENTRIES
+            .into_iter()
+            .map(|entry| {
+                pholix_ui::setting_row_icon(
+                    entry.label(),
+                    &self.entry_value(entry),
+                    Self::entry_icon(entry, pal),
+                    selected == Some(entry.index()),
+                    pholix_ui::RowTone::Normal,
+                    entry.key().to_owned(),
+                    theme,
+                    pholix_ui::Tap::MeRow(entry.index()),
+                )
+            })
+            .collect();
+        pholix_ui::tab_page(
+            pholix_ui::t!("me.title"),
+            theme,
+            el().w_full()
+                .max_w(760.0)
+                .child(pholix_ui::card_group("me-entries", rows, theme)),
+        )
     }
 }
 

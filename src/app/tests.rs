@@ -1662,20 +1662,11 @@ fn channel_epg_programs_replace_rows_and_keep_selection() {
 }
 
 #[test]
-fn epg_rows_dim_ended_programs_and_emphasize_live_ones() {
-    use super::library::{EpgTone, epg_row_opacity, epg_tone};
+fn epg_tone_classifies_ended_live_and_upcoming_programs() {
+    use super::library::{EpgTone, epg_tone};
     assert_eq!(epg_tone(100, 0, 100), EpgTone::Ended, "结束时刻算已结束");
     assert_eq!(epg_tone(50, 0, 100), EpgTone::Live);
     assert_eq!(epg_tone(0, 1, 100), EpgTone::Upcoming);
-    assert!(
-        epg_row_opacity(EpgTone::Ended, false) < epg_row_opacity(EpgTone::Ended, true),
-        "已结束行弱化，但选中行仍可读"
-    );
-    assert!(
-        epg_row_opacity(EpgTone::Ended, true) < epg_row_opacity(EpgTone::Live, false),
-        "正在播出的行保持满亮度"
-    );
-    assert_eq!(epg_row_opacity(EpgTone::Upcoming, false), 1.0);
 }
 
 #[test]
@@ -4431,6 +4422,42 @@ fn home_empty_paste_imports_config_url_from_clipboard() {
         "https://example.com/config.json"
     );
     assert!(rt.state.depot.is_some(), "远程配置应进入配置列表");
+}
+
+#[test]
+fn search_placeholder_and_caret_are_vertically_centered_in_the_field() {
+    let state = AppState {
+        search: Some(SearchState::with_keyword("")),
+        screen: Screen::Search,
+        ..AppState::default()
+    };
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(false, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("search-input").is_some(),
+        "空搜索页应渲染输入框与占位文案"
+    );
+    let caret = rt
+        .input_caret("search-input")
+        .expect("搜索输入框应有光标几何");
+    let elements = rt.elements();
+    let input = elements
+        .iter()
+        .find(|info| info.key.as_deref() == Some("search-input"))
+        .expect("应有 search-input");
+    let input_center = input.rect[1] + input.rect[3] * 0.5;
+    let caret_center = caret[1] + caret[3] * 0.5;
+    assert!(
+        (caret_center - input_center).abs() <= 1.0,
+        "占位态光标应在输入框内垂直居中：caret={caret:?} input={:?}",
+        input.rect
+    );
+    assert!(
+        input.rect[3] >= pholix_ui::tv::TOUCH_MIN,
+        "输入框触控高度应 ≥44pt：{:?}",
+        input.rect
+    );
 }
 
 #[test]
@@ -11692,4 +11719,486 @@ fn skip_silence_toggles_and_jumps_over_scanned_gaps() {
         .map(rune::Player::time)
         .unwrap_or(0.0);
     assert!(time >= 0.55, "命中静音段后跳到段尾，实际 {time}");
+}
+
+#[test]
+fn compact_home_header_shortcuts_open_favorites_and_history() {
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::Home;
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in ["home-shortcuts", "home-favorites", "home-history"] {
+        assert!(rt.find(key).is_some(), "{key} 应在手机首页页头");
+    }
+    rt.click("home-history");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::History);
+
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::Home;
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.click("home-favorites");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Favorites);
+
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::Home;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("home-shortcuts").is_none(), "桌面侧栏不重复放入口");
+}
+
+#[test]
+fn compact_home_search_shortcut_follows_the_search_box_visibility() {
+    let mut state = AppState::default();
+    let setup = spec(AppState::default)
+        .scenes
+        .iter()
+        .find(|(name, _)| *name == "home")
+        .map(|(_, setup)| *setup)
+        .expect("home 场景存在");
+    setup(&mut state);
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.find("home-search").is_some(), "首屏应有搜索框");
+    assert!(
+        rt.find("home-search-shortcut").is_none(),
+        "搜索框可见时页头不显示搜索图标"
+    );
+
+    // 向下滚动让搜索框完全滚出视口。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("page-scroll", 320.0));
+    rt.frame(0.1);
+    rt.frame(0.15);
+    assert!(rt.state.home.search_hidden(), "搜索框滚出后应记录为隐藏");
+    assert!(
+        rt.find("home-search-shortcut").is_some(),
+        "搜索框不可见时页头应在收藏左侧显示搜索图标"
+    );
+    let (search_x, search_y) = rt.find("home-search-shortcut").unwrap();
+    let (fav_x, fav_y) = rt.find("home-favorites").unwrap();
+    assert!(search_x < fav_x, "搜索图标应在收藏左侧");
+    assert!((search_y - fav_y).abs() < 0.5, "搜索图标应与收藏同一行");
+    let options = rune::A11yAuditOptions::new().min_target_size(pholix_ui::tv::TOUCH_MIN);
+    let issues = rt.a11y_audit_with(&options);
+    assert!(issues.is_empty(), "滚动后无障碍审计发现问题：{issues:#?}");
+
+    // 滚回顶部重新看到搜索框，页头图标应消失。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("page-scroll", 0.0));
+    rt.frame(0.2);
+    rt.frame(0.25);
+    assert!(!rt.state.home.search_hidden(), "滚回顶部后搜索框应恢复可见");
+    assert!(
+        rt.find("home-search-shortcut").is_none(),
+        "重新看到搜索框后页头图标应隐藏"
+    );
+
+    // 再滚出并点击快捷图标，应进入搜索页。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("page-scroll", 320.0));
+    rt.frame(0.3);
+    rt.frame(0.35);
+    rt.click("home-search-shortcut");
+    rt.frame(0.4);
+    assert_eq!(
+        rt.state.screen,
+        Screen::Search,
+        "点搜索快捷图标应进入搜索页"
+    );
+}
+
+#[test]
+fn desktop_sidebar_offers_favorites_and_history_shortcuts() {
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::Home;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for key in ["nav-library", "nav-favorites", "nav-history"] {
+        assert!(rt.find(key).is_some(), "{key} 应在桌面侧栏");
+    }
+    rt.click("nav-favorites");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Favorites);
+    rt.click("nav-history");
+    rt.frame(0.2);
+    assert_eq!(rt.state.screen, Screen::History);
+
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::Home;
+    let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(
+        rt.find("nav-library").is_none(),
+        "手机底部导航不重复放侧栏资料库入口"
+    );
+    assert!(rt.find("nav-favorites").is_none());
+}
+
+/// sRGB 编码（WCAG 对比度与 8-bit 目标上的混合都在 sRGB 编码空间进行）。
+fn srgb_enc(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn srgb_dec(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.040_45 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn over_srgb(fg: rune::Color, a: f32, bg: rune::Color) -> rune::Color {
+    let a = a.clamp(0.0, 1.0);
+    let mix = |f: f32, b: f32| srgb_dec(srgb_enc(f) * a + srgb_enc(b) * (1.0 - a));
+    rune::Color {
+        r: mix(fg.r, bg.r),
+        g: mix(fg.g, bg.g),
+        b: mix(fg.b, bg.b),
+        a: 1.0,
+    }
+}
+
+/// 文本所在媒体遮罩：返回（遮罩容器下标, 遮罩停靠点）。
+/// 续播卡按容器内 `*-scrim` 子节点识别；播放器顶栏按渐变容器 key 识别；
+/// 播放器底栏只在全屏浮层（`player-controls-overlay`）里才压在视频画面上。
+fn scrim_context(
+    elements: &[rune::ElementInfo],
+    has_scrim_child: &[bool],
+    index: usize,
+) -> Option<(usize, &'static [(f32, f32)])> {
+    let mut current = elements[index].parent;
+    while let Some(parent) = current {
+        match elements[parent].key.as_deref() {
+            Some("player-dock") => {
+                // 非全屏时控制坞在黑色页面底上，按纯色底核算，
+                // 不能把黑色页面误当成纯白视频。
+                let mut outer = elements[parent].parent;
+                while let Some(ancestor) = outer {
+                    if elements[ancestor].key.as_deref() == Some("player-controls-overlay") {
+                        return Some((parent, &pholix_ui::tv::SCRIM_PLAYER_DOCK));
+                    }
+                    outer = elements[ancestor].parent;
+                }
+            }
+            Some("player-top-scrim") => {
+                return Some((parent, &pholix_ui::tv::SCRIM_PLAYER_TOPBAR));
+            }
+            _ if has_scrim_child[parent] => {
+                return Some((parent, &pholix_ui::tv::SCRIM_CARD));
+            }
+            _ => {}
+        }
+        current = elements[parent].parent;
+    }
+    None
+}
+
+/// 媒体遮罩上的最坏情况底色：纯白封面/画面 + 遮罩渐变（按文本上沿取不透明度），
+/// 再叠加遮罩容器之内的半透明填充（角标、按钮底等）。
+fn scrim_background(
+    elements: &[rune::ElementInfo],
+    index: usize,
+    container: usize,
+    stops: &[(f32, f32)],
+) -> rune::Color {
+    let frame = &elements[container];
+    let height = frame.rect[3].max(1.0);
+    let t = ((elements[index].rect[1] - frame.rect[1]) / height).clamp(0.0, 1.0);
+    let alpha = pholix_ui::tv::scrim_alpha_at(stops, t);
+    let mut bg = over_srgb(rune::Color::BLACK, alpha, rune::Color::WHITE);
+    let mut chain = Vec::new();
+    let mut current = elements[index].parent;
+    while let Some(parent) = current {
+        if parent == container {
+            break;
+        }
+        chain.push(parent);
+        current = elements[parent].parent;
+    }
+    for parent in chain.into_iter().rev() {
+        let info = &elements[parent];
+        if let Some(fill) = info.effective_fill {
+            let fill_alpha = (fill.a * info.opacity).clamp(0.0, 1.0);
+            if fill_alpha > 0.001 {
+                bg = over_srgb(fill, fill_alpha, bg);
+            }
+        }
+    }
+    bg
+}
+
+fn text_wcag_threshold(size: f32, weight: f32) -> f32 {
+    let large = size >= 18.0 || (size >= 14.0 && weight >= 700.0);
+    if large { 3.0 } else { 4.5 }
+}
+
+/// 收集单个场景的 sRGB WCAG 文本对比度问题（纯色底 + 媒体遮罩最坏情况）。
+fn contrast_scene_issues(
+    width: f32,
+    height: f32,
+    dark: bool,
+    tag: &str,
+    name: &str,
+    setup: fn(&mut AppState),
+) -> Vec<String> {
+    let mut state = AppState::default();
+    setup(&mut state);
+    let mut rt = Runtime::new(state, view, (width, height), Env::new(dark, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let mut has_scrim_child = vec![false; elements.len()];
+    for info in &elements {
+        if let (Some(parent), Some(key)) = (info.parent, info.key.as_deref())
+            && key.ends_with("-scrim")
+            && !key.starts_with("player-")
+        {
+            has_scrim_child[parent] = true;
+        }
+    }
+    let mut bgs = vec![None::<rune::Color>; elements.len()];
+    let mut issues = Vec::new();
+    for (i, info) in elements.iter().enumerate() {
+        let parent_bg = info.parent.and_then(|p| bgs[p]);
+        let mut bg = parent_bg;
+        if let Some(fill) = info.effective_fill {
+            let a = (fill.a * info.opacity).clamp(0.0, 1.0);
+            if a > 0.001 {
+                bg = Some(match parent_bg {
+                    Some(p) => over_srgb(fill, a, p),
+                    None => over_srgb(fill, a, rune::Color::WHITE),
+                });
+            }
+        }
+        bgs[i] = bg;
+        if info.disabled {
+            continue;
+        }
+        let Some(tc) = info.text_color else { continue };
+        let Some(text) = info.text.as_deref() else {
+            continue;
+        };
+        if text.trim().is_empty() || info.opacity < 0.01 {
+            continue;
+        }
+        let bg = if let Some((container, stops)) = scrim_context(&elements, &has_scrim_child, i) {
+            scrim_background(&elements, i, container, stops)
+        } else {
+            let Some(solid) = bg.filter(|b| b.a >= 0.995) else {
+                continue;
+            };
+            solid
+        };
+        let a = (tc.a * info.opacity).clamp(0.0, 1.0);
+        let fg = over_srgb(tc, a, bg);
+        let ratio = fg.contrast(bg);
+        let size = info.text_style.as_ref().map(|s| s.size).unwrap_or(0.0);
+        let weight = info.text_style.as_ref().map(|s| s.weight).unwrap_or(400.0);
+        let threshold = text_wcag_threshold(size, weight);
+        if ratio < threshold {
+            issues.push(format!(
+                "CONTRAST cfg={tag} scene={name} key={:?} ratio={ratio:.2} size={size} weight={weight} text={:?} fg={} bg={}",
+                info.key,
+                text.chars().take(24).collect::<String>(),
+                fg.hex(),
+                bg.hex()
+            ));
+        }
+    }
+    issues
+}
+
+const AUDIT_VIEWPORTS: [(f32, f32, bool, &str); 6] = [
+    (960.0, 600.0, true, "960-dark"),
+    (960.0, 600.0, false, "960-light"),
+    (390.0, 844.0, true, "390-dark"),
+    (390.0, 844.0, false, "390-light"),
+    (768.0, 1024.0, true, "768-dark"),
+    (1440.0, 900.0, false, "1440-light"),
+];
+
+fn audit_all_scenes(width: f32, height: f32, dark: bool, tag: &str) -> Vec<String> {
+    let options = rune::A11yAuditOptions::new().min_target_size(pholix_ui::tv::TOUCH_MIN);
+    let mut failures = Vec::new();
+    for (name, setup) in spec(AppState::default).scenes {
+        let mut state = AppState::default();
+        setup(&mut state);
+        let mut rt = Runtime::new(state, view, (width, height), Env::new(dark, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        for issue in rt.a11y_audit_with(&options) {
+            failures.push(format!(
+                "AUDIT cfg={tag} scene={name} rule={:?} key={:?} role={} detail={}",
+                issue.rule, issue.key, issue.role, issue.detail
+            ));
+        }
+    }
+    failures
+}
+
+fn contrast_all_scenes(width: f32, height: f32, dark: bool, tag: &str) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (name, setup) in spec(AppState::default).scenes {
+        failures.extend(contrast_scene_issues(
+            width, height, dark, tag, name, *setup,
+        ));
+    }
+    failures
+}
+
+#[test]
+fn accessibility_tree_audit_is_clean_across_viewports_and_themes() {
+    for (width, height, dark, tag) in AUDIT_VIEWPORTS {
+        let failures = audit_all_scenes(width, height, dark, tag);
+        assert!(
+            failures.is_empty(),
+            "无障碍结构审计发现问题：\n{}",
+            failures.join("\n")
+        );
+    }
+}
+
+#[test]
+fn text_contrast_meets_wcag_across_viewports_and_themes() {
+    for (width, height, dark, tag) in AUDIT_VIEWPORTS {
+        let failures = contrast_all_scenes(width, height, dark, tag);
+        assert!(
+            failures.is_empty(),
+            "sRGB 文本对比度不达标：\n{}",
+            failures.join("\n")
+        );
+    }
+}
+
+/// 压在封面/视频上的文本必须被识别为媒体遮罩文本，并按纯白最坏底色核算，
+/// 防止审计把媒体叠层错当成纯色底而漏检。
+#[test]
+fn overlay_text_is_checked_against_worst_case_media() {
+    let cases: [(f32, f32, bool, &str, &[&str]); 2] = [
+        (
+            960.0,
+            600.0,
+            false,
+            "home",
+            &["home-history-0-title", "home-history-0-subtitle"],
+        ),
+        (
+            960.0,
+            600.0,
+            false,
+            "player-fullscreen",
+            &[
+                "player-title",
+                "player-meta",
+                "player-scrub-text",
+                "player-time-total",
+            ],
+        ),
+    ];
+    for (width, height, dark, scene, keys) in cases {
+        let mut state = AppState::default();
+        let setup = spec(AppState::default)
+            .scenes
+            .iter()
+            .find(|(name, _)| *name == scene)
+            .map(|(_, setup)| *setup)
+            .expect("测试场景存在");
+        setup(&mut state);
+        let mut rt = Runtime::new(state, view, (width, height), Env::new(dark, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let mut has_scrim_child = vec![false; elements.len()];
+        for info in &elements {
+            if let (Some(parent), Some(key)) = (info.parent, info.key.as_deref())
+                && key.ends_with("-scrim")
+                && !key.starts_with("player-")
+            {
+                has_scrim_child[parent] = true;
+            }
+        }
+        for key in keys {
+            let (index, info) = elements
+                .iter()
+                .enumerate()
+                .find(|(_, info)| info.key.as_deref() == Some(*key))
+                .unwrap_or_else(|| panic!("{scene} 应渲染 {key}"));
+            let (container, stops) = scrim_context(&elements, &has_scrim_child, index)
+                .unwrap_or_else(|| panic!("{scene}/{key} 应被识别为媒体遮罩文本"));
+            let bg = scrim_background(&elements, index, container, stops);
+            let tc = info.text_color.expect("文本应有颜色");
+            let fg = over_srgb(tc, tc.a * info.opacity, bg);
+            let ratio = fg.contrast(bg);
+            let (size, weight) = info
+                .text_style
+                .as_ref()
+                .map_or((0.0, 400.0), |style| (style.size, style.weight));
+            let threshold = text_wcag_threshold(size, weight);
+            assert!(
+                ratio >= threshold,
+                "{scene}/{key} 最坏情况对比度 {ratio:.2} < {threshold}"
+            );
+        }
+    }
+}
+
+/// 电视（leanback）布局与对比度审计；用 `PHOLIX_LEANBACK=1` 单独运行。
+#[test]
+fn leanback_tv_audit_and_contrast_are_clean() {
+    if std::env::var("PHOLIX_LEANBACK").is_err() {
+        return;
+    }
+    let mut failures = Vec::new();
+    for (width, height, dark, tag) in [
+        (1920.0, 1080.0, true, "tv-dark"),
+        (1920.0, 1080.0, false, "tv-light"),
+    ] {
+        failures.extend(audit_all_scenes(width, height, dark, tag));
+        failures.extend(contrast_all_scenes(width, height, dark, tag));
+    }
+    assert!(
+        failures.is_empty(),
+        "电视端审计发现问题：\n{}",
+        failures.join("\n")
+    );
+}
+
+/// 英文与繁体中文界面的审计；用 `PHOLIX_AUDIT_I18N=1` 并 `--test-threads=1` 单独运行。
+#[test]
+fn translations_audit_and_contrast_are_clean() {
+    if std::env::var("PHOLIX_AUDIT_I18N").is_err() {
+        return;
+    }
+    let mut failures = Vec::new();
+    for locale in ["en", "zh-Hant"] {
+        pholix_ui::i18n::with_locale(locale, || {
+            for (width, height, dark, tag) in [
+                (960.0, 600.0, true, "960-dark"),
+                (960.0, 600.0, false, "960-light"),
+                (390.0, 844.0, true, "390-dark"),
+                (390.0, 844.0, false, "390-light"),
+            ] {
+                let tag = format!("{locale}/{tag}");
+                failures.extend(audit_all_scenes(width, height, dark, &tag));
+                failures.extend(contrast_all_scenes(width, height, dark, &tag));
+            }
+        });
+    }
+    assert!(
+        failures.is_empty(),
+        "多语言审计发现问题：\n{}",
+        failures.join("\n")
+    );
 }

@@ -421,6 +421,8 @@ impl AppState {
             }
             pholix_ui::NavTarget::Live => self.open_live(),
             pholix_ui::NavTarget::Me => self.open_me(),
+            pholix_ui::NavTarget::Favorites => self.open_favorites(),
+            pholix_ui::NavTarget::History => self.open_history(),
         }
     }
     /// 打开「我的」顶层页。

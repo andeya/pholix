@@ -461,15 +461,23 @@ impl CastState {
 
     pub(crate) fn view(&self, theme: &pholix_ui::Theme) -> El {
         let pal = theme.tv();
-        let mut body = col().key("cast").gap(6.0);
-        for (index, device) in self.devices.iter().enumerate() {
-            body = body.child(pholix_ui::tap_row(
-                &device.name,
-                self.cursor.selected() == Some(index),
-                format!("cast-{index}"),
-                theme,
-                pholix_ui::Tap::Cast(index),
-            ));
+        let mut body = col().key("cast").gap(12.0);
+        let device_rows: Vec<El> = self
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(index, device)| {
+                pholix_ui::tap_row(
+                    &device.name,
+                    self.cursor.selected() == Some(index),
+                    format!("cast-{index}"),
+                    theme,
+                    pholix_ui::Tap::Cast(index),
+                )
+            })
+            .collect();
+        if !device_rows.is_empty() {
+            body = body.child(pholix_ui::card_group("cast-devices", device_rows, theme));
         }
         if let Some(active) = &self.active {
             let progress = if self.duration > 0 {
@@ -502,7 +510,7 @@ impl CastState {
                 row()
                     .key("cast-controls")
                     .flex_wrap()
-                    .gap(6.0)
+                    .gap(8.0)
                     .child(pholix_ui::tap_button(
                         pholix_ui::t!("cast.volume_down"),
                         "cast-volume-down".to_owned(),

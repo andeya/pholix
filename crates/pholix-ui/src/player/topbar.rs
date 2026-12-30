@@ -35,6 +35,10 @@ pub struct PlayerTopBar<'a> {
     pub favorite: Option<bool>,
     /// 锁定状态：只画右上角解锁按钮，其余全部隐藏。
     pub locked: bool,
+    /// 窗口顶部两侧控件（macOS 交通灯、Windows 标题栏按钮等）占用的空间，
+    /// 来自 `cx.chrome_insets()`；0 表示没有，全屏时也为 0。
+    pub leading_inset: f32,
+    pub trailing_inset: f32,
     pub labels: &'a PlayerTopBarLabels<'a>,
 }
 
@@ -48,8 +52,9 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
             .key("player-lock-bar")
             .absolute(0.0, 0.0)
             .w_full()
-            .px(16.0)
-            .pt(10.0)
+            .pl(16.0 + props.leading_inset)
+            .pr(16.0 + props.trailing_inset)
+            .pt(12.0)
             .justify_end()
             .child(glass_button::<S>(
                 props.labels.unlock,
@@ -109,12 +114,12 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
         .key("player-heading")
         .grow(1.0)
         .min_w(0.0)
-        .gap(1.0)
+        .gap(2.0)
         .child(
             text(props.title.to_owned())
                 .key("player-title")
                 .max_lines(1)
-                .font(tv::section_style())
+                .font(rune::TextStyle::new(16.0, 600.0))
                 .color(Color::WHITE),
         );
     if !props.meta.is_empty() {
@@ -123,23 +128,27 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
                 .key("player-meta")
                 .max_lines(1)
                 .font(tv::badge_style())
-                .color(Color::WHITE.alpha(0.72)),
+                .color(Color::WHITE.alpha(0.86)),
         );
     }
     el().key("player-top-scrim")
         .absolute(0.0, 0.0)
         .w_full()
         .h(TOPBAR_H)
-        .gradient(Color::BLACK.alpha(0.68), Color::TRANSPARENT)
+        .linear_gradient(
+            std::f32::consts::PI,
+            tv::scrim_gradient(&tv::SCRIM_PLAYER_TOPBAR),
+        )
         .child(
             row()
                 .key("player-topbar")
                 .w_full()
-                // 父层固定 72pt 高（含渐变），行本身保持 10pt 顶距 + 40pt 按钮的原高度，
+                // 父层固定 72pt 高（含渐变），行本身为 12pt 顶距 + 40pt 按钮（52pt），
                 // 不让交叉轴拉伸把按钮整体下移。
-                .h(50.0)
-                .px(16.0)
-                .pt(10.0)
+                .h(52.0)
+                .pl(16.0 + props.leading_inset)
+                .pr(16.0 + props.trailing_inset)
+                .pt(12.0)
                 .gap(12.0)
                 .items_center()
                 .child(glass_button::<S>(
@@ -153,19 +162,22 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
         )
 }
 
-/// 舞台上的圆形玻璃图标按钮：40pt 玻璃底 + 矢量图标，悬停/按下有反馈。
+/// 舞台上的圆形玻璃图标按钮：40pt 玻璃底（透明热区补到 44pt）+ 矢量图标，悬停/按下有反馈。
 fn glass_button<S: PlayerHost>(label: &str, icon: El, key: &str, action: PlayerAction) -> El {
     el().key(key.to_owned())
         .w(40.0)
         .h(40.0)
         .radius(20.0)
-        .fill(Color::BLACK.alpha(0.42))
+        .hit_slop(tv::touch_slop(40.0))
+        .fill(Color::BLACK.alpha(0.38))
         .hover(Color::WHITE.alpha(0.16))
-        .press(Color::WHITE.alpha(0.26))
-        .border(1.0, Color::WHITE.alpha(0.18))
+        .press(Color::WHITE.alpha(0.24))
+        .press_scale(crate::tv::PRESS_SCALE_ICON)
+        .border(1.0, Color::WHITE.alpha(tv::OVERLAY_STROKE_ALPHA))
         .center()
         .role("button")
         .label(label.to_owned())
+        .help(label.to_owned())
         .child(icon)
         .on_press(press::<S>(action))
 }
