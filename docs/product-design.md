@@ -123,11 +123,53 @@
 9. 组件样式收尾 + 历史/收藏时间分组/排序/模糊搜索（第五十三轮）：剩余硬编码圆角/字号收敛到 token（新增 `group_style`）；历史/收藏按本地时区显示记录时间角标并按天/按月分组，支持正倒序切换与按片名/年份/类别/站点等字段的模糊搜索（多 token、大小写不敏感），无匹配可一键清除；年份/类别落在 pholix 私有表 `WorkMeta`（不改 v36 表结构）。
 10. 个人习惯与分范围数据导入导出（第五十四轮）：历史/收藏的按天/按月分组与正倒序偏好写入应用配置并在重开页面时恢复；设置 → 数据与备份支持导出/导入应用数据、数据源数据、全部数据（JSON `pholix-data` v1，保存/选择文件对话框，导入需二次确认，失败不改动本机数据）。
 
+### P3 简约精致 UI 重设计（2026-12-30，第五十五轮）
+
+以乔布斯视角评审（`steve-jobs-perspective`）后，围绕「简约精致」统一视觉语言并逐页重做：
+
+- **设计系统（`pholix-ui`）**
+  - `tv::Palette` 重新校准：新增 `surface` / `hairline` / `shadow`，收敛 `fill_normal/hover/active/focus`、`ink_muted/faint`、`screen/sheet` 与描边透明度；深浅两套对比度同步复核。
+  - 字体、圆角与间距 token（第五十七轮收敛）：字号六级命名阶梯 10/12.5/14/16/20/26（行高 14/18/20/24/28/34）是实用混合阶梯而非单一公式；圆角统一 4pt 栅格 8/12/16/24 并启用连续圆角，嵌套圆角按同心公式 `r内 = r外 − 内边距`（见 [`concentric`]）；线性图标库扩到 30 枚，统一 1.8 笔画，移除文本符号当图标。
+  - 原语统一交互反馈：hover 提亮、press 压低、`press_scale` 微缩、`hover_group` + `group_opacity` 揭示播放键；`back_button` 改 40pt 圆形玻璃图标；空态改无边框居中构图；新增 `setting_row_icon`、`card_group`、`sheet_back` 与播放器圆形玻璃图标按钮。
+- **导航与卡片**
+  - 侧栏：品牌 40pt 图标、透明常态、选中软底 + 主色图标/文字、右侧 1px hairline；底部导航：顶部 hairline、选中软底、54pt 触控高度。
+  - 海报卡（`vod_card`）：封面优先独立于标题，封面阴影 + 连续圆角、hover 浮起与底部渐变遮罩 + 圆形播放键、星标/年份/站点/备注/时间改为玻璃胶囊角标，标题移到封面下方左对齐。
+  - 继续观看卡（`resume_card`）：封面 `SurfaceFit::Fill` 裁切铺满、三段式底部渐变遮罩、主色进度条、hover 揭示居中播放键，删除键独立圆形玻璃按钮。
+- **逐页重设计**
+  - 首页：搜索入口整行可点（带搜索图标与右侧暗示胶囊），分类标签改单层胶囊并带焦点描边；手机/平板页眉右上角提供「收藏 / 历史」快捷入口（`home-favorites` / `home-history`，复用 `open_favorites` / `open_history`；裸 20pt 图标 + 44pt 透明触控盒，零间距即中心距 44pt），搜索框滚出视口时在「收藏」左侧补搜索裸图标（`home-search-shortcut`），搜索框可见时隐藏；桌面改由侧栏「我的」下方二级资料库区承载（`nav-library` / `nav-favorites` / `nav-history`，全页面可达并高亮），电视页头不重复；收藏/历史页在底部导航仍高亮「我的」。
+  - 搜索：搜索栏 52pt 圆角卡片 + 前置图标 + 主色提交键；热词/记录胶囊统一 34pt 高度与 hover/press。
+  - 详情：桌面改 3:4 海报卡（204×272，封面铺满 + 底部暗角 + 居中播放玻璃圆键），手机保留 16:9 舞台；信息区重排为「标题 → 元信息 → 备注胶囊 → 主/次动作 → 续播说明 → 演职员 → 简介 → 展开」；线路选择器、线路表与剧集表统一；折叠分组与浮层关闭改矢量图标。
+  - 播放器：顶栏/底坞渐变遮罩重做；主播放键加主色光晕与按压缩放；底栏快捷控制全部图标化——音量/静音（喇叭/静音叉）、字幕（字幕框）、弹幕（行业惯例「弹」字标）、选集（列表 + 播放三角）、线路（双向换线箭头）、设置（滑杆）、全屏（四角），仅倍速保留 `1x` 数字；开启态图标用主色、禁用态压暗、40pt 圆形热区 + hover/press 反馈，无障碍标签沿用原按钮文案；进度条、时间、音量/倍速滑杆统一轨道与主色 knob；各类浮层头部关闭改 40pt 圆形图标（调色板表面 + 控件描边）。
+  - 设置/我的/插件：由逐行填充矩形改为「抬升卡片 `card_group` + 图标瓷 + hairline 分隔 + 右尖括号」；设置子页同样卡片化；字幕站/翻译服务/ChatGPT 账户/音频效果/投屏/弹幕搜索/语音字幕列表全部卡片化；表单页统一标签字号、焦点主色描边与说明文字层级。
+  - 历史/收藏/直播/EPG/提示页：分组头与 hairline、撤销条卡片化、列表行左对齐并带 press_scale；加载/空态/错误态统一居中构图与字号。
+- **文案**：帧步进按钮去掉字符箭头（`上一帧` / `下一帧`），浮层关闭文案只保留无障碍标签。
+- **悬停提示与宽屏布局收口**
+  - 图标按钮补原生悬停提示（`El::help`）：播放器底栏全部图标用 `help_above()`（悬停停靠后显示对应动作文案，静音/全屏/设置随状态切换「取消静音 / 退出全屏 / 收起」），顶栏、片头片尾标记、中央播放键、浮层关闭、页面返回、详情海报播放键、封面收藏星标与移除角标、首页收藏/历史入口同样带提示；无障碍标签与提示文案共用，不新增可见文字。
+  - 1440×900 宽屏按阅读舒适度限宽（左对齐标题）：首页搜索入口 840、搜索栏 760、历史/收藏工具条与撤销条 760、设置（主页/子页/表单/字幕站/翻译/ChatGPT/音频）与我的/插件/许可 760、详情 980、直播 920；海报网格与播放器保持全宽。
+- **可量化质量收敛与页面审计（第五十七轮，2026-12-31）**
+  - 对比度：`tv::Palette` 的角色值按 WCAG AA 校准——深色 `ink_muted` 0.70 / `ink_faint` 0.52，浅色 `ink_muted` 0.74 / `ink_faint` 0.62（对页面/侧栏/卡片/填充叠层 ≥4.5:1），浅色品牌主色 `#4050e0`（白字 6.1:1，主色软底上的正文 ≥4.5:1）；新增 `stroke_control`（可交互控件边界 ≥3:1）、`overlay_stroke`（压画面控件描边，白 36% 对纯黑 ≥3:1）、焦点/选中描边统一 2pt（`FOCUS_STROKE`）；`tv.rs` 单测逐角色、逐表面、逐填充叠层核算对比度。
+  - 媒体叠层：续播卡、播放器顶栏/底栏建立 `SCRIM_CARD` / `SCRIM_PLAYER_TOPBAR` / `SCRIM_PLAYER_DOCK` 遮罩 token 与 `scrim_alpha_at`，审计按最坏情况（纯白封面/视频）核算；续播卡副标题 0.84、播放器元信息 0.86、时间总计 0.80、时间分隔符 0.74；详情选中行次要文字 0.88、选中来源胶囊改用 `fill_active`。
+  - 触控热区：所有可点元素 ≥44pt（`TOUCH_MIN`）：小于 44pt 的视觉控件用透明 `hit_slop` / `hit_slop_xy` 外扩（不改布局、绘制与无障碍边界），相邻控件留间距避免热区重叠；连续堆叠行、表格网格与输入框直接取 44pt 高；手机页头快捷入口改 44×44 透明盒、零间距（中心距 44pt，图标 20pt）。输入框撑到 44pt 后统一 `align_y(Align::Center)`（搜索页与 `field_box_state` 覆盖的设置/资料库/弹幕/对话框/跳过时长输入），文本、占位文案与光标在盒内垂直居中，修复占位文案偏上。
+  - 间距与圆角、字号：间距 4pt 基线 + 8pt 主节奏 `2/4/8/12/16/24/32/48/64`；字号六级命名阶梯 `10/12.5/14/16/20/26`（行高 `14/18/20/24/28/34`），是实用混合阶梯而非单一公式；圆角统一 4pt 栅格 `8/12/16/24`（`RADIUS_XS/ITEM/CARD/SHEET`）+ 无限胶囊，嵌套圆角用同心公式 `r内 = r外 − 内边距`（`concentric`：卡片 16 内缩 4 → 行 12，封面 16 内缩 8 → 角标 8）；阴影 `SHADOW_POPOVER/CARD/POSTER/HERO`、按压/悬停缩放 `PRESS_SCALE_*` / `HOVER_SCALE_CARD` 与浮层入场 220ms / 出场 160ms 全部 token 化并有单测。
+  - 首页滚动交互：搜索框滚出视口时，页头「收藏」左侧出现 20pt 裸图标搜索入口（`home-search-shortcut`，44pt 盒，点按进入搜索）；搜索框重新可见即隐藏；用 `El::on_intersection` 监听搜索框可见性，仅在状态变化时提交重建。
+  - 页面审计清单（脚本化回归）：
+    - 视口×主题：390×844（手机）、768×1024（平板）、960×600（桌面）、1440×900（宽屏）+ 1920×1080（电视 leanback） × 深/浅色；语言：简体中文、繁体中文（`zh-Hant`）、英文（`en`）；场景：45 个（首页/分类/空态/加载/详情/长线路/选集/浮层/搜索/空搜索占位态/直播/播放/全屏/暂停/出错/设置各组/历史/收藏/插件/EPG/投屏等）；交互状态：悬停/按下/聚焦/禁用/加载/错误由 token 单测与场景覆盖。
+    - 结构无障碍（Rune `a11y_audit_with`，`min_target_size(44)`）：手机/平板/桌面/宽屏 6 档 × 45 场景 0 问题；电视 1920×1080 深/浅 0 问题；`en` / `zh-Hant` × 4 档 0 问题。
+    - 文本对比度（自写 sRGB 编码空间混合 + WCAG 线性亮度，含媒体遮罩最坏纯白底）：上述全矩阵 0 问题。Rune 内置 `LowTextContrast` 采用线性空间混合，与 8-bit 目标的 sRGB 混合口径不一致，不纳入门禁。
+    - 回归测试：`accessibility_tree_audit_is_clean_across_viewports_and_themes`、`text_contrast_meets_wcag_across_viewports_and_themes`、`overlay_text_is_checked_against_worst_case_media`、`leanback_tv_audit_and_contrast_are_clean`（`PHOLIX_LEANBACK=1`）、`translations_audit_and_contrast_are_clean`（`PHOLIX_AUDIT_I18N=1` 且 `--test-threads=1`）、`compact_home_search_shortcut_follows_the_search_box_visibility`。
+  - 验证：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`bash scripts/arch-check.sh`（32 crates）、`cargo check -p pholix-app --target wasm32-unknown-unknown` 全部通过；工作区库测试 33 个目标 804 项通过（1 ignored），`pholix-app --lib` 373 项通过（5 ignored；22 项 AVFoundation 环境受限测试跳过）。
+  - 复验：headless 重铸 `packaging/golden/home.png`（与 `home` 960×600 深色逐字节一致）与 `docs/evidence/ui-redesign-2026-12-30/` 29 张场景图；macOS 真窗口与荣耀真机重装核验见下。
+- **真机走查（macOS + Android，第五十七轮复验）**
+  - macOS 真窗口（960×600，浅色）：真窗口逐页核对首页/详情/播放页——搜索框描边、续播卡遮罩、详情线路选择器与剧集表格、播放页顶栏/底栏压在亮绿测试画面上仍清晰可读，返回按钮与交通灯无重叠；此前修复的 `cx.chrome_insets()` 避让保持生效。证据 `macos-real-player.png`。
+  - Android 真机（荣耀 DIO-AN00，1080×2388 物理 / 360×796 逻辑）：`cargo pkg android run --device` 重装最新构建并核对首页（浅色）：页头「收藏/历史」裸图标中心距 44pt、搜索框/分类胶囊/继续观看卡/两列海报/底部导航无溢出裁切；真机下滑使搜索框滚出视口后，页头「收藏」左侧出现同款搜索图标（三图标同距对齐），滑回顶部后消失，点按该图标进入搜索页；空搜索页占位文案实测垂直居中（文字包围盒中心 y=360.5，搜索框中心 y=362.5，偏差 <1pt）。证据 `android-real-home.png`、`android-real-home-scrolled.png`、`android-real-search.png`。
+- **验证与证据**
+  - `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`bash scripts/arch-check.sh`（32 crates）、`cargo check -p pholix-app --target wasm32-unknown-unknown` 全部通过。
+  - 工作区库测试 33 个目标 804 项通过（1 ignored）；`pholix-app --lib` 373 项通过（5 ignored；22 项播放器媒体测试在本沙箱环境失败——AVFoundation 返回 `no playable video track` / `Cannot Decode`，已在未改动的 HEAD 上复现同样失败）。
+  - headless 重铸 `packaging/golden/home.png`（与 960×600 深色 `home` 逐字节一致）与 `docs/evidence/ui-redesign-2026-12-30/` 全部场景图；证据包含桌面深/浅、宽屏、手机深/浅关键页面、真窗口播放页与真机首页（含下滑后搜索图标态）。
+
 ## 4. 验证与证据
 
-- 单元/行为：`cargo test` 覆盖 `pholix-ui`、`home`、`search`、`detail`、`settings`、`live`
-  与 `pholix-app --lib`（236 项），含：桌面搜索无软键盘且有结果计数、TV 软键盘独立视图、
-  设置行重排与二次确认/取消、播放页首屏控件键表与返回/标题叠层、顶层 Tab 无返回按钮。
+- 单元/行为：`cargo test` 覆盖 `pholix-ui`、各功能 crate 与 `pholix-app --lib`（当前工作区库测试 804 项 + app 373 项通过，1+5 项 ignored，22 项 AVFoundation 环境受限测试跳过），含：桌面搜索无软键盘且有结果计数、TV 软键盘独立视图、设置行重排与二次确认/取消、播放页首屏控件键表与返回/标题叠层、顶层 Tab 无返回按钮，以及无障碍结构/对比度全矩阵审计与首页滚动搜索快捷入口。
 - 视觉：headless 快照桌面 `960×600` 与手机 `390×844`（深浅色），产物在 `target/dev/headless`；
   `packaging/golden/home.png` 在最终验证时重铸。
 - 平台边界：`show_shortcuts()` 在 Android/iOS/TV 为 `false`；`needs_soft_keyboard()` 仅 Android 非 Compact 为 `true`。
