@@ -4,7 +4,9 @@
 //! `node:` 站点 bundle（CommonJS）先求值 [`runtime`] 再通过 `require` 取模块。
 //! 需要宿主能力的 `fs` 与 `zlib` 由 `pholix-js` 的原生函数支撑；`http.createServer`
 //! 是内存内服务端（不监听端口），请求由宿主直接分派给已注册的 handler；
-//! `stream`/`child_process` 明确不提供（安全与体积代价大于收益）。
+//! `stream` 提供最小实现（`Stream`/`Readable`/`Writable`/`Duplex`/`Transform`/`PassThrough`/`pipeline`）；
+//! `child_process` 真实执行、`worker_threads` 线程与原始 `net`/`tls` 套接字明确不提供：
+//! 调用即抛错（安全与体积代价大于收益）。
 
 /// 共享运行时（`Buffer`、长度编码表等）；每个 `node:` 模块源码都内联它，靠全局标记只求值一次。
 const CORE: &str = include_str!("../assets/node.js");
