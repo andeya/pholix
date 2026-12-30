@@ -1682,6 +1682,8 @@ impl pholix_ui::player::PlayerHost for AppState {
             PlayerAction::MarkOpening => Some(pholix_ui::Tap::PlayerOpening),
             PlayerAction::MarkEnding => Some(pholix_ui::Tap::PlayerEnding),
             PlayerAction::OpenSkipSheet => Some(pholix_ui::Tap::PlayerSkipSheet),
+            PlayerAction::Retry => Some(pholix_ui::Tap::PlayerRetry),
+            PlayerAction::SwitchSource => Some(pholix_ui::Tap::PlayerSwitchSource),
             PlayerAction::Toggle => Some(pholix_ui::Tap::PlayerToggle),
             PlayerAction::Prev => Some(pholix_ui::Tap::PlayerPrev),
             PlayerAction::Next => Some(pholix_ui::Tap::PlayerNext),
@@ -1791,13 +1793,6 @@ fn voice_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     }
     pholix_ui::page(pholix_ui::t!("voice.title"), theme, layout)
 }
-/// 播放按钮的层级：主播放键实心高对比，其余玻璃态叠在画面上。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StageTone {
-    Glass,
-    Primary,
-}
-
 /// 播放页「更多设置」里的胶囊按钮：保持 44pt 触摸最小高度。
 fn player_chip(label: &str, key: &str, theme: &pholix_ui::Theme, tap: pholix_ui::Tap) -> El {
     pholix_ui::tap_button(label, key.to_owned(), theme, tap).h(44.0)
@@ -1819,75 +1814,22 @@ fn more_group(key: &str, title: &str, rows: Vec<El>, pal: pholix_ui::tv::Palette
     group
 }
 
-/// 播放页内的按钮：玻璃态（返回/上下集）或主操作实心态（播放/暂停）。
-fn stage_button(
-    label: &str,
-    key: &str,
-    theme: &pholix_ui::Theme,
-    tap: pholix_ui::Tap,
-    tone: StageTone,
-) -> El {
-    if tone == StageTone::Glass {
-        return pholix_ui::sheet_close(label, key, theme, tap);
-    }
-    pholix_ui::tap_button_primary(label, key.to_owned(), theme, tap)
-        .h(44.0)
-        .px(22.0)
-        .radius(22.0)
-}
-
-/// 播放页错误面板：错误/换源状态 + 重试/换源/返回；换源在途只显示进度与返回。
+/// 错误面板：把应用的换源状态与文案映射给通用组件。
 fn player_error_panel(state: &AppState, message: &str, theme: &pholix_ui::Theme) -> El {
-    let switching = state.fallback_stage.is_some();
-    let mut panel = col()
-        .key("player-error-panel")
-        .items_center()
-        .gap(12.0)
-        .px(24.0)
-        .py(20.0)
-        .max_w(520.0)
-        .radius(pholix_ui::tv::RADIUS_SHEET)
-        .fill(Color::BLACK.alpha(0.72))
-        .border(1.0, Color::WHITE.alpha(0.18));
-    if switching {
-        panel = panel.child(pholix_ui::loading_indicator(theme));
-    }
-    panel = panel.child(
-        text(message.to_owned())
-            .key("player-error-text")
-            .w_full()
-            .wrap()
-            .font(rune::TextStyle::new(16.0, 600.0))
-            .color(Color::WHITE)
-            .align(Align::Center),
-    );
-    let mut actions = row().key("player-error-actions").gap(10.0).items_center();
-    if !switching {
-        actions = actions.child(stage_button(
-            pholix_ui::t!("app.retry"),
-            "player-retry",
-            theme,
-            pholix_ui::Tap::PlayerRetry,
-            StageTone::Primary,
-        ));
-        if !state.player_from_live && state.detail.is_some() && !state.fallback_exhausted {
-            actions = actions.child(stage_button(
-                pholix_ui::t!("player.switch_source"),
-                "player-switch-source",
-                theme,
-                pholix_ui::Tap::PlayerSwitchSource,
-                StageTone::Glass,
-            ));
-        }
-    }
-    actions = actions.child(stage_button(
-        pholix_ui::t!("app.back"),
-        "player-error-back",
-        theme,
-        pholix_ui::Tap::Back,
-        StageTone::Glass,
-    ));
-    panel.child(actions)
+    let labels = pholix_ui::player::PlayerErrorLabels {
+        retry: pholix_ui::t!("app.retry"),
+        switch_source: pholix_ui::t!("player.switch_source"),
+        back: pholix_ui::t!("app.back"),
+    };
+    let props = pholix_ui::player::PlayerError {
+        message,
+        switching: state.fallback_stage.is_some(),
+        can_switch_source: !state.player_from_live
+            && state.detail.is_some()
+            && !state.fallback_exhausted,
+        labels: &labels,
+    };
+    pholix_ui::player::error_panel::<AppState>(&props, theme)
 }
 
 /// 电视遥控播放页菜单：浮在舞台右侧的纵向按键列表，聚焦项描边高亮。
@@ -2009,49 +1951,6 @@ fn player_remote_menu_layer(
         )
 }
 
-fn player_no_picture_notice(buffering: bool, theme: &pholix_ui::Theme) -> El {
-    let mut column = col()
-        .items_center()
-        .gap(10.0)
-        .px(24.0)
-        .max_w(560.0)
-        .child(
-            text(pholix_ui::t!("player.no_picture_title"))
-                .key("player-no-picture-title")
-                .font(pholix_ui::tv::section_style())
-                .color(Color::WHITE)
-                .align(Align::Center)
-                .wrap(),
-        )
-        .child(
-            text(pholix_ui::t!("player.no_picture_body"))
-                .key("player-no-picture-body")
-                .font(pholix_ui::tv::label_style())
-                .color(Color::WHITE.alpha(0.64))
-                .align(Align::Center)
-                .wrap(),
-        );
-    if buffering {
-        column = column.child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(pholix_ui::loading_indicator(theme))
-                .child(
-                    text(pholix_ui::t!("player.buffering"))
-                        .key("player-buffering-text")
-                        .font(pholix_ui::tv::label_style())
-                        .color(Color::WHITE.alpha(0.86)),
-                ),
-        );
-    }
-    el().key("player-no-picture")
-        .w_full()
-        .h_full()
-        .center()
-        .child(column)
-}
-
 /// 是否显示舞台中央的大播放键：缓冲中、有错误、已播完或正在播放时都不显示。
 pub(super) fn shows_center_play(state: &AppState, clip: &Player, buffering: bool) -> bool {
     !buffering
@@ -2087,13 +1986,18 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
                 .w_full()
                 .h_full()
                 .fill(Color::BLACK)
-                .child(row().w_full().px(16.0).pt(10.0).child(stage_button(
-                    &format!("← {}", pholix_ui::t!("app.back")),
-                    "back",
-                    &theme,
-                    pholix_ui::Tap::Back,
-                    StageTone::Glass,
-                )))
+                .child(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .pt(10.0)
+                        .child(pholix_ui::sheet_close(
+                            &format!("← {}", pholix_ui::t!("app.back")),
+                            "back",
+                            &theme,
+                            pholix_ui::Tap::Back,
+                        )),
+                )
                 .child(
                     col()
                         .w_full()
@@ -2171,7 +2075,16 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool) -> El {
         // 错误层已经说明了问题；底下的「无法显示画面」提示不再叠出来制造两层字。
         surface
     } else {
-        surface.child(player_no_picture_notice(buffering, &theme))
+        let labels = pholix_ui::player::PlayerNoPictureLabels {
+            title: pholix_ui::t!("player.no_picture_title"),
+            body: pholix_ui::t!("player.no_picture_body"),
+            buffering: pholix_ui::t!("player.buffering"),
+        };
+        let props = pholix_ui::player::PlayerNoPicture {
+            buffering,
+            labels: &labels,
+        };
+        surface.child(pholix_ui::player::no_picture(&props, &theme))
     };
     // 展开「更多设置」时降低舞台下限，把高度让给控制坞。
     let stage_min_h = if state.player_more && !state.player_from_live {

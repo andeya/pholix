@@ -12,6 +12,8 @@
 //! | 片头片尾标记 | [`skip_marks`] + [`PlayerSkipMarks`] | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
 //! | 弹幕层 | [`danmaku`] + [`PlayerDanmaku`] | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
 //! | 字幕层 | [`subtitle`] + [`PlayerSubtitle`] | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
+//! | 错误面板 | [`error_panel`] + [`PlayerError`] | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
+//! | 无画面提示 | [`no_picture`] + [`PlayerNoPicture`] | 无法显示视频画面时的居中标题/说明与可选缓冲进度 |
 //!
 //! # 控制坞两种布局
 //!
@@ -36,8 +38,9 @@
 //! ```no_run
 //! use pholix_ui::player::{
 //!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
-//!     PlayerDanmakuStyle, PlayerHost, PlayerHud, PlayerHudKind, PlayerLabels, PlayerSkipMarkLabels,
-//!     PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
+//!     PlayerDanmakuStyle, PlayerError, PlayerErrorLabels, PlayerHost, PlayerHud, PlayerHudKind,
+//!     PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels, PlayerSkipMarkLabels, PlayerSkipMarks,
+//!     PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 //! };
 //! use pholix_ui::{Taps, Theme};
 //! use rune::{Cx, Drag, El, Tx, col};
@@ -115,8 +118,23 @@
 //!         text: "示例字幕", size: 100, family: None,
 //!         color: 0, background: false, edge: 1, bottom: 44.0,
 //!     };
+//!     let error_labels = PlayerErrorLabels {
+//!         retry: "重试", switch_source: "切换线路", back: "返回",
+//!     };
+//!     let error = PlayerError {
+//!         message: "播放失败", switching: false, can_switch_source: true,
+//!         labels: &error_labels,
+//!     };
+//!     let notice_labels = PlayerNoPictureLabels {
+//!         title: "无法显示画面", body: "当前仅支持音频播放", buffering: "缓冲中",
+//!     };
+//!     let notice = PlayerNoPicture {
+//!         buffering: false, labels: &notice_labels,
+//!     };
 //!     col()
 //!         .key("player")
+//!         .child(player::no_picture(&notice, &theme))
+//!         .child(player::error_panel::<Host>(&error, &theme))
 //!         .child(player::subtitle(&subtitle))
 //!         .child(player::danmaku(&danmaku))
 //!         .child(player::topbar::<Host>(&top, &theme))
@@ -135,16 +153,20 @@ use crate::icons;
 use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 
 pub mod danmaku;
+mod error;
 mod hud;
 mod marks;
+mod no_picture;
 pub mod subtitle;
 mod topbar;
 
 pub use danmaku::{PlayerDanmaku, PlayerDanmakuItem, PlayerDanmakuStyle, danmaku};
+pub use error::{PlayerError, PlayerErrorLabels, error_panel};
 pub use hud::{
     PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
 };
 pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks, skip_marks};
+pub use no_picture::{PlayerNoPicture, PlayerNoPictureLabels, no_picture};
 pub use subtitle::{PlayerSubtitle, subtitle};
 pub use topbar::{PlayerTopBar, PlayerTopBarLabels, topbar};
 
@@ -199,6 +221,10 @@ pub enum PlayerAction {
     MarkEnding,
     /// 打开片头/片尾自定义时长浮层（长按标记按钮）。
     OpenSkipSheet,
+    /// 错误面板重试当前播放地址。
+    Retry,
+    /// 错误面板切换到下一条线路或搜索其他源。
+    SwitchSource,
 }
 
 /// 宿主状态实现的动作接收器；组件不依赖宿主的具体状态类型。
@@ -1665,5 +1691,135 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("player-subtitle-bg").is_some(), "开启背景后带底条");
         assert!(rt.find("player-subtitle").is_some());
+    }
+
+    fn error_panel_of(switching: bool) -> El {
+        let labels = PlayerErrorLabels {
+            retry: "重试",
+            switch_source: "切换线路",
+            back: "返回",
+        };
+        let props = PlayerError {
+            message: "播放失败",
+            switching,
+            can_switch_source: true,
+            labels: &labels,
+        };
+        error_panel::<Host>(&props, &Theme::new(true, &Taps::new()))
+    }
+
+    #[test]
+    fn error_panel_emits_retry_switch_and_back_actions() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(error_panel_of(false))
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "player-error-panel",
+            "player-error-text",
+            "player-retry",
+            "player-switch-source",
+            "player-error-back",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        rt.click("player-retry");
+        rt.frame(0.1);
+        rt.click("player-switch-source");
+        rt.frame(0.2);
+        rt.click("player-error-back");
+        rt.frame(0.3);
+        assert_eq!(
+            &*actions.borrow(),
+            &[
+                PlayerAction::Retry,
+                PlayerAction::SwitchSource,
+                PlayerAction::Back
+            ]
+        );
+    }
+
+    #[test]
+    fn error_panel_switching_only_keeps_spinner_and_back() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(error_panel_of(true))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("loading-spinner").is_some(), "换源中显示进度圈");
+        assert!(rt.find("player-retry").is_none());
+        assert!(rt.find("player-switch-source").is_none());
+        assert!(rt.find("player-error-back").is_some());
+    }
+
+    fn no_picture_of(buffering: bool) -> El {
+        let labels = PlayerNoPictureLabels {
+            title: "无法显示画面",
+            body: "当前仅支持音频播放",
+            buffering: "缓冲中",
+        };
+        let props = PlayerNoPicture {
+            buffering,
+            labels: &labels,
+        };
+        no_picture(&props, &Theme::new(true, &Taps::new()))
+    }
+
+    #[test]
+    fn no_picture_notice_shows_buffering_only_when_buffering() {
+        fn plain(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(no_picture_of(false))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            plain,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-no-picture").is_some());
+        assert!(rt.find("player-no-picture-title").is_some());
+        assert!(rt.find("player-no-picture-body").is_some());
+        assert!(
+            rt.find("player-buffering-text").is_none(),
+            "未缓冲不画进度圈"
+        );
+
+        fn buffering(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            col()
+                .key("stage")
+                .w(960.0)
+                .h(600.0)
+                .child(no_picture_of(true))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            buffering,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("player-buffering-text").is_some());
+        assert!(rt.find("loading-spinner").is_some());
     }
 }

@@ -14,6 +14,8 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 | 片头片尾标记 | `player::skip_marks` | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
 | 弹幕层 | `player::danmaku` | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
 | 字幕层 | `player::subtitle` | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
+| 错误面板 | `player::error_panel` | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
+| 无画面提示 | `player::no_picture` | 无法显示视频画面时的居中标题/说明与可选缓冲进度 |
 
 宿主动作统一从 `PlayerHost::player_action(action, tx)` 回来，组件不依赖宿主的状态类型。
 `PlayerHost` 还有 `player_scrub_drag` / `player_volume_drag` 两个拖动回调（见控制坞一节）。
@@ -32,8 +34,9 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 ```rust,no_run
 use pholix_ui::player::{
     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
-    PlayerDanmakuStyle, PlayerHost, PlayerHud, PlayerHudKind, PlayerLabels, PlayerSkipMarkLabels,
-    PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
+    PlayerDanmakuStyle, PlayerError, PlayerErrorLabels, PlayerHost, PlayerHud, PlayerHudKind,
+    PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels, PlayerSkipMarkLabels, PlayerSkipMarks,
+    PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 };
 use pholix_ui::{Taps, Theme};
 use rune::{Cx, Drag, El, Tx, col};
@@ -107,8 +110,21 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         text: "示例字幕", size: 100, family: None,
         color: 0, background: false, edge: 1, bottom: 44.0,
     };
+    let error_labels = PlayerErrorLabels {
+        retry: "重试", switch_source: "切换线路", back: "返回",
+    };
+    let error = PlayerError {
+        message: "播放失败", switching: false, can_switch_source: true,
+        labels: &error_labels,
+    };
+    let notice_labels = PlayerNoPictureLabels {
+        title: "无法显示画面", body: "当前仅支持音频播放", buffering: "缓冲中",
+    };
+    let notice = PlayerNoPicture { buffering: false, labels: &notice_labels };
     col()
         .key("player")
+        .child(player::no_picture(&notice, &theme))
+        .child(player::error_panel::<Host>(&error, &theme))
         .child(player::subtitle(&subtitle))
         .child(player::danmaku(&danmaku))
         .child(player::topbar::<Host>(&top, &theme))
@@ -191,6 +207,20 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 字幕字号档位 50..=200%（基准 `tv::caption_style()`）；颜色档位 0 白、1 黄、2 绿、3 蓝；`background` 加 `BLACK.alpha(0.62)` 圆角底条（key `player-subtitle-bg`）；`bottom` 夹到 0..=120pt。
 - 两个组件都是纯展示层：弹幕开关、字幕轨切换、音轨译文覆盖由宿主决定（关闭弹幕时宿主可保留同名空占位）。
 
+## 错误面板与无画面提示 `player::{error_panel, no_picture}`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerError`](src/player/error.rs) | 一帧输入：`message`、`switching`、`can_switch_source`、`labels` |
+| [`PlayerErrorLabels`](src/player/error.rs) | 重试 / 切换线路 / 返回按钮文案 |
+| `player::error_panel::<S>(&props, &theme) -> El` | 居中错误卡（key `player-error-panel`）；换源中只画进度圈与返回 |
+| [`PlayerNoPicture`](src/player/no_picture.rs) | 一帧输入：`buffering`、`labels`（标题 / 说明 / 缓冲文案） |
+| [`PlayerNoPictureLabels`](src/player/no_picture.rs) | 标题 / 说明 / 缓冲文案 |
+| `player::no_picture(&props, &theme) -> El` | 铺满舞台的居中无画面提示（key `player-no-picture`） |
+
+- 错误面板：`switching = true` 时隐藏重试/切换线路，只留进度圈与返回；`can_switch_source = false` 时隐藏切换线路。按钮依次发 `Retry` / `SwitchSource` / `Back`。
+- 无画面提示：`buffering = true` 时在提示下方追加主题主色 spinner 与缓冲文案；宿主决定何时挂载它。两者都只画内容，不带外层定位（错误层由宿主居中或叠在舞台上）。
+
 ## 动作 `PlayerAction`
 
 | 动作 | 触发 |
@@ -211,6 +241,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | `Lock` | 锁定 / 解锁播放页控件 |
 | `MarkOpening` / `MarkEnding` | 片头 / 片尾标记：点按把当前进度设为片头/片尾 |
 | `OpenSkipSheet` | 长按片头/片尾标记按钮，打开自定义时长浮层 |
+| `Retry` / `SwitchSource` | 错误面板重试当前地址 / 切换线路或搜索其他源 |
 
 进度条（`player-scrub`）与音量滑块（`player-volume`）的拖动不换算数值：组件把
 `&mut Drag` 交给 `player_scrub_drag` / `player_volume_drag`，横向位置换算进度由宿主做。
@@ -231,6 +262,8 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 片头片尾标记 | `player-skip-marks`、`player-mark-opening`、`player-mark-ending` |
 | 弹幕层 | `player-danmaku-layer` |
 | 字幕层 | `player-subtitle-layer`、`player-subtitle`、`player-subtitle-bg`（开启深色底条时） |
+| 错误面板 | `player-error-panel`、`player-error-text`、`player-error-actions`、`player-retry`、`player-switch-source`、`player-error-back` |
+| 无画面提示 | `player-no-picture`、`player-no-picture-title`、`player-no-picture-body`、`player-buffering-text`（缓冲时）、`loading-spinner`（缓冲时） |
 
 ## 视觉约定
 
@@ -262,6 +295,11 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
   底部从舞台下缘 36pt 起往上叠。
 - **字幕**：基准 `tv::caption_style()`（13pt / 400），字号按档位缩放；默认描边 2pt 黑色 90%、
   阴影 1.5×1.5 模糊 3 黑色 85%；贴舞台下缘居中，底留白 `bottom`（默认 44pt，最多 120pt）。
+- **错误面板**：深色圆角卡（`RADIUS_SHEET`、`BLACK.alpha(0.72)`、18% 白描边、最多 520pt 宽、
+  内边距 24×20pt），说明 16pt/600 白字居中；重试为主色实心 44pt 圆胶囊（悬停/按下 88% 主色），
+  切换线路/返回为玻璃胶囊（`BLACK.alpha(0.58)` + 36% 白描边）；换源中只留 spinner 与返回。
+- **无画面提示**：标题 `section_style` 白、说明 `label_style` 64% 白，均居中、最多 560pt 宽；
+  缓冲行 8pt 间距，主题主色 32pt spinner + 86% 白文案。
 - 颜色全部取 `Theme::tv()` 的 `Palette` 语义角色（`primary` / `on_primary` / `screen` …），
   不硬编码主题色；深色/浅色共用同一组 token。
 
@@ -274,22 +312,24 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 ## 测试
 
-播放器组件自带 22 项测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
+播放器组件自带 25 项测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
 映射、桌面音量滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机
 布局保留换台、禁用上一集/下一集不发动作）与 `clock` 格式，顶栏 3 项（桌面动作映射、手机
 隐藏桌面专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁），HUD 五类 key 与等级条，
 中央播放键发 Toggle 与缓冲层 key，片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
 OpenSkipSheet、位于舞台右侧），弹幕 7 项（字号/不透明度、滚动与反向坐标、固定弹幕叠放、
-轨道分配与复用、整层铺满渲染），字幕 3 项（字号样式、颜色档位、底条与底缘居中渲染）。
+轨道分配与复用、整层铺满渲染），字幕 3 项（字号样式、颜色档位、底条与底缘居中渲染），
+错误面板 2 项（重试/切换线路/返回动作、换源中只留进度圈与返回），无画面提示 1 项（仅缓冲时画进度圈）。
 测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` + `rt.find(key)` / `rt.click(key)`
 驱动，无需真实窗口。
 
 ## 依赖与拆出为独立 crate
 
 `src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层、
-`marks.rs` 片头片尾标记、`danmaku.rs` 弹幕层、`subtitle.rs` 字幕层）、
+`marks.rs` 片头片尾标记、`danmaku.rs` 弹幕层、`subtitle.rs` 字幕层、`error.rs` 错误面板、
+`no_picture.rs` 无画面提示）、
 `icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
-crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud` / `PlayerDanmaku` / `PlayerSubtitle`
-等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` / `buffering` / `skip_marks` /
-`danmaku` / `subtitle` 当作入口即可；
+crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud` / `PlayerDanmaku` / `PlayerSubtitle` /
+`PlayerError` / `PlayerNoPicture` 等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` /
+`buffering` / `skip_marks` / `danmaku` / `subtitle` / `error_panel` / `no_picture` 当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。
