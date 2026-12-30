@@ -96,6 +96,7 @@
 | 桌面单实例 / 重复打开恢复 | 已提供 `single_instance_with` 与默认 `on_reopen` 恢复 | — | **已落地**：`run()` 接入单实例守卫，重复启动把链接转发给 `on_open_url` 或无链接触发重新打开，窗口回前台并保留当前页面 |
 | 桌面窗口置顶 | 已提供 `WindowOptions::always_on_top` / `WindowHandle::set_always_on_top` | — | **已落地**：设置「窗口置顶」落盘并即时切换；Wayland 下为 no-op |
 | DRM | 无 | 需 Widevine/PlayReady SDK | **上游阻塞** |
+| 播放缓冲进度 | `Player` 不暴露 buffered ranges | 本地媒体中继：`pholix-server` 流式 `Response` + `src/app/media/relay.rs` 代理 HLS（改写播放列表、按 `EXTINF` 分段统计）与直链（按 Range 字节覆盖统计），Web 读 `HtmlMediaElement.buffered`；进度条灰段 `player-scrub-buffered` | **已落地**：中继不可用/直播/时长未知时回落原始地址且不画灰段；本地中继与 HLS 改写、直链 Range、字节范围分段有单测；真机播放走查待验；macOS 14+ 的打包 Info.plist 缺 ATS 例外（iOS 模板已加 `NSAllowsLocalNetworking`）待 `rune bundle` 上游支持 |
 
 ### 结论与降级路径
 
