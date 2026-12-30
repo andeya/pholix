@@ -11123,6 +11123,13 @@ fn player_topbar_cast_and_info_open_their_layers() {
     assert!(rt.find("player-info-close").is_some());
     assert!(rt.state.back(), "返回先收起播放信息");
     assert!(!rt.state.player_info);
+    rt.click("player-info");
+    rt.frame(0.1);
+    assert!(rt.state.player_info);
+    assert!(rt.find("player-info-row-title").is_some());
+    rt.click("player-info-close");
+    rt.frame(0.1);
+    assert!(!rt.state.player_info, "关闭按钮收起播放信息浮层");
     rt.click("player-cast");
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Cast, "顶栏投屏按钮进入投屏页");

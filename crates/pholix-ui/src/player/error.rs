@@ -5,7 +5,7 @@
 
 use rune::{Align, Color, El, TextStyle, col, el, row, text};
 
-use super::{PlayerAction, PlayerHost, press};
+use super::{PlayerAction, PlayerHost, glass_button, press};
 use crate::Theme;
 use crate::tv;
 
@@ -79,26 +79,6 @@ pub fn error_panel<S: PlayerHost>(props: &PlayerError<'_>, theme: &Theme) -> El 
         PlayerAction::Back,
     ));
     panel.child(actions)
-}
-
-/// 玻璃态按钮（返回 / 切换线路）：半透明深底 + 亮描边，44pt 触摸高度。
-fn glass_button<S: PlayerHost>(label: &str, key: &str, action: PlayerAction) -> El {
-    el().key(key.to_owned())
-        .h(44.0)
-        .px(14.0)
-        .radius(22.0)
-        .fill(Color::BLACK.alpha(0.58))
-        .border(1.0, Color::WHITE.alpha(0.36))
-        .center()
-        .role("button")
-        .label(label.to_owned())
-        .child(
-            text(label.to_owned())
-                .font(TextStyle::new(14.0, 600.0))
-                .color(Color::WHITE)
-                .max_lines(1),
-        )
-        .on_press(press::<S>(action))
 }
 
 /// 主操作按钮（重试）：实心主色、44pt 高、22pt 全圆角。

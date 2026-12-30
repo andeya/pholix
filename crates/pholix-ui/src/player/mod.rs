@@ -14,6 +14,7 @@
 //! | 字幕层 | [`subtitle`] + [`PlayerSubtitle`] | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 //! | 错误面板 | [`error_panel`] + [`PlayerError`] | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
 //! | 无画面提示 | [`no_picture`] + [`PlayerNoPicture`] | 无法显示视频画面时的居中标题/说明与可选缓冲进度 |
+//! | 播放信息浮层 | [`info_sheet`] + [`PlayerInfoSheet`] | 底部滑入的标题栏 + 标签/值行列表 + 关闭按钮 |
 //!
 //! # 控制坞两种布局
 //!
@@ -39,8 +40,8 @@
 //! use pholix_ui::player::{
 //!     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
 //!     PlayerDanmakuStyle, PlayerError, PlayerErrorLabels, PlayerHost, PlayerHud, PlayerHudKind,
-//!     PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels, PlayerSkipMarkLabels, PlayerSkipMarks,
-//!     PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
+//!     PlayerInfoRow, PlayerInfoSheet, PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels,
+//!     PlayerSkipMarkLabels, PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 //! };
 //! use pholix_ui::{Taps, Theme};
 //! use rune::{Cx, Drag, El, Tx, col};
@@ -131,8 +132,15 @@
 //!     let notice = PlayerNoPicture {
 //!         buffering: false, labels: &notice_labels,
 //!     };
+//!     let info_rows = [PlayerInfoRow {
+//!         id: "title", label: "片名", value: "示例影片",
+//!     }];
+//!     let info = PlayerInfoSheet {
+//!         title: "播放信息", close: "← 关闭", rows: &info_rows,
+//!     };
 //!     col()
 //!         .key("player")
+//!         .child(player::info_sheet::<Host>(&info, &theme))
 //!         .child(player::no_picture(&notice, &theme))
 //!         .child(player::error_panel::<Host>(&error, &theme))
 //!         .child(player::subtitle(&subtitle))
@@ -155,6 +163,7 @@ use crate::tv::{self, PAGE_PAD, PAGE_PAD_COMPACT};
 pub mod danmaku;
 mod error;
 mod hud;
+mod info_sheet;
 mod marks;
 mod no_picture;
 pub mod subtitle;
@@ -165,6 +174,7 @@ pub use error::{PlayerError, PlayerErrorLabels, error_panel};
 pub use hud::{
     PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
 };
+pub use info_sheet::{PlayerInfoRow, PlayerInfoSheet, info_sheet};
 pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks, skip_marks};
 pub use no_picture::{PlayerNoPicture, PlayerNoPictureLabels, no_picture};
 pub use subtitle::{PlayerSubtitle, subtitle};
@@ -311,6 +321,26 @@ fn clock(seconds: f64) -> String {
 
 pub(super) fn press<S: PlayerHost>(action: PlayerAction) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |state: &mut S, tx: &mut Tx| state.player_action(action, tx)
+}
+
+/// 玻璃胶囊按钮：44pt 触摸高度、`BLACK.alpha(0.58)` 底 + 36% 白描边、14pt/600 白字。
+pub(super) fn glass_button<S: PlayerHost>(label: &str, key: &str, action: PlayerAction) -> El {
+    el().key(key.to_owned())
+        .h(44.0)
+        .px(14.0)
+        .radius(22.0)
+        .fill(Color::BLACK.alpha(0.58))
+        .border(1.0, Color::WHITE.alpha(0.36))
+        .center()
+        .role("button")
+        .label(label.to_owned())
+        .child(
+            text(label.to_owned())
+                .font(TextStyle::new(14.0, 600.0))
+                .color(Color::WHITE)
+                .max_lines(1),
+        )
+        .on_press(press::<S>(action))
 }
 
 /// 底栏次控图标画布尺寸（24pt 网格）；按钮热区仍为 40pt。
@@ -1821,5 +1851,51 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("player-buffering-text").is_some());
         assert!(rt.find("loading-spinner").is_some());
+    }
+
+    fn info_sheet_of() -> El {
+        let rows = [
+            PlayerInfoRow {
+                id: "title",
+                label: "片名",
+                value: "示例影片",
+            },
+            PlayerInfoRow {
+                id: "url",
+                label: "地址",
+                value: "https://example.com/1.m3u8",
+            },
+        ];
+        let props = PlayerInfoSheet {
+            title: "播放信息",
+            close: "← 关闭",
+            rows: &rows,
+        };
+        info_sheet::<Host>(&props, &Theme::new(true, &Taps::new()))
+    }
+
+    #[test]
+    fn info_sheet_renders_rows_and_closes_with_back() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            info_sheet_of()
+        }
+        let host = Host::default();
+        let actions = host.actions.clone();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        for key in [
+            "player-info-sheet",
+            "player-info-header",
+            "player-info-title",
+            "player-info-close",
+            "player-info-rows",
+            "player-info-row-title",
+            "player-info-row-url",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} 必须可定位");
+        }
+        rt.click("player-info-close");
+        rt.frame(0.1);
+        assert_eq!(&*actions.borrow(), &[PlayerAction::Back]);
     }
 }

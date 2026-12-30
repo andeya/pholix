@@ -16,6 +16,7 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 | 字幕层 | `player::subtitle` | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 | 错误面板 | `player::error_panel` | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
 | 无画面提示 | `player::no_picture` | 无法显示视频画面时的居中标题/说明与可选缓冲进度 |
+| 播放信息浮层 | `player::info_sheet` | 底部滑入的标题栏 + 标签/值行列表 + 关闭按钮 |
 
 宿主动作统一从 `PlayerHost::player_action(action, tx)` 回来，组件不依赖宿主的状态类型。
 `PlayerHost` 还有 `player_scrub_drag` / `player_volume_drag` 两个拖动回调（见控制坞一节）。
@@ -35,8 +36,8 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 use pholix_ui::player::{
     self, PlayerAction, PlayerCenterPlay, PlayerChrome, PlayerDanmaku, PlayerDanmakuItem,
     PlayerDanmakuStyle, PlayerError, PlayerErrorLabels, PlayerHost, PlayerHud, PlayerHudKind,
-    PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels, PlayerSkipMarkLabels, PlayerSkipMarks,
-    PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
+    PlayerInfoRow, PlayerInfoSheet, PlayerLabels, PlayerNoPicture, PlayerNoPictureLabels,
+    PlayerSkipMarkLabels, PlayerSkipMarks, PlayerSubtitle, PlayerTopBar, PlayerTopBarLabels,
 };
 use pholix_ui::{Taps, Theme};
 use rune::{Cx, Drag, El, Tx, col};
@@ -121,8 +122,11 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         title: "无法显示画面", body: "当前仅支持音频播放", buffering: "缓冲中",
     };
     let notice = PlayerNoPicture { buffering: false, labels: &notice_labels };
+    let info_rows = [PlayerInfoRow { id: "title", label: "片名", value: "示例影片" }];
+    let info = PlayerInfoSheet { title: "播放信息", close: "← 关闭", rows: &info_rows };
     col()
         .key("player")
+        .child(player::info_sheet::<Host>(&info, &theme))
         .child(player::no_picture(&notice, &theme))
         .child(player::error_panel::<Host>(&error, &theme))
         .child(player::subtitle(&subtitle))
@@ -221,6 +225,18 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 错误面板：`switching = true` 时隐藏重试/切换线路，只留进度圈与返回；`can_switch_source = false` 时隐藏切换线路。按钮依次发 `Retry` / `SwitchSource` / `Back`。
 - 无画面提示：`buffering = true` 时在提示下方追加主题主色 spinner 与缓冲文案；宿主决定何时挂载它。两者都只画内容，不带外层定位（错误层由宿主居中或叠在舞台上）。
 
+## 播放信息浮层 `player::info_sheet`
+
+| 项 | 作用 |
+|---|---|
+| [`PlayerInfoSheet`](src/player/info_sheet.rs) | 一帧输入：`title`、`close`（关闭按钮文案）、`rows` |
+| [`PlayerInfoRow`](src/player/info_sheet.rs) | 一行信息：`id`（拼进行 key `player-info-row-{id}`）、`label`、`value`（最多 3 行） |
+| `player::info_sheet::<S>(&props, &theme) -> El` | 底部滑入的整屏浮层（key `player-info-sheet`）；关闭按钮发 `Back` |
+
+行内容由宿主组装（片名、来源、分辨率、音轨、比例、倍速、地址等）；组件只统一浮层容器、
+头部（key `player-info-header` / `player-info-title`）、行容器 `player-info-rows` 与关闭按钮
+`player-info-close` 的视觉和交互。
+
 ## 动作 `PlayerAction`
 
 | 动作 | 触发 |
@@ -264,6 +280,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 字幕层 | `player-subtitle-layer`、`player-subtitle`、`player-subtitle-bg`（开启深色底条时） |
 | 错误面板 | `player-error-panel`、`player-error-text`、`player-error-actions`、`player-retry`、`player-switch-source`、`player-error-back` |
 | 无画面提示 | `player-no-picture`、`player-no-picture-title`、`player-no-picture-body`、`player-buffering-text`（缓冲时）、`loading-spinner`（缓冲时） |
+| 播放信息浮层 | `player-info-sheet`、`player-info-header`、`player-info-title`、`player-info-close`、`player-info-rows`、`player-info-row-{id}` |
 
 ## 视觉约定
 
@@ -300,6 +317,8 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
   切换线路/返回为玻璃胶囊（`BLACK.alpha(0.58)` + 36% 白描边）；换源中只留 spinner 与返回。
 - **无画面提示**：标题 `section_style` 白、说明 `label_style` 64% 白，均居中、最多 560pt 宽；
   缓冲行 8pt 间距，主题主色 32pt spinner + 86% 白文案。
+- **播放信息浮层**：复用 `sheet` 容器（底部滑入、`pal.screen` 底、24pt 左右边距）；行间距 10pt，
+  左标签 `badge_style` 120pt 宽、右内容 `label_style` 最多 3 行；关闭按钮与浮层关闭胶囊同款。
 - 颜色全部取 `Theme::tv()` 的 `Palette` 语义角色（`primary` / `on_primary` / `screen` …），
   不硬编码主题色；深色/浅色共用同一组 token。
 
@@ -312,24 +331,25 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 ## 测试
 
-播放器组件自带 25 项测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
+播放器组件自带 26 项测试（`cargo test -p pholix-ui`）：控制坞 5 项（每个控件的 key 与动作
 映射、桌面音量滑块只在展开时出现、手机布局不出现桌面专属控件且旋转/全屏可点、直播手机
 布局保留换台、禁用上一集/下一集不发动作）与 `clock` 格式，顶栏 3 项（桌面动作映射、手机
 隐藏桌面专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁），HUD 五类 key 与等级条，
 中央播放键发 Toggle 与缓冲层 key，片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
 OpenSkipSheet、位于舞台右侧），弹幕 7 项（字号/不透明度、滚动与反向坐标、固定弹幕叠放、
 轨道分配与复用、整层铺满渲染），字幕 3 项（字号样式、颜色档位、底条与底缘居中渲染），
-错误面板 2 项（重试/切换线路/返回动作、换源中只留进度圈与返回），无画面提示 1 项（仅缓冲时画进度圈）。
-测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` + `rt.find(key)` / `rt.click(key)`
+错误面板 2 项（重试/切换线路/返回动作、换源中只留进度圈与返回），无画面提示 1 项（仅缓冲时画进度圈），
+播放信息浮层 1 项（行 key 渲染与关闭发 Back）。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` + `rt.find(key)` / `rt.click(key)`
 驱动，无需真实窗口。
 
 ## 依赖与拆出为独立 crate
 
 `src/player/`（`mod.rs` 控制坞与公共接口、`topbar.rs` 顶栏、`hud.rs` HUD 与浮层、
 `marks.rs` 片头片尾标记、`danmaku.rs` 弹幕层、`subtitle.rs` 字幕层、`error.rs` 错误面板、
-`no_picture.rs` 无画面提示）、
+`no_picture.rs` 无画面提示、`info_sheet.rs` 播放信息浮层）、
 `icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
 crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud` / `PlayerDanmaku` / `PlayerSubtitle` /
-`PlayerError` / `PlayerNoPicture` 等当作公开 API、`chrome` / `topbar` / `hud` / `center_play` /
-`buffering` / `skip_marks` / `danmaku` / `subtitle` / `error_panel` / `no_picture` 当作入口即可；
+`PlayerError` / `PlayerNoPicture` / `PlayerInfoSheet` 等当作公开 API、`chrome` / `topbar` /
+`hud` / `center_play` / `buffering` / `skip_marks` / `danmaku` / `subtitle` / `error_panel` /
+`no_picture` / `info_sheet` 当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。

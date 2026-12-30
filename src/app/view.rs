@@ -3217,7 +3217,6 @@ fn decode_label(clip: &Player) -> String {
 
 /// 播放信息浮层：片名、来源、分辨率、音轨、比例、倍速与播放地址。
 fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) -> El {
-    let pal = theme.tv();
     let title = if state.player_artist.is_empty() {
         state.player_title.clone()
     } else {
@@ -3276,47 +3275,21 @@ fn player_info_sheet(state: &AppState, clip: &Player, theme: &pholix_ui::Theme) 
             state.episode_url.clone(),
         ));
     }
-    let mut body = pholix_ui::sheet_body("player-info-rows", 10.0);
-    for (id, label, value) in rows {
-        body = body.child(info_row(id, label, &value, pal));
-    }
-    let header = pholix_ui::sheet_header(
-        "player-info-header",
-        "player-info-title",
-        pholix_ui::t!("player.info"),
-        pholix_ui::sheet_close(
-            &format!("← {}", pholix_ui::t!("player.info_close")),
-            "player-info-close",
-            theme,
-            pholix_ui::Tap::PlayerInfo,
-        ),
-        None,
-        pal,
-    );
-    pholix_ui::sheet("player-info-sheet", header, body, theme)
-}
-
-/// 播放信息的一行：左侧灰标签、右侧内容。
-fn info_row(id: &str, label: &str, value: &str, pal: pholix_ui::tv::Palette) -> El {
-    row()
-        .key(format!("player-info-{id}"))
-        .w_full()
-        .items_start()
-        .gap(16.0)
-        .child(
-            text(label.to_owned())
-                .w(120.0)
-                .font(pholix_ui::tv::badge_style())
-                .color(pal.ink_muted),
-        )
-        .child(
-            text(value.to_owned())
-                .grow(1.0)
-                .min_w(0.0)
-                .max_lines(3)
-                .font(pholix_ui::tv::label_style())
-                .color(pal.ink),
-        )
+    let rows: Vec<pholix_ui::player::PlayerInfoRow<'_>> = rows
+        .iter()
+        .map(|(id, label, value)| pholix_ui::player::PlayerInfoRow {
+            id,
+            label,
+            value: value.as_str(),
+        })
+        .collect();
+    let close = format!("← {}", pholix_ui::t!("player.info_close"));
+    let props = pholix_ui::player::PlayerInfoSheet {
+        title: pholix_ui::t!("player.info"),
+        close: &close,
+        rows: &rows,
+    };
+    pholix_ui::player::info_sheet::<AppState>(&props, theme)
 }
 
 /// 片头/片尾时长控件的 key 前缀与 Tap 映射。
