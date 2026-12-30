@@ -8090,6 +8090,119 @@ fn next_page_appends_and_stops_at_pagecount() {
 }
 
 #[test]
+fn scrolling_list_to_bottom_auto_loads_the_next_page() {
+    use pholix_core::model::{Category, Vod};
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    state.screen = Screen::List;
+    state.current_site = Some(site("a", "甲站"));
+    state.current_category = Some(Category {
+        type_id: "1".to_owned(),
+        type_name: "电影".to_owned(),
+        ..Category::default()
+    });
+    let first = VodResult {
+        list: (0..30)
+            .map(|index| Vod {
+                vod_id: format!("v{index}"),
+                vod_name: format!("影片{index}"),
+                ..Vod::default()
+            })
+            .collect(),
+        pagecount: Some(2),
+        ..VodResult::default()
+    };
+    assert!(state.apply_loaded(Loaded::Page(Box::new(first))));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.state.pending.is_none(), "首屏不自动翻页");
+    assert!(rt.find("list-more").is_some(), "未到末页保留自动加载哨兵");
+    assert!(
+        rt.find("list-more-text").is_none(),
+        "未加载时不显示加载占位"
+    );
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("page-scroll", 100000.0));
+    rt.frame(0.1);
+    rt.frame(0.15);
+    assert!(rt.state.list_append, "滚到底部自动发起下一页追加");
+    assert!(rt.state.pending.is_some());
+    assert_eq!(
+        rt.state.list.as_ref().map(|list| list.items().len()),
+        Some(30),
+        "加载下一页期间保留已有列表"
+    );
+    assert!(rt.find("list-more-text").is_some(), "加载中底部显示占位");
+    let second = VodResult {
+        list: vec![Vod {
+            vod_id: "v30".to_owned(),
+            vod_name: "影片30".to_owned(),
+            ..Vod::default()
+        }],
+        pagecount: Some(2),
+        ..VodResult::default()
+    };
+    rt.update(|state: &mut AppState, _tx| {
+        assert!(state.apply_loaded(Loaded::Page(Box::new(second))));
+    });
+    rt.frame(0.2);
+    assert_eq!(
+        rt.state.list.as_ref().map(|list| list.items().len()),
+        Some(31)
+    );
+    assert!(!rt.state.list_append);
+    assert!(rt.find("list-more").is_none(), "末页不再保留自动加载哨兵");
+}
+
+#[test]
+fn scrolling_home_category_auto_loads_more_without_hiding_the_grid() {
+    use pholix_core::model::{Category, Vod};
+    let site_a = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site_a.clone()]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    let category = Category {
+        type_id: "1".to_owned(),
+        type_name: "电影".to_owned(),
+        ..Category::default()
+    };
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![catalog::FeedCategorySource {
+            site: site_a.clone(),
+            category: category.clone(),
+        }],
+    }];
+    assert!(state.home.set_active_tab(1));
+    let mut list = ListState::new(
+        "电影",
+        (0..30)
+            .map(|index| Vod {
+                vod_id: format!("v{index}"),
+                vod_name: format!("影片{index}"),
+                ..Vod::default()
+            })
+            .collect(),
+    );
+    list.set_pages(1, 3);
+    state.list = Some(list);
+    state.category_feed = Some(catalog::CategoryFeed::new(vec![
+        catalog::CategorySource::from_category(site_a, &category),
+    ]));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("vod-0").is_some());
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("page-scroll", 100000.0));
+    rt.frame(0.1);
+    rt.frame(0.15);
+    assert!(rt.state.list_append, "首页分类滚到底部自动拉下一页");
+    assert!(rt.state.pending.is_some());
+    assert!(rt.find("vod-0").is_some(), "追加加载期间保留分类网格");
+    assert!(
+        rt.find("home-category-loading").is_none(),
+        "不整块替换为加载占位"
+    );
+    assert!(rt.find("list-more-text").is_some(), "底部显示加载占位");
+}
+
+#[test]
 fn loaded_detail_mounts_flags() {
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
     state.screen = Screen::Detail;

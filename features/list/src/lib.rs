@@ -2,7 +2,7 @@
 
 use pholix_core::model::{Site, Vod};
 use pholix_ui::ListCursor;
-use rune::{El, col, row};
+use rune::{El, Tx, col, el, row, text};
 
 /// 列表条目的来源：主来源站点 + 同名合并后的全部来源（供详情页聚合线路）。
 #[derive(Debug, Clone)]
@@ -218,9 +218,31 @@ impl ListState {
         self.cursor.selected()
     }
 
-    /// 列表内容区（海报网格 + 加载更多 / 空态），不含页头；首页分类标签直接内嵌它。
+    /// 列表内容区（海报网格 + 自动加载哨兵 / 空态），不含页头；首页分类标签直接内嵌它。
     #[must_use]
     pub fn body(&self, theme: &pholix_ui::Theme) -> El {
+        self.body_inner::<()>(theme, false, None)
+    }
+
+    /// 带自动加载回调的列表内容区：底部哨兵接近视口时回调 `on_more`。
+    ///
+    /// `loading` 为真时哨兵位置显示加载中占位；宿主自行防重入并决定是否发起下一页请求。
+    #[must_use]
+    pub fn body_with_more<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        loading: bool,
+        on_more: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        self.body_inner(theme, loading, Some(Box::new(on_more)))
+    }
+
+    fn body_inner<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        loading: bool,
+        on_more: Option<MoreLoader<S>>,
+    ) -> El {
         if self.items.is_empty() {
             return pholix_ui::empty_state(
                 pholix_ui::EmptyState {
@@ -278,17 +300,66 @@ impl ListState {
             .gap(16.0)
             .child(pholix_ui::poster_grid(cards, columns));
         if self.has_more() {
-            body = body.child(row().w_full().justify_center().child(pholix_ui::tap_button(
-                pholix_ui::t!("list.more"),
-                "list-more".to_owned(),
-                theme,
-                pholix_ui::Tap::ListMore,
-            )));
+            let footer = if loading {
+                let pal = theme.tv();
+                row()
+                    .key("list-more")
+                    .w_full()
+                    .justify_center()
+                    .items_center()
+                    .gap(10.0)
+                    .py(8.0)
+                    .child(pholix_ui::loading_indicator(theme))
+                    .child(
+                        text(pholix_ui::t!("app.loading").to_owned())
+                            .key("list-more-text")
+                            .font(pholix_ui::tv::label_style())
+                            .color(pal.ink_muted),
+                    )
+            } else {
+                // 零高哨兵：只占滚动内容底部的位置，接近视口（含前瞻边距）时触发加载。
+                el().key("list-more").w_full().h(0.0)
+            };
+            let footer = match on_more {
+                Some(on_more) => footer.on_intersection(
+                    rune::IntersectionSpec::new()
+                        .root("page-scroll")
+                        .root_margin([0.0, 0.0, MORE_LOOKAHEAD, 0.0]),
+                    move |state: &mut S, entry: rune::IntersectionEntry, tx: &mut Tx| {
+                        if entry.is_intersecting {
+                            on_more(state, tx);
+                        } else {
+                            tx.live_only();
+                        }
+                    },
+                ),
+                None => footer,
+            };
+            body = body.child(footer);
         }
         body
     }
 
     pub fn view(&self, theme: &pholix_ui::Theme) -> El {
+        pholix_ui::page(&self.view_title(), theme, self.body(theme))
+    }
+
+    /// 列表页（带自动加载回调）：底部哨兵接近视口时回调宿主加载下一页。
+    #[must_use]
+    pub fn view_with_more<S: 'static>(
+        &self,
+        theme: &pholix_ui::Theme,
+        loading: bool,
+        on_more: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        pholix_ui::page(
+            &self.view_title(),
+            theme,
+            self.body_with_more(theme, loading, on_more),
+        )
+    }
+
+    fn view_title(&self) -> String {
         let mut title = if self.title.is_empty() {
             pholix_ui::t!("list.title").to_owned()
         } else {
@@ -297,9 +368,15 @@ impl ListState {
         if self.pages > 0 {
             title = format!("{title} · {}/{}", self.page, self.pages);
         }
-        pholix_ui::page(&title, theme, self.body(theme))
+        title
     }
 }
+
+/// 自动加载哨兵的前瞻距离：距列表底部还有这么多点时就开始拉下一页。
+const MORE_LOOKAHEAD: f32 = 160.0;
+
+/// 自动加载回调：哨兵进入视口时由宿主发起下一页请求。
+type MoreLoader<S> = Box<dyn Fn(&mut S, &mut Tx) + 'static>;
 
 #[cfg(test)]
 mod tests {
@@ -338,12 +415,47 @@ mod tests {
     }
 
     #[test]
-    fn more_row_shows_while_pages_remain_and_queues_a_tap() {
-        fn view(
-            state: &(ListState, pholix_ui::Taps),
-            _cx: &mut rune::Cx<(ListState, pholix_ui::Taps)>,
-        ) -> El {
-            state.0.view(&pholix_ui::Theme::new(true, &state.1))
+    fn scrolling_near_the_end_auto_loads_the_next_page() {
+        type State = (ListState, usize, pholix_ui::Taps);
+        fn view(state: &State, _cx: &mut rune::Cx<State>) -> El {
+            let theme = pholix_ui::Theme::new(true, &state.2);
+            state
+                .0
+                .view_with_more(&theme, false, |state: &mut State, _tx| {
+                    state.1 += 1;
+                })
+        }
+        let items = (0..36).map(|index| vod(&format!("V{index}"))).collect();
+        let mut list = ListState::new("电影", items);
+        list.set_pages(1, 2);
+        let state = (list, 0, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.1, 0, "首屏离底部还远，不应触发加载");
+        assert!(rt.find("list-more").is_some(), "未到末页时底部保留哨兵");
+        rt.update(|_state: &mut State, tx: &mut Tx| {
+            tx.scroll_to_y("page-scroll", 100000.0);
+        });
+        rt.frame(0.1);
+        rt.frame(0.15);
+        assert!(rt.state.1 >= 1, "滚到底部应自动触发加载下一页");
+        let mut last = ListState::new("电影", vec![vod("A")]);
+        last.set_pages(2, 2);
+        let last_state = (last, 0, pholix_ui::Taps::new());
+        let mut rt =
+            rune::Runtime::new(last_state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("list-more").is_none(), "最后一页不再保留加载哨兵");
+    }
+
+    #[test]
+    fn loading_footer_shows_spinner_while_more_is_in_flight() {
+        type State = (ListState, pholix_ui::Taps);
+        fn view(state: &State, _cx: &mut rune::Cx<State>) -> El {
+            let theme = pholix_ui::Theme::new(true, &state.1);
+            state
+                .0
+                .body_with_more(&theme, true, |_state: &mut State, _tx| {})
         }
         let mut list = ListState::new("电影", vec![vod("A")]);
         list.set_pages(1, 2);
@@ -351,18 +463,7 @@ mod tests {
         let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("list-more").is_some());
-        rt.click("list-more");
-        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ListMore]);
-        let mut last = ListState::new("电影", vec![vod("A")]);
-        last.set_pages(2, 2);
-        let mut rt = rune::Runtime::new(
-            (last, pholix_ui::Taps::new()),
-            view,
-            (960.0, 600.0),
-            rune::Env::new(true, 2.0),
-        );
-        rt.frame(0.0);
-        assert!(rt.find("list-more").is_none(), "最后一页不再显示加载行");
+        assert!(rt.find("list-more-text").is_some(), "加载中显示占位文案");
     }
 
     #[test]

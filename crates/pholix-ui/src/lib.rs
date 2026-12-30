@@ -1354,8 +1354,6 @@ pub enum Tap {
     /// 分类筛选：第几个分类、第几个取值。
     Filter(usize, usize),
     List(usize),
-    /// 列表底部的「加载下一页」。
-    ListMore,
     /// 播放页下方的「暂停 / 继续」。
     PlayerToggle,
     /// 播放页下方的「上一集」。

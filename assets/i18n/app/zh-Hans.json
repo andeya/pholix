@@ -364,7 +364,6 @@
   "list.empty": "该分类没有内容",
   "list.empty_desc": "换一个分类或筛选条件试试；如果站点刚刚更新，也可以返回后重新进入。",
   "list.empty_title": "这个分类还没有影片",
-  "list.more": "加载下一页",
   "list.sources": "{{count}} 个来源",
   "list.title": "列表",
   "live.empty": "没有可用的直播源",

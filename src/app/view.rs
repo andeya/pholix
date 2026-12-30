@@ -668,16 +668,22 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     body = body.child(state.browse.body(theme));
     pholix_ui::page(&title, theme, body)
 }
+/// 列表底部自动加载：成功发起下一页请求时让视图重建（显示底部加载占位），
+/// 否则只标记 live_only 跳过重绘。
+fn auto_load_more(state: &mut AppState, tx: &mut rune::Tx) {
+    if !state.load_more() {
+        tx.live_only();
+    }
+}
 /// 首页：推荐货架与分类标签融合；选中分类标签时内容区换成该分类的海报网格。
 fn home_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let category = (state.home.active_tab() > 0).then(|| {
-        if state.pending.is_some() {
+        // 首次加载还没有列表时才整块占位；追加下一页时保留网格，只在底部显示加载哨兵。
+        let Some(list) = state.list.as_ref() else {
             return home_category_loading(theme);
-        }
-        state
-            .list
-            .as_ref()
-            .map_or_else(|| home_category_loading(theme), |list| list.body(theme))
+        };
+        let loading = state.list_append && state.pending.is_some();
+        list.body_with_more(theme, loading, auto_load_more)
     });
     state.home.view_observed(
         theme,
@@ -721,7 +727,10 @@ fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         Screen::Browse => browse_view(state, theme),
         Screen::List => state.list.as_ref().map_or_else(
             || loading(theme, pholix_ui::t!("list.title")),
-            |list| list.view(theme),
+            |list| {
+                let loading = state.list_append && state.pending.is_some();
+                list.view_with_more(theme, loading, auto_load_more)
+            },
         ),
         Screen::Detail => state.detail.as_ref().map_or_else(
             || loading(theme, pholix_ui::t!("detail.title")),
