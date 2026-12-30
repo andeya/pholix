@@ -209,6 +209,7 @@ impl AppState {
             tick: 0.0,
             wake: Wake::default(),
             media: None,
+            media_playback: None,
             media_probe: false,
             preloader: pholix_playback::preload::Preloader::new(),
             preload_epoch: 0,
@@ -1372,6 +1373,7 @@ impl AppState {
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }
+                self.media_playback = None;
                 self.screen = self.player_back;
                 if self.screen == Screen::Home {
                     if pholix_ui::responsive::uses_leanback_nav() {

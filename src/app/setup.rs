@@ -272,9 +272,16 @@ pub(crate) fn ensure_proxy_server(spider_play: mpsc::Sender<String>) {
     let spider = Arc::new(pholix_server::spider::SpiderTestService::new(spider_host));
     let assets =
         pholix_server::local::StaticAssets::new(pholix_js::embedded_assets(), "index.html");
+    // 测试不安装媒体中继：避免场景初始化启动的本地服务把用例里的起播地址改写到中继。
+    let media_relay = (!cfg!(test)).then(media::media_relay);
+    let relay_for_handler = media_relay.clone();
     let handler = Arc::new(
         move |request: pholix_server::Request| -> pholix_server::Response {
-            if request.path == "/cache" {
+            if let Some(relay) = relay_for_handler.as_ref()
+                && request.path.starts_with("/media/")
+            {
+                relay.handle(&request)
+            } else if request.path == "/cache" {
                 pholix_server::cache::handle(&request, &cache)
             } else if let Some(response) = local.as_ref().and_then(|local| local.handle(&request)) {
                 response
@@ -309,6 +316,9 @@ pub(crate) fn ensure_proxy_server(spider_play: mpsc::Sender<String>) {
     );
     if let Ok(server) = pholix_server::serve_on(("0.0.0.0", 0), handler) {
         let port = server.addr().port();
+        if let Some(relay) = media_relay.as_ref() {
+            relay.set_base(format!("http://127.0.0.1:{port}/media"));
+        }
         let lan = pholix_dlna::host::local_ipv4();
         pholix_js::set_proxy_bases(
             format!("http://127.0.0.1:{port}/"),

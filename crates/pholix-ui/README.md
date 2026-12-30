@@ -66,7 +66,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         rotate: "旋转",
     };
     let props = PlayerChrome {
-        position: 12.0, duration: Some(120.0), scrub_preview: None,
+        position: 12.0, duration: Some(120.0), buffered: Some(72.0), scrub_preview: None,
         scrub_line: "00:12 / 02:00", playing: true, live: false, muted: false,
         volume: 0.8, volume_open: false, rate: 1.0, rate_label: "1x",
         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
@@ -267,7 +267,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 区域 | key |
 |---|---|
 | 底栏容器 | `player-dock`、`player-controls-row`、`player-controls`、`player-dock-actions`、`player-time-line` |
-| 进度条 | `player-scrub`（slider）、`player-scrub-hit`（28pt 热区）、`player-scrub-track`、`player-scrub-fill`、`player-scrub-knob` |
+| 进度条 | `player-scrub`（slider）、`player-scrub-hit`（28pt 热区）、`player-scrub-track`、`player-scrub-buffered`（灰段，有缓冲数据时出现）、`player-scrub-fill`、`player-scrub-knob` |
 | 时间 | `player-time-row`、`player-scrub-text`、`player-time-total` |
 | 主控 | `player-prev`、`player-rewind`、`player-toggle`、`player-forward`、`player-next` |
 | 快捷开关 | `player-sound`、`player-mute`、`player-speed`、`player-subtitle-toggle`、`player-danmaku-toggle`、`player-episodes`、`player-lines`、`player-more`、`player-fullscreen`、`player-rotate`（桌面顶栏 / 手机底栏时间行） |
@@ -291,7 +291,8 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
   快退/快进是顶部开口的环形箭头 + 中央「10」，与片头/片尾的 `|<<` `>>|` 一眼可分。
 - **文字按钮**：40pt 胶囊；开启态 `WHITE.alpha(0.16)` 底 + 主色加粗字，其余透明底；悬停
   `WHITE.alpha(0.16)`、按下 `WHITE.alpha(0.24)`。手机 13pt、桌面 14pt。
-- **进度条**：3pt 轨道（拖动 5pt）、`WHITE.alpha(0.24)` 底 + 主色填充、白圆点 10pt
+- **进度条**：3pt 轨道（拖动 5pt）、`WHITE.alpha(0.20)` 底 + 灰色缓冲段（`WHITE.alpha(0.40)`，宽度按 `buffered / duration`）
+  + 主色填充、白圆点 10pt
   （拖动 14pt）；整条 28pt 热区。时间读数 `mm:ss`，满 1 小时显示 `h:mm:ss`。
 - 横滑快进/快退（宿主侧手势）期间把预览位置传进 `position` 与 `scrub_preview`，
   进度条与时间读数就会跟着预览走，与拖进度条一致。

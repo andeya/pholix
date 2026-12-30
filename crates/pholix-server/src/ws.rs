@@ -52,6 +52,7 @@ pub fn accept(request: &Request, on_open: impl Fn(TcpStream) + Send + Sync + 'st
         headers,
         body: Vec::new(),
         file: None,
+        stream: None,
         upgrade: Some(Arc::new(on_open)),
     }
 }

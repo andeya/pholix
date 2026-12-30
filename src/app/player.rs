@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// 起播/预取建播放器：点播优先经本地媒体中继（记录缓冲进度），中继不可用回落原始地址。
+fn open_clip(
+    source: &str,
+    header: &std::collections::BTreeMap<String, String>,
+    relay_playback: bool,
+) -> (Player, Option<MediaPlayback>) {
+    if relay_playback && let Some(playback) = media::open(source, header) {
+        let clip = new_clip_with_picture(
+            playback.local_url(),
+            &std::collections::BTreeMap::new(),
+            video_picture_available(),
+        );
+        return (clip, Some(playback));
+    }
+    (new_clip(source, header), None)
+}
+
 /// 播完一集后的行为：自动下一集（默认）、单集循环、播完停止。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum PlayMode {
@@ -251,6 +268,7 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
+        self.media_playback = None;
         #[cfg(not(target_arch = "wasm32"))]
         self.clear_pcm();
         self.error = None;
@@ -394,8 +412,8 @@ impl AppState {
         header: &std::collections::BTreeMap<String, String>,
         preloadable: bool,
     ) {
-        let clip = new_clip(source, header);
-        self.start_player_clip(source, clip, header);
+        let (clip, playback) = open_clip(source, header, !self.player_from_live);
+        self.start_player_clip(source, clip, header, playback);
         self.begin_preload_watch(preloadable);
     }
     /// 发起页面嗅探；后台结果由 `poll_sniff` 收回。返回是否已挂上等待。
@@ -420,6 +438,7 @@ impl AppState {
         source: &str,
         clip: Player,
         header: &std::collections::BTreeMap<String, String>,
+        playback: Option<MediaPlayback>,
     ) {
         self.note_play_request();
         self.playback_failed = false;
@@ -439,6 +458,7 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
+        self.media_playback = None;
         #[cfg(not(target_arch = "wasm32"))]
         self.clear_pcm();
         clip.set_muted(false);
@@ -496,6 +516,7 @@ impl AppState {
             && !self.history_key.is_empty()
             && self.history_db.is_favorite(&self.history_key);
         self.media = Some(clip);
+        self.media_playback = playback;
         #[cfg(not(target_arch = "wasm32"))]
         self.begin_pcm(source, header);
         self.error = None;
@@ -595,7 +616,7 @@ impl AppState {
             self.preloader.clear();
             return;
         }
-        let clip = new_clip(&episode_url, &site.header);
+        let (clip, playback) = open_clip(&episode_url, &site.header, true);
         clip.preload();
         self.preload_target = Some(PreloadedVod {
             source: episode_url.clone(),
@@ -604,6 +625,7 @@ impl AppState {
             header: site.header,
             result: None,
             clip,
+            playback,
         });
     }
     /// 收取 type 4 预取请求；代次不符或连接断开时丢弃。
@@ -675,7 +697,7 @@ impl AppState {
             self.clear_preload();
             return;
         }
-        let clip = new_clip(&source, &play.header);
+        let (clip, playback) = open_clip(&source, &play.header, true);
         clip.preload();
         self.preload_target = Some(PreloadedVod {
             episode_url: episode_url.to_owned(),
@@ -684,6 +706,7 @@ impl AppState {
             header: play.header.clone(),
             result: Some(Box::new(play)),
             clip,
+            playback,
         });
     }
     /// 取走与目标剧集/线路匹配且未失败的预取。
@@ -696,7 +719,12 @@ impl AppState {
         if let Some(play) = preloaded.result.as_deref() {
             self.apply_play_metadata(play);
         }
-        self.start_player_clip(&preloaded.source, preloaded.clip, &preloaded.header);
+        self.start_player_clip(
+            &preloaded.source,
+            preloaded.clip,
+            &preloaded.header,
+            preloaded.playback,
+        );
         self.begin_preload_watch(true);
         true
     }

@@ -1389,6 +1389,7 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
+        self.media_playback = None;
         self.current_site = site.clone();
         self.history_key = record.key.clone();
         self.episode_url = url.clone();

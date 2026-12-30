@@ -1777,6 +1777,7 @@ fn artwork_response(url: &str) -> Result<Response, String> {
             headers,
             body: image.bytes,
             file: None,
+            stream: None,
             upgrade: None,
         });
     }
@@ -1811,6 +1812,7 @@ fn fetch_artwork(url: &str) -> Result<Response, String> {
         headers,
         body: response.body,
         file: None,
+        stream: None,
         upgrade: None,
     })
 }

@@ -83,13 +83,21 @@ pub struct FileBody {
 /// 连接升级回调（WebSocket 等）：101 响应头写完后在连接线程里接管流。
 pub type UpgradeHandler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 
-/// 响应；小正文读入内存，文件用 `file` 流式写回。
+/// 流式正文：长度（未知为 `None`）与逐块读取器；响应头写完后拷贝到连接。
+pub struct StreamBody {
+    pub length: Option<u64>,
+    pub reader: Box<dyn Read + Send>,
+}
+
+/// 响应；小正文读入内存，文件用 `file`、网络流用 `stream` 流式写回。
 pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
     pub file: Option<Box<FileBody>>,
+    /// 流式正文：写完响应头后按块拷贝到连接；`length` 为 `None` 时不写 `Content-Length`。
+    pub stream: Option<Box<StreamBody>>,
     pub upgrade: Option<UpgradeHandler>,
 }
 
@@ -101,6 +109,11 @@ impl std::fmt::Debug for Response {
             .field("headers", &self.headers)
             .field("body_len", &self.body.len())
             .field("file", &self.file)
+            .field("stream", &self.stream.is_some())
+            .field(
+                "stream_length",
+                &self.stream.as_ref().and_then(|stream| stream.length),
+            )
             .field("upgrade", &self.upgrade.is_some())
             .finish()
     }
@@ -120,6 +133,7 @@ impl Response {
             headers: BTreeMap::new(),
             body,
             file: None,
+            stream: None,
             upgrade: None,
         }
     }
@@ -143,14 +157,41 @@ impl Response {
                 offset,
                 length,
             })),
+            stream: None,
             upgrade: None,
         }
     }
 
-    fn content_length(&self) -> usize {
-        self.file
-            .as_ref()
-            .map_or(self.body.len(), |file| file.length as usize)
+    /// 流式响应：`length` 已知时写 `Content-Length`，未知传 `None`（关闭连接定界）。
+    #[must_use]
+    pub fn stream(
+        status: u16,
+        content_type: &str,
+        length: Option<u64>,
+        reader: impl Read + Send + 'static,
+    ) -> Self {
+        Self {
+            status,
+            content_type: content_type.to_owned(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+            file: None,
+            stream: Some(Box::new(StreamBody {
+                length,
+                reader: Box::new(reader),
+            })),
+            upgrade: None,
+        }
+    }
+
+    fn declared_length(&self) -> Option<u64> {
+        if let Some(file) = &self.file {
+            Some(file.length)
+        } else if let Some(stream) = &self.stream {
+            stream.length
+        } else {
+            Some(self.body.len() as u64)
+        }
     }
 }
 
@@ -221,7 +262,7 @@ fn handle(mut stream: TcpStream, handler: &(dyn Fn(Request) -> Response + Send +
     let head_only = request.method.eq_ignore_ascii_case("HEAD");
     let response = handler(request);
     let upgrade = response.upgrade.clone();
-    let _ = write_response(&mut stream, &response, head_only);
+    let _ = write_response(&mut stream, response, head_only);
     if let Some(upgrade) = upgrade {
         upgrade(stream);
     }
@@ -298,7 +339,7 @@ pub(crate) use pholix_core::query::decode;
 
 fn write_response(
     stream: &mut TcpStream,
-    response: &Response,
+    response: Response,
     head_only: bool,
 ) -> Result<(), ServerError> {
     if response.status == 101 {
@@ -316,12 +357,15 @@ fn write_response(
         return stream.write_all(head.as_bytes()).map_err(ServerError::from);
     }
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n",
         response.status,
         reason(response.status),
-        response.content_type,
-        response.content_length()
+        response.content_type
     );
+    if let Some(length) = response.declared_length() {
+        head.push_str(&format!("Content-Length: {length}\r\n"));
+    }
+    head.push_str("Connection: close\r\n");
     for (name, value) in &response.headers {
         if matches!(
             name.to_ascii_lowercase().as_str(),
@@ -341,6 +385,10 @@ fn write_response(
         .write_all(head.as_bytes())
         .map_err(ServerError::from)?;
     if head_only {
+        return Ok(());
+    }
+    if let Some(mut body) = response.stream {
+        std::io::copy(&mut body.reader, stream).map_err(ServerError::from)?;
         return Ok(());
     }
     if let Some(file) = &response.file {
@@ -466,6 +514,58 @@ mod tests {
         assert!(head.contains("Content-Length: 3\r\n"), "{head}");
         assert!(head.ends_with("\r\n\r\n"), "{head}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn streams_reader_bodies_with_and_without_a_declared_length() {
+        let server = serve(Arc::new(|request: Request| {
+            if request.path == "/known" {
+                Response::stream(
+                    200,
+                    "text/plain",
+                    Some(4),
+                    std::io::Cursor::new(b"body".to_vec()),
+                )
+            } else {
+                Response::stream(
+                    200,
+                    "text/plain",
+                    None,
+                    std::io::Cursor::new(b"until-close".to_vec()),
+                )
+            }
+        }))
+        .unwrap();
+        let known = exchange(server.addr(), "GET /known HTTP/1.1\r\n\r\n");
+        assert!(known.contains("Content-Length: 4\r\n"), "{known}");
+        assert!(known.ends_with("\r\n\r\nbody"), "{known}");
+        let streamed = exchange(server.addr(), "GET /stream HTTP/1.1\r\n\r\n");
+        assert!(!streamed.contains("Content-Length"), "{streamed}");
+        assert!(streamed.ends_with("\r\n\r\nuntil-close"), "{streamed}");
+    }
+
+    #[test]
+    fn head_skips_a_stream_reader_but_keeps_its_length() {
+        struct Unread(Arc<std::sync::atomic::AtomicBool>);
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(0)
+            }
+        }
+        let unread = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&unread);
+        let server = serve(Arc::new(move |_: Request| {
+            Response::stream(200, "text/plain", Some(3), Unread(Arc::clone(&flag)))
+        }))
+        .unwrap();
+        let head = exchange(server.addr(), "HEAD /x HTTP/1.1\r\n\r\n");
+        assert!(head.contains("Content-Length: 3\r\n"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        assert!(
+            !unread.load(std::sync::atomic::Ordering::SeqCst),
+            "HEAD 不读正文"
+        );
     }
 
     #[test]

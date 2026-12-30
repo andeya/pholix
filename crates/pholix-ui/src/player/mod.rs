@@ -74,7 +74,7 @@
 //!         rotate: "旋转",
 //!     };
 //!     let props = PlayerChrome {
-//!         position: 12.0, duration: Some(120.0), scrub_preview: None,
+//!         position: 12.0, duration: Some(120.0), buffered: Some(72.0), scrub_preview: None,
 //!         scrub_line: "00:12 / 02:00", playing: true, live: false, muted: false,
 //!         volume: 0.8, volume_open: false, rate: 1.0, rate_label: "1x",
 //!         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
@@ -277,6 +277,8 @@ pub struct PlayerChrome<'a> {
     pub position: f64,
     /// 总时长（秒）；直播或未知为 `None`。
     pub duration: Option<f64>,
+    /// 已加载/已缓冲到的位置（秒）；播放器没给缓冲进度时为 `None`，进度条上不画灰段。
+    pub buffered: Option<f64>,
     /// 拖动预览位置；`Some` 时进度条加粗并放大圆点。
     pub scrub_preview: Option<f64>,
     /// 无障碍进度描述（如「00:12 / 01:23」）。
@@ -589,34 +591,52 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
     let progress = duration
         .filter(|duration| *duration > 0.0)
         .map_or(0.0, |duration| (position / duration).clamp(0.0, 1.0)) as f32;
+    let buffered = props
+        .buffered
+        .zip(duration.filter(|duration| *duration > 0.0))
+        .map_or(0.0, |(buffered, duration)| {
+            (buffered / duration).clamp(0.0, 1.0) as f32
+        });
     let active = props.scrub_preview.is_some();
     let track_h = if active { 5.0 } else { 3.0 };
     let knob = if active { 14.0 } else { 10.0 };
-    let track = row()
+    // 缓冲段（灰）铺在轨道上、主色进度下面：绝对定位不占行布局，宽度按轨道比例；
+    // 播放器不给缓冲进度时整段不渲染，轨道保持原样。
+    let mut track = row()
         .key("player-scrub-track")
         .w_full()
         .h(track_h)
         .radius(track_h / 2.0)
         .fill(Color::WHITE.alpha(0.20))
-        .items_center()
-        .child(
-            row()
-                .key("player-scrub-fill")
+        .items_center();
+    if buffered > 0.0 {
+        track = track.child(
+            el().key("player-scrub-buffered")
+                .absolute(0.0, 0.0)
+                .w_frac(buffered)
                 .h_full()
-                .w_frac(progress)
-                .min_w(knob)
                 .radius(track_h / 2.0)
-                .fill(pal.primary)
-                .justify_end()
-                .items_center()
-                .child(
-                    el().key("player-scrub-knob")
-                        .w(knob)
-                        .h(knob)
-                        .radius(knob / 2.0)
-                        .fill(Color::WHITE),
-                ),
+                .fill(Color::WHITE.alpha(0.40)),
         );
+    }
+    let track = track.child(
+        row()
+            .key("player-scrub-fill")
+            .h_full()
+            .w_frac(progress)
+            .min_w(knob)
+            .radius(track_h / 2.0)
+            .fill(pal.primary)
+            .justify_end()
+            .items_center()
+            .child(
+                el().key("player-scrub-knob")
+                    .w(knob)
+                    .h(knob)
+                    .radius(knob / 2.0)
+                    .fill(Color::WHITE),
+            ),
+    );
     col()
         .key("player-scrub")
         .w_full()
@@ -1024,6 +1044,7 @@ mod tests {
         let props = PlayerChrome {
             position: 30.0,
             duration: Some(120.0),
+            buffered: None,
             scrub_preview: None,
             scrub_line: "00:30 / 02:00",
             playing: true,
@@ -1090,6 +1111,10 @@ mod tests {
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }
+        assert!(
+            rt.find("player-scrub-buffered").is_none(),
+            "没有缓冲数据时不画灰色缓冲段"
+        );
         for (key, expected) in [
             ("player-toggle", PlayerAction::Toggle),
             ("player-prev", PlayerAction::Prev),
@@ -1109,6 +1134,79 @@ mod tests {
             rt.frame(0.1);
             assert_eq!(actions.borrow().last().copied(), Some(expected), "{key}");
         }
+    }
+
+    #[test]
+    fn scrub_paints_buffered_progress_in_gray_under_the_fill() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 30.0,
+                duration: Some(120.0),
+                buffered: Some(90.0),
+                scrub_preview: None,
+                scrub_line: "00:30 / 02:00",
+                playing: true,
+                live: false,
+                muted: false,
+                volume: 0.8,
+                volume_open: false,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: false,
+                danmaku_on: false,
+                has_episodes: false,
+                has_lines: false,
+                has_prev: false,
+                has_next: false,
+                fullscreen: false,
+                more_open: false,
+                compact: false,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let index = |key: &str| {
+            elements
+                .iter()
+                .position(|info| info.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} 必须可定位"))
+        };
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|info| info.key.as_deref() == Some(key))
+                .map(|info| info.rect)
+                .unwrap_or_else(|| panic!("{key} 必须可定位"))
+        };
+        let track = rect("player-scrub-track");
+        let buffered = rect("player-scrub-buffered");
+        let fill = rect("player-scrub-fill");
+        assert!(
+            (buffered[0] - track[0]).abs() < 0.5,
+            "缓冲段从左端开始：{buffered:?} 轨道 {track:?}"
+        );
+        assert!(
+            (buffered[2] - track[2] * 0.75).abs() < 0.6,
+            "缓冲段占 90/120 = 75%：{buffered:?} 轨道 {track:?}"
+        );
+        assert!((buffered[3] - track[3]).abs() < 0.01, "缓冲段与轨道同高");
+        assert!(
+            (fill[2] - track[2] * 0.25).abs() < 0.6,
+            "主色进度仍占 30/120 = 25%"
+        );
+        assert!(
+            index("player-scrub-buffered") < index("player-scrub-fill"),
+            "灰色缓冲段画在主色进度下面"
+        );
     }
 
     #[test]
@@ -1178,6 +1276,7 @@ mod tests {
             let props = PlayerChrome {
                 position: 30.0,
                 duration: Some(120.0),
+                buffered: None,
                 scrub_preview: None,
                 scrub_line: "00:30 / 02:00",
                 playing: true,
@@ -1279,6 +1378,7 @@ mod tests {
             let props = PlayerChrome {
                 position: 0.0,
                 duration: None,
+                buffered: None,
                 scrub_preview: None,
                 scrub_line: "LIVE  00:00",
                 playing: true,
@@ -1325,6 +1425,7 @@ mod tests {
             let props = PlayerChrome {
                 position: 0.0,
                 duration: Some(120.0),
+                buffered: None,
                 scrub_preview: None,
                 scrub_line: "00:00 / 02:00",
                 playing: false,

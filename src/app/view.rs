@@ -2641,6 +2641,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     };
     let position = state.scrub_preview.unwrap_or_else(|| clip.time());
     let duration = clip.duration().filter(|duration| *duration > 0.0);
+    let buffered = media::buffered_seconds(state, clip, duration);
     let rate = clip.rate();
     let rate_text = rate_label(rate);
     let scrub_text = scrub_line(position, duration, state.player_from_live);
@@ -2686,6 +2687,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     let props = pholix_ui::player::PlayerChrome {
         position,
         duration,
+        buffered,
         scrub_preview: state.scrub_preview,
         scrub_line: &scrub_text,
         playing: clip.state() == rune::PlayerState::Playing,

@@ -2916,6 +2916,7 @@ fn handle_proxy_with(
             headers: response.headers,
             body: response.body,
             file: None,
+            stream: None,
             upgrade: None,
         },
         Err(error) => pholix_server::Response::text(502, "text/plain", error),
@@ -2973,6 +2974,12 @@ fn parse_proxy(json: &str) -> Result<ProxyResponse, String> {
         body,
         headers,
     })
+}
+
+/// 本地媒体中继复用的网络客户端：沿用配置里的代理、hosts、请求头与 Cookie。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn media_client() -> Result<pholix_net::http::HttpClient, String> {
+    client()
 }
 
 fn client() -> Result<pholix_net::http::HttpClient, String> {

@@ -27,6 +27,7 @@ mod fonts;
 mod keys;
 mod library;
 mod live;
+mod media;
 mod media_session;
 mod open_url;
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +61,7 @@ pub(crate) use data_transfer::*;
 pub(crate) use dialog_state::*;
 pub(crate) use fonts::*;
 pub(crate) use live::*;
+pub(crate) use media::MediaPlayback;
 pub(crate) use media_session::*;
 pub(crate) use open_url::*;
 pub(crate) use playback::*;
@@ -651,6 +653,8 @@ pub struct AppState {
     tick: f64,
     wake: Wake,
     media: Option<Player>,
+    /// 当前点播的本地媒体中继会话（缓冲进度数据源）；直播或未起播时为 `None`。
+    media_playback: Option<MediaPlayback>,
     /// 仅 `--scene media` 取证打开：在页面根部挂视频表面与媒体状态，平时不进入真实界面。
     media_probe: bool,
     /// 累计播放 15 秒后预取下一集。

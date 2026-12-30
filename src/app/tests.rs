@@ -6439,6 +6439,7 @@ fn preloaded_sample(episode_url: &str, flag: &str) -> PreloadedVod {
         header: Default::default(),
         result: None,
         clip: new_clip(episode_url, &Default::default()),
+        playback: None,
     }
 }
 

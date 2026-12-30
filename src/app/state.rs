@@ -203,6 +203,8 @@ pub(crate) struct PreloadedVod {
     /// type 4 站点的 `playerContent` 载荷；直链为空。
     pub(crate) result: Option<Box<VodResult>>,
     pub(crate) clip: Player,
+    /// 预取播放器使用的本地媒体中继会话；接管播放后交给 `AppState::media_playback`。
+    pub(crate) playback: Option<MediaPlayback>,
 }
 
 /// 预取结果能否接管播放：目标必须是请求的这一集，且解码没有失败。
