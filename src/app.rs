@@ -48,6 +48,7 @@ mod update;
 mod view;
 mod voice_subtitle;
 mod web;
+mod window;
 
 // 子模块对 `app` 内其它子模块同样可见：统一在此再导出。
 pub(crate) use cast::*;
@@ -71,6 +72,7 @@ pub(crate) use subtitle_services::*;
 pub(crate) use translation::*;
 pub(crate) use update::*;
 pub(crate) use voice_subtitle::*;
+pub(crate) use window::*;
 
 use keys::on_key;
 #[cfg(not(target_arch = "wasm32"))]
@@ -2075,6 +2077,11 @@ pub fn app() -> App<AppState> {
     let app = App::new(spec(initial_state))
         .on_open_url(on_open_url)
         .on_share(on_share);
+    // 桌面窗口：启动时带上保存的置顶偏好，并在原生窗口创建/重建时记下句柄供设置页切换。
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    let app = app
+        .window_options(window_options())
+        .on_window(remember_window);
     // macOS 13+ 的 Intel 核显在 Rune 默认 CpuFirst::Auto 下留在 CpuPainter，画不出视频表面
     // （`cargo run` 默认带 cpu-boot，正好走这条路径）。这是播放器，画面优先：显式请求 GPU，
     // 窗口仍先以 CpuPainter 秒开，再在后台交接给 Metal；`RUNE_CPU_FIRST=only` 仍可强制纯 CPU。

@@ -61,6 +61,8 @@ pub struct Settings {
     pub danmaku_bold: bool,
     /// 主题：0 跟随系统、1 深色、2 浅色。
     pub theme: u8,
+    /// 主窗口始终置顶；只影响桌面宿主。
+    pub always_on_top: bool,
     /// 上次播放音量百分比（0–100）。
     pub volume: u8,
     /// 音效预设（0 关闭、1–12 预设、13 自定义）。
@@ -506,6 +508,7 @@ impl Default for Settings {
             danmaku_edge: 1,
             danmaku_bold: false,
             theme: 0,
+            always_on_top: false,
             volume: 100,
             audio_preset: 0,
             audio_levels: Vec::new(),
@@ -665,6 +668,7 @@ const ROW_SUBTITLE_BG: usize = 56;
 const ROW_SUBTITLE_EDGE: usize = 57;
 const ROW_DANMAKU_EDGE: usize = 58;
 const ROW_DANMAKU_BOLD: usize = 59;
+const ROW_ALWAYS_ON_TOP: usize = 60;
 
 /// 设置一级分组：一级只有六个分组入口，设置项按组进入子页（两层，不再嵌套「高级」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -767,10 +771,11 @@ const PAGE_DATA: [usize; 11] = [
     ROW_INCOGNITO,
 ];
 
-/// 外观与通用组：外观与语言、投屏与遥控、更新、许可。
-const PAGE_ABOUT: [usize; 8] = [
+/// 外观与通用组：外观与语言、窗口置顶、投屏与遥控、更新、许可。
+const PAGE_ABOUT: [usize; 9] = [
     ROW_THEME,
     ROW_LANGUAGE,
+    ROW_ALWAYS_ON_TOP,
     ROW_CAST,
     ROW_CAST_RECEIVE,
     ROW_REMOTE,
@@ -1578,6 +1583,11 @@ impl SettingsState {
             }
             ROW_THEME => self.cycle_theme(1),
             ROW_LANGUAGE => self.cycle_language(1),
+            ROW_ALWAYS_ON_TOP => {
+                self.settings.always_on_top = !self.settings.always_on_top;
+                self.action = Some(SettingsAction::Changed);
+                true
+            }
             ROW_AUTO_UPDATE => {
                 self.settings.update = !self.settings.update;
                 self.action = Some(SettingsAction::Changed);
@@ -1622,7 +1632,8 @@ impl SettingsState {
             | ROW_CAST_RECEIVE
             | ROW_REMOTE
             | ROW_INCOGNITO
-            | ROW_AUTO_UPDATE => self.activate_row(row),
+            | ROW_AUTO_UPDATE
+            | ROW_ALWAYS_ON_TOP => self.activate_row(row),
             ROW_SPEED => self.cycle_speed(step),
             ROW_HOLD_SPEED => self.cycle_hold_speed(step),
             ROW_SUBTITLE_COLOR => self.cycle_subtitle_color(step),
@@ -2002,6 +2013,10 @@ impl SettingsState {
             (
                 pholix_ui::t!("settings.danmaku_bold"),
                 on_off(self.settings.danmaku_bold),
+            ),
+            (
+                pholix_ui::t!("settings.always_on_top"),
+                on_off(self.settings.always_on_top),
             ),
         ];
         let selected = self.cursor_row();
@@ -3773,7 +3788,7 @@ mod tests {
         assert_eq!(state.settings().language, "zh-Hant");
         assert!(state.cycle(-1));
         assert_eq!(state.settings().language, "zh-Hans");
-        assert!(!state.select(60), "越界选择被拒绝");
+        assert!(!state.select(61), "越界选择被拒绝");
     }
 
     #[test]
@@ -4125,10 +4140,11 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::Data), "row {row}");
         }
-        // 外观与通用：主题语言、投屏遥控、更新、许可。
+        // 外观与通用：主题语言、窗口置顶、投屏遥控、更新、许可。
         for row in [
             ROW_THEME,
             ROW_LANGUAGE,
+            ROW_ALWAYS_ON_TOP,
             ROW_CAST,
             ROW_CAST_RECEIVE,
             ROW_REMOTE,
@@ -4138,14 +4154,14 @@ mod tests {
         ] {
             assert_eq!(page_of_row(row), Some(SettingsPage::About), "row {row}");
         }
-        // 60 个设置项都有归属，没有遗漏也没有重复。
+        // 61 个设置项都有归属，没有遗漏也没有重复。
         let mut seen = std::collections::BTreeSet::new();
         for page in MAIN_PAGES {
             for row in rows_of(page) {
                 assert!(seen.insert(*row), "row {row} 重复出现");
             }
         }
-        assert_eq!(seen.len(), 60, "应覆盖 0..=59 共 60 行");
+        assert_eq!(seen.len(), 61, "应覆盖 0..=60 共 61 行");
     }
 
     #[test]
@@ -4277,6 +4293,21 @@ mod tests {
         assert!(state.move_down());
         assert!(!state.confirms(ROW_CLEAR_HISTORY));
         assert_eq!(state.take_action(), None);
+    }
+
+    #[test]
+    fn always_on_top_row_toggles_and_round_trips_through_settings() {
+        let mut state = SettingsState::new(Settings::default());
+        assert!(!state.settings().always_on_top, "默认不置顶");
+        assert!(state.select(ROW_ALWAYS_ON_TOP));
+        assert!(state.activate());
+        assert_eq!(state.take_action(), Some(SettingsAction::Changed));
+        assert!(state.settings().always_on_top);
+        assert!(state.cycle(1), "左右键也能切换开关");
+        assert!(!state.settings().always_on_top);
+        let json = serde_json::to_string(&state.settings()).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!restored.always_on_top);
     }
 
     #[test]

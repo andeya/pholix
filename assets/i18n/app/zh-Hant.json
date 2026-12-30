@@ -646,6 +646,7 @@
   "search.placeholder": "輸入關鍵詞後按 Enter 搜尋",
   "search.title": "搜尋",
   "search.unavailable": "目前沒有可用的搜尋來源，請檢查內容源設定。",
+  "settings.always_on_top": "視窗置頂",
   "settings.audio_band": "{{hz}} Hz",
   "settings.audio_channel": "聲道模式",
   "settings.audio_dialogue": "對白增強",

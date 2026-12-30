@@ -646,6 +646,7 @@
   "search.placeholder": "输入关键词后回车搜索",
   "search.title": "搜索",
   "search.unavailable": "当前没有可用的搜索来源，请检查内容源配置。",
+  "settings.always_on_top": "窗口置顶",
   "settings.audio_band": "{{hz}} Hz",
   "settings.audio_channel": "声道模式",
   "settings.audio_dialogue": "对白增强",

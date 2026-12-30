@@ -646,6 +646,7 @@
   "search.placeholder": "Search titles, actors or keywords",
   "search.title": "Search",
   "search.unavailable": "No search source is available right now. Check your content sources.",
+  "settings.always_on_top": "Always on top",
   "settings.audio_band": "{{hz}} Hz",
   "settings.audio_channel": "Channel mode",
   "settings.audio_dialogue": "Dialogue boost",

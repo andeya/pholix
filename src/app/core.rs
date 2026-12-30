@@ -1239,6 +1239,7 @@ impl AppState {
             self.danmaku_font_family = None;
         }
         pholix_ui::i18n::apply_language(&prefs.language);
+        apply_always_on_top(prefs.always_on_top);
         save_settings(prefs);
         self.sync_cast_receive();
         self.pump_cast_receive();
