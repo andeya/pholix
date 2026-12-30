@@ -1239,10 +1239,23 @@ impl AppState {
             self.danmaku_font_family = None;
         }
         pholix_ui::i18n::apply_language(&prefs.language);
+        self.refresh_depot_names();
         apply_always_on_top(prefs.always_on_top);
         save_settings(prefs);
         self.sync_cast_receive();
         self.pump_cast_receive();
+    }
+
+    /// 自动生成的 Depot 名称随界面语言同步重译；自定义名称保持原样。
+    pub(crate) fn refresh_depot_names(&mut self) {
+        let Some(depot) = self.depot.as_mut() else {
+            return;
+        };
+        for entry in &mut depot.entries {
+            if let Some(key) = generated_depot_key(&entry.name) {
+                entry.name = pholix_ui::i18n::text(key).to_owned();
+            }
+        }
     }
 
     /// 数据维护类动作：重载配置、清空记录、备份导入导出。

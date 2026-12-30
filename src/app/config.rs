@@ -139,10 +139,30 @@ pub(crate) fn read_config_file(value: &str) -> Option<String> {
 /// 启动加载配置，同时保留最近一次读取/解析失败的原因（供首页空态展示）。
 pub(crate) fn load_config_with_error() -> (ConfigDocument, Option<String>) {
     let prefs = load_settings();
+    load_config_with_prefs(&prefs)
+}
+
+/// 先按偏好切换界面语言再读配置：自动生成的 Depot 名称与错误文案都要用当前语言，
+/// 不能等到首屏 `with_home` 切语言后才翻译。
+pub(crate) fn load_config_with_prefs(prefs: &Settings) -> (ConfigDocument, Option<String>) {
+    pholix_ui::i18n::apply_language(&prefs.language);
     if !prefs.user_agent.trim().is_empty() {
         apply_user_agent(&prefs.user_agent);
     }
     load_config_preferring_with_error(&prefs.config_url)
+}
+
+/// 自动生成的配置项名称（「远程配置」/「URL 配置」）对应的词典 key；
+/// 配置里用户自定义的名称返回 `None`。
+pub(crate) fn generated_depot_key(name: &str) -> Option<pholix_ui::i18n::Key> {
+    use pholix_ui::i18n;
+    let locales = i18n::I18N.locales().len();
+    [
+        i18n::key("config.remote_name"),
+        i18n::key("config.url_name"),
+    ]
+    .into_iter()
+    .find(|key| (0..locales).any(|locale| i18n::I18N.text_in(locale, *key) == name))
 }
 
 /// 按给定地址优先加载配置；`PHOLIX_CONFIG` 仍然最优先。

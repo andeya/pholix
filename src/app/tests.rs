@@ -975,6 +975,59 @@ fn remote_config_urls_become_a_depot_entry() {
 }
 
 #[test]
+fn loading_config_applies_saved_language_before_localized_names() {
+    // 语言是进程级全局：整段在锁内执行，避免并行测试干扰。
+    pholix_ui::i18n::with_locale("en", || {
+        let prefs = Settings {
+            language: "zh-Hans".to_owned(),
+            config_url: "https://example.com/config.json".to_owned(),
+            ..Settings::default()
+        };
+        let (document, error) = load_config_with_prefs(&prefs);
+        assert!(error.is_none());
+        let ConfigDocument::Depot(entries) = document else {
+            panic!("远程配置地址应生成 Depot 候选列表");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].name, "远程配置",
+            "配置名必须在读配置前就切到中文"
+        );
+        assert_eq!(pholix_ui::i18n::current_locale(), "zh-Hans");
+    });
+}
+
+#[test]
+fn switching_language_relabels_generated_depot_names_only() {
+    pholix_ui::i18n::with_locale("en", || {
+        let mut state = AppState::with_home(HomeState::new(Vec::new()));
+        state.settings = SettingsState::new(Settings {
+            language: "zh-Hans".to_owned(),
+            ..Settings::default()
+        });
+        state.depot = Some(DepotState::new(vec![
+            Depot {
+                name: "Remote config".to_owned(),
+                url: "https://a.example/config".to_owned(),
+            },
+            Depot {
+                name: "我的配置".to_owned(),
+                url: "https://b.example/config".to_owned(),
+            },
+            Depot {
+                name: "URL config".to_owned(),
+                url: "https://c.example/config".to_owned(),
+            },
+        ]));
+        state.apply_settings_changed();
+        let entries = &state.depot.as_ref().expect("depot 应保留").entries;
+        assert_eq!(entries[0].name, "远程配置");
+        assert_eq!(entries[1].name, "我的配置", "用户自定义名称不翻译");
+        assert_eq!(entries[2].name, "URL 配置");
+    });
+}
+
+#[test]
 fn depot_lists_the_available_configs() {
     let state = AppState {
         depot: Some(DepotState::new(vec![Depot {
