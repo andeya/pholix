@@ -127,13 +127,13 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 
 `Cargo.toml` 的发布档设计（详见文件内注释）：
 
-- `release`：性能优先。`opt-level = 3`、`lto = "fat"`、`codegen-units = 1`、
-  `strip = "symbols"`、`panic = "unwind"`、`incremental = false`。桌面/移动默认用它。
+- `release`：体积优先（桌面/移动/Web 发布统一走这一档）。`opt-level = "z"`、`lto = "fat"`、
+  `codegen-units = 1`、`strip = "symbols"`、`panic = "unwind"`、`incremental = false`。
+  `rune-text`/`rune-paint`/`rune-layout`/`rustpython-vm`/`rquickjs` 按包提回 `opt-level = 3`：
+  文本整形、布局与光栅化决定每帧耗时，Python/JS 运行时决定插件与解析的吞吐，单独降档
+  得不偿失。
   panic 用 unwind 而非 abort：Rune 的 Android JNI 入口（`jni_guard`）和后台站点线程靠
   `catch_unwind` 把单帧/单站点异常收住，abort 会让一次解析异常直接杀掉进程。
-- `release-size`：体积优先。继承 `release` 并降到 `opt-level = "s"`，
-  `rune-text`/`rune-paint`/`rune-layout`/`rustpython-vm`/`rquickjs` 按包提回 `3`（热路径）。
-  适合 `cargo build --profile release-size`（工具链允许选 profile 的目标）。
 - Android 打包：rune-pkg 在非 debug 时加 `--strip=symbols --compress-native-libs`
   （`[rune-pkg.android] strip/compress_native_libs`），`rune.toml` 的 `[android]` 再开
   `minify = true` 让 R8 收缩 DEX；自有 Kotlin 宿主类被 JNI 按名访问，keep 规则在
