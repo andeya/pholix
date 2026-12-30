@@ -150,11 +150,11 @@ opt-level = 3
 [profile.dev.package.rune-paint]
 opt-level = 3
 
-# 发布档：桌面/移动默认走这一档（性能优先）。三条与体积相关的开关都已打开：
-# `lto = "fat"` 跨 crate 内联（性能与体积双赢）、`codegen-units = 1`（最优内联）、
-# `strip = "symbols"`（去掉符号表，动辄省几十兆）、`panic = "abort"`（去掉展开表）。
+# 发布档：桌面/移动/Web 默认走这一档（体积优先）。与体积相关的开关全部打开：
+# `opt-level = "z"` 让 LLVM 最大限度压缩代码、`lto = "fat"` 跨 crate 内联剪枝、
+# `codegen-units = 1`（最优内联）、`strip = "symbols"`（去掉符号表，动辄省几十兆）。
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
@@ -163,29 +163,21 @@ strip = "symbols"
 panic = "unwind"
 incremental = false
 
-# 体积档：只在包体积比峰值性能更重要、且工具链允许选 profile 的目标上用
-# （`cargo build --profile release-size`）。`opt-level = "s"` 让 LLVM 偏向小代码；
-# 热路径靠下面按包提回 `opt-level = 3`。移动端 APK 走的是 `release` + rune 的
-# `--strip symbols --compress-native-libs`（`rune android` 不接受自定义 profile）。
-[profile.release-size]
-inherits = "release"
-opt-level = "s"
-
 # 热路径按包提回 3：LTO 会把它们内联进调用者，单独降档得不偿失。
-# 文本整形与光栅化决定每帧耗时，Python/JS 运行时决定插件与解析的吞吐。
-[profile.release-size.package.rune-text]
+# 文本整形、布局与光栅化决定每帧耗时，Python/JS 运行时决定插件与解析的吞吐。
+[profile.release.package.rune-text]
 opt-level = 3
 
-[profile.release-size.package.rune-paint]
+[profile.release.package.rune-paint]
 opt-level = 3
 
-[profile.release-size.package.rune-layout]
+[profile.release.package.rune-layout]
 opt-level = 3
 
-[profile.release-size.package.rustpython-vm]
+[profile.release.package.rustpython-vm]
 opt-level = 3
 
-[profile.release-size.package.rquickjs]
+[profile.release.package.rquickjs]
 opt-level = 3
 
 # iOS 编译补丁：见 vendor/rustpython-host_env/README.md（只改 cfg，不改行为）。

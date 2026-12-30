@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.22"
-brotli = "8"
+brotli = "9"
 md-5 = "0.10"
 pholix-net = { path = "../pholix-net" }
 quick-xml = "0.37"
