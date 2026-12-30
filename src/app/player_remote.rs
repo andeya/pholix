@@ -207,6 +207,13 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
             pholix_ui::Tap::PlayerScale,
             PlayerRemoteGroup::Picture,
         ));
+        if let Some(label) = state.audio_track_label() {
+            items.push(PlayerRemoteItem::new(
+                label,
+                pholix_ui::Tap::PlayerAudioTrack,
+                PlayerRemoteGroup::Picture,
+            ));
+        }
         items.push(PlayerRemoteItem::new(
             pholix_ui::t!("player.audio_effect").to_owned(),
             pholix_ui::Tap::PlayerAudioEffect,

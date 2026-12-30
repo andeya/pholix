@@ -1381,6 +1381,8 @@ pub enum Tap {
     PlayerSubtitleTrack,
     /// 在多个插件弹幕源之间循环。
     PlayerDanmakuTrack,
+    /// 在多条音频轨之间循环（Rune `Player::select_audio_track`）。
+    PlayerAudioTrack,
     /// 播放页的「弹幕搜索」。
     PlayerDanmakuSearch,
     /// 从本地文件载入字幕。

@@ -401,6 +401,7 @@ impl AppState {
     pub(crate) fn tap_player_options(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
             pholix_ui::Tap::PlayerScale => self.cycle_scale(),
+            pholix_ui::Tap::PlayerAudioTrack => self.cycle_audio_track(),
             pholix_ui::Tap::PlayerAudioEffect => self.open_audio_effect(),
             pholix_ui::Tap::PlayerVoiceSubtitle => self.open_voice_subtitle(),
             pholix_ui::Tap::VoiceToggle => self.voice_toggle(),

@@ -421,6 +421,8 @@
   "log.web_parse_hit": "网页解析：播放 {{url}}",
   "player.all_lines_failed": "所有线路播放失败，正在搜索其他源…",
   "player.audio_effect": "音效",
+  "player.audio_track_n": "音轨 {{index}}/{{total}}",
+  "player.audio_track_named": "音轨 {{index}}/{{total}} · {{name}}",
   "player.audio_no": "无声",
   "player.audio_yes": "有声",
   "player.brightness_percent": "亮度 {{percent}}%",

@@ -7752,6 +7752,99 @@ fn subtitle_track_label_counts_only_supported_tracks() {
     assert!(state.subtitle_track_label().is_none());
 }
 
+fn audio_track_info(
+    id: u64,
+    label: Option<&str>,
+    language: Option<&str>,
+    is_default: bool,
+) -> rune::AudioTrackInfo {
+    let mut track = rune::AudioTrackInfo::default();
+    track.id = id;
+    track.label = label.map(str::to_owned);
+    track.language = language.map(str::to_owned);
+    track.is_default = is_default;
+    track
+}
+
+#[test]
+fn audio_track_helpers_follow_active_default_and_label_fallback() {
+    let tracks = vec![
+        audio_track_info(1, Some("Stereo"), Some("eng"), true),
+        audio_track_info(2, None, Some("jpn"), false),
+        audio_track_info(3, Some("  "), None, false),
+    ];
+    assert_eq!(
+        player::audio_track_position(&tracks, None),
+        Some(0),
+        "无 active 时取默认轨"
+    );
+    assert_eq!(player::audio_track_position(&tracks, Some(2)), Some(1));
+    assert_eq!(
+        player::audio_track_position(&tracks, Some(99)),
+        Some(0),
+        "未知 ID 回落到默认轨"
+    );
+    assert_eq!(player::next_audio_track_id(&tracks, Some(1)), Some(2));
+    assert_eq!(
+        player::next_audio_track_id(&tracks, Some(3)),
+        Some(1),
+        "末尾循环回第一条"
+    );
+    assert_eq!(
+        player::audio_track_label_for(&tracks, Some(1)),
+        Some(pholix_ui::tf!(
+            "player.audio_track_named",
+            ("index", &1),
+            ("total", &3),
+            ("name", &"Stereo")
+        ))
+    );
+    assert_eq!(
+        player::audio_track_label_for(&tracks, Some(2)),
+        Some(pholix_ui::tf!(
+            "player.audio_track_named",
+            ("index", &2),
+            ("total", &3),
+            ("name", &"jpn")
+        )),
+        "无 label 时以语言标签作名"
+    );
+    assert_eq!(
+        player::audio_track_label_for(&tracks, Some(3)),
+        Some(pholix_ui::tf!(
+            "player.audio_track_n",
+            ("index", &3),
+            ("total", &3)
+        )),
+        "空白 label 与语言都缺失时只显示序号"
+    );
+    let single = &tracks[..1];
+    assert_eq!(player::next_audio_track_id(single, Some(1)), None);
+    assert_eq!(player::audio_track_label_for(single, Some(1)), None);
+    assert_eq!(player::audio_track_label_for(&[], Some(1)), None);
+    assert_eq!(player::next_audio_track_id(&[], Some(1)), None);
+}
+
+#[test]
+fn audio_track_chip_is_hidden_for_single_track_players() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_more: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert_eq!(state.audio_track_label(), None, "单轨播放器不展示音轨入口");
+    assert!(!state.cycle_audio_track(), "单轨时切换返回 false");
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("player-audio-effect").is_some());
+    assert!(
+        rt.find("player-audio-track").is_none(),
+        "没有多条音轨时不放一个点了没反应的入口"
+    );
+    assert!(!rt.state.apply_tap(pholix_ui::Tap::PlayerAudioTrack));
+}
+
 #[test]
 fn cover_specs_parse_headers_and_reject_relative_paths() {
     let (url, headers) = cover_spec(" https://pic/a.jpg ").unwrap();

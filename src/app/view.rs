@@ -2246,8 +2246,17 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                 .h(44.0),
             );
         }
+        picture_controls =
+            picture_controls.child(info_chip(&decode_label(clip), "player-decode-info", &theme));
+        if let Some(label) = state.audio_track_label() {
+            picture_controls = picture_controls.child(player_chip(
+                &label,
+                "player-audio-track",
+                &theme,
+                pholix_ui::Tap::PlayerAudioTrack,
+            ));
+        }
         picture_controls = picture_controls
-            .child(info_chip(&decode_label(clip), "player-decode-info", &theme))
             .child(player_chip(
                 pholix_ui::t!("player.audio_effect"),
                 "player-audio-effect",

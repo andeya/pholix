@@ -1034,6 +1034,21 @@ impl AppState {
             .and_then(|clip| clip.duration())
             .map_or(0, |seconds| (seconds * 1000.0) as i64)
     }
+    /// 多条音频轨时给出「序号/总数 · 轨名」，供播放页按钮显示。
+    pub(crate) fn audio_track_label(&self) -> Option<String> {
+        let clip = self.media.as_ref()?;
+        audio_track_label_for(&clip.audio_tracks(), clip.active_audio_track())
+    }
+    /// 切到下一条音频轨（由 Rune 保持当前播放位置）；不足两条或选择被拒时返回 `false`。
+    pub(crate) fn cycle_audio_track(&mut self) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        let Some(id) = next_audio_track_id(&clip.audio_tracks(), clip.active_audio_track()) else {
+            return false;
+        };
+        clip.select_audio_track(id)
+    }
     /// 写入片头/片尾时长（秒）：`0` 关闭跳过，`>0` 覆盖为跳过前/末尾 N 秒。
     pub(crate) fn set_skip_duration(&mut self, side: SkipSide, seconds: u16) -> bool {
         if !self.can_record_history() {
@@ -1603,6 +1618,70 @@ impl AppState {
         }
         dirty
     }
+}
+
+/// 当前生效音频轨在列表中的下标：优先匹配 `active`，其次默认轨，最后第一条。
+pub(super) fn audio_track_position(
+    tracks: &[rune::AudioTrackInfo],
+    active: Option<u64>,
+) -> Option<usize> {
+    if tracks.is_empty() {
+        return None;
+    }
+    active
+        .and_then(|id| tracks.iter().position(|track| track.id == id))
+        .or_else(|| tracks.iter().position(|track| track.is_default))
+        .or(Some(0))
+}
+
+/// 下一条要切换到的音频轨 ID；不足两条时返回 `None`。
+pub(super) fn next_audio_track_id(
+    tracks: &[rune::AudioTrackInfo],
+    active: Option<u64>,
+) -> Option<u64> {
+    if tracks.len() < 2 {
+        return None;
+    }
+    let current = audio_track_position(tracks, active)?;
+    tracks
+        .get((current + 1) % tracks.len())
+        .map(|track| track.id)
+}
+
+/// 多条音频轨时的按钮文案：轨名优先 `label`，其次 `language`，都没有则只显示序号。
+pub(super) fn audio_track_label_for(
+    tracks: &[rune::AudioTrackInfo],
+    active: Option<u64>,
+) -> Option<String> {
+    if tracks.len() < 2 {
+        return None;
+    }
+    let position = audio_track_position(tracks, active)?;
+    let index = position + 1;
+    let total = tracks.len();
+    let name = tracks.get(position).and_then(|track| {
+        track
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                track
+                    .language
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+            })
+    });
+    Some(match name {
+        Some(name) => pholix_ui::tf!(
+            "player.audio_track_named",
+            ("index", &index),
+            ("total", &total),
+            ("name", &name)
+        ),
+        None => pholix_ui::tf!("player.audio_track_n", ("index", &index), ("total", &total)),
+    })
 }
 
 /// 下一次点击旋转要请求的方向：已请求横屏就回竖屏，未请求或已回竖屏就去横屏。
