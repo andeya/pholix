@@ -21,6 +21,31 @@ const DISPLAY_NAME: &str = "Pholix";
 /// 系统只给方向、没给步长时的默认跳转秒数。
 const SKIP_SECONDS: f64 = 15.0;
 
+/// 媒体会话封面字节的在途下载：原始封面串 + 结果通道。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type ArtworkPending = (String, Receiver<Result<Vec<u8>, String>>);
+
+/// 已下载的封面字节；Apple/Android 的媒体会话不抓远程 URL。
+#[derive(Debug, Clone)]
+pub(crate) struct ArtworkBytes {
+    /// 原始封面串（可能带 `@Headers` 后缀），用于与 `player_artwork` 匹配。
+    pub source: String,
+    /// 编码图片字节（PNG/JPEG/WebP）。
+    pub data: Arc<[u8]>,
+    /// 图片 MIME 类型。
+    pub mime: String,
+}
+
+impl PartialEq for ArtworkBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.mime == other.mime
+            && (Arc::ptr_eq(&self.data, &other.data) || self.data == other.data)
+    }
+}
+
+impl Eq for ArtworkBytes {}
+
 /// 当前播放条目：系统媒体会话显示的元数据、进度与可用的传输动作。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NowPlaying {
@@ -32,6 +57,8 @@ pub(crate) struct NowPlaying {
     pub album: String,
     /// 封面地址；没有时为空。
     pub artwork: String,
+    /// 已下载的封面字节；下载完成且与 `artwork` 匹配时有值。
+    pub artwork_bytes: Option<ArtworkBytes>,
     /// 总时长（毫秒）；直播等未知时长为 `None`。
     pub duration_ms: Option<u64>,
     /// 当前播放位置（毫秒）。
@@ -82,8 +109,116 @@ pub(crate) fn set_waker(waker: Waker) {
 /// 每帧同步系统媒体会话并处理回传的媒体键/控制中心命令。
 pub(crate) fn poll_media_session(state: &mut AppState, now: f64) -> bool {
     let mut dirty = poll_media_commands(state);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dirty |= poll_session_artwork(state);
+    }
     dirty |= sync_media_session(state, now);
     dirty
+}
+
+/// 媒体会话封面字节：data URI 立即解码，远程地址走封面缓存/下载管线，失败不重试。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn poll_session_artwork(state: &mut AppState) -> bool {
+    let raw = state.player_artwork.trim().to_owned();
+    if raw.is_empty() {
+        let cleared = state.session_artwork.take().is_some()
+            | state.session_artwork_pending.take().is_some()
+            | !state.session_artwork_miss.is_empty();
+        state.session_artwork_miss.clear();
+        return cleared;
+    }
+    if state
+        .session_artwork
+        .as_ref()
+        .is_some_and(|art| art.source == raw)
+    {
+        return false;
+    }
+    if state.session_artwork_miss == raw {
+        return false;
+    }
+    if let Some(image) = pholix_core::data_uri::decode_image(&raw) {
+        state.session_artwork_pending = None;
+        return store_session_artwork(state, &raw, image.bytes, Some(image.mime));
+    }
+    if let Some((source, rx)) = state.session_artwork_pending.take()
+        && source == raw
+    {
+        match rx.try_recv() {
+            Ok(Ok(bytes)) => return store_session_artwork(state, &raw, bytes, None),
+            Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.session_artwork_miss = raw;
+                return false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                state.session_artwork_pending = Some((source, rx));
+                return false;
+            }
+        }
+    }
+    let converted = catalog::convert_url(&raw);
+    let Some((url, extra)) = super::covers::cover_spec(&converted) else {
+        state.session_artwork_miss = raw;
+        return false;
+    };
+    let mut headers = state
+        .current_site
+        .as_ref()
+        .map(|site| site.header.clone())
+        .unwrap_or_default();
+    headers.extend(extra);
+    let wake = state.wake.0.clone();
+    if let Some(rx) = super::covers::spawn_cover(url, headers, wake) {
+        state.session_artwork_pending = Some((raw, rx));
+    }
+    false
+}
+
+/// 存下已校验的封面字节；只接受媒体会话后端支持的 PNG/JPEG/WebP。
+#[cfg(not(target_arch = "wasm32"))]
+fn store_session_artwork(
+    state: &mut AppState,
+    source: &str,
+    bytes: Vec<u8>,
+    mime_hint: Option<String>,
+) -> bool {
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+    let mime = mime_hint
+        .as_deref()
+        .filter(|mime| matches!(*mime, "image/png" | "image/jpeg" | "image/webp"))
+        .or_else(|| artwork_mime(&bytes));
+    let Some(mime) = mime else {
+        state.session_artwork_miss = source.to_owned();
+        return false;
+    };
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        state.session_artwork_miss = source.to_owned();
+        return false;
+    }
+    state.session_artwork = Some(ArtworkBytes {
+        source: source.to_owned(),
+        data: Arc::from(bytes),
+        mime: mime.to_owned(),
+    });
+    state.session_artwork_miss.clear();
+    true
+}
+
+/// 从魔数判断媒体会话支持的图片类型；GIF/BMP 等交回 URL 降级。
+#[cfg(not(target_arch = "wasm32"))]
+fn artwork_mime(bytes: &[u8]) -> Option<&'static str> {
+    const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10];
+    if bytes.starts_with(PNG) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    None
 }
 
 /// 系统回传的命令：只播放页有可操作的播放器，其它页面忽略。
@@ -266,9 +401,7 @@ fn update_media_session(desired: &NowPlaying) {
     if let Some(duration_ms) = desired.duration_ms {
         metadata.duration = Some(duration_ms as f64 / 1000.0);
     }
-    if !desired.artwork.is_empty() {
-        metadata.artwork = Some(MediaArtwork::url(desired.artwork.clone()));
-    }
+    metadata.artwork = media_artwork(desired);
     session.set_now_playing(Some(metadata));
 
     let position = desired.position_ms as f64 / 1000.0;
@@ -278,6 +411,22 @@ fn update_media_session(desired: &NowPlaying) {
         MediaPlayback::paused(position)
     };
     session.set_playback(playback);
+}
+
+/// 会话封面：能拿到字节时优先传字节（Apple/Android 不抓远程 URL），Linux 只用 URL。
+pub(crate) fn media_artwork(desired: &NowPlaying) -> Option<MediaArtwork> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = desired.artwork_bytes.as_ref();
+        return (!desired.artwork.is_empty()).then(|| MediaArtwork::url(desired.artwork.clone()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(bytes) = &desired.artwork_bytes {
+            return Some(MediaArtwork::bytes(bytes.data.clone(), bytes.mime.clone()));
+        }
+        (!desired.artwork.is_empty()).then(|| MediaArtwork::url(desired.artwork.clone()))
+    }
 }
 
 /// 清空并释放当前媒体会话。
@@ -294,11 +443,21 @@ fn clear_media_session() {
 /// 当前播放器与剧集状态对应的系统媒体会话条目。
 pub(crate) fn desired_now_playing(state: &AppState, clip: &Player) -> NowPlaying {
     let (can_next, can_previous) = episode_step_availability(state);
+    let artwork = state.player_artwork.trim().to_owned();
+    #[cfg(not(target_arch = "wasm32"))]
+    let artwork_bytes = state
+        .session_artwork
+        .as_ref()
+        .filter(|bytes| bytes.source == artwork)
+        .cloned();
+    #[cfg(target_arch = "wasm32")]
+    let artwork_bytes = None;
     NowPlaying {
         title: state.player_title.clone(),
         artist: state.player_artist.clone(),
         album: String::new(),
-        artwork: state.player_artwork.clone(),
+        artwork,
+        artwork_bytes,
         duration_ms: clip
             .duration()
             .filter(|duration| duration.is_finite() && *duration > 0.0)
@@ -336,6 +495,7 @@ pub(crate) fn now_playing_changed(last: &NowPlaying, next: &NowPlaying) -> bool 
         || last.artist != next.artist
         || last.album != next.album
         || last.artwork != next.artwork
+        || last.artwork_bytes != next.artwork_bytes
         || last.duration_ms != next.duration_ms
         || last.playing != next.playing
         || last.can_next != next.can_next

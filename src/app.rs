@@ -510,6 +510,15 @@ pub struct AppState {
     now_playing: Option<media_session::NowPlaying>,
     /// 上次同步系统媒体会话的时间（秒）。
     now_playing_at: f64,
+    /// 已下载好的当前封面字节（Apple/Android 媒体会话不抓远程 URL）。
+    #[cfg(not(target_arch = "wasm32"))]
+    session_artwork: Option<media_session::ArtworkBytes>,
+    /// 在途的封面字节下载：原始封面串 + 结果通道。
+    #[cfg(not(target_arch = "wasm32"))]
+    session_artwork_pending: Option<media_session::ArtworkPending>,
+    /// 最近一次下载失败的封面串；同一地址不反复重试。
+    #[cfg(not(target_arch = "wasm32"))]
+    session_artwork_miss: String,
     /// 需要外部应用接管的播放地址（`thunder://` 解码失败、`magnet:`、`tvbus://`）。
     pending_external_play: Option<String>,
     /// TV 遥控协议 `/remote` 的播放会话 key（32 位小写十六进制）；每次起播换新。

@@ -122,6 +122,12 @@ impl AppState {
             player_controls_at: -1.0,
             now_playing: None,
             now_playing_at: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            session_artwork: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            session_artwork_pending: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            session_artwork_miss: String::new(),
             pending_external_play: None,
             #[cfg(not(target_arch = "wasm32"))]
             media_key: String::new(),

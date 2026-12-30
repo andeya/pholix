@@ -10604,6 +10604,94 @@ fn media_session_updates_ignore_position_drift_but_detect_state_changes() {
 }
 
 #[test]
+fn session_artwork_data_uri_becomes_media_artwork_bytes() {
+    use base64::Engine as _;
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_artwork: format!("data:image/png;base64,{encoded}"),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(
+        poll_session_artwork(&mut state),
+        "首次解出封面字节应唤醒同步"
+    );
+    let clip = state.media.as_ref().unwrap();
+    let desired = desired_now_playing(&state, clip);
+    let bytes = desired.artwork_bytes.as_ref().expect("应带封面字节");
+    assert_eq!(bytes.mime, "image/png");
+    assert_eq!(bytes.data.as_ref(), PNG);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert!(!poll_session_artwork(&mut state), "同一封面不重复处理");
+        let changed = NowPlaying {
+            artwork_bytes: Some(ArtworkBytes {
+                source: desired.artwork.clone(),
+                data: Arc::from(PNG),
+                mime: "image/png".to_owned(),
+            }),
+            ..base_now_playing()
+        };
+        let without = NowPlaying {
+            artwork_bytes: None,
+            ..changed.clone()
+        };
+        assert!(
+            now_playing_changed(&without, &changed),
+            "封面字节到达必须触发媒体会话更新"
+        );
+    }
+}
+
+fn base_now_playing() -> NowPlaying {
+    NowPlaying {
+        title: "影片".to_owned(),
+        ..NowPlaying::default()
+    }
+}
+
+#[test]
+fn media_artwork_uses_bytes_when_present_and_url_as_fallback() {
+    use rune::media::MediaArtwork;
+    let with_bytes = NowPlaying {
+        artwork: "https://img/cover.jpg".to_owned(),
+        artwork_bytes: Some(ArtworkBytes {
+            source: "https://img/cover.jpg".to_owned(),
+            data: Arc::from(vec![0xff, 0xd8, 0xff]),
+            mime: "image/jpeg".to_owned(),
+        }),
+        ..NowPlaying::default()
+    };
+    let empty = NowPlaying::default();
+    let url_only = NowPlaying {
+        artwork: "https://img/cover.jpg".to_owned(),
+        ..NowPlaying::default()
+    };
+    assert!(media_artwork(&empty).is_none());
+    assert!(matches!(
+        media_artwork(&url_only),
+        Some(MediaArtwork::Url { .. })
+    ));
+    #[cfg(not(target_os = "linux"))]
+    assert!(matches!(
+        media_artwork(&with_bytes),
+        Some(MediaArtwork::Bytes { .. })
+    ));
+    #[cfg(target_os = "linux")]
+    assert!(matches!(
+        media_artwork(&with_bytes),
+        Some(MediaArtwork::Url { .. })
+    ));
+}
+
+#[test]
 fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
     use rune::TouchPhase;
     let mut state = AppState {
