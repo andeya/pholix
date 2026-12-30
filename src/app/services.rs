@@ -217,9 +217,7 @@ impl AppState {
     /// 音量同时写设置并落盘，有无播放器都生效。
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn remote_volume(&mut self, percent: u8) -> bool {
-        if let Some(clip) = self.media.as_ref() {
-            clip.set_volume(f32::from(percent) / 100.0);
-        }
+        self.apply_player_volume(f32::from(percent) / 100.0, false);
         self.settings.set_volume(percent);
         save_settings(self.settings.settings());
         true
@@ -260,10 +258,11 @@ impl AppState {
             playing,
             position,
             duration,
-            volume: self
-                .media
-                .as_ref()
-                .map_or(100.0, |clip| f64::from(clip.volume()) * 100.0),
+            volume: if self.media.is_none() {
+                100.0
+            } else {
+                f64::from(self.player_volume()) * 100.0
+            },
             speed: self
                 .media
                 .as_ref()
@@ -402,40 +401,44 @@ impl AppState {
         renderer: &std::sync::Arc<std::sync::Mutex<pholix_dlna::renderer::Renderer>>,
         snapshot: &CastSnapshot,
     ) -> bool {
-        let Some(clip) = self.media.as_ref() else {
+        if self.media.is_none() {
             return false;
-        };
+        }
         let mut dirty = false;
-        dirty |= mirror_play_state(clip, snapshot.transport);
-        if snapshot.position.abs_diff(clip.time().max(0.0) as u64) > 2 {
-            clip.seek(snapshot.position as f64);
+        if let Some(clip) = self.media.as_ref() {
+            dirty |= mirror_play_state(clip, snapshot.transport);
+            if snapshot.position.abs_diff(clip.time().max(0.0) as u64) > 2 {
+                clip.seek(snapshot.position as f64);
+                dirty = true;
+            }
+        }
+        if (self.player_volume() - f32::from(snapshot.volume) / 100.0).abs() > f32::EPSILON {
+            self.apply_player_volume(f32::from(snapshot.volume) / 100.0, false);
             dirty = true;
         }
-        if (clip.volume() - f32::from(snapshot.volume) / 100.0).abs() > f32::EPSILON {
-            clip.set_volume(f32::from(snapshot.volume) / 100.0);
+        if self.player_muted() != snapshot.muted {
+            self.set_player_muted(snapshot.muted);
             dirty = true;
         }
-        if clip.muted() != snapshot.muted {
-            clip.set_muted(snapshot.muted);
-            dirty = true;
-        }
-        let actual = clip.time();
+        let (actual, duration) = self.media.as_ref().map_or((0.0, 0), |clip| {
+            (clip.time(), clip.duration().map_or(0, |value| value as u64))
+        });
         let mut renderer = renderer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        renderer.set_duration(
-            snapshot
-                .duration
-                .max(clip.duration().map_or(0, |value| value as u64)),
-        );
+        renderer.set_duration(snapshot.duration.max(duration));
         renderer.set_position(actual.max(0.0) as u64);
-        let local_volume = (clip.volume() * 100.0).round().clamp(0.0, 100.0) as u8;
+        let local_volume = (self.player_volume() * 100.0).round().clamp(0.0, 100.0) as u8;
         if renderer.volume() != local_volume {
             let _ = renderer.apply(&pholix_dlna::renderer::Command::SetVolume(local_volume));
         }
-        if renderer.muted() != clip.muted() {
-            let _ = renderer.apply(&pholix_dlna::renderer::Command::SetMute(clip.muted()));
+        let local_muted = self.player_muted();
+        if renderer.muted() != local_muted {
+            let _ = renderer.apply(&pholix_dlna::renderer::Command::SetMute(local_muted));
         }
+        let Some(clip) = self.media.as_ref() else {
+            return dirty;
+        };
         let next = cast_transport_state(clip, snapshot.transport);
         if renderer.transport() != next {
             let _ = renderer.apply(&cast_transport_command(next));

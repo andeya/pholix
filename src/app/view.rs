@@ -1038,12 +1038,8 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         Phase::Down => {
             state.drag_axis = None;
             state.seek_preview = None;
-            let (time, volume) = state
-                .media
-                .as_ref()
-                .map_or((0.0, 1.0), |clip| (clip.time(), clip.volume()));
-            state.drag_start_time = time;
-            state.drag_start_volume = volume;
+            state.drag_start_time = state.media.as_ref().map_or(0.0, rune::Player::time);
+            state.drag_start_volume = state.player_volume();
             state.drag_start_brightness = state.player_brightness;
         }
         Phase::Move => {
@@ -1079,7 +1075,8 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
                         drag_brightness_target(state.drag_start_brightness, drag.dy, drag.h);
                 }
                 Some(DragAxis::Volume) => {
-                    clip.set_volume(drag_volume_target(state.drag_start_volume, drag.dy, drag.h));
+                    let volume = drag_volume_target(state.drag_start_volume, drag.dy, drag.h);
+                    state.set_player_volume(volume);
                 }
                 None => {}
             }
@@ -1089,10 +1086,9 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             state.scrub_preview = None;
             let axis = state.drag_axis.take();
             if drag.cancelled() {
-                if axis == Some(DragAxis::Volume)
-                    && let Some(clip) = state.media.as_ref()
-                {
-                    clip.set_volume(state.drag_start_volume);
+                if axis == Some(DragAxis::Volume) {
+                    let volume = state.drag_start_volume;
+                    state.set_player_volume(volume);
                 }
                 if axis == Some(DragAxis::Brightness) {
                     state.player_brightness = state.drag_start_brightness;
@@ -1201,10 +1197,10 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                 )
             }
             DragAxis::Volume => {
-                let level = if clip.muted() {
+                let level = if state.player_muted() {
                     0.0
                 } else {
-                    clip.volume().clamp(0.0, 1.0)
+                    state.player_volume().clamp(0.0, 1.0)
                 };
                 let percent = (level * 100.0).round() as i32;
                 (
@@ -1573,12 +1569,8 @@ fn rate_slider(rate: f32, theme: &pholix_ui::Theme) -> El {
 
 /// 音量滑块：只出现在「更多设置」抽屉里，静音时显示为空，拖动即解除静音。
 /// 播放页同一时刻只有一条进度条——音量不常驻底栏，免得看起来像第二条进度条。
-fn player_volume_control(clip: &Player, width: f32) -> El {
-    let volume = if clip.muted() {
-        0.0
-    } else {
-        clip.volume().clamp(0.0, 1.0)
-    };
+fn player_volume_control(muted: bool, level: f32, width: f32) -> El {
+    let volume = if muted { 0.0 } else { level.clamp(0.0, 1.0) };
     el().key("player-volume")
         .w(width)
         .h(28.0)
@@ -2190,7 +2182,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     if let Some(hud) = player_gesture_hud(state, clip) {
         stage = stage.child(hud);
     }
-    let muted = state.media.as_ref().is_some_and(rune::Player::muted);
+    let muted = state.player_muted();
     let mut advanced_controls = row()
         .key("player-advanced-controls")
         .flex_wrap()
@@ -2299,7 +2291,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                         .font(pholix_ui::tv::label_style())
                         .color(Color::WHITE.alpha(0.72)),
                 )
-                .child(player_volume_control(clip, 200.0)),
+                .child(player_volume_control(muted, state.player_volume(), 200.0)),
         );
         // 音轨翻译要等自解码 PCM 接进播放页后才出声；那之前不放一个点了没反应的入口。
         if state.audio_pcm_available() {
@@ -2693,7 +2685,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         volume: if muted {
             0.0
         } else {
-            clip.volume().clamp(0.0, 1.0)
+            state.player_volume().clamp(0.0, 1.0)
         },
         volume_open: state.player_volume_open
             && !compact

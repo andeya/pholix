@@ -728,10 +728,6 @@ fn media_seek(state: &AppState, position: f64) -> bool {
     }
     true
 }
-fn toggle_mute(state: &AppState) -> bool {
-    let Some(clip) = state.media.as_ref() else {
-        return false;
-    };
-    clip.set_muted(!clip.muted());
-    true
+fn toggle_mute(state: &mut AppState) -> bool {
+    state.toggle_player_mute()
 }

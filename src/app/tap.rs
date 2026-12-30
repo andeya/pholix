@@ -406,10 +406,7 @@ impl AppState {
             pholix_ui::Tap::PlayerVoiceSubtitle => self.open_voice_subtitle(),
             pholix_ui::Tap::VoiceToggle => self.voice_toggle(),
             pholix_ui::Tap::VoiceLanguage => self.voice.cycle_language(1),
-            pholix_ui::Tap::PlayerMute => self.media.as_ref().is_some_and(|clip| {
-                clip.set_muted(!clip.muted());
-                true
-            }),
+            pholix_ui::Tap::PlayerMute => self.toggle_player_mute(),
             pholix_ui::Tap::PlayerPip => self.toggle_picture_in_picture(),
             pholix_ui::Tap::PlayerEpisodes => self.open_picker(PickerKind::Episode),
             pholix_ui::Tap::PlayerLines => self.open_picker(PickerKind::Flag),

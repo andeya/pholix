@@ -1242,33 +1242,62 @@ impl AppState {
         self.persist_play_prefs();
         true
     }
-    /// 音量滑块直接设值；拖动时顺带解除静音。
-    pub(crate) fn set_player_volume(&mut self, volume: f32) -> bool {
+    /// 用户视角的静音状态；自解码 PCM 接管声音后由它保存用户意图。
+    pub(crate) fn player_muted(&self) -> bool {
+        self.media.as_ref().is_some_and(rune::Player::muted)
+    }
+    /// 用户视角的音量（0..1）；没有播放器时为 1.0。
+    pub(crate) fn player_volume(&self) -> f32 {
+        self.media.as_ref().map_or(1.0, rune::Player::volume)
+    }
+    /// 切换静音；没有播放器时返回 `false`。
+    pub(crate) fn toggle_player_mute(&mut self) -> bool {
+        if self.media.is_none() {
+            return false;
+        }
+        let muted = !self.player_muted();
+        self.set_player_muted(muted)
+    }
+    /// 设置静音；没有播放器时返回 `false`。
+    pub(crate) fn set_player_muted(&mut self, muted: bool) -> bool {
+        let Some(clip) = self.media.as_ref() else {
+            return false;
+        };
+        clip.set_muted(muted);
+        true
+    }
+    /// 设置音量并决定是否顺带解除静音；没有播放器时返回 `false`。
+    pub(crate) fn apply_player_volume(&mut self, volume: f32, unmute: bool) -> bool {
         let Some(clip) = self.media.as_ref() else {
             return false;
         };
         let volume = volume.clamp(0.0, 1.0);
         clip.set_volume(volume);
-        if clip.muted() && volume > 0.0 {
+        if unmute && clip.muted() && volume > 0.0 {
             clip.set_muted(false);
         }
         true
     }
+    /// 音量滑块直接设值；拖动时顺带解除静音。
+    pub(crate) fn set_player_volume(&mut self, volume: f32) -> bool {
+        self.apply_player_volume(volume, true)
+    }
     /// 调音量并落盘；返回是否已开始播放。
     pub(crate) fn adjust_player_volume(&mut self, delta: f32) -> bool {
-        let Some(clip) = self.media.as_ref() else {
+        if self.media.is_none() {
             return false;
-        };
-        clip.set_volume((clip.volume() + delta).clamp(0.0, 1.0));
+        }
+        let next = self.player_volume() + delta;
+        self.apply_player_volume(next, false);
         self.persist_volume();
         true
     }
     pub(crate) fn persist_volume(&mut self) {
-        let Some(clip) = self.media.as_ref() else {
+        if self.media.is_none() {
             return;
-        };
+        }
         self.settings
-            .set_volume((clip.volume() * 100.0).round() as u8);
+            .set_volume((self.player_volume() * 100.0).round() as u8);
         save_settings(self.settings.settings());
     }
     /// 把播放页的开关写回偏好文件（倍速由 `change_rate`/遥控命令单独落盘）。
