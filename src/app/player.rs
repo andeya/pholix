@@ -251,6 +251,8 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_pcm();
         self.error = None;
         self.apply_playback_metadata(None);
         self.player_from_live = false;
@@ -437,6 +439,8 @@ impl AppState {
         if let Some(old) = self.media.take() {
             old.pause();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_pcm();
         clip.set_muted(false);
         clip.set_volume(f32::from(self.settings.volume()) / 100.0);
         clip.set_looping(self.play_mode == PlayMode::RepeatOne);
@@ -492,6 +496,8 @@ impl AppState {
             && !self.history_key.is_empty()
             && self.history_db.is_favorite(&self.history_key);
         self.media = Some(clip);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_pcm(source, header);
         self.error = None;
         self.prepare_silence_scan();
     }
@@ -1244,10 +1250,18 @@ impl AppState {
     }
     /// 用户视角的静音状态；自解码 PCM 接管声音后由它保存用户意图。
     pub(crate) fn player_muted(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pcm_ready() {
+            return self.pcm_muted;
+        }
         self.media.as_ref().is_some_and(rune::Player::muted)
     }
     /// 用户视角的音量（0..1）；没有播放器时为 1.0。
     pub(crate) fn player_volume(&self) -> f32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pcm_ready() {
+            return self.pcm_volume;
+        }
         self.media.as_ref().map_or(1.0, rune::Player::volume)
     }
     /// 切换静音；没有播放器时返回 `false`。
@@ -1260,18 +1274,38 @@ impl AppState {
     }
     /// 设置静音；没有播放器时返回 `false`。
     pub(crate) fn set_player_muted(&mut self, muted: bool) -> bool {
-        let Some(clip) = self.media.as_ref() else {
+        if self.media.is_none() {
             return false;
-        };
-        clip.set_muted(muted);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pcm_ready() {
+            self.pcm_muted = muted;
+            self.apply_pcm_output();
+            return true;
+        }
+        if let Some(clip) = self.media.as_ref() {
+            clip.set_muted(muted);
+        }
         true
     }
     /// 设置音量并决定是否顺带解除静音；没有播放器时返回 `false`。
     pub(crate) fn apply_player_volume(&mut self, volume: f32, unmute: bool) -> bool {
+        if self.media.is_none() {
+            return false;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.pcm_ready() {
+            self.pcm_volume = volume;
+            if unmute && self.pcm_muted && volume > 0.0 {
+                self.pcm_muted = false;
+            }
+            self.apply_pcm_output();
+            return true;
+        }
         let Some(clip) = self.media.as_ref() else {
             return false;
         };
-        let volume = volume.clamp(0.0, 1.0);
         clip.set_volume(volume);
         if unmute && clip.muted() && volume > 0.0 {
             clip.set_muted(false);

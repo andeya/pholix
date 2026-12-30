@@ -12356,6 +12356,227 @@ fn leanback_tv_audit_and_contrast_are_clean() {
     );
 }
 
+mod pcm_http {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    /// 回环 HTTP 站点：按路径返回固定字节（200），其余 404；忽略 Range（不可定位流）。
+    pub(super) struct Site {
+        addr: SocketAddr,
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Site {
+        pub(super) fn start(routes: Vec<(&'static str, Vec<u8>)>) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&requests);
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0_u8; 1024];
+                    while !buffer.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => buffer.extend_from_slice(&chunk[..count]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buffer).to_string();
+                    let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    recorded.lock().unwrap().push(path.clone());
+                    let body = routes
+                        .iter()
+                        .find(|(route, _)| *route == path)
+                        .map(|(_, body)| body.as_slice());
+                    let (status, body) = match body {
+                        Some(body) => ("200 OK", body),
+                        None => ("404 Not Found", &[][..]),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.write_all(body);
+                }
+            });
+            Self { addr, requests }
+        }
+
+        pub(super) fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.addr)
+        }
+
+        pub(super) fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+}
+
+fn silence_media_fixture() -> Vec<u8> {
+    let path = format!("{}/assets/media/silence.m4a", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(path).unwrap()
+}
+
+fn wait_pcm_ready(state: &mut AppState) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !state.pcm_ready() && std::time::Instant::now() < deadline {
+        state.poll_pcm();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    state.pcm_ready()
+}
+
+#[test]
+fn pcm_ready_mutes_platform_unlocks_effects_and_voice_subtitle() {
+    let site = pcm_http::Site::start(vec![("/clip.m4a", silence_media_fixture())]);
+    let url = site.url("/clip.m4a");
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_more: true,
+        episode_url: url.clone(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let clip = state.media.as_ref().unwrap();
+    clip.set_muted(false);
+    clip.set_volume(0.8);
+    state.pcm_auto = true;
+    state.begin_pcm(&url, &std::collections::BTreeMap::new());
+    assert!(wait_pcm_ready(&mut state), "PCM 会话应在超时前就绪");
+    assert!(state.audio_pcm_available());
+    assert!(
+        state.media.as_ref().unwrap().muted(),
+        "平台播放器被系统静音，只剩画面与时间轴"
+    );
+    assert!(!state.player_muted(), "用户视角仍是不静音");
+    assert!((state.player_volume() - 0.8).abs() < 1e-6);
+
+    assert!(state.toggle_player_mute());
+    assert!(state.player_muted());
+    assert!(
+        state.media.as_ref().unwrap().muted(),
+        "用户静音不能解除平台层的系统静音"
+    );
+    assert!(state.toggle_player_mute());
+    assert!(!state.player_muted());
+    assert!(state.set_player_volume(0.5));
+    assert!((state.player_volume() - 0.5).abs() < 1e-6);
+    assert!(state.media.as_ref().unwrap().muted());
+
+    assert!(state.open_audio_effect());
+    assert!(state.audio_effect.available(), "PCM 就绪后音效面板可编辑");
+    let preset = state.settings.audio_preset();
+    assert!(state.audio_effect_step(1));
+    assert_ne!(state.settings.audio_preset(), preset);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Player);
+
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-voice-subtitle").is_some(),
+        "PCM 就绪后播放页应显示音轨翻译入口"
+    );
+
+    rt.state.stop_pcm_session(true);
+    assert!(!rt.state.audio_pcm_available());
+    let clip = rt.state.media.as_ref().unwrap();
+    assert!(!clip.muted(), "关闭会话后平台音频恢复出声");
+    assert!((clip.volume() - 0.5).abs() < 1e-6, "平台音量恢复为用户意图");
+}
+
+#[test]
+fn pcm_failure_falls_back_to_platform_audio_without_retry_loop() {
+    let site = pcm_http::Site::start(Vec::new());
+    let url = site.url("/missing.m4a");
+    let mut state = AppState {
+        screen: Screen::Player,
+        episode_url: url.clone(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let clip = state.media.as_ref().unwrap();
+    clip.set_muted(false);
+    clip.set_volume(0.7);
+    state.pcm_auto = true;
+    state.begin_pcm(&url, &std::collections::BTreeMap::new());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.pcm.is_some() && std::time::Instant::now() < deadline {
+        state.poll_pcm();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.pcm.is_none(), "失败会话应被清掉");
+    assert_eq!(state.pcm_failed, url);
+    assert!(!state.audio_pcm_available());
+    let clip = state.media.as_ref().unwrap();
+    assert!(!clip.muted(), "回退后平台音频应出声");
+    assert!((clip.volume() - 0.7).abs() < 1e-6);
+    let before = site.requests().len();
+    assert!(!state.poll_pcm(), "同一地址失败后不再重开会话");
+    assert!(state.pcm.is_none());
+    assert_eq!(site.requests().len(), before, "失败后不应再发起请求");
+}
+
+#[test]
+fn pcm_session_stops_off_normal_rate_and_restarts_at_one_x() {
+    let site = pcm_http::Site::start(vec![("/clip.m4a", silence_media_fixture())]);
+    let url = site.url("/clip.m4a");
+    let mut state = AppState {
+        screen: Screen::Player,
+        episode_url: url.clone(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.media.as_ref().unwrap().set_muted(false);
+    state.pcm_auto = true;
+    state.begin_pcm(&url, &std::collections::BTreeMap::new());
+    assert!(wait_pcm_ready(&mut state));
+    state.media.as_ref().unwrap().set_rate(1.5);
+    state.play_rate = 1.5;
+    assert!(state.poll_pcm());
+    assert!(state.pcm.is_none());
+    assert!(!state.audio_pcm_available(), "倍速播放不走 PCM");
+    assert!(!state.media.as_ref().unwrap().muted(), "回退平台音频出声");
+
+    state.media.as_ref().unwrap().set_rate(1.0);
+    state.play_rate = 1.0;
+    state.poll_pcm();
+    assert!(state.pcm.is_some(), "回到 1x 应重开会话");
+    assert!(wait_pcm_ready(&mut state));
+    state.stop_pcm_session(true);
+}
+
+#[test]
+fn pcm_ignores_live_and_non_http_sources() {
+    let mut live = AppState {
+        player_from_live: true,
+        ..AppState::default()
+    };
+    live.ensure_media();
+    live.pcm_auto = true;
+    live.begin_pcm(
+        "https://cdn.test/live.m3u8",
+        &std::collections::BTreeMap::new(),
+    );
+    assert!(live.pcm.is_none());
+    assert!(live.pcm_source.is_none(), "直播不走自解码 PCM");
+
+    let mut local = AppState::default();
+    local.ensure_media();
+    local.pcm_auto = true;
+    local.begin_pcm("memory://demo.mp4", &std::collections::BTreeMap::new());
+    assert!(local.pcm.is_none());
+    assert!(local.pcm_source.is_none(), "非 http(s) 源不走 PCM");
+
+    let fresh = AppState::with_home(HomeState::new(Vec::new()));
+    assert!(!fresh.pcm_auto, "单元测试默认不自动起 PCM 线程");
+}
+
 /// 英文与繁体中文界面的审计；用 `PHOLIX_AUDIT_I18N=1` 并 `--test-threads=1` 单独运行。
 #[test]
 fn translations_audit_and_contrast_are_clean() {

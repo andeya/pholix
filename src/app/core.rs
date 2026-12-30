@@ -29,12 +29,14 @@ impl AppState {
         true
     }
 
-    /// 音效面板的左右键；改动立即落盘。
+    /// 音效面板的左右键；改动立即落盘并刷新 PCM 均衡链。
     pub(crate) fn audio_effect_step(&mut self, step: i32) -> bool {
         if !self.audio_effect.cycle(&mut self.settings, step) {
             return false;
         }
         save_settings(self.settings.settings());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.apply_pcm_eq();
         true
     }
 
@@ -43,12 +45,23 @@ impl AppState {
         self.audio_effect.move_by(step, &self.settings)
     }
 
-    /// 当前播放是否有自解码 PCM（音效的唯一生效路径）。
-    ///
-    /// 平台解码（`rune::Player`）没有 PCM 抽样点，音效入口因此禁用；自解码链路接上后
-    /// 这里改成读播放会话的 PCM 状态。
+    /// 当前播放是否有已就绪的自解码 PCM（音效与音轨翻译的唯一生效路径）。
     pub(crate) fn audio_pcm_available(&self) -> bool {
-        false
+        self.pcm_ready()
+    }
+
+    /// 自解码 PCM 是否已就绪；无原生 PCM 的目标恒为 `false`。
+    pub(crate) fn pcm_ready(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pcm
+                .as_ref()
+                .is_some_and(crate::pcm::PcmSession::is_ready)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     /// 记录一次播放页交互：立即显示控件并重新计时。

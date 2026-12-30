@@ -29,6 +29,8 @@ mod library;
 mod live;
 mod media_session;
 mod open_url;
+#[cfg(not(target_arch = "wasm32"))]
+mod pcm;
 mod playback;
 mod player;
 mod player_remote;
@@ -510,6 +512,27 @@ pub struct AppState {
     now_playing: Option<media_session::NowPlaying>,
     /// 上次同步系统媒体会话的时间（秒）。
     now_playing_at: f64,
+    /// 自解码 PCM 会话（音效与音轨翻译的出声路径）；平台播放器保留画面并被静音。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm: Option<crate::pcm::PcmSession>,
+    /// 当前可自解码的播放源（地址 + 请求头）；直播、非 http(s) 时为 `None`。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_source: Option<(String, std::collections::BTreeMap<String, String>)>,
+    /// 已失败过的播放源地址：同一地址不自动重试，避免失败循环。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_failed: String,
+    /// PCM 接管声音期间的用户静音意图（平台播放器被系统静音）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_muted: bool,
+    /// PCM 接管声音期间的用户音量意图（0..1）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_volume: f32,
+    /// 是否已调用 PCM 输出的 `play()`，避免每帧重复起停。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_output_playing: bool,
+    /// 是否自动开启自解码 PCM 会话（单元测试默认关闭，避免真实网络请求）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_auto: bool,
     /// 已下载好的当前封面字节（Apple/Android 媒体会话不抓远程 URL）。
     #[cfg(not(target_arch = "wasm32"))]
     session_artwork: Option<media_session::ArtworkBytes>,

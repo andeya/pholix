@@ -244,6 +244,12 @@ impl PcmPlayer {
         self.sink.latency_frames()
     }
 
+    /// 环形缓冲容量（帧）。
+    #[must_use]
+    pub fn capacity_frames(&self) -> usize {
+        self.sink.capacity_frames()
+    }
+
     /// 设备已确认播放的帧数。
     #[must_use]
     pub fn rendered_frames(&self) -> u64 {

@@ -1331,6 +1331,8 @@ impl AppState {
         let Some(url) = record.episode_url.clone() else {
             return false;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_pcm();
         if let Some(old) = self.media.take() {
             old.pause();
         }
