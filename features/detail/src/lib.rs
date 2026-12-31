@@ -1652,7 +1652,9 @@ fn table_grid(
                                 if selected { 700.0 } else { 500.0 },
                             ))
                             .color(if selected { pal.on_primary } else { pal.ink })
-                            .truncate(),
+                            .truncate()
+                            // 省略成 … 时，悬停显示完整剧集名（AppKit 式展开提示）。
+                            .help_when_truncated(cell.label.clone()),
                     )
                     .on_press(theme.press(cell.tap)),
             );
@@ -2769,5 +2771,62 @@ mod layout_guards {
                 "剧集文字 {label:?} 必须完整落在某一格内，不能溢出到相邻格"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tooltip_guards {
+    use super::*;
+
+    /// 省略的剧集名必须带"截断才出现"的悬停提示，完整短名字不该平白多出提示。
+    #[test]
+    fn truncated_episode_labels_carry_a_hover_tooltip() {
+        let names = ["20170708第1期", "短", "20170715第2期很长很长很长很长"];
+        let episodes: Vec<String> = names.iter().map(|n| format!("{n}$https://a/x")).collect();
+        let vod = Vod {
+            vod_name: "综艺".to_owned(),
+            vod_play_from: "线路".to_owned(),
+            vod_play_url: episodes.join("#"),
+            ..Vod::default()
+        };
+        let state = (DetailState::new(vod), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &(DetailState, pholix_ui::Taps),
+             _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>| {
+                state.0.view(&pholix_ui::Theme::new(true, &state.1))
+            },
+            (560.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let helps: Vec<(String, Option<String>)> =
+            rt.elements()
+                .into_iter()
+                .filter(|el| {
+                    el.role == "text"
+                        && el.text.as_deref().is_some_and(|t| {
+                            names.iter().any(|n| t.starts_with(n) || n.starts_with(t))
+                        })
+                })
+                .map(|el| (el.text.clone().unwrap_or_default(), el.help.clone()))
+                .collect();
+        assert!(!helps.is_empty(), "要能读到剧集文字");
+        // 布局会省略的长名字：树里带完整名的 help（悬停/读屏都读全名）。
+        let truncated = helps
+            .iter()
+            .find(|(text, _)| text == "20170708第1期")
+            .expect("长名字要在树里");
+        assert_eq!(
+            truncated.1.as_deref(),
+            Some("20170708第1期"),
+            "被省略的名字必须带完整名的悬停提示：{helps:?}"
+        );
+        // 一格放得下的短名字不挂提示，免得每个格子都弹气泡。
+        let short = helps
+            .iter()
+            .find(|(text, _)| text == "短")
+            .expect("短名字要在树里");
+        assert!(short.1.is_none(), "未省略的名字不该有提示：{helps:?}");
     }
 }
