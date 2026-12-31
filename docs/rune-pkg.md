@@ -56,11 +56,13 @@ ios run；所有平台逻辑都在 rune-pkg 内。
   无需手动导出。
 - Windows 资源内嵌由 rune-pkg 在构建期完成（`win_res` 零依赖生成器，格式同上游
   `rune-update::win_install::resources`）：每次 `pkg windows` 构建前按 `packaging/windows/`
-  的 manifest/ico 生成 `.res`，经 `RUSTFLAGS=-C link-arg=…` 让 exe 在链接期带上
-  RT_MANIFEST/RT_ICON，通过 `check_windows_bin` 的字节比对；`.cargo/config.toml` 的
-  `rustflags`（如 `+crt-static`）会被复刻合并进 `RUSTFLAGS`。`llvm-ar` 自动发现
+  的 manifest/ico 生成 `.res`（图标逐帧用自己的序号 1..n，组图标/manifest 为 1），再用
+  `cargo (xwin) rustc --bin <bin> -- -C link-arg=<bin>.res` 只注入最终 bin 的链接，exe 在
+  链接期带上 RT_GROUP_ICON/RT_MANIFEST，通过 `check_windows_bin` 的字节比对。`.res` 不能
+  放进全局 `RUSTFLAGS`：依赖产出的 cdylib（如 rten）也会被链接进去，lld-link 报重复资源；
+  项目 `.cargo/config.toml` 的 rustflags（如 `+crt-static`）照常生效。`llvm-ar` 自动发现
   （env → PATH → rustup 工具链自带）。`pkg windows` 总是跑 cargo 构建（cargo 判新鲜度），
-  exe 在但依赖已变时也会重编译。根包不再自带 build.rs / pholix-winres。
+  exe 在但依赖已变时也会重编译。根包不自带 build.rs / pholix-winres。
 - 应用侧的 Windows 安装形态（`src/app/windows.rs`）：
   - 窗口/任务栏/Alt+Tab 图标取 exe 内嵌的图标组 1（`rune::set_app_icon_resource(1)`）；
     Rune 不会自动读 exe 图标，不调用就退回系统默认图标。
