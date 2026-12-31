@@ -26,6 +26,14 @@ use url::Url;
 const RESYNC_MS: f64 = 500.0;
 /// PCM 接管后设备多久不渲染就判定"没声音"并回退平台音频。
 pub(crate) const PCM_STALL_MS: i64 = 2000;
+/// 接管后环形缓冲连续空这么久就判定"设备在转但没数据"，回退平台音频。
+pub(crate) const PCM_STARVE_MS: i64 = 400;
+/// 出帧稳定这么久才允许接管；太早接管会把"缓冲还没垫满"的空档放给用户听。
+pub(crate) const PCM_SETTLE_MS: i64 = 500;
+/// 平台播放器音量淡出/淡入时长：硬切在切换点会顿一下，用户能听出来。
+pub(crate) const PCM_FADE_MS: i64 = 250;
+/// 接管判定要求环形缓冲至少垫这么多毫秒数据（与解码块长 `CHUNK_MS` 对齐）。
+pub(crate) const PCM_MIN_QUEUED_MS: f64 = 40.0;
 /// 每次解码块的时长上限（毫秒）。
 const CHUNK_MS: u32 = 40;
 /// 解码线程没有可推数据时的休眠间隔。

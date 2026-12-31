@@ -592,9 +592,21 @@ pub struct AppState {
     pcm_rendered: u64,
     #[cfg(not(target_arch = "wasm32"))]
     pcm_stall_at: Option<i64>,
-    /// 是否已把平台播放器静音（PCM 真正开始出帧后才做，避免"哑巴接管"）。
+    /// 缓冲连续空着的起点（`None` 表示有数据）。
     #[cfg(not(target_arch = "wasm32"))]
-    pcm_platform_muted: bool,
+    pcm_starve_at: Option<i64>,
+    /// 出帧开始稳定的时刻；中途停顿或缓冲见底就清零（接管判定用）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_settle_at: Option<i64>,
+    /// PCM 是否已接管声音（平台播放器增益淡到 0 之后才置真）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_owned: bool,
+    /// 平台播放器当前增益：1.0 全程由平台出声，0.0 已完全交给 PCM。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_gain: f32,
+    /// 上一次推进增益的时刻（算跨帧步长）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_gain_at: Option<i64>,
     /// 是否自动开启自解码 PCM 会话（单元测试默认关闭，避免真实网络请求）。
     #[cfg(not(target_arch = "wasm32"))]
     pcm_auto: bool,

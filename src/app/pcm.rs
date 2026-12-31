@@ -1,20 +1,27 @@
 //! 播放页自解码 PCM 会话接线：起播/换集登记、每帧同步与失败回退。
 
 use super::*;
-use crate::pcm::{PCM_STALL_MS, PcmEvent, PcmSession};
+use crate::pcm::{
+    PCM_FADE_MS, PCM_MIN_QUEUED_MS, PCM_SETTLE_MS, PCM_STALL_MS, PCM_STARVE_MS, PcmEvent,
+    PcmSession,
+};
 use std::sync::mpsc::TryRecvError;
 
 impl AppState {
     /// 清掉当前 PCM 会话与播放源登记（换集、离开播放页时调用）。
     pub(crate) fn clear_pcm(&mut self) {
-        self.stop_pcm_session(false);
+        self.stop_pcm_session();
         self.pcm_source = None;
         self.pcm_failed.clear();
         self.pcm_muted = false;
         self.pcm_volume = 1.0;
         self.pcm_rendered = 0;
         self.pcm_stall_at = None;
-        self.pcm_platform_muted = false;
+        self.pcm_starve_at = None;
+        self.pcm_settle_at = None;
+        self.pcm_owned = false;
+        self.pcm_gain = 1.0;
+        self.pcm_gain_at = None;
     }
 
     /// 起播新源后调用：登记直连 http(s) 的点播源并尝试开启会话。
@@ -57,27 +64,34 @@ impl AppState {
         self.pcm_output_playing = false;
     }
 
-    /// 关闭会话；`restore_audio` 为真且会话已接管声音时，把用户音量/静音写回平台播放器。
-    pub(crate) fn stop_pcm_session(&mut self, restore_audio: bool) {
+    /// 关闭会话并把声音还给平台播放器：接管过的增益立刻恢复成用户音量。
+    pub(crate) fn stop_pcm_session(&mut self) {
         let Some(mut session) = self.pcm.take() else {
             return;
         };
-        let ready = session.is_ready();
         session.close();
-        // 只在真把平台播放器静音过之后才写回音量/静音；否则会覆盖用户自己的设置。
-        if restore_audio
-            && ready
-            && self.pcm_platform_muted
-            && let Some(clip) = self.media.as_ref()
-        {
-            clip.set_volume(self.pcm_volume.clamp(0.0, 1.0));
-            clip.set_muted(self.pcm_muted);
+        if self.pcm_owned || self.pcm_gain < 1.0 {
+            self.pcm_owned = false;
+            self.pcm_gain = 1.0;
+            self.apply_platform_gain();
         }
         self.pcm_output_playing = false;
-        self.pcm_platform_muted = false;
         self.pcm_stall_at = None;
+        self.pcm_starve_at = None;
+        self.pcm_settle_at = None;
         self.pcm_rendered = 0;
         self.audio_effect.set_available(false);
+    }
+
+    /// 把用户音量/静音与 PCM 增益写到平台播放器：
+    /// 增益 1.0 时平台全程出声，接管后淡到 0.0（系统静音，只留画面与时间轴）。
+    pub(crate) fn apply_platform_gain(&self) {
+        let Some(clip) = self.media.as_ref() else {
+            return;
+        };
+        let gain = self.pcm_gain.clamp(0.0, 1.0);
+        clip.set_volume((self.pcm_volume * gain).clamp(0.0, 1.0));
+        clip.set_muted(self.pcm_muted || gain <= 0.0);
     }
 
     /// 把当前均衡设置应用到 PCM 输出；音效面板改档后调用。
@@ -119,7 +133,7 @@ impl AppState {
         // 平台播放器失败：停止出声，不自动重试。
         if matches!(state, Some(rune::PlayerState::Failed(_))) {
             if self.pcm.is_some() {
-                self.stop_pcm_session(false);
+                self.stop_pcm_session();
                 dirty = true;
             }
             return dirty;
@@ -127,7 +141,7 @@ impl AppState {
         // 2. 倍速不在 1x：PCM 不做变速，回退平台音频；回到 1x 再自动打开。
         if (rate - 1.0).abs() > 0.01 {
             if self.pcm.is_some() {
-                self.stop_pcm_session(true);
+                self.stop_pcm_session();
                 dirty = true;
             }
             return dirty;
@@ -171,7 +185,11 @@ impl AppState {
             }
             self.pcm_rendered = 0;
             self.pcm_stall_at = None;
-            self.pcm_platform_muted = false;
+            self.pcm_starve_at = None;
+            self.pcm_settle_at = None;
+            self.pcm_owned = false;
+            self.pcm_gain = 1.0;
+            self.pcm_gain_at = None;
             self.apply_pcm_eq();
             self.apply_pcm_output();
             player.output().pause();
@@ -188,7 +206,7 @@ impl AppState {
                 .as_ref()
                 .map(|(url, _)| url.clone())
                 .unwrap_or_default();
-            self.stop_pcm_session(true);
+            self.stop_pcm_session();
             if !url.is_empty() {
                 self.pcm_failed = url;
             }
@@ -221,55 +239,109 @@ impl AppState {
             }
         }
         self.pcm_output_playing = output_playing;
-        // 6. 接管与看门狗：PCM 真的渲染出帧后才静音平台播放器（声音由 PCM 输出）；
-        //    接管后若设备超过 PCM_STALL_MS 一帧不动（输出设备没打开、解码饿死），
-        //    立刻回退平台音频并把这个地址标记失败，避免"有画面没声音"。
-        if let Some(rendered) = self
-            .pcm
-            .as_ref()
-            .and_then(PcmSession::player)
-            .map(|p| p.rendered_frames())
-        {
-            self.pcm_tick(playing, rendered, &mut dirty);
+        // 6. 接管与看门狗：出帧稳定才淡出平台播放器；接管后设备停摆或缓冲空掉就回退。
+        let probe = self.pcm.as_ref().and_then(|session| {
+            let player = session.player()?;
+            let rate = session.sample_rate();
+            let queued_ms = if rate == 0 {
+                0.0
+            } else {
+                player.latency_frames() as f64 * 1000.0 / f64::from(rate)
+            };
+            Some((player.rendered_frames(), queued_ms))
+        });
+        if let Some((rendered, queued_ms)) = probe {
+            let now = now_millis();
+            self.pcm_tick(now, playing, rendered, queued_ms, &mut dirty);
         }
         dirty
     }
 
-    /// PCM 接管与"哑巴接管"看门狗的单步判定（`poll_pcm` 第 6 步，测试可直达）：
+    /// 接管判定 + 交叉淡变 + "没声音"看门狗的单步推进（`poll_pcm` 第 6 步，测试可直达）。
     ///
-    /// - 设备真的渲染出帧（`rendered > 0`）后才静音平台播放器，声音在此之前仍由平台出；
-    /// - 接管后设备超过 [`PCM_STALL_MS`] 一帧不动（设备没打开、解码饿死）就回退平台音频，
-    ///   并把这个地址标记失败，避免"有画面没声音"。
-    pub(crate) fn pcm_tick(&mut self, playing: bool, rendered: u64, dirty: &mut bool) {
-        if playing && rendered > 0 && !self.pcm_platform_muted {
-            if let Some(clip) = self.media.as_ref() {
-                clip.set_muted(true); // 平台只留画面与时间轴
+    /// 用户体验契约是**切换不能有空档**：
+    /// 1. 平台播放器在 PCM 出帧稳定 [`PCM_SETTLE_MS`] 之前一直出声；这段窗口里出帧停顿或
+    ///    缓冲见底就重置计时——用户听到的始终是连续的平台音频，没有"先静一下再出声"。
+    /// 2. 稳定后才把平台音量在 [`PCM_FADE_MS`] 内淡到 0（硬切会在切换点顿一下）。
+    /// 3. 接管后设备停帧超过 [`PCM_STALL_MS`] 或缓冲连续空着 [`PCM_STARVE_MS`]，立刻回退
+    ///    平台音频并标记该地址失败，既不"有画面没声音"，也不反复重开。
+    pub(crate) fn pcm_tick(
+        &mut self,
+        now: i64,
+        playing: bool,
+        rendered: u64,
+        queued_ms: f64,
+        dirty: &mut bool,
+    ) {
+        let dt = self
+            .pcm_gain_at
+            .replace(now)
+            .map_or(0.0, |prev| (now - prev).clamp(0, 200) as f32);
+        // 1. 稳定性：正在出帧且缓冲垫得够深，持续 PCM_SETTLE_MS 才允许接管。
+        if !self.pcm_owned {
+            let stable = playing && rendered > self.pcm_rendered && queued_ms >= PCM_MIN_QUEUED_MS;
+            if stable {
+                let since = *self.pcm_settle_at.get_or_insert(now);
+                if now - since >= PCM_SETTLE_MS {
+                    self.pcm_owned = true;
+                }
+            } else {
+                self.pcm_settle_at = None;
             }
-            self.pcm_platform_muted = true;
+        }
+        // 2. "没声音"判定只在播放态有意义：暂停时不出帧、缓冲空都是正常的。
+        if playing {
+            if queued_ms <= 0.0 {
+                let since = *self.pcm_starve_at.get_or_insert(now);
+                if now - since >= PCM_STARVE_MS {
+                    self.pcm_fallback(&format!("缓冲 {PCM_STARVE_MS} ms 无数据"));
+                    *dirty = true;
+                    return;
+                }
+            } else {
+                self.pcm_starve_at = None;
+            }
+            if rendered != self.pcm_rendered {
+                self.pcm_stall_at = None;
+            } else if self.pcm_owned {
+                let since = *self.pcm_stall_at.get_or_insert(now);
+                if now - since >= PCM_STALL_MS {
+                    self.pcm_fallback(&format!("设备 {PCM_STALL_MS} ms 未出帧"));
+                    *dirty = true;
+                    return;
+                }
+            }
+        } else {
+            self.pcm_starve_at = None;
+            self.pcm_stall_at = None;
+        }
+        self.pcm_rendered = rendered;
+        // 3. 平台音量向目标增益推进（接管 → 0，回退 → 1），每帧至少走一小步。
+        let target = if self.pcm_owned { 0.0 } else { 1.0 };
+        if (self.pcm_gain - target).abs() > f32::EPSILON {
+            // 既跟时间走又限制单帧幅度：大帧间隔（加载卡顿）也不会一下切完。
+            let step = (dt / PCM_FADE_MS as f32).clamp(0.02, 0.12);
+            self.pcm_gain = if self.pcm_gain < target {
+                (self.pcm_gain + step).min(target)
+            } else {
+                (self.pcm_gain - step).max(target)
+            };
+            self.apply_platform_gain();
             *dirty = true;
         }
-        if !(playing && self.pcm_platform_muted) {
-            return;
-        }
-        if rendered != self.pcm_rendered {
-            self.pcm_rendered = rendered;
-            self.pcm_stall_at = None;
-            return;
-        }
-        let since = *self.pcm_stall_at.get_or_insert_with(now_millis);
-        if now_millis() - since <= PCM_STALL_MS {
-            return;
-        }
+    }
+
+    /// 回退平台音频：关会话、记下这个地址失败、把音量立刻还给用户。
+    fn pcm_fallback(&mut self, reason: &str) {
+        self.push_log(format!("pcm: {reason}，回退平台音频"));
         let url = self
             .pcm_source
             .as_ref()
             .map(|(url, _)| url.clone())
             .unwrap_or_default();
-        self.push_log(format!("pcm: 设备 {PCM_STALL_MS} ms 未出帧，回退平台音频"));
-        self.stop_pcm_session(true);
+        self.stop_pcm_session();
         if !url.is_empty() {
             self.pcm_failed = url;
         }
-        *dirty = true;
     }
 }

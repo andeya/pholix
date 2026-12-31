@@ -13253,19 +13253,35 @@ fn pcm_ready_mutes_platform_unlocks_effects_and_voice_subtitle() {
     state.begin_pcm(&url, &std::collections::BTreeMap::new());
     assert!(wait_pcm_ready(&mut state), "PCM 会话应在超时前就绪");
     assert!(state.audio_pcm_available());
-    // 新契约：就绪当帧先不静音平台播放器，等 PCM 真正渲染出帧再接管；否则输出设备
-    // 没声音时会变成"看着在播、其实全哑"（BUG：播放几秒后静音）。
+    // 契约：出帧要稳定 PCM_SETTLE_MS 才接管——太早接管会把"缓冲还没垫满"的空档放给
+    // 用户听（BUG：只有前几秒有声 / 起播断断续续）。
+    let mut dirty = false;
+    let t0 = now_millis();
+    state.pcm_tick(t0, true, 1, 80.0, &mut dirty);
+    assert!(!dirty, "稳定窗口内不改平台音量");
     assert!(
         !state.media.as_ref().unwrap().muted(),
-        "就绪当帧不该静音平台播放器"
+        "稳定窗口内平台播放器照常出声，用户听不到切换"
     );
-    // 骨架没有真实解码帧，直接驱动接管判定：设备渲染出帧才静音平台播放器。
-    let mut dirty = false;
-    state.pcm_tick(true, 1, &mut dirty);
+    state.pcm_tick(t0 + crate::pcm::PCM_SETTLE_MS, true, 2, 80.0, &mut dirty);
+    assert!(state.pcm_owned, "出帧稳定后 PCM 接管");
+    assert!(
+        state.pcm_gain > 0.0 && state.pcm_gain < 1.0,
+        "接管走淡出而不是硬切：切换点不能有顿挫"
+    );
+    let mut t = t0 + crate::pcm::PCM_SETTLE_MS;
+    for rendered in 3..12 {
+        t += 60;
+        state.pcm_tick(t, true, rendered, 80.0, &mut dirty);
+    }
     assert!(dirty);
     assert!(
+        (state.pcm_gain - 0.0).abs() < f32::EPSILON,
+        "淡出应在数个帧内走完，平台播放器完全静音"
+    );
+    assert!(
         state.media.as_ref().unwrap().muted(),
-        "PCM 出帧后平台播放器被系统静音，只剩画面与时间轴"
+        "PCM 接管完成后平台播放器被系统静音，只剩画面与时间轴"
     );
     assert!(!state.player_muted(), "用户视角仍是不静音");
     assert!((state.player_volume() - 0.8).abs() < 1e-6);
@@ -13297,11 +13313,89 @@ fn pcm_ready_mutes_platform_unlocks_effects_and_voice_subtitle() {
         "PCM 就绪后播放页应显示音轨翻译入口"
     );
 
-    rt.state.stop_pcm_session(true);
+    rt.state.stop_pcm_session();
     assert!(!rt.state.audio_pcm_available());
     let clip = rt.state.media.as_ref().unwrap();
     assert!(!clip.muted(), "关闭会话后平台音频恢复出声");
     assert!((clip.volume() - 0.5).abs() < 1e-6, "平台音量恢复为用户意图");
+}
+
+/// 把一次接管跑到"平台完全静音"：稳定窗口 + 淡出，全部用合成时间驱动。
+fn drive_pcm_takeover(state: &mut AppState, dirty: &mut bool) {
+    let t0 = now_millis();
+    state.pcm_tick(t0, true, 1, 80.0, dirty);
+    let mut t = t0 + crate::pcm::PCM_SETTLE_MS;
+    let mut rendered = 2_u64;
+    state.pcm_tick(t, true, rendered, 80.0, dirty);
+    while state.pcm_gain > 0.0 {
+        t += 60;
+        rendered += 1;
+        state.pcm_tick(t, true, rendered, 80.0, dirty);
+    }
+    assert!(state.pcm_owned);
+}
+
+/// 起播不能有音频空档：缓冲/出帧一断就把稳定计时清零，平台播放器全程出声；
+/// 接管后缓冲空掉则立刻回退，且这个地址不再重开 PCM。
+#[test]
+fn pcm_takeover_waits_for_stable_frames_and_never_drops_audio() {
+    let site = pcm_http::Site::start(vec![("/clip.m4a", silence_media_fixture())]);
+    let url = site.url("/clip.m4a");
+    let mut state = AppState {
+        screen: Screen::Player,
+        episode_url: url.clone(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let clip = state.media.as_ref().unwrap();
+    clip.set_muted(false);
+    clip.set_volume(0.7);
+    state.pcm_auto = true;
+    state.begin_pcm(&url, &std::collections::BTreeMap::new());
+    assert!(wait_pcm_ready(&mut state));
+    let mut dirty = false;
+    let t0 = now_millis();
+    // 出帧在涨但缓冲还没垫够：不接管，平台音量原样。
+    state.pcm_tick(t0, true, 1, 10.0, &mut dirty);
+    assert!(!state.pcm_owned);
+    assert!((state.pcm_gain - 1.0).abs() < f32::EPSILON);
+    assert!(!clip_flipped_muted(&state));
+    // 缓冲见底：稳定计时清零，继续由平台出声。
+    state.pcm_tick(t0 + 100, true, 2, 0.0, &mut dirty);
+    assert!(state.pcm_settle_at.is_none(), "缓冲空掉要重置稳定计时");
+    assert!(!clip_flipped_muted(&state));
+    // 恢复稳定：从这一刻重新计时，不足 PCM_SETTLE_MS 仍然不接管。
+    state.pcm_tick(t0 + 200, true, 3, 80.0, &mut dirty);
+    state.pcm_tick(t0 + 400, true, 4, 80.0, &mut dirty);
+    assert!(!state.pcm_owned, "重新计时后还没到稳定窗口");
+
+    // 接管后缓冲连续空掉：立刻回退平台音频，用户重新听到声音。
+    state.pcm_settle_at = None;
+    state.pcm_rendered = 0;
+    drive_pcm_takeover(&mut state, &mut dirty);
+    let now = now_millis();
+    state.pcm_tick(
+        now - crate::pcm::PCM_STARVE_MS - 10,
+        true,
+        20,
+        0.0,
+        &mut dirty,
+    );
+    state.pcm_tick(now, true, 20, 0.0, &mut dirty);
+    assert!(!state.audio_pcm_available(), "缓冲空掉应回退平台音频");
+    assert!(!clip_flipped_muted(&state), "平台播放器重新出声");
+    assert!((state.pcm_gain - 1.0).abs() < f32::EPSILON);
+    assert_eq!(state.pcm_failed, url, "失败的地址不再自动重开 PCM");
+    let clip = state.media.as_ref().unwrap();
+    assert!((clip.volume() - 0.7).abs() < 1e-6, "音量还给用户意图");
+}
+
+/// 平台播放器是否被"系统静音/音量清零"（区别于用户自己的静音意图）。
+fn clip_flipped_muted(state: &AppState) -> bool {
+    state
+        .media
+        .as_ref()
+        .is_some_and(|clip| clip.muted() || clip.volume() <= f32::EPSILON)
 }
 
 /// 接管后设备不再出帧（例如 CoreAudio 流没打开/解码饿死）：看门狗把声音还给平台播放器，
@@ -13322,13 +13416,14 @@ fn pcm_stall_watchdog_returns_audio_to_the_platform_player() {
     state.begin_pcm(&url, &std::collections::BTreeMap::new());
     assert!(wait_pcm_ready(&mut state));
     let mut dirty = false;
-    state.pcm_tick(true, 1, &mut dirty);
+    drive_pcm_takeover(&mut state, &mut dirty);
     assert!(state.audio_pcm_available());
     assert!(state.media.as_ref().unwrap().muted(), "先接管平台静音");
     // 设备帧数不再增长，且已超过看门狗阈值。
-    state.pcm_stall_at = Some(now_millis() - crate::pcm::PCM_STALL_MS - 500);
+    let now = now_millis();
+    state.pcm_stall_at = Some(now - crate::pcm::PCM_STALL_MS - 500);
     state.pcm_rendered = 1;
-    state.pcm_tick(true, 1, &mut dirty);
+    state.pcm_tick(now, true, 1, 80.0, &mut dirty);
     assert!(!state.audio_pcm_available(), "看门狗应关闭 PCM 会话");
     assert!(!state.media.as_ref().unwrap().muted(), "平台播放器恢复出声");
     assert!(dirty, "回退后要重绘（音效入口收起）");
@@ -13394,7 +13489,7 @@ fn pcm_session_stops_off_normal_rate_and_restarts_at_one_x() {
     state.poll_pcm();
     assert!(state.pcm.is_some(), "回到 1x 应重开会话");
     assert!(wait_pcm_ready(&mut state));
-    state.stop_pcm_session(true);
+    state.stop_pcm_session();
 }
 
 #[test]

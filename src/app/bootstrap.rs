@@ -142,7 +142,15 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             pcm_stall_at: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_platform_muted: false,
+            pcm_starve_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_settle_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_owned: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_gain: 1.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_gain_at: None,
             #[cfg(not(target_arch = "wasm32"))]
             pcm_auto: !cfg!(test),
             #[cfg(not(target_arch = "wasm32"))]

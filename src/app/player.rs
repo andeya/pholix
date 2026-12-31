@@ -1364,6 +1364,8 @@ impl AppState {
         if self.pcm_ready() {
             self.pcm_muted = muted;
             self.apply_pcm_output();
+            // 接管前的稳定窗口里平台播放器仍在出声，用户操作要立刻生效。
+            self.apply_platform_gain();
             return true;
         }
         if let Some(clip) = self.media.as_ref() {
@@ -1384,6 +1386,7 @@ impl AppState {
                 self.pcm_muted = false;
             }
             self.apply_pcm_output();
+            self.apply_platform_gain();
             return true;
         }
         let Some(clip) = self.media.as_ref() else {
