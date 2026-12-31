@@ -453,7 +453,6 @@ fn nav_active(screen: Screen) -> Option<pholix_ui::NavTarget> {
         Screen::Me
         | Screen::Sources
         | Screen::Settings
-        | Screen::AudioEffect
         | Screen::VoiceSubtitle
         | Screen::Keys
         | Screen::SubtitleServices
@@ -473,7 +472,6 @@ fn shell_visible(state: &AppState) -> bool {
             state.screen,
             Screen::Player
                 | Screen::Picker
-                | Screen::AudioEffect
                 | Screen::VoiceSubtitle
                 | Screen::Dialog
                 | Screen::Web
@@ -543,7 +541,6 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
         | Screen::Epg => catalog_view(state, &theme),
         Screen::History | Screen::Favorites | Screen::Search => library_view(state, &theme),
         Screen::Settings
-        | Screen::AudioEffect
         | Screen::VoiceSubtitle
         | Screen::Keys
         | Screen::SubtitleServices
@@ -793,7 +790,6 @@ fn settings_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 )
             }
         }
-        Screen::AudioEffect => state.audio_effect.view(&state.settings, theme),
         Screen::VoiceSubtitle => voice_view(state, theme),
         Screen::License => license_view(theme),
         Screen::Keys => state.keys.as_ref().map_or_else(
@@ -2370,19 +2366,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                     pholix_ui::Tap::PlayerAudioTrack,
                 ));
             }
-            picture_controls = picture_controls
-                .child(player_chip(
-                    pholix_ui::t!("player.audio_effect"),
-                    "player-audio-effect",
-                    &theme,
-                    pholix_ui::Tap::PlayerAudioEffect,
-                ))
-                .child(player_chip(
-                    pholix_ui::t!("player.share"),
-                    "player-share",
-                    &theme,
-                    pholix_ui::Tap::PlayerShare,
-                ));
+            picture_controls = picture_controls.child(player_chip(
+                pholix_ui::t!("player.share"),
+                "player-share",
+                &theme,
+                pholix_ui::Tap::PlayerShare,
+            ));
             if compact {
                 picture_controls = picture_controls.child(player_chip(
                     if muted {
@@ -2415,15 +2404,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                     )
                     .child(player_volume_control(muted, state.output_volume(), 200.0)),
             );
-            // 音轨翻译要等自解码 PCM 接进播放页后才出声；那之前不放一个点了没反应的入口。
-            if state.audio_pcm_available() {
-                picture_controls = picture_controls.child(player_chip(
-                    pholix_ui::t!("player.voice_subtitle"),
-                    "player-voice-subtitle",
-                    &theme,
-                    pholix_ui::Tap::PlayerVoiceSubtitle,
-                ));
-            }
+            picture_controls = picture_controls.child(player_chip(
+                pholix_ui::t!("player.voice_subtitle"),
+                "player-voice-subtitle",
+                &theme,
+                pholix_ui::Tap::PlayerVoiceSubtitle,
+            ));
         }
         let subtitle_controls = row()
             .key("player-subtitle-controls")

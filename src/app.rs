@@ -32,7 +32,6 @@ mod media_session;
 mod nav;
 mod open_url;
 #[cfg(not(target_arch = "wasm32"))]
-mod pcm;
 mod playback;
 mod player;
 mod player_remote;
@@ -299,8 +298,6 @@ pub(crate) enum Screen {
     Player,
     /// 播放页的线路/选集浮层；媒体继续播放。
     Picker,
-    /// 播放页的「音效」面板。
-    AudioEffect,
     /// 播放页的「音轨翻译」面板（音频分支）。
     VoiceSubtitle,
     /// 播放页的弹幕库手动搜索；媒体继续播放。
@@ -317,7 +314,6 @@ impl Screen {
         matches!(
             self,
             Screen::Picker
-                | Screen::AudioEffect
                 | Screen::VoiceSubtitle
                 | Screen::DanmakuSearch
                 | Screen::Keys
@@ -340,7 +336,6 @@ impl Screen {
             Screen::Epg => Screen::Live,
             Screen::Cast | Screen::Update | Screen::License => Screen::Settings,
             Screen::Picker
-            | Screen::AudioEffect
             | Screen::VoiceSubtitle
             | Screen::DanmakuSearch => Screen::Player,
             Screen::Keys | Screen::SubtitleServices | Screen::TranslationServices => {
@@ -511,8 +506,6 @@ pub struct AppState {
     /// 供网页遥控 `/log/info` 查看的最近日志；越旧越靠前，最多 [`LOG_CAPACITY`] 条。
     logs: std::collections::VecDeque<String>,
     player_title: String,
-    /// 播放页「音效」面板（仅自解码 PCM 播放时可用）。
-    audio_effect: pholix_feature_settings::audio::AudioEffectPanel,
     /// 播放页「音轨翻译」：目标语言、任务状态与产出的字幕行。
     voice: VoiceSubtitle,
     /// Episode name when it differs from the film title.
@@ -569,53 +562,6 @@ pub struct AppState {
     now_playing: Option<media_session::NowPlaying>,
     /// 上次同步系统媒体会话的时间（秒）。
     now_playing_at: f64,
-    /// 自解码 PCM 会话（音效与音轨翻译的出声路径）；平台播放器保留画面并被静音。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm: Option<crate::pcm::PcmSession>,
-    /// 当前可自解码的播放源（地址 + 请求头）；直播、非 http(s) 时为 `None`。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_source: Option<(String, std::collections::BTreeMap<String, String>)>,
-    /// 已失败过的播放源地址：同一地址不自动重试，避免失败循环。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_failed: String,
-    /// PCM 接管声音期间的用户静音意图（平台播放器被系统静音）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_muted: bool,
-    /// PCM 接管声音期间的用户音量意图（0..1）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_volume: f32,
-    /// 是否已调用 PCM 输出的 `play()`，避免每帧重复起停。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_output_playing: bool,
-    /// 设备已渲染的 PCM 帧数采样与停住起点：`play()` 后一直不出声就回退平台音频。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_rendered: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_stall_at: Option<i64>,
-    /// 缓冲连续空着的起点（`None` 表示有数据）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_starve_at: Option<i64>,
-    /// 出帧开始稳定的时刻；中途停顿或缓冲见底就清零（接管判定用）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_settle_at: Option<i64>,
-    /// PCM 是否已接管声音（平台播放器增益淡到 0 之后才置真）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_owned: bool,
-    /// 平台播放器当前增益：1.0 全程由平台出声，0.0 已完全交给 PCM。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_gain: f32,
-    /// 上一次推进增益的时刻（算跨帧步长）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_gain_at: Option<i64>,
-    /// 上一次采到的画面时间（判定回退/重播与大跳）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_video_pos: f64,
-    /// 画面开始"真正在走"的位置；够 `PCM_VIDEO_START_MS` 才允许 PCM 出声。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_video_from: Option<f64>,
-    /// 是否自动开启自解码 PCM 会话（单元测试默认关闭，避免真实网络请求）。
-    #[cfg(not(target_arch = "wasm32"))]
-    pcm_auto: bool,
     /// 已下载好的当前封面字节（Apple/Android 媒体会话不抓远程 URL）。
     #[cfg(not(target_arch = "wasm32"))]
     session_artwork: Option<media_session::ArtworkBytes>,

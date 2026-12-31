@@ -126,37 +126,20 @@ impl AppState {
             now_playing: None,
             now_playing_at: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_source: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_failed: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_muted: false,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_volume: 1.0,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_output_playing: false,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_rendered: 0,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_stall_at: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_starve_at: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_settle_at: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_owned: false,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_gain: 1.0,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_gain_at: None,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_video_pos: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
-            pcm_video_from: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            pcm_auto: !cfg!(test),
             #[cfg(not(target_arch = "wasm32"))]
             session_artwork: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -243,7 +226,6 @@ impl AppState {
             search_words_rx: None,
             search_word_query: None,
             settings: SettingsState::new(prefs),
-            audio_effect: pholix_feature_settings::audio::AudioEffectPanel::new(),
             voice: VoiceSubtitle::new(),
             plugins: None,
             keys: None,

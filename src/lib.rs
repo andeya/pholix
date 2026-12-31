@@ -21,8 +21,6 @@ pub const DEV_TOOLS: bool = pholix_dev_tools::ENABLED;
     any(target_os = "macos", target_os = "linux", target_os = "windows")
 )))]
 pub const DEV_TOOLS: bool = false;
-#[cfg(not(target_arch = "wasm32"))]
-mod pcm;
 mod report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod speech;

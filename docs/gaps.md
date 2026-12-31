@@ -10,27 +10,13 @@
 
 ### 现状与卡点
 
-- `rune::Player`（平台解码）**不暴露 PCM 抽样点**，但自解码 PCM 已接入播放页，音效与音轨
-  翻译有了可听闭环：
-  - `src/pcm.rs`：后台会话（`PcmSession` / `PcmControl`）从播放地址取流——直连走 HTTP Range
-    （服务器不支持 Range 时退化为从头流式；`pholix-decode::stream::StreamDecoder` 增量解码，
-    可定位容器用 symphonia `seek` 跳转）；HLS 按 `EXTINF` 累计时长选段、逐段
-    `decode_media`（TS/ADTS/fMP4）；按首块实际采样率/声道打开 `PcmPlayer`。
-  - `src/app/pcm.rs`：起播登记 http(s) 点播源并起会话；就绪后系统静音平台 `Player`
-    （画面/时间轴不变），用户音量与静音由 `AppState::{player_volume,player_muted}` 持有并
-    同步到 PCM 输出（`set_volume`/`set_muted`、`set_eq`）；每帧同步进度/播放态，进度偏差
-    >500 ms 重定位解码器；倍速 ≠1x 时停会话并回退平台音频、回到 1x 自动重开；取流/解码/
-    开输出失败按源记一次失败并回退平台音频（不循环重试）；离开播放页/换集关闭会话。
-  - `audio_pcm_available()` 改读 PCM 会话是否就绪：音效面板（`audio_effect_step` 改设置后
-    重建 `EqChain` 并 `set_eq`）与播放页/遥控菜单的「音轨翻译」入口随就绪开放。
+- `rune::Player`（平台解码）**不暴露 PCM 抽样点**。声音统一由平台播放器输出（与画面共用
+  一个时钟，音画同步由 Rune 保证）；pholix 自己解码 PCM 只用于音轨翻译的识别输入：
 - 自解码链路（纯 Rust）：
   - 解码：`crates/pholix-decode` 负责「容器/码流 → PCM」（symphonia AAC + ISO-MP4、裸 ADTS、
     MP3、MPEG-TS 解复用）；HLS 主/媒体列表解析支持独立音轨（`EXT-X-MEDIA TYPE=AUDIO`
     优先 `DEFAULT=YES`）与 `EXT-X-MAP` 初始化段，加密/字节范围按不支持拒绝。
     MP3 解码器随 `mp3` 特性注册，但仓库内没有真实 MP3 素材，解码路径未实测。
-  - 宿主输出：`crates/pholix-platform/src/audio.rs` 的 `PcmPlayer` / `PcmSink`
-    （`AudioOutputSpec::on_render` 拉模式 + `pholix_audio::EqChain`，250 ms 环形缓冲，
-    `open_silent` 供无设备与 CI 使用）已可独立测试；**尚未接入播放页**。
   - 语音链路：`src/speech.rs` 提供 `resolve`（直连或 HLS 主/媒体列表展开）、
     `speech_windows`（解码 → 16 kHz 单声道 → 分窗）、`translate`（实时协议整轨翻译）与
     `silence_gaps`；回环站点测试覆盖直连、主列表展开、媒体列表直用、404、加密列表、
@@ -46,8 +32,7 @@
   不写入 `sub_tracks`、不落盘；不是随播放进度边播边出的流式转写。
 - 仍缺：
   1. AC-3/E-AC-3 与 DRM 无解码器（上游无解码器）；
-  2. 自解码 PCM 未覆盖场景：直播（走平台播放器）、非 1x 倍速（回退平台音频、无音效）、
-     直连 MPEG-TS（增量解码不认 TS；HLS `.ts` 分段仍走 `decode_media` 解复用）；
+  2. 直连 MPEG-TS 音轨无法增量解码（HLS `.ts` 分段仍走 `decode_media` 解复用）；
   3. 「音轨翻译」仍是整轨后台任务，不是随播放时钟边播边出的流式转写；
   4. 带真实 key 的真机手测（转写/翻译链路）与真机试听验收。
 
@@ -71,15 +56,6 @@
    - 现状：整轨翻译完成后产出 `Caption` 时间行，`voice.caption_at(clip.time())` 在字幕层覆盖
      显示，不写 `sub_tracks`、不落盘；`realtime_config` 按翻译服务优先级选路。
    - 若要真正「边播边出」，还需把 `speech::translate` 改成按播放时钟流式送帧。
-4. **PCM 播放接线（已落地）**：
-   - `src/pcm.rs` + `src/app/pcm.rs`：后台会话解码直连流（HTTP Range + `StreamDecoder`）或 HLS
-     分段（`EXTINF` 时长定位）→ `PcmPlayer` 出声；平台 `Player` 静音保留画面与时间轴。
-     进度/暂停/跳转（偏差 >500 ms 重定位）、音量/静音与均衡链同步；失败与倍速 ≠1x 回退
-     平台音频；`audio_pcm_available()` 读会话就绪状态。
-   - 覆盖：`pholix-decode` 的 `stream` 增量解码（含 seek 测试）与 `hls` `EXTINF` 时长测试；
-     `pcm` 模块 6 项（Range 定位/忽略 Range 退化、直连解码与跳转、HLS 选段、会话就绪/失败）；
-     app 侧 4 项（接管静音与面板解锁、失败回退不重试、倍速回退与恢复、直播/本地源跳过）。
-   - 仍未做：按播放时钟边播边出的流式转写（见上「仍缺」第 3 条）。
 
 ## 2. 系统级集成（后台播放、媒体会话、Android Auto、多音轨、DRM）
 

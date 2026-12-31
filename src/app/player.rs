@@ -269,8 +269,6 @@ impl AppState {
             old.pause();
         }
         self.media_playback = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        self.clear_pcm();
         self.error = None;
         self.apply_playback_metadata(None);
         self.player_from_live = false;
@@ -458,8 +456,6 @@ impl AppState {
             old.pause();
         }
         self.media_playback = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        self.clear_pcm();
         clip.set_muted(false);
         // 系统媒体音量平台把播放器增益固定在 1.0，音量手势直接改系统媒体音量。
         let gain = if pholix_platform::system::volume_supported() {
@@ -523,8 +519,6 @@ impl AppState {
             && self.history_db.is_favorite(&self.history_key);
         self.media = Some(clip);
         self.media_playback = playback;
-        #[cfg(not(target_arch = "wasm32"))]
-        self.begin_pcm(source, header);
         self.error = None;
         self.prepare_silence_scan();
     }
@@ -1282,20 +1276,12 @@ impl AppState {
         self.persist_play_prefs();
         true
     }
-    /// 用户视角的静音状态；自解码 PCM 接管声音后由它保存用户意图。
+    /// 用户视角的静音状态。
     pub(crate) fn player_muted(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pcm_ready() {
-            return self.pcm_muted;
-        }
         self.media.as_ref().is_some_and(rune::Player::muted)
     }
     /// 用户视角的播放器增益（0..1）；没有播放器时为 1.0。
     pub(crate) fn player_volume(&self) -> f32 {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pcm_ready() {
-            return self.pcm_volume;
-        }
         self.media.as_ref().map_or(1.0, rune::Player::volume)
     }
     /// 刷新缓存的系统媒体音量（起播与手势起手时调用；非 Android 平台为空操作）。
@@ -1360,14 +1346,6 @@ impl AppState {
         if self.media.is_none() {
             return false;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pcm_ready() {
-            self.pcm_muted = muted;
-            self.apply_pcm_output();
-            // 接管前的稳定窗口里平台播放器仍在出声，用户操作要立刻生效。
-            self.apply_platform_gain();
-            return true;
-        }
         if let Some(clip) = self.media.as_ref() {
             clip.set_muted(muted);
         }
@@ -1379,16 +1357,6 @@ impl AppState {
             return false;
         }
         let volume = volume.clamp(0.0, 1.0);
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pcm_ready() {
-            self.pcm_volume = volume;
-            if unmute && self.pcm_muted && volume > 0.0 {
-                self.pcm_muted = false;
-            }
-            self.apply_pcm_output();
-            self.apply_platform_gain();
-            return true;
-        }
         let Some(clip) = self.media.as_ref() else {
             return false;
         };

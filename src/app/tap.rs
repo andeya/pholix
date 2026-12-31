@@ -44,7 +44,6 @@ impl AppState {
             | Screen::Picker
             | Screen::Live
             | Screen::Epg
-            | Screen::AudioEffect
             | Screen::VoiceSubtitle => self.activate_playback(),
             Screen::Settings
             | Screen::SubtitleServices
@@ -102,7 +101,7 @@ impl AppState {
             Screen::Live => self.play_channel(),
             Screen::Epg => self.play_epg_selected(),
             Screen::VoiceSubtitle => self.voice_toggle(),
-            _ => self.audio_effect_step(1),
+            _ => false,
         }
     }
     pub(crate) fn activate_services(&mut self) -> bool {
@@ -184,7 +183,7 @@ impl AppState {
         }
         match self.screen {
             Screen::Home | Screen::Browse | Screen::List | Screen::Detail => self.tap_catalog(tap),
-            Screen::Player | Screen::Picker | Screen::AudioEffect => self.tap_playback(tap),
+            Screen::Player | Screen::Picker => self.tap_playback(tap),
             Screen::Live | Screen::Epg => self.tap_guide(tap),
             Screen::Search | Screen::DanmakuSearch => self.tap_find(tap),
             Screen::Me => match tap {
@@ -289,7 +288,6 @@ impl AppState {
     pub(crate) fn tap_playback(&mut self, tap: pholix_ui::Tap) -> bool {
         match self.screen {
             Screen::Picker => self.tap_picker(tap),
-            Screen::AudioEffect => self.tap_audio_effect(tap),
             _ => self.tap_player(tap),
         }
     }
@@ -396,7 +394,6 @@ impl AppState {
         match tap {
             pholix_ui::Tap::PlayerScale => self.cycle_scale(),
             pholix_ui::Tap::PlayerAudioTrack => self.cycle_audio_track(),
-            pholix_ui::Tap::PlayerAudioEffect => self.open_audio_effect(),
             pholix_ui::Tap::PlayerVoiceSubtitle => self.open_voice_subtitle(),
             pholix_ui::Tap::VoiceToggle => self.voice_toggle(),
             pholix_ui::Tap::VoiceLanguage => self.voice.cycle_language(1),
@@ -512,14 +509,6 @@ impl AppState {
             _ => return false,
         }
         self.play_selected()
-    }
-    pub(crate) fn tap_audio_effect(&mut self, tap: pholix_ui::Tap) -> bool {
-        match tap {
-            pholix_ui::Tap::AudioEffectRow(index) => {
-                self.audio_effect.select(index, &self.settings) && self.audio_effect_step(1)
-            }
-            _ => false,
-        }
     }
     pub(crate) fn tap_guide(&mut self, tap: pholix_ui::Tap) -> bool {
         match self.screen {

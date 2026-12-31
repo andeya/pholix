@@ -31,7 +31,7 @@ impl AppState {
     pub(crate) fn enter_player(&mut self) {
         let from_player_layer = matches!(
             self.screen,
-            Screen::Picker | Screen::AudioEffect | Screen::VoiceSubtitle | Screen::DanmakuSearch
+            Screen::Picker | Screen::VoiceSubtitle | Screen::DanmakuSearch
         );
         if self.screen != Screen::Player && !from_player_layer {
             self.nav.push(self.screen);
@@ -201,8 +201,6 @@ impl AppState {
                 if self.screen == Screen::Player && self.player_returns_to_detail() {
                     self.finish_player_for_detail();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                self.clear_pcm();
                 if let Some(clip) = self.media.take() {
                     clip.pause();
                 }

@@ -215,18 +215,10 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
             ));
         }
         items.push(PlayerRemoteItem::new(
-            pholix_ui::t!("player.audio_effect").to_owned(),
-            pholix_ui::Tap::PlayerAudioEffect,
+            pholix_ui::t!("player.voice_subtitle").to_owned(),
+            pholix_ui::Tap::PlayerVoiceSubtitle,
             PlayerRemoteGroup::Picture,
         ));
-        // 音轨翻译与「更多设置」面板同一口径：PCM 出声能力可用时才给入口。
-        if state.audio_pcm_available() {
-            items.push(PlayerRemoteItem::new(
-                pholix_ui::t!("player.voice_subtitle").to_owned(),
-                pholix_ui::Tap::PlayerVoiceSubtitle,
-                PlayerRemoteGroup::Picture,
-            ));
-        }
         items.push(PlayerRemoteItem::new(
             pholix_ui::t!("player.share").to_owned(),
             pholix_ui::Tap::PlayerShare,
@@ -412,7 +404,6 @@ mod tests {
             pholix_ui::Tap::PlayerSlower,
             pholix_ui::Tap::PlayerFaster,
             pholix_ui::Tap::PlayerScale,
-            pholix_ui::Tap::PlayerAudioEffect,
             pholix_ui::Tap::PlayerShare,
             pholix_ui::Tap::PlayerOpening,
             pholix_ui::Tap::PlayerEnding,
