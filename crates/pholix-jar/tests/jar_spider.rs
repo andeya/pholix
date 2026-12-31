@@ -508,3 +508,74 @@ fn real_community_jar_loads_and_answers_home() {
         spider.player_content("main", "play/demo-01/1/main", &[]),
     );
 }
+
+/// 真实社区 JAR 单站点探针（开发用，不进默认 CI）。
+///
+/// `PHOLIX_JAR_PROBE=<jar 路径>|<csp_类名>|<ext 原文>`：加载后依次跑 home → 分类 → 详情 → 播放，
+/// 每一步打印结果长度或错误，便于对着一个 jar 迭代宿主垫片。
+#[test]
+#[ignore = "需要本地 jar 文件：PHOLIX_JAR_PROBE=<jar>|<api>|<ext>"]
+fn probe_real_jar() {
+    let Ok(spec) = std::env::var("PHOLIX_JAR_PROBE") else {
+        eprintln!("跳过：未设置 PHOLIX_JAR_PROBE");
+        return;
+    };
+    let mut parts = spec.splitn(3, '|');
+    let path = parts.next().unwrap_or_default();
+    let api = parts.next().unwrap_or_default().to_owned();
+    let ext = parts.next().unwrap_or_default().to_owned();
+    let jar = std::fs::read(path).expect("read jar");
+    eprintln!("classes: {:?}", pholix_jar::spider_classes(&jar));
+    let mut spider = match JarSpider::spawn(
+        &jar,
+        JarSpiderOptions {
+            api: api.clone(),
+            class: None,
+            init: (!ext.is_empty()).then_some(ext),
+        },
+    ) {
+        Ok(spider) => spider,
+        Err(error) => {
+            eprintln!("SPAWN FAIL {error}");
+            return;
+        }
+    };
+    let home = spider.home_content(true);
+    report("home", &home);
+    let tid = home.as_ref().ok().and_then(|text| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .and_then(|value| value["class"][0]["type_id"].as_str().map(str::to_owned))
+            .or_else(|| Some("1".to_owned()))
+    });
+    let mut vid = None;
+    if let Some(tid) = tid {
+        let category = spider.category_content(&tid, "1", true, &BTreeMap::new());
+        vid = category.as_ref().ok().and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .and_then(|value| value["list"][0]["vod_id"].as_str().map(str::to_owned))
+        });
+        report("category", &category);
+    }
+    if let Some(id) = vid.clone().or_else(|| Some("1".to_owned())) {
+        let detail = spider.detail_content(&[id]);
+        report("detail", &detail);
+    }
+    let play = spider.player_content("", "https://example.com/a.m3u8", &[]);
+    report("play", &play);
+}
+
+fn report(stage: &str, result: &Result<String, pholix_spider::SpiderError>) {
+    match result {
+        Ok(text) => eprintln!(
+            "{stage}: ok {} bytes | {}",
+            text.len(),
+            text.chars()
+                .take(160)
+                .collect::<String>()
+                .replace('\n', " ")
+        ),
+        Err(error) => eprintln!("{stage}: FAIL {error}"),
+    }
+}

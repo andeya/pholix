@@ -11,9 +11,15 @@ pub use classes::{ClassInfo, JarError, spider_classes};
 #[cfg(not(target_arch = "wasm32"))]
 mod annotations;
 #[cfg(not(target_arch = "wasm32"))]
+mod auto_stubs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod dex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod host_android;
+#[cfg(not(target_arch = "wasm32"))]
+mod host_java;
 #[cfg(not(target_arch = "wasm32"))]
 mod regex_cache;
 

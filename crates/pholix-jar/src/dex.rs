@@ -190,6 +190,9 @@ fn run(
         host::STRING_NATIVES,
         host::FUNCTIONAL_NATIVES,
         host::CATVOD_NET_NATIVES,
+        crate::host_android::ANDROID_CONTEXT_NATIVES,
+        crate::host_java::JAVA_NATIVES,
+        crate::host_java::EXCEPTION_NATIVES,
     ];
     if let Err(error) = ctx.register_natives(&tables) {
         let _ = ready.send(Err(format!("Java 宿主原生表注册失败：{error}")));
@@ -197,6 +200,11 @@ fn run(
     }
     if let Err(message) = link_host_classes(&mut ctx) {
         let _ = ready.send(Err(message));
+        return;
+    }
+    // 兜底 stub 在显式宿主类链接之后登记：已声明的字段/方法不会被重复补位。
+    if let Err(error) = crate::auto_stubs::register(ctx.vm()) {
+        let _ = ready.send(Err(format!("Java 宿主兜底 stub 注册失败：{error}")));
         return;
     }
     let started = start_instance(&mut ctx, class, init.as_deref());
@@ -356,7 +364,9 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
     link_type_token(ctx)?;
     link_collections_fields(ctx)?;
     link_net_result_fields(ctx)?;
-    link_util_fields(ctx)
+    link_util_fields(ctx)?;
+    crate::host_android::link(ctx)?;
+    crate::host_java::link(ctx)
 }
 
 /// Gson `TypeToken` 实例同时充当 `java.lang.reflect.Type`（`getType()` 直接返回自身），
