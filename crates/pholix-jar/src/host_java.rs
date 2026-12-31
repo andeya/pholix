@@ -407,6 +407,9 @@ pub static JAVA_NATIVES: &[NativeEntry] = &[
     entry("Ljava/io/Reader;", "skip", "(J)J", true, string_reader_skip),
     entry("Ljava/io/Reader;", "close", "()V", true, null),
     entry("Ljava/io/Reader;", "ready", "()Z", true, one),
+    entry("Ljava/io/Reader;", "markSupported", "()Z", true, zero),
+    entry("Ljava/io/Reader;", "mark", "(I)V", true, null),
+    entry("Ljava/io/Reader;", "reset", "()V", true, null),
     entry(
         "Ljava/lang/Character;",
         "forDigit",
@@ -877,6 +880,7 @@ static SUPERCLASSES: &[(&str, &str)] = &[
         "Ljava/util/concurrent/ExecutorService;",
     ),
     ("Ljava/net/HttpURLConnection;", "Ljava/net/URLConnection;"),
+    ("Ljava/io/StringReader;", "Ljava/io/Reader;"),
 ];
 
 /// `TimeUnit` 枚举常量 → 1 单位等于多少纳秒。
@@ -1207,7 +1211,7 @@ fn byte_array_output_stream_init(vm: &mut Vm, args: &[JValue]) -> Res {
         .map_err(NatErr::Fatal)
 }
 
-fn character_for_digit(_vm: &mut Vm, args: &[JValue]) -> Res {
+fn character_for_digit(_vm_vm: &mut Vm, args: &[JValue]) -> Res {
     let digit = match args.first() {
         Some(JValue::Int(value)) => *value,
         _ => -1,
@@ -1534,7 +1538,6 @@ fn url_open_connection(vm: &mut Vm, args: &[JValue]) -> Res {
         vec![(url_key, url_value), (headers_key, headers)],
     )
 }
-
 fn url_open_stream(vm: &mut Vm, args: &[JValue]) -> Res {
     let connection = url_open_connection(vm, args)?;
     connection_input_stream(vm, &[connection])

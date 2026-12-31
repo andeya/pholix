@@ -227,7 +227,13 @@ fn run(
                 fallback,
                 reply,
             } => {
-                let result = call_method(&mut ctx, instance, name, sig, &args, fallback);
+                // dexvm 在空引用上会 panic；一次插件调用崩溃只回报错误，不让工作线程死掉。
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    call_method(&mut ctx, instance, name, sig, &args, fallback)
+                }))
+                .unwrap_or_else(|panic| {
+                    Err(format!("Java 插件执行时崩溃：{}", panic_message(&panic)))
+                });
                 let _ = reply.send(result);
             }
             Job::Stop => break,
@@ -345,6 +351,18 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
     let iterable = vm
         .ensure_class_by_desc("Ljava/lang/Iterable;")
         .map_err(|error| format!("Iterable 宿主类加载失败：{error}"))?;
+    // 插件常把 `JsonObject`/`JsonArray` 当 `Map`/`List` 用（`checkcast`、`asMap`）。
+    let map = vm
+        .ensure_class_by_desc("Ljava/util/Map;")
+        .map_err(|error| format!("Map 宿主接口加载失败：{error}"))?;
+    let list = vm
+        .ensure_class_by_desc("Ljava/util/List;")
+        .map_err(|error| format!("List 宿主接口加载失败：{error}"))?;
+    // dexvm 的 `LinkedHashMap`/`ArrayList` 原生方法按接收者类分派，JsonObject 作为接口挂在它们
+    // 下面只为通过 `checkcast`；方法解析仍先命中 JsonObject 自己的实现。
+    let linked_map = vm
+        .ensure_class_by_desc("Ljava/util/LinkedHashMap;")
+        .map_err(|error| format!("LinkedHashMap 宿主类加载失败：{error}"))?;
     for desc in [
         "Lcom/google/gson/JsonObject;",
         "Lcom/google/gson/JsonArray;",
@@ -357,8 +375,16 @@ fn link_host_classes(ctx: &mut Context) -> Result<(), String> {
             return Err(format!("Gson 宿主类索引无效：{desc}"));
         };
         entry.superclass = Some(element);
-        if desc == "Lcom/google/gson/JsonArray;" {
-            entry.interfaces.push(iterable);
+        match desc {
+            "Lcom/google/gson/JsonObject;" => {
+                entry.interfaces.push(map);
+                entry.interfaces.push(linked_map);
+            }
+            "Lcom/google/gson/JsonArray;" => {
+                entry.interfaces.push(iterable);
+                entry.interfaces.push(list);
+            }
+            _ => {}
         }
     }
     link_type_token(ctx)?;
@@ -507,7 +533,15 @@ fn link_interface_stubs(ctx: &mut Context) -> Result<(), String> {
 /// 把 dexvm 的未捕获异常还原成 `类名: 消息`，而不是笼统的 `uncaught java exception`。
 fn describe_error(ctx: &mut Context, error: &dexvm::vm::error::JvmError) -> String {
     let dexvm::vm::error::JvmError::Uncaught(id) = error else {
-        return error.to_string();
+        let text = error.to_string();
+        // 加固 JAR 把真实爬虫类放在 `.so` 里、靠 native `getSpider` 解密装载；没有 Android 运行时无法执行。
+        if text.contains("has no JNI bridge") {
+            return "该 JAR 使用原生加固（依赖 .so），当前运行时不支持".to_owned();
+        }
+        if text.contains("not a dex file (bad magic)") {
+            return "该 JAR 的 DEX 已加密，当前运行时不支持".to_owned();
+        }
+        return text;
     };
     let vm = ctx.vm();
     let object = vm.arena.objects.get(*id as usize);
@@ -523,6 +557,17 @@ fn describe_error(ctx: &mut Context, error: &dexvm::vm::error::JvmError) -> Stri
         Some(message) if !message.is_empty() => format!("{class_name}: {message}"),
         _ => format!("未捕获异常 {class_name}"),
     }
+}
+
+/// 把 `panic!` 的载荷还原成一行文本。
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = panic.downcast_ref::<&str>() {
+        return (*text).to_owned();
+    }
+    if let Some(text) = panic.downcast_ref::<String>() {
+        return text.clone();
+    }
+    "未知原因".to_owned()
 }
 
 fn java_class_name(descriptor: &str) -> String {

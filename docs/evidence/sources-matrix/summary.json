@@ -186,7 +186,7 @@
     },
     {
       "source": "https://0.12yue.de5.net/tvbox/%E8%82%A5%E7%8C%AB.json",
-      "verdict": "fail",
+      "verdict": "partial",
       "shape": "json",
       "config": "vod",
       "fields": {
@@ -1049,7 +1049,7 @@
     },
     {
       "source": "https://0.12yue.de5.net/tvbox/%E6%BD%87%E6%B4%92.json",
-      "verdict": "partial",
+      "verdict": "pass",
       "shape": "json",
       "config": "vod",
       "fields": {
@@ -1599,7 +1599,7 @@
     },
     {
       "source": "http://xhztv.top/xhz",
-      "verdict": "partial",
+      "verdict": "pass",
       "shape": "json",
       "config": "vod",
       "fields": {
@@ -1657,7 +1657,7 @@
     },
     {
       "source": "https://0.12yue.de5.net/tvbox/%E8%81%9A%E7%8E%A9.json",
-      "verdict": "partial",
+      "verdict": "pass",
       "shape": "json",
       "config": "vod",
       "fields": {

@@ -96,6 +96,37 @@ pub fn register(vm: &mut Vm) -> Result<(), String> {
         }
     }
     let mut seen: HashSet<(u32, u32, u32)> = HashSet::new();
+    // 只被 `new-instance`/`checkcast` 引用、没有方法和字段引用的类型也要能加载。
+    let mut types: Vec<String> = Vec::new();
+    for dex in &vm.dexes {
+        for ty in &dex.types {
+            let desc = dex
+                .strings
+                .get(*ty as usize)
+                .map(|s| s.as_ref().to_owned())
+                .unwrap_or_default();
+            if desc.starts_with('L')
+                && desc.ends_with(';')
+                && !defined.contains(desc.as_str())
+                && !SKIP_CLASSES.contains(&desc.as_str())
+            {
+                types.push(desc.to_owned());
+            }
+        }
+    }
+    for class in types {
+        let ctor = (vm.intern(&class), vm.intern("<init>"), vm.intern("()V"));
+        if !vm.natives.contains_key(&ctor) {
+            vm.register_native(NativeEntry {
+                instance: true,
+                class: intern_static(&class),
+                name: "<init>",
+                sig: "()V",
+                f: stub_ctor,
+            })
+            .map_err(|error| error.to_string())?;
+        }
+    }
     for (class, name, sig, ret) in refs {
         let key = (vm.intern(&class), vm.intern(&name), vm.intern(&sig));
         if vm.natives.contains_key(&key) || !seen.insert(key) {

@@ -167,11 +167,19 @@
 
 ### 仍缺（按影响排序，报告可复算）
 
-- **JAR/DEX 运行时**占清单站点 2035/2224。失败组集中在 dexvm 的 JVM/Android/OkHttp 垫片覆盖：
-  `Landroid/app/Application`（×80）、`native method getSpider`（×236）、
-  `Lokhttp3/Interceptor`（×39）、`cyclic class hierarchy`（×24）、
-  加密/受保护 dex（`not a dex file (bad magic)`，×35）。未加密且只依赖已登记类的 jar 已能
-  `home`/`category`，其余按站点逐类登记；`native Guard` 与加密 dex 明确不支持。
+- **JAR/DEX 运行时**占清单站点 2397/2733，是唯一的大头。宿主已补齐 OkHttp 拦截器链、
+  `Executors`/`TimeUnit`/`File`/`Application`/`ActivityThread`/`Build` 等常用面，并按 DEX
+  引用表给宿主未实现的外部类自动登记兜底 stub（`pholix-jar::auto_stubs`）；
+  完整链路通过的站点 118 → 129，首页通过数明显上升（如 `api.json` 28 → 50）。
+  剩余失败按性质分：
+  - **原生加固 JAR**（约 1030 站，占 JAR 站点 43%）：`classes.dex` 只剩装载壳，真实爬虫类在
+    `.so` 里由 native `getSpider` 解密装载（如 `wex.json`、王二小、挺好系列）。没有 Android
+    运行时无法执行，Rust 生态也没有可用的 ARM/JNI 模拟器；错误文案已改为
+    「该 JAR 使用原生加固（依赖 .so），当前运行时不支持」。
+  - **加密 DEX**（×33）同样明确不支持。
+  - **依赖 TVBox 本地服务**的站点（`127.0.0.1:9978`）与外部已失效的 JAR 下载（404/403、×98）。
+  - **插件内空指针**（×479，集中在 `摸鱼`/`fish.json`/`m.json` 几个混淆加固 jar 家族）：
+    构造或 `init` 阶段在加固路径上触发，需逐 jar 分析，当前未继续投入。
 - **Python 文件系统**：`os` 垫片只覆盖路径/随机/环境；`tempfile`、真实 `open` 写入、
   依赖落盘下载的插件仍失败。
 - **仓库格式**：`{"storeHouse":[...]}`（多仓列表，如 `wx.json`）未支持，当前按无站点配置处理。

@@ -111,7 +111,7 @@
 | 清单 | 79 个唯一地址（归一化/离线单测见 `sources_list_normalizes_and_dedupes`） |
 | 抓取 | 成功 61 · HTTP 4xx/5xx 8 · 网络失败 10（`target/sources-matrix/report.md` 逐条） |
 | 配置解析 | 成功 36 份点播配置（33 vod + 3 depot）与 1 份直播；其余为网页/图片/非配置或失效地址 |
-| 判定 | 通过 15 · 部分 10 · 失败 29 · 其他 25 |
+| 判定 | 通过 15 · 部分 10 · 失败 29 · 其他 25（第二轮 JAR 宿主补齐后：完整链路 118 → 129） |
 | 站点规模 | 2733 个（jar 2397 · js 181 · py 42 · json 101 · xml 5 · node 0） |
 | 完整链路 | 118 个站点 `home → category → detail → player/直连地址` 全通；另有大量首页或分类单项通过（逐站见 report.json） |
 | 分类菜单 | 3 份代表配置 headless 渲染出分类标签条（`home-tabs`/`home-tab-1` 命中）：92/92/70 个分类、标签 93/93/71；headless Runtime 正常出帧，证据见 report 的 ui 段 |
@@ -130,3 +130,18 @@
 
 剩余缺口与证据归档在 `docs/gaps.md` §4。复跑：`bash scripts/sources-matrix.sh`
 （抓取缓存与进程内站点复用，单轮约 10 分钟；`PHOLIX_SOURCES_LIMIT`/`MATCH`/`SKIP_PROBE` 可缩小范围）。
+
+### 第二轮：JAR 宿主补齐（2027-01-01）
+
+目标「资源在 App 内完整跑通」的主要障碍是 JAR 站点（2733 站中的 2397）。本轮：
+
+- OkHttp 拦截器链（`Interceptor`/`Chain`/`CookieJar`/`Dns`/`HttpUrl`）、`Spider.client()`/`safeDns()`。
+- JDK/Android 常用面：`Executors`（调用线程同步执行）、`TimeUnit`、`File`、`Application`/
+  `ActivityThread`/`Build$VERSION`、`Class.getDeclaredFields`、`URL.openConnection`、`BitSet`、
+  `sql/Date`、`Charset.forName`、`StringReader`、异常类登记。
+- 按 DEX 引用表自动兜底（`pholix-jar::auto_stubs`）：宿主未实现的外部类/方法/字段按返回类型给默认值。
+- 插件调用崩溃（dexvm 在空引用上 panic）只回报错误，不再杀死工作线程。
+- 开发杠杆：`bash scripts/jar-probe.sh <配置地址> <站点key>` 单站点探针。
+
+结果：完整链路通过 118 → 129，首页通过 512 个站点（其中 JAR 316），`home_fail_sites` 2370 → 2200。
+剩余 JAR 失败的 43% 是原生加固 JAR（`.so` 内 `getSpider`），属于运行时能力边界，见 `docs/gaps.md` §4。
