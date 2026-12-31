@@ -218,42 +218,17 @@ impl MediaSession {
     }
 
     fn buffered_seconds(&self, position: f64, duration: f64) -> Option<f64> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.vod && !state.spans.is_empty() {
             let total = state.duration.filter(|total| *total > 0.0)?;
-            let mut covered: Vec<(f64, f64)> = Vec::new();
-            for (&resource_id, span) in &state.spans {
-                let Some(resource) = state.resources.get(&resource_id) else {
-                    continue;
-                };
-                let fraction = segment_fraction(resource, state.progress.get(&resource_id));
-                if fraction <= 0.0 {
-                    continue;
-                }
-                let length = (span.end - span.start).max(0.0);
-                covered.push((span.start, span.start + length * fraction));
-            }
-            if covered.is_empty() {
-                return None;
-            }
-            covered.sort_by(|left, right| left.0.total_cmp(&right.0));
-            let mut merged: Vec<(f64, f64)> = Vec::with_capacity(covered.len());
-            for (start, end) in covered {
-                if let Some(last) = merged.last_mut()
-                    && start <= last.1 + 0.01
-                {
-                    if end > last.1 {
-                        last.1 = end;
-                    }
-                } else {
-                    merged.push((start, end));
-                }
-            }
-            for (start, end) in merged {
-                if start <= position + 0.5 && end > position {
-                    let fraction = (end / total).clamp(0.0, 1.0);
-                    return Some(duration * fraction);
-                }
+            // 进度或分段变化后才重算合并区间；逐帧查询只做一次二分。
+            let ranges = state.refresh_buffer_ranges();
+            let index = ranges.partition_point(|&(_, end)| end <= position);
+            if let Some(&(start, end)) = ranges.get(index)
+                && start <= position + 0.5
+            {
+                let fraction = (end / total).clamp(0.0, 1.0);
+                return Some(duration * fraction);
             }
             return None;
         }
@@ -286,6 +261,10 @@ struct SessionState {
     duration: Option<f64>,
     /// 媒体列表出现过 `EXT-X-ENDLIST` 或 `PLAYLIST-TYPE:VOD`：点播才统计时间线进度。
     vod: bool,
+    /// 已缓冲区间缓存（秒，起止；按开始时间升序、已合并）。
+    buffer_ranges: Vec<(f64, f64)>,
+    /// 进度、分段或时长变化后置脏；下次查询重算缓存。
+    buffer_dirty: bool,
 }
 
 impl SessionState {
@@ -299,7 +278,43 @@ impl SessionState {
             progress: HashMap::new(),
             duration: None,
             vod: false,
+            buffer_ranges: Vec::new(),
+            buffer_dirty: true,
         }
+    }
+
+    /// 合并后的已缓冲区间；只在状态变脏时重算。
+    fn refresh_buffer_ranges(&mut self) -> &[(f64, f64)] {
+        if self.buffer_dirty {
+            let mut covered: Vec<(f64, f64)> = Vec::new();
+            for (&resource_id, span) in &self.spans {
+                let Some(resource) = self.resources.get(&resource_id) else {
+                    continue;
+                };
+                let fraction = segment_fraction(resource, self.progress.get(&resource_id));
+                if fraction <= 0.0 {
+                    continue;
+                }
+                let length = (span.end - span.start).max(0.0);
+                covered.push((span.start, span.start + length * fraction));
+            }
+            covered.sort_by(|left, right| left.0.total_cmp(&right.0));
+            let mut merged: Vec<(f64, f64)> = Vec::with_capacity(covered.len());
+            for (start, end) in covered {
+                if let Some(last) = merged.last_mut()
+                    && start <= last.1 + 0.01
+                {
+                    if end > last.1 {
+                        last.1 = end;
+                    }
+                } else {
+                    merged.push((start, end));
+                }
+            }
+            self.buffer_ranges = merged;
+            self.buffer_dirty = false;
+        }
+        &self.buffer_ranges
     }
 }
 
@@ -783,6 +798,7 @@ fn stream_response(
             if let Some(total) = total {
                 progress.total = Some(progress.total.map_or(total, |old| old.max(total)));
             }
+            state.buffer_dirty = true;
         });
     }
     let mut headers = BTreeMap::new();
@@ -841,6 +857,7 @@ impl Read for TrackedReader {
                 let resource = self.resource;
                 self.session.with_state(|state| {
                     state.progress.entry(resource).or_default().eof = true;
+                    state.buffer_dirty = true;
                 });
             }
             return Ok(0);
@@ -855,6 +872,7 @@ impl Read for TrackedReader {
                     .entry(resource)
                     .or_default()
                     .record(start, read as u64);
+                state.buffer_dirty = true;
             });
         }
         Ok(read)
@@ -1061,6 +1079,7 @@ fn rewrite_playlist(
         saw_segment = true;
         session.with_state(|state| {
             state.spans.insert(resource_id, SegmentSpan { start, end });
+            state.buffer_dirty = true;
         });
         out.push_str(&local);
         out.push('\n');
@@ -1071,6 +1090,7 @@ fn rewrite_playlist(
                 state.duration = Some(cursor);
             }
             state.vod = endlist || playlist_vod;
+            state.buffer_dirty = true;
         });
     }
     out
