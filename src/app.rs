@@ -587,6 +587,14 @@ pub struct AppState {
     /// 是否已调用 PCM 输出的 `play()`，避免每帧重复起停。
     #[cfg(not(target_arch = "wasm32"))]
     pcm_output_playing: bool,
+    /// 设备已渲染的 PCM 帧数采样与停住起点：`play()` 后一直不出声就回退平台音频。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_rendered: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_stall_at: Option<i64>,
+    /// 是否已把平台播放器静音（PCM 真正开始出帧后才做，避免"哑巴接管"）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_platform_muted: bool,
     /// 是否自动开启自解码 PCM 会话（单元测试默认关闭，避免真实网络请求）。
     #[cfg(not(target_arch = "wasm32"))]
     pcm_auto: bool,

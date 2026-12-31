@@ -1,7 +1,7 @@
 //! 播放页自解码 PCM 会话接线：起播/换集登记、每帧同步与失败回退。
 
 use super::*;
-use crate::pcm::{PcmEvent, PcmSession};
+use crate::pcm::{PCM_STALL_MS, PcmEvent, PcmSession};
 use std::sync::mpsc::TryRecvError;
 
 impl AppState {
@@ -12,6 +12,9 @@ impl AppState {
         self.pcm_failed.clear();
         self.pcm_muted = false;
         self.pcm_volume = 1.0;
+        self.pcm_rendered = 0;
+        self.pcm_stall_at = None;
+        self.pcm_platform_muted = false;
     }
 
     /// 起播新源后调用：登记直连 http(s) 的点播源并尝试开启会话。
@@ -61,14 +64,19 @@ impl AppState {
         };
         let ready = session.is_ready();
         session.close();
+        // 只在真把平台播放器静音过之后才写回音量/静音；否则会覆盖用户自己的设置。
         if restore_audio
             && ready
+            && self.pcm_platform_muted
             && let Some(clip) = self.media.as_ref()
         {
             clip.set_volume(self.pcm_volume.clamp(0.0, 1.0));
             clip.set_muted(self.pcm_muted);
         }
         self.pcm_output_playing = false;
+        self.pcm_platform_muted = false;
+        self.pcm_stall_at = None;
+        self.pcm_rendered = 0;
         self.audio_effect.set_available(false);
     }
 
@@ -156,10 +164,14 @@ impl AppState {
         }
         if let Some(player) = ready {
             if let Some(clip) = self.media.as_ref() {
+                // 记下用户意图；**先不静音平台播放器**——等 PCM 真正出帧（见第 6 步），
+                // 否则输出设备没声音时会变成"看着在播、其实全哑"。
                 self.pcm_muted = clip.muted();
                 self.pcm_volume = clip.volume();
-                clip.set_muted(true); // 平台只留画面与时间轴
             }
+            self.pcm_rendered = 0;
+            self.pcm_stall_at = None;
+            self.pcm_platform_muted = false;
             self.apply_pcm_eq();
             self.apply_pcm_output();
             player.output().pause();
@@ -209,6 +221,55 @@ impl AppState {
             }
         }
         self.pcm_output_playing = output_playing;
+        // 6. 接管与看门狗：PCM 真的渲染出帧后才静音平台播放器（声音由 PCM 输出）；
+        //    接管后若设备超过 PCM_STALL_MS 一帧不动（输出设备没打开、解码饿死），
+        //    立刻回退平台音频并把这个地址标记失败，避免"有画面没声音"。
+        if let Some(rendered) = self
+            .pcm
+            .as_ref()
+            .and_then(PcmSession::player)
+            .map(|p| p.rendered_frames())
+        {
+            self.pcm_tick(playing, rendered, &mut dirty);
+        }
         dirty
+    }
+
+    /// PCM 接管与"哑巴接管"看门狗的单步判定（`poll_pcm` 第 6 步，测试可直达）：
+    ///
+    /// - 设备真的渲染出帧（`rendered > 0`）后才静音平台播放器，声音在此之前仍由平台出；
+    /// - 接管后设备超过 [`PCM_STALL_MS`] 一帧不动（设备没打开、解码饿死）就回退平台音频，
+    ///   并把这个地址标记失败，避免"有画面没声音"。
+    pub(crate) fn pcm_tick(&mut self, playing: bool, rendered: u64, dirty: &mut bool) {
+        if playing && rendered > 0 && !self.pcm_platform_muted {
+            if let Some(clip) = self.media.as_ref() {
+                clip.set_muted(true); // 平台只留画面与时间轴
+            }
+            self.pcm_platform_muted = true;
+            *dirty = true;
+        }
+        if !(playing && self.pcm_platform_muted) {
+            return;
+        }
+        if rendered != self.pcm_rendered {
+            self.pcm_rendered = rendered;
+            self.pcm_stall_at = None;
+            return;
+        }
+        let since = *self.pcm_stall_at.get_or_insert_with(now_millis);
+        if now_millis() - since <= PCM_STALL_MS {
+            return;
+        }
+        let url = self
+            .pcm_source
+            .as_ref()
+            .map(|(url, _)| url.clone())
+            .unwrap_or_default();
+        self.push_log(format!("pcm: 设备 {PCM_STALL_MS} ms 未出帧，回退平台音频"));
+        self.stop_pcm_session(true);
+        if !url.is_empty() {
+            self.pcm_failed = url;
+        }
+        *dirty = true;
     }
 }

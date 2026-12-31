@@ -13253,9 +13253,19 @@ fn pcm_ready_mutes_platform_unlocks_effects_and_voice_subtitle() {
     state.begin_pcm(&url, &std::collections::BTreeMap::new());
     assert!(wait_pcm_ready(&mut state), "PCM 会话应在超时前就绪");
     assert!(state.audio_pcm_available());
+    // 新契约：就绪当帧先不静音平台播放器，等 PCM 真正渲染出帧再接管；否则输出设备
+    // 没声音时会变成"看着在播、其实全哑"（BUG：播放几秒后静音）。
+    assert!(
+        !state.media.as_ref().unwrap().muted(),
+        "就绪当帧不该静音平台播放器"
+    );
+    // 骨架没有真实解码帧，直接驱动接管判定：设备渲染出帧才静音平台播放器。
+    let mut dirty = false;
+    state.pcm_tick(true, 1, &mut dirty);
+    assert!(dirty);
     assert!(
         state.media.as_ref().unwrap().muted(),
-        "平台播放器被系统静音，只剩画面与时间轴"
+        "PCM 出帧后平台播放器被系统静音，只剩画面与时间轴"
     );
     assert!(!state.player_muted(), "用户视角仍是不静音");
     assert!((state.player_volume() - 0.8).abs() < 1e-6);
@@ -13292,6 +13302,38 @@ fn pcm_ready_mutes_platform_unlocks_effects_and_voice_subtitle() {
     let clip = rt.state.media.as_ref().unwrap();
     assert!(!clip.muted(), "关闭会话后平台音频恢复出声");
     assert!((clip.volume() - 0.5).abs() < 1e-6, "平台音量恢复为用户意图");
+}
+
+/// 接管后设备不再出帧（例如 CoreAudio 流没打开/解码饿死）：看门狗把声音还给平台播放器，
+/// 而不是一直"哑"着；同一地址也不再自动重开 PCM。
+#[test]
+fn pcm_stall_watchdog_returns_audio_to_the_platform_player() {
+    let site = pcm_http::Site::start(vec![("/clip.m4a", silence_media_fixture())]);
+    let url = site.url("/clip.m4a");
+    let mut state = AppState {
+        screen: Screen::Player,
+        episode_url: url.clone(),
+        ..AppState::default()
+    };
+    state.ensure_media();
+    // rune 的视频播放器默认静音；生产路径 `start_player_clip` 会解除静音，这里照做。
+    state.media.as_ref().unwrap().set_muted(false);
+    state.pcm_auto = true;
+    state.begin_pcm(&url, &std::collections::BTreeMap::new());
+    assert!(wait_pcm_ready(&mut state));
+    let mut dirty = false;
+    state.pcm_tick(true, 1, &mut dirty);
+    assert!(state.audio_pcm_available());
+    assert!(state.media.as_ref().unwrap().muted(), "先接管平台静音");
+    // 设备帧数不再增长，且已超过看门狗阈值。
+    state.pcm_stall_at = Some(now_millis() - crate::pcm::PCM_STALL_MS - 500);
+    state.pcm_rendered = 1;
+    state.pcm_tick(true, 1, &mut dirty);
+    assert!(!state.audio_pcm_available(), "看门狗应关闭 PCM 会话");
+    assert!(!state.media.as_ref().unwrap().muted(), "平台播放器恢复出声");
+    assert!(dirty, "回退后要重绘（音效入口收起）");
+    // 仍标记失败：同一地址不会立刻重开 PCM。
+    assert_eq!(state.pcm_failed, url);
 }
 
 #[test]

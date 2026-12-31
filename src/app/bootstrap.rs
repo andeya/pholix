@@ -138,6 +138,12 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             pcm_output_playing: false,
             #[cfg(not(target_arch = "wasm32"))]
+            pcm_rendered: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_stall_at: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_platform_muted: false,
+            #[cfg(not(target_arch = "wasm32"))]
             pcm_auto: !cfg!(test),
             #[cfg(not(target_arch = "wasm32"))]
             session_artwork: None,
