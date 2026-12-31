@@ -2814,49 +2814,52 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         compact,
         labels: &labels,
     };
-    let mut dock = pholix_ui::player::chrome::<AppState>(&props, &theme);
-    dock = dock.on_hover_change(|state: &mut AppState, hovered: bool, tx: &mut Tx| {
-        if state.player_dock_hover != hovered {
-            state.player_dock_hover = hovered;
-            if hovered {
-                state.note_player_interaction();
-            }
-            tx.request_poll();
-        }
-    });
-    if state.player_more && !state.player_from_live && !more_drawer {
-        if let Some(picker_controls) = player_picker_controls(state, &theme) {
-            dock = dock.child(picker_controls);
-        }
-        // 手机/电视：高级项按组放进可滚动面板，内容多时在面板内滚动，不溢出视口。
-        if let Some(groups) = more_groups.take() {
-            let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
-            dock = dock.child(
-                col()
-                    .key("player-more-panel")
-                    .w_full()
-                    .gap(12.0)
-                    .max_h(more_max_h)
-                    .scroll(rune::ScrollSpec::default())
-                    .child(groups),
-            );
-        }
-        if pholix_ui::responsive::show_shortcuts() {
-            dock = dock.child(
-                text(pholix_ui::t!("player.help"))
-                    .key("player-help")
-                    .w_full()
-                    .wrap()
-                    .font(pholix_ui::tv::label_style())
-                    .color(Color::WHITE.alpha(0.56)),
-            );
-        }
-    }
     // 全屏：控制栏以半透明渐变层浮在舞台底部上层，不占舞台高度；
     // 非全屏：控制栏常驻在舞台下方，不自动隐藏。
     let controls_shown =
         state.player_controls_visible && state.error.is_none() && !state.player_locked;
-    let mut dock = Some(dock);
+    // 控制栏隐藏时不构建整个底栏：播放页每帧重建视图，控件隐藏是全屏播放时的常态。
+    let mut dock = controls_shown.then(|| {
+        let mut dock = pholix_ui::player::chrome::<AppState>(&props, &theme);
+        dock = dock.on_hover_change(|state: &mut AppState, hovered: bool, tx: &mut Tx| {
+            if state.player_dock_hover != hovered {
+                state.player_dock_hover = hovered;
+                if hovered {
+                    state.note_player_interaction();
+                }
+                tx.request_poll();
+            }
+        });
+        if state.player_more && !state.player_from_live && !more_drawer {
+            if let Some(picker_controls) = player_picker_controls(state, &theme) {
+                dock = dock.child(picker_controls);
+            }
+            // 手机/电视：高级项按组放进可滚动面板，内容多时在面板内滚动，不溢出视口。
+            if let Some(groups) = more_groups.take() {
+                let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
+                dock = dock.child(
+                    col()
+                        .key("player-more-panel")
+                        .w_full()
+                        .gap(12.0)
+                        .max_h(more_max_h)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(groups),
+                );
+            }
+            if pholix_ui::responsive::show_shortcuts() {
+                dock = dock.child(
+                    text(pholix_ui::t!("player.help"))
+                        .key("player-help")
+                        .w_full()
+                        .wrap()
+                        .font(pholix_ui::tv::label_style())
+                        .color(Color::WHITE.alpha(0.56)),
+                );
+            }
+        }
+        dock
+    });
     if fullscreen
         && controls_shown
         && let Some(floating) = dock.take()
