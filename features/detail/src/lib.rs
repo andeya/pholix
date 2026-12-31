@@ -587,9 +587,9 @@ impl DetailState {
         raised: bool,
         pal: pholix_ui::tv::Palette,
     ) -> El {
-        let tag = self.source_tag(index);
-        let known = tag.is_some();
-        let label = tag.unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
+        let label = self
+            .source_tag(index)
+            .unwrap_or_else(|| pholix_ui::t!("detail.source_unknown").to_owned());
         let fill = if selected {
             // 选中行已铺主色，胶囊用中性加浓层：浅色压暗、深色提亮，两种外观都保住文字对比度。
             pal.fill_active
@@ -598,12 +598,12 @@ impl DetailState {
         } else {
             pal.fill_normal
         };
+        // 「未知来源」是正常文本：用 `ink_muted` 而不是 `ink_faint`——淡一档在有底色胶囊上
+        // 达不到 WCAG 4.5:1（实测深色 #a2a2a4 on #3d3d40 = 4.23）。
         let ink = if selected {
             pal.on_primary
-        } else if known {
-            pal.ink_muted
         } else {
-            pal.ink_faint
+            pal.ink_muted
         };
         let key = if raised {
             "detail-line-source".to_owned()
