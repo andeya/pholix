@@ -7,10 +7,10 @@
 
 use core::ffi::c_void;
 use core::ptr::{NonNull, null, null_mut};
-use widestring::WideCString;
+use widestring::{WideCStr, WideCString};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_INVALID_NAME, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY,
-    GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GetLastError, HANDLE, SysAllocStringLen, SysFreeString, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -19,7 +19,24 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::w;
 
-use crate::ctypes::wcslen;
+// `ctypes` is a feature-gated module; these are its three Windows-only helpers, inlined
+// so `wmi` compiles with the `ctypes` feature off. Same underlying windows-sys calls.
+fn sys_alloc_string_len(units: &[u16]) -> Option<*mut u16> {
+    let len = u32::try_from(units.len()).ok()?;
+    let bstr = unsafe { SysAllocStringLen(units.as_ptr(), len) };
+    (!bstr.is_null()).then_some(bstr as *mut u16)
+}
+
+fn sys_free_string(bstr: *mut u16) {
+    unsafe { SysFreeString(bstr) };
+}
+
+/// # Safety
+///
+/// `ptr` must be valid to read until the first NUL wide character.
+unsafe fn wcslen(ptr: NonNull<u16>) -> usize {
+    unsafe { WideCStr::from_ptr_str(ptr.as_ptr()).len() }
+}
 
 pub const BUFFER_SIZE: usize = 8192;
 
@@ -122,21 +139,21 @@ fn alloc_bstr(wide: &[u16]) -> *mut u16 {
         .iter()
         .position(|&unit| unit == 0)
         .unwrap_or(wide.len());
-    crate::ctypes::sys_alloc_string_len(&wide[..len]).unwrap_or(null_mut())
+    sys_alloc_string_len(&wide[..len]).unwrap_or(null_mut())
 }
 
 fn alloc_bstr_ptr(ptr: *const u16) -> *mut u16 {
     let Some(ptr) = NonNull::new(ptr.cast_mut()) else {
         return null_mut();
     };
-    let len = unsafe { crate::ctypes::wcslen(ptr) };
-    crate::ctypes::sys_alloc_string_len(unsafe { core::slice::from_raw_parts(ptr.as_ptr(), len) })
+    let len = unsafe { wcslen(ptr) };
+    sys_alloc_string_len(unsafe { core::slice::from_raw_parts(ptr.as_ptr(), len) })
         .unwrap_or(null_mut())
 }
 
 fn free_bstr(bstr: *mut u16) {
     if !bstr.is_null() {
-        crate::ctypes::sys_free_string(bstr);
+        sys_free_string(bstr);
     }
 }
 
