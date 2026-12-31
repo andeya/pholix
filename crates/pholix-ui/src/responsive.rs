@@ -89,6 +89,20 @@ pub fn show_shortcuts() -> bool {
     !current().uses_bottom_nav() && has_physical_keyboard() && !uses_leanback_nav()
 }
 
+/// 是否是有悬停指针的设备：桌面三系统与 Web（手机触屏没有 hover）。
+///
+/// 卡片上的悬停播放键只在有 hover 的设备启用点击：触屏上它不可见，
+/// 不能让它截走卡片中央的点击（那会误触发播放而不是打开详情）。
+#[must_use]
+pub fn has_hover_pointer() -> bool {
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_arch = "wasm32"
+    ))
+}
+
 /// 当前目标平台是否有实体键盘：桌面三系统与 Web。
 fn has_physical_keyboard() -> bool {
     cfg!(any(

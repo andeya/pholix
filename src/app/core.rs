@@ -69,6 +69,16 @@ impl AppState {
         if self.screen == Screen::Player {
             self.player_controls_at = -1.0;
             self.player_controls_visible = true;
+            self.player_controls_manually_hidden = false;
+        }
+    }
+
+    /// 单击画布收起控制栏：非全屏也生效，直到下一次交互/暂停/展开面板重新唤出。
+    pub(crate) fn hide_player_controls(&mut self) {
+        if self.screen == Screen::Player {
+            self.player_controls_visible = false;
+            self.player_controls_manually_hidden = true;
+            self.player_volume_open = false;
         }
     }
 
@@ -100,7 +110,7 @@ impl AppState {
 
     /// [`Self::refresh_player_controls`] 的纯判定部分，方便单测覆盖播放/暂停分支。
     pub(crate) fn refresh_player_controls_when(&mut self, now: f64, playing: bool) -> bool {
-        if self.screen != Screen::Player || !self.player_fullscreen {
+        if self.screen != Screen::Player {
             let changed = !self.player_controls_visible;
             self.player_controls_visible = true;
             self.player_controls_at = -1.0;
@@ -113,7 +123,20 @@ impl AppState {
         {
             let changed = !self.player_controls_visible;
             self.player_controls_visible = true;
+            self.player_controls_manually_hidden = false;
             self.player_controls_at = now;
+            return changed;
+        }
+        // 单击画布收起后保持收起：非全屏默认常显，但用户主动收起优先。
+        if self.player_controls_manually_hidden {
+            let changed = self.player_controls_visible;
+            self.player_controls_visible = false;
+            return changed;
+        }
+        if !self.player_fullscreen {
+            let changed = !self.player_controls_visible;
+            self.player_controls_visible = true;
+            self.player_controls_at = -1.0;
             return changed;
         }
         if self.player_controls_at < 0.0 {

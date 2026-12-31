@@ -205,6 +205,18 @@ pub(crate) fn drag_brightness_target(start: f32, dy: f32, height: f32) -> f32 {
     (start - dy * 2.0 / height).clamp(0.0, 1.0)
 }
 
+/// 手势相对档位（0..1，`0.5` 表示起手时的系统当前值）→ 绝对目标（0..1）：
+/// `0` 最小、`0.5` 等于基准 `base`、`1` 最大，基准上下的两段各自线性。
+pub(crate) fn relative_level(base: f32, level: f32) -> f32 {
+    let base = base.clamp(0.0, 1.0);
+    let level = level.clamp(0.0, 1.0);
+    if level <= 0.5 {
+        base * (level * 2.0)
+    } else {
+        base + (1.0 - base) * ((level - 0.5) * 2.0)
+    }
+}
+
 /// 播放页拖动：水平快进/快退（松手才 seek），垂直调音量。
 /// 暂停或继续播放。
 pub(crate) fn toggle_playback(state: &AppState) {

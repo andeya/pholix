@@ -661,6 +661,14 @@ impl HomeState {
                 pholix_ui::Tap::HomeTab(tab),
             ));
         }
+        strip = strip.child(home_tab(
+            pholix_ui::t!("home.tab_browse"),
+            false,
+            false,
+            "home-tab-browse".to_owned(),
+            theme,
+            pholix_ui::Tap::OpenBrowse,
+        ));
         strip
     }
 
@@ -957,6 +965,7 @@ fn shelf_row(
                 favorite: Some(favorite),
                 favorite_tap: Some(pholix_ui::Tap::CardFavorite(flat)),
                 long_press: Some(pholix_ui::Tap::GlobalSearch(flat)),
+                play_tap: Some(pholix_ui::Tap::CardPlay(flat)),
             },
             show_selection && Some(flat) == state.cursor.selected(),
             format!("home-poster-{flat}"),

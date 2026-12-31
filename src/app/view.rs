@@ -333,8 +333,8 @@ fn sources_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
     pholix_ui::page(pholix_ui::t!("sources.title"), theme, rows)
 }
 
-/// 全屏错误页：主操作重试（可重放时），否则返回首页；另保留设置入口。
-fn error_page(theme: &pholix_ui::Theme, message: &str, can_retry: bool) -> El {
+/// 全屏错误页：主操作重试（可重放时），否则返回；另保留设置入口。
+fn error_page(theme: &pholix_ui::Theme, message: &str, can_retry: bool, back_label: &str) -> El {
     let mut actions = Vec::new();
     if can_retry {
         actions.push(pholix_ui::tap_button_primary(
@@ -344,14 +344,14 @@ fn error_page(theme: &pholix_ui::Theme, message: &str, can_retry: bool) -> El {
             pholix_ui::Tap::ErrorRetry,
         ));
         actions.push(pholix_ui::tap_button(
-            pholix_ui::t!("app.back_home"),
+            back_label,
             "error-back".to_owned(),
             theme,
             pholix_ui::Tap::Back,
         ));
     } else {
         actions.push(pholix_ui::tap_button_primary(
-            pholix_ui::t!("app.back_home"),
+            back_label,
             "error-back".to_owned(),
             theme,
             pholix_ui::Tap::Back,
@@ -524,7 +524,13 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     if state.screen != Screen::Player
         && let Some(error) = &state.error
     {
-        return error_page(&theme, error, state.retry_action.is_some());
+        // 错误层盖在当前页上：返回按钮按当前页的返回层级走，只有首页才是「返回首页」。
+        let back_label = if state.screen == Screen::Home {
+            pholix_ui::t!("app.back_home")
+        } else {
+            pholix_ui::t!("app.back")
+        };
+        return error_page(&theme, error, state.retry_action.is_some(), back_label);
     }
     let mut root = match state.screen {
         Screen::Me => state.me.view(&theme),
@@ -1022,19 +1028,37 @@ pub(super) fn scrub_line(time: f64, duration: Option<f64>, live: bool) -> String
     }
     format!("{} {bar} {}", clock(time), clock(duration))
 }
-/// 点画面：切换播放/暂停并显示控件；全屏且控件已隐藏时先唤出控件。
-/// 锁屏时不响应。
+/// 画面中央区域（宽高各中间三分之一）才切换播放/暂停；其余位置单击只管控制栏显隐。
+fn tap_in_middle(point: Option<rune::PointerEvent>) -> bool {
+    let Some(point) = point else {
+        // 键盘/无障碍激活没有坐标：保持原来的播放/暂停语义。
+        return true;
+    };
+    point.w > 0.0
+        && point.h > 0.0
+        && point.x >= point.w * 0.33
+        && point.x <= point.w * 0.67
+        && point.y >= point.h * 0.33
+        && point.y <= point.h * 0.67
+}
+
+/// 点画面：控件隐藏时先唤出；控件可见时只有点中央区域才切换播放/暂停，
+/// 其它位置单击收起控制栏。锁屏时不响应。
 fn player_tap(state: &mut AppState, tx: &mut Tx) {
     if state.screen != Screen::Player || state.player_locked {
         return;
     }
-    if state.player_fullscreen && !state.player_controls_visible {
+    if !state.player_controls_visible {
         state.note_player_interaction();
         tx.request_poll();
         return;
     }
-    state.note_player_interaction();
-    state.taps.push(pholix_ui::Tap::PlayerToggle);
+    if tap_in_middle(tx.press_point()) {
+        state.note_player_interaction();
+        state.taps.push(pholix_ui::Tap::PlayerToggle);
+    } else {
+        state.hide_player_controls();
+    }
     tx.request_poll();
 }
 /// 画面手势：左右拖动快退/快进，左半屏上下滑调亮度，
@@ -1048,8 +1072,12 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             state.drag_axis = None;
             state.seek_preview = None;
             state.drag_start_time = state.media.as_ref().map_or(0.0, rune::Player::time);
-            state.drag_start_volume = state.player_volume();
-            state.drag_start_brightness = state.player_brightness;
+            state.refresh_system_volume();
+            state.drag_start_volume = state.output_volume();
+            state.drag_start_brightness = state.brightness_base();
+            // 手势起手 50% = 系统当前值：往下拖到最小、往上拖到最大。
+            state.drag_level_volume = 0.5;
+            state.drag_level_brightness = 0.5;
         }
         Phase::Move => {
             if state.drag_axis.is_none() {
@@ -1080,12 +1108,16 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
                     state.scrub_preview = state.seek_preview;
                 }
                 Some(DragAxis::Brightness) => {
-                    state.player_brightness =
-                        drag_brightness_target(state.drag_start_brightness, drag.dy, drag.h);
+                    let level = drag_brightness_target(0.5, drag.dy, drag.h);
+                    state.drag_level_brightness = level;
+                    let target = relative_level(state.drag_start_brightness, level);
+                    state.apply_player_brightness(target);
                 }
                 Some(DragAxis::Volume) => {
-                    let volume = drag_volume_target(state.drag_start_volume, drag.dy, drag.h);
-                    state.set_player_volume(volume);
+                    let level = drag_volume_target(0.5, drag.dy, drag.h);
+                    state.drag_level_volume = level;
+                    let target = relative_level(state.drag_start_volume, level);
+                    state.set_output_volume(target);
                 }
                 None => {}
             }
@@ -1097,10 +1129,11 @@ fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             if drag.cancelled() {
                 if axis == Some(DragAxis::Volume) {
                     let volume = state.drag_start_volume;
-                    state.set_player_volume(volume);
+                    state.set_output_volume(volume);
                 }
                 if axis == Some(DragAxis::Brightness) {
-                    state.player_brightness = state.drag_start_brightness;
+                    let brightness = state.drag_start_brightness;
+                    state.apply_player_brightness(brightness);
                 }
             } else if let Some(target) = target
                 && let Some(clip) = state.media.as_ref()
@@ -1171,6 +1204,10 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
             level: None,
         }));
     }
+    if state.drag_axis == Some(DragAxis::Seek) {
+        // 横滑快进/快退只亮起进度条圆点并浮出小字提示，中央不再弹大卡片。
+        return None;
+    }
     let (kind, title, level) = if state.player_speed_hold.is_some() {
         (
             PlayerHudKind::Speed,
@@ -1197,7 +1234,8 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                 (PlayerHudKind::Seek, format!("{label} · {time}"), None)
             }
             DragAxis::Brightness => {
-                let level = state.player_brightness.clamp(0.0, 1.0);
+                // HUD 显示相对档位：50% 就是起手时的系统当前值。
+                let level = state.drag_level_brightness.clamp(0.0, 1.0);
                 let percent = (level * 100.0).round() as i32;
                 (
                     PlayerHudKind::Brightness,
@@ -1206,11 +1244,7 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                 )
             }
             DragAxis::Volume => {
-                let level = if state.player_muted() {
-                    0.0
-                } else {
-                    state.player_volume().clamp(0.0, 1.0)
-                };
+                let level = state.drag_level_volume.clamp(0.0, 1.0);
                 let percent = (level * 100.0).round() as i32;
                 (
                     PlayerHudKind::Volume,
@@ -1226,6 +1260,27 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
         level,
     }))
 }
+/// 进度条上方的小字提示：横滑带相对秒数，拖动进度条只显示目标时间。
+fn player_scrub_hint(state: &AppState, duration: Option<f64>) -> Option<String> {
+    let target = state.scrub_preview?;
+    let time = match duration {
+        Some(duration) => format!("{} / {}", clock(target), clock(duration)),
+        None => clock(target),
+    };
+    if state.drag_axis == Some(DragAxis::Seek) {
+        let delta = (target - state.drag_start_time).round() as i64;
+        if delta != 0 {
+            let label = if delta > 0 {
+                pholix_ui::tf!("player.seek_forward", ("seconds", &delta))
+            } else {
+                pholix_ui::tf!("player.seek_backward", ("seconds", &delta.abs()))
+            };
+            return Some(format!("{label} · {time}"));
+        }
+    }
+    Some(time)
+}
+
 /// 进度条拖动：按下/移动用 `seek_fast` 预览，松手精确 seek。
 fn player_scrub_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     let Some(clip) = state.media.as_ref() else {
@@ -1662,7 +1717,7 @@ fn player_volume_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
         return;
     }
     let volume = (drag.x / drag.w).clamp(0.0, 1.0);
-    state.set_player_volume(volume);
+    state.set_output_volume(volume);
     if drag.phase == Phase::Up {
         state.persist_volume();
     }
@@ -2048,12 +2103,18 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             "player-error",
         );
     };
+    // Android 系统画中画浮窗：只画视频画面，其余界面全部让位。
+    let pip_window = state.player_in_pip;
     // 音轨翻译有当前译文时覆盖字幕层；否则用普通字幕轨。
     let subtitle = state
         .voice
         .caption_at(clip.time())
         .map_or_else(|| state.subtitle_at(clip.time()).to_owned(), str::to_owned);
-    let fit = player_fit(state.scale_mode());
+    let fit = if pip_window {
+        SurfaceFit::Fit
+    } else {
+        player_fit(state.scale_mode())
+    };
 
     let stage_title = if state.player_title.is_empty() {
         String::new()
@@ -2123,7 +2184,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         surface.child(pholix_ui::player::no_picture(&props, &theme))
     };
     // 展开「更多设置」时降低舞台下限，把高度让给控制坞。
-    let stage_min_h = if state.player_more && !state.player_from_live {
+    let stage_min_h = if pip_window {
+        0.0
+    } else if state.player_more && !state.player_from_live {
         120.0
     } else if compact && window_h < 480.0 {
         // 横屏手机：紧凑底栏两行约占 140pt，舞台下限让出高度避免页面溢出。
@@ -2151,15 +2214,27 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         stage = stage.clip_rounded(0.0);
     }
     stage = stage.child(surface);
-    let dim = ((1.0 - state.player_brightness.clamp(0.0, 1.0)) * 0.85).max(0.0);
-    if dim > 0.0 {
-        stage = stage.child(
-            el().key("player-brightness-dim")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .fill(Color::BLACK.alpha(dim)),
-        );
+    if pip_window {
+        // 系统浮窗里只留画面：顶栏、控制坞、字幕、弹幕、HUD 与浮层都不叠加。
+        return col()
+            .key("player")
+            .w_full()
+            .h_full()
+            .fill(Color::BLACK)
+            .child(stage);
+    }
+    // 支持系统亮度的平台直接改窗口/屏幕亮度；其余平台盖一层黑色遮罩压暗画面。
+    if !pholix_platform::system::brightness_supported() {
+        let dim = ((1.0 - state.player_brightness.clamp(0.0, 1.0)) * 0.85).max(0.0);
+        if dim > 0.0 {
+            stage = stage.child(
+                el().key("player-brightness-dim")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(Color::BLACK.alpha(dim)),
+            );
+        }
     }
     let subtitle_props = pholix_ui::player::PlayerSubtitle {
         text: &subtitle,
@@ -2300,7 +2375,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                         .font(pholix_ui::tv::label_style())
                         .color(Color::WHITE.alpha(0.72)),
                 )
-                .child(player_volume_control(muted, state.player_volume(), 200.0)),
+                .child(player_volume_control(muted, state.output_volume(), 200.0)),
         );
         // 音轨翻译要等自解码 PCM 接进播放页后才出声；那之前不放一个点了没反应的入口。
         if state.audio_pcm_available() {
@@ -2474,7 +2549,10 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             pholix_ui::Tap::PlayerStep(1),
         ))
         .child(
-            if clip.can_enter_picture_in_picture() || clip.is_picture_in_picture() {
+            if clip.can_enter_picture_in_picture()
+                || clip.is_picture_in_picture()
+                || pholix_platform::pip::supported()
+            {
                 player_chip(
                     if clip.is_picture_in_picture() {
                         pholix_ui::t!("player.exit_pip")
@@ -2642,6 +2720,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     let position = state.scrub_preview.unwrap_or_else(|| clip.time());
     let duration = clip.duration().filter(|duration| *duration > 0.0);
     let buffered = media::buffered_seconds(state, clip, duration);
+    let scrub_hint = player_scrub_hint(state, duration);
     let rate = clip.rate();
     let rate_text = rate_label(rate);
     let scrub_text = scrub_line(position, duration, state.player_from_live);
@@ -2684,20 +2763,31 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     } else {
         (false, false)
     };
+    let mark_labels = pholix_ui::player::PlayerSkipMarkLabels {
+        opening: pholix_ui::t!("player.mark_opening"),
+        ending: pholix_ui::t!("player.mark_ending"),
+    };
+    let marks = (state.player_controls_visible
+        && !state.player_locked
+        && !state.player_from_live
+        && !state.player_more)
+        .then_some(pholix_ui::player::PlayerSkipMarks {
+            opening_active: SkipSide::Opening.value(state) > 0,
+            ending_active: SkipSide::Ending.value(state) > 0,
+            labels: &mark_labels,
+        });
     let props = pholix_ui::player::PlayerChrome {
         position,
         duration,
         buffered,
         scrub_preview: state.scrub_preview,
+        scrub_hint: scrub_hint.as_deref(),
+        skip_marks: marks.as_ref(),
         scrub_line: &scrub_text,
         playing: clip.state() == rune::PlayerState::Playing,
         live: state.player_from_live,
         muted,
-        volume: if muted {
-            0.0
-        } else {
-            state.player_volume().clamp(0.0, 1.0)
-        },
+        volume: if muted { 0.0 } else { state.output_volume() },
         volume_open: state.player_volume_open
             && !compact
             && !state.player_more
@@ -2818,25 +2908,6 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         };
         stage = stage.child(pholix_ui::player::topbar::<AppState>(&top, &theme));
     }
-    if state.player_controls_visible
-        && !state.player_locked
-        && !state.player_from_live
-        && !state.player_more
-    {
-        let mark_labels = pholix_ui::player::PlayerSkipMarkLabels {
-            opening: pholix_ui::t!("player.mark_opening"),
-            ending: pholix_ui::t!("player.mark_ending"),
-        };
-        let marks = pholix_ui::player::PlayerSkipMarks {
-            stage_width: stage_w,
-            stage_height,
-            opening_active: SkipSide::Opening.value(state) > 0,
-            ending_active: SkipSide::Ending.value(state) > 0,
-            labels: &mark_labels,
-        };
-        stage = stage.child(pholix_ui::player::skip_marks::<AppState>(&marks, &theme));
-    }
-
     let mut page = col()
         .key("player")
         .w_full()

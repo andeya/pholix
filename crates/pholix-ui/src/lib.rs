@@ -782,6 +782,7 @@ mod tests {
                         favorite: Some(true),
                         favorite_tap: Some(Tap::CardFavorite(0)),
                         long_press: Some(Tap::GlobalSearch(0)),
+                        play_tap: None,
                     },
                     true,
                     "vod-0".to_owned(),
@@ -992,6 +993,7 @@ mod tests {
                         favorite: None,
                         favorite_tap: None,
                         long_press: None,
+                        play_tap: None,
                     },
                     false,
                     "fav-0".to_owned(),
@@ -1037,6 +1039,7 @@ mod tests {
                     favorite: Some(false),
                     favorite_tap: Some(Tap::CardFavorite(0)),
                     long_press: Some(Tap::GlobalSearch(0)),
+                    play_tap: None,
                 },
                 false,
                 "vod-0".to_owned(),
@@ -1066,6 +1069,49 @@ mod tests {
             rt.state.taps.drain(),
             vec![Tap::GlobalSearch(0)],
             "长按卡片触发全局搜索"
+        );
+    }
+
+    #[test]
+    fn card_play_icon_emits_play_action_not_detail() {
+        use rune::{Env, Runtime};
+        struct Card {
+            taps: Taps,
+        }
+        fn view(state: &Card, _cx: &mut rune::Cx<Card>) -> El {
+            let theme = Theme::new(true, &state.taps);
+            col().w_full().child(vod_card(
+                PosterCard {
+                    title: "示例影片",
+                    remark: None,
+                    year: Some("2026"),
+                    site: None,
+                    time: None,
+                    cover: None,
+                    delete: None,
+                    favorite: Some(false),
+                    favorite_tap: Some(Tap::CardFavorite(0)),
+                    long_press: Some(Tap::GlobalSearch(0)),
+                    play_tap: Some(Tap::CardPlay(0)),
+                },
+                false,
+                "vod-0".to_owned(),
+                &theme,
+                Tap::List(0),
+            ))
+        }
+        let mut rt = Runtime::new(
+            Card { taps: Taps::new() },
+            view,
+            (960.0, 600.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        rt.click("vod-0-play");
+        assert_eq!(
+            rt.state.taps.drain(),
+            vec![Tap::CardPlay(0)],
+            "点封面上的播放图标只发播放动作，不打开详情"
         );
     }
 }
@@ -1300,6 +1346,8 @@ pub enum Tap {
     HomePoster(usize),
     /// 卡片左上角五角星：切换该条目的收藏（首页海报 / 列表 / 搜索结果）。
     CardFavorite(usize),
+    /// 卡片封面上的播放图标：直接进入播放器（首页海报 / 列表 / 搜索 / 收藏）。
+    CardPlay(usize),
     /// 长按卡片：按片名发起全局搜索（首页海报 / 列表 / 搜索结果）。
     GlobalSearch(usize),
     /// 首页最近观看横条：点第几条直接续播。
@@ -1308,6 +1356,8 @@ pub enum Tap {
     HomeMenu(usize),
     /// 首页分类标签：0 推荐，其后依次是分类标签。
     HomeTab(usize),
+    /// 首页分类标签条末尾：按片源打开分类页。
+    OpenBrowse,
     /// 主导航（侧栏 / 底部导航）。
     Nav(NavTarget),
     /// 返回上一页/关闭当前浮层。
@@ -2333,6 +2383,8 @@ pub struct PosterCard<'a> {
     pub favorite_tap: Option<Tap>,
     /// 长按整张卡片的动作（全局搜索该片名）；`None` 不挂长按。
     pub long_press: Option<Tap>,
+    /// 封面中央播放图标的动作（直接进播放器）；`None` 时图标只作装饰。
+    pub play_tap: Option<Tap>,
 }
 
 /// 海报卡：3:4 封面 + 角标 + 封面下方片名；悬停浮起并浮出中央播放键。
@@ -2385,7 +2437,8 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
         .border(tv::Palette::focus_width(selected), pal.stroke_focus)
         .child(cover_box);
     // 悬停层：底部渐变压暗 + 中央玻璃播放键；常态完全透明，指针悬停时淡入。
-    let play_chip = el()
+    let mut play_chip = el()
+        .key(format!("{key}-play"))
         .w(44.0)
         .h(44.0)
         .radius(22.0)
@@ -2393,6 +2446,19 @@ pub fn vod_card(card: PosterCard<'_>, selected: bool, key: String, theme: &Theme
         .border(1.0, pal.overlay_stroke)
         .center()
         .child(icons::play(Color::WHITE));
+    if let Some(play_tap) = card
+        .play_tap
+        .filter(|_| crate::responsive::has_hover_pointer())
+    {
+        play_chip = play_chip
+            .hit_slop(8.0)
+            .hover(Color::WHITE.alpha(0.12))
+            .press_scale(crate::tv::PRESS_SCALE_ICON)
+            .role("button")
+            .label(crate::t!("player.play").to_owned())
+            .help(crate::t!("player.play").to_owned())
+            .on_press(theme.press(play_tap));
+    }
     stack = stack.child(
         col()
             .absolute(0.0, 0.0)
@@ -2532,6 +2598,7 @@ pub fn poster_card(
             favorite: None,
             favorite_tap: None,
             long_press: None,
+            play_tap: None,
         },
         selected,
         key,

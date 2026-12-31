@@ -3717,6 +3717,7 @@ dependencies = [
  "pholix-webview",
  "rune",
  "rune-notify",
+ "rune-objc",
  "serde_json",
  "wry",
 ]

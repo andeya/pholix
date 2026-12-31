@@ -377,8 +377,16 @@ pub struct AppState {
     category_feed: Option<catalog::CategoryFeed>,
     /// 首页货架流：任一站点到达即刷新。
     home_feed: Option<Receiver<catalog::FeedEvent>>,
-    /// 从首页海报进入详情时，返回回到首页；从列表进入则回到列表。
+    /// 详情页返回目标：进入详情前的页面（首页/列表/收藏/搜索）。
     detail_back: Screen,
+    /// 分类页返回目标：从首页或「管理内容源」进入。
+    browse_back: Screen,
+    /// 列表页返回目标：从分类页或首页分类进入。
+    list_back: Screen,
+    /// 卡片播放图标进入详情后，详情落地即起播第一集/续播。
+    detail_autoplay: bool,
+    /// 管理内容源页返回目标：从「我的」或首页空态进入。
+    sources_back: Screen,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
@@ -409,8 +417,13 @@ pub struct AppState {
     player_fullscreen: bool,
     /// 播放页锁屏：隐藏控制栏并忽略画面手势，只留解锁按钮。
     player_locked: bool,
-    /// 播放画面亮度 0..1（手势左半屏上下滑调节；以遮罩压暗，跨平台一致）。
+    /// Android 系统画中画浮窗中：播放页只画视频画面，不叠控制栏/字幕/弹幕。
+    player_in_pip: bool,
+    /// 播放画面亮度 0..1（手势左半屏上下滑调节）：支持系统亮度的平台直接写窗口/屏幕亮度，
+    /// 其余平台用舞台遮罩压暗。
     player_brightness: f32,
+    /// 播放页是否已改过亮度（离开播放页时清零并还原系统亮度）。
+    player_brightness_overridden: bool,
     /// 当前作品是否已收藏（播放页右上角五角星状态）。
     player_favorite: bool,
     /// 长按画面加速前保存的倍速；`Some` 表示正在按住加速。
@@ -510,6 +523,8 @@ pub struct AppState {
     sniff_resume: Option<(String, std::collections::BTreeMap<String, String>, bool)>,
     /// 播放页控件是否可见：播放中 3 秒无操作后隐藏，任意按键/点击/暂停时恢复。
     player_controls_visible: bool,
+    /// 用户单击画布主动收起控制栏；下一次交互、暂停或展开面板时恢复。
+    player_controls_manually_hidden: bool,
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
     player_controls_at: f64,
     /// 已同步给系统媒体会话的播放状态；`None` 表示当前没有活跃会话。
@@ -705,6 +720,14 @@ pub struct AppState {
     drag_start_time: f64,
     drag_start_volume: f32,
     drag_start_brightness: f32,
+    /// 手势中的亮度相对档位（0..1，0.5 = 起手时的系统当前值），供 HUD 显示。
+    drag_level_brightness: f32,
+    /// 手势中的音量相对档位（0..1，0.5 = 起手时的系统当前值），供 HUD 显示。
+    drag_level_volume: f32,
+    /// 缓存的系统媒体音量（0..1）：Android 由系统媒体音量承载播放页调音。
+    system_volume: f32,
+    /// 已同步给 Android 后台播放通知的 `(标题, 副标题, 是否在播)`；`None` 表示无通知。
+    playback_notice: Option<(String, String, bool)>,
     seek_preview: Option<f64>,
     scrub_preview: Option<f64>,
     cast: CastState,

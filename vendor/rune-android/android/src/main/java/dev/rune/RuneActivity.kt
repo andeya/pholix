@@ -318,12 +318,31 @@ open class RuneActivity : Activity() {
 
     override fun onPause() {
         userPresence.onPause()
-        runeView.onPause()
+        if (!keepRenderingWhilePaused()) {
+            runeView.onPause()
+        }
         super.onPause()
     }
 
+    /**
+     * Whether the app keeps media playback running after this activity stops (screen locked or
+     * sent to background). Apps that own a foreground `mediaPlayback` service can override to
+     * return `true`: `onStop` then skips `runeView.onStop()` so Rune does not pause active
+     * players. Default `false`, so Rune pauses players when the activity stops.
+     */
+    protected open fun keepMediaPlayingInBackground(): Boolean = false
+
+    /**
+     * Whether the activity keeps [runeView] rendering and active while the activity is paused.
+     * Picture-in-Picture activities stay paused but must keep drawing their floating window;
+     * override to return `true` while in PiP so `onPause` skips `runeView.onPause()`.
+     */
+    protected open fun keepRenderingWhilePaused(): Boolean = false
+
     override fun onStop() {
-        runeView.onStop()
+        if (!keepMediaPlayingInBackground()) {
+            runeView.onStop()
+        }
         displayFeatures.stop()
         super.onStop()
     }

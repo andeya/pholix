@@ -41,7 +41,11 @@ impl AppState {
             home_categories: Vec::new(),
             category_feed: None,
             home_feed: None,
-            detail_back: Screen::List,
+            detail_back: Screen::Home,
+            browse_back: Screen::Home,
+            detail_autoplay: false,
+            list_back: Screen::Browse,
+            sources_back: Screen::Me,
             depot: None,
             parses: Vec::new(),
             web_parse: None,
@@ -63,7 +67,9 @@ impl AppState {
             player_volume_open: false,
             player_fullscreen: false,
             player_locked: false,
+            player_in_pip: false,
             player_brightness: 1.0,
+            player_brightness_overridden: false,
             player_favorite: false,
             player_speed_hold: None,
             player_rotation: 0,
@@ -119,6 +125,7 @@ impl AppState {
             sniff_pending: None,
             sniff_resume: None,
             player_controls_visible: true,
+            player_controls_manually_hidden: false,
             player_controls_at: -1.0,
             now_playing: None,
             now_playing_at: 0.0,
@@ -251,6 +258,10 @@ impl AppState {
             drag_start_time: 0.0,
             drag_start_volume: 1.0,
             drag_start_brightness: 1.0,
+            drag_level_brightness: 0.5,
+            drag_level_volume: 0.5,
+            system_volume: 1.0,
+            playback_notice: None,
             seek_preview: None,
             scrub_preview: None,
             cast: CastState::default(),
@@ -510,7 +521,9 @@ impl AppState {
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
-        self.detail_back = Screen::List;
+        self.detail_back = Screen::Home;
+        self.browse_back = Screen::Home;
+        self.list_back = Screen::Browse;
         self.screen = Screen::Home;
         self.error = None;
         self.start_home_feed();
@@ -837,6 +850,7 @@ impl AppState {
     }
     /// 打开首页第 `index` 张海报（扁平下标）：按片名直达详情，返回回到首页。
     pub(crate) fn open_home_poster(&mut self, index: usize) -> bool {
+        self.detail_autoplay = false;
         let mut offset = 0;
         let mut item = None;
         for shelf in &self.home_shelves {
@@ -1056,6 +1070,7 @@ impl AppState {
         };
         self.list = None;
         self.error = None;
+        self.list_back = self.screen;
         self.screen = Screen::List;
         self.list_page = 1;
         self.list_pages = 0;
@@ -1128,10 +1143,18 @@ impl AppState {
         true
     }
     pub(crate) fn open_selected_vod(&mut self) -> bool {
+        let Some(index) = self.list.as_ref().and_then(ListState::selected_index) else {
+            return false;
+        };
+        self.open_vod_at(index)
+    }
+    /// 打开列表第 `index` 条（点击路径）：不改选中游标，避免先触发选区重绘/滚动。
+    pub(crate) fn open_vod_at(&mut self, index: usize) -> bool {
+        self.detail_autoplay = false;
         let origin = self
             .list
             .as_ref()
-            .and_then(ListState::selected_origin)
+            .and_then(|list| list.origin(index))
             .cloned();
         let origin_site = origin.as_ref().map(|origin| origin.site.clone());
         let Some(site) = origin_site.or_else(|| self.current_site.clone()) else {
@@ -1140,7 +1163,7 @@ impl AppState {
         let Some(id) = self
             .list
             .as_ref()
-            .and_then(|list| list.selected())
+            .and_then(|list| list.items().get(index))
             .map(|vod| vod.vod_id.clone())
         else {
             return false;
@@ -1184,17 +1207,16 @@ impl AppState {
                 self.fallback_stage = None;
                 return self.back_leave();
             }
-            if self.screen != Screen::Home {
-                self.screen = Screen::Home;
-                self.home_menu = None;
-                self.refresh_home_history();
-                self.resume_home_tab();
-            } else if self.home.active_tab() > 0 {
-                // 首页分类请求失败后返回：回到推荐，不在错误标签上停留。
-                self.home.set_active_tab(0);
-                self.reload_home_tab();
+            if self.screen == Screen::Home {
+                if self.home.active_tab() > 0 {
+                    // 首页分类请求失败后返回：回到推荐，不在错误标签上停留。
+                    self.home.set_active_tab(0);
+                    self.reload_home_tab();
+                }
+                return true;
             }
-            return true;
+            // 其它页面的错误层只是覆盖在当前页上：清掉错误后按该页自己的返回规则离开
+            // （详情/列表/分类/内容源回上一层，设置回上一级，浮层回到宿主页）。
         }
         // 叠在「更多设置」上的浮层是最上层：返回按栈顶到栈底依次收起，
         // 最后才收「更多设置」本身，再退出播放。
@@ -1250,6 +1272,15 @@ impl AppState {
             self.home.set_active_tab(0);
             return self.reload_home_tab();
         }
+        // 详情页展开的线路下拉是页内一层：返回先收起它，再离开详情。
+        if self.screen == Screen::Detail
+            && self
+                .detail
+                .as_mut()
+                .is_some_and(DetailState::close_line_menu)
+        {
+            return true;
+        }
         match self.screen {
             Screen::Home
             | Screen::Web
@@ -1270,10 +1301,11 @@ impl AppState {
     pub(crate) fn back_page(&mut self) -> bool {
         self.cancel_request();
         let next = match self.screen {
-            Screen::Sources | Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
-            Screen::Browse => Screen::Home,
-            Screen::List => Screen::Browse,
-            Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::List),
+            Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
+            Screen::Sources => std::mem::replace(&mut self.sources_back, Screen::Me),
+            Screen::Browse => std::mem::replace(&mut self.browse_back, Screen::Home),
+            Screen::List => std::mem::replace(&mut self.list_back, Screen::Browse),
+            Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::Home),
             Screen::Cast => std::mem::replace(&mut self.cast_back, Screen::Settings),
             Screen::License => Screen::Settings,
             Screen::Epg => Screen::Live,
@@ -1332,14 +1364,6 @@ impl AppState {
     /// 有额外收尾的页面：网页、弹窗、播放、搜索弹幕、更新。
     pub(crate) fn back_leave(&mut self) -> bool {
         self.cancel_request();
-        if self.screen == Screen::Detail
-            && self
-                .detail
-                .as_mut()
-                .is_some_and(DetailState::close_line_menu)
-        {
-            return true;
-        }
         match self.screen {
             Screen::Home => false,
             Screen::Web => self.close_web(),
@@ -1617,6 +1641,10 @@ impl AppState {
         } else {
             let refs = std::mem::take(&mut self.detail_sources);
             self.detail_sources_pending = catalog::detail_many(refs, self.wake.0.clone());
+        }
+        if self.detail_autoplay {
+            self.detail_autoplay = false;
+            let _ = self.play_selected();
         }
         true
     }

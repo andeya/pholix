@@ -130,6 +130,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
 rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

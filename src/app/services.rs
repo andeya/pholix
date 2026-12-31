@@ -261,7 +261,7 @@ impl AppState {
             volume: if self.media.is_none() {
                 100.0
             } else {
-                f64::from(self.player_volume()) * 100.0
+                f64::from(self.output_volume()) * 100.0
             },
             speed: self
                 .media

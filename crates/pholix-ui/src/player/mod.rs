@@ -9,7 +9,7 @@
 //! | 顶栏 | [`topbar`] + [`PlayerTopBar`] | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
 //! | 手势 HUD | [`hud`] + [`PlayerHud`] | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 //! | 舞台浮层 | [`center_play`] / [`buffering`] | 暂停时中央播放键、缓冲 spinner + 文案 |
-//! | 片头片尾标记 | [`skip_marks`] + [`PlayerSkipMarks`] | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
+//! | 片头片尾标记 | [`PlayerSkipMarks`] + [`PlayerChrome::skip_marks`] | 进度条左右两端的小旗标按钮：点按记片头/片尾，长按开自定义时长浮层 |
 //! | 弹幕层 | [`danmaku`] + [`PlayerDanmaku`] | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
 //! | 字幕层 | [`subtitle`] + [`PlayerSubtitle`] | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 //! | 错误面板 | [`error_panel`] + [`PlayerError`] | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
@@ -73,12 +73,19 @@
 //!         more: "设置", less: "收起", fullscreen: "全屏", exit_fullscreen: "退出全屏",
 //!         rotate: "旋转",
 //!     };
+//!     let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
+//!     let marks = PlayerSkipMarks {
+//!         opening_active: false, ending_active: false,
+//!         labels: &mark_labels,
+//!     };
 //!     let props = PlayerChrome {
 //!         position: 12.0, duration: Some(120.0), buffered: Some(72.0), scrub_preview: None,
+//!         scrub_hint: None,
 //!         scrub_line: "00:12 / 02:00", playing: true, live: false, muted: false,
 //!         volume: 0.8, volume_open: false, rate: 1.0, rate_label: "1x",
 //!         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
 //!         has_prev: false, has_next: true, fullscreen: false, more_open: false,
+//!         skip_marks: Some(&marks),
 //!         compact: true, labels: &labels,
 //!     };
 //!     let top_labels = PlayerTopBarLabels {
@@ -96,12 +103,6 @@
 //!         kind: PlayerHudKind::Seek,
 //!         text: "快进 15 秒 · 01:30 / 02:00",
 //!         level: None,
-//!     };
-//!     let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
-//!     let marks = PlayerSkipMarks {
-//!         stage_width: 390.0, stage_height: 600.0,
-//!         opening_active: false, ending_active: false,
-//!         labels: &mark_labels,
 //!     };
 //!     let items = [PlayerDanmakuItem {
 //!         time: 0.0, mode: 1, size: 24.0, color: 0xff_ffff, text: "前排",
@@ -147,7 +148,6 @@
 //!         .child(player::subtitle(&subtitle))
 //!         .child(player::danmaku(&danmaku))
 //!         .child(player::topbar::<Host>(&top, &theme))
-//!         .child(player::skip_marks::<Host>(&marks, &theme))
 //!         .child(player::hud(&hud))
 //!         .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
 //!         .child(player::chrome::<Host>(&props, &theme))
@@ -176,7 +176,7 @@ pub use hud::{
     PlayerBuffering, PlayerCenterPlay, PlayerHud, PlayerHudKind, buffering, center_play, hud,
 };
 pub use info_sheet::{PlayerInfoRow, PlayerInfoSheet, info_sheet};
-pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks, skip_marks};
+pub use marks::{PlayerSkipMarkLabels, PlayerSkipMarks};
 pub use no_picture::{PlayerNoPicture, PlayerNoPictureLabels, no_picture};
 pub use subtitle::{PlayerSubtitle, subtitle};
 pub use topbar::{PlayerTopBar, PlayerTopBarLabels, topbar};
@@ -279,8 +279,10 @@ pub struct PlayerChrome<'a> {
     pub duration: Option<f64>,
     /// 已加载/已缓冲到的位置（秒）；播放器没给缓冲进度时为 `None`，进度条上不画灰段。
     pub buffered: Option<f64>,
-    /// 拖动预览位置；`Some` 时进度条加粗并放大圆点。
+    /// 拖动预览位置；`Some` 时进度条加粗、圆点放大并亮起光晕。
     pub scrub_preview: Option<f64>,
+    /// 拖动预览时悬在进度条上方的小字提示（如「快进 15 秒 · 01:30 / 02:00」）。
+    pub scrub_hint: Option<&'a str>,
     /// 无障碍进度描述（如「00:12 / 01:23」）。
     pub scrub_line: &'a str,
     pub playing: bool,
@@ -303,6 +305,8 @@ pub struct PlayerChrome<'a> {
     /// 当前是否全屏，决定全屏按钮文案与动作方向。
     pub fullscreen: bool,
     pub more_open: bool,
+    /// 进度条两端的片头/片尾标记；`None` 时两端不画（直播或更多设置展开时）。
+    pub skip_marks: Option<&'a PlayerSkipMarks<'a>>,
     pub compact: bool,
     pub labels: &'a PlayerLabels<'a>,
 }
@@ -599,7 +603,7 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         });
     let active = props.scrub_preview.is_some();
     let track_h = if active { 5.0 } else { 3.0 };
-    let knob = if active { 14.0 } else { 10.0 };
+    let knob = if active { 12.0 } else { 10.0 };
     // 缓冲段（灰）铺在轨道上、主色进度下面：绝对定位不占行布局，宽度按轨道比例；
     // 播放器不给缓冲进度时整段不渲染，轨道保持原样。
     let mut track = row()
@@ -619,6 +623,26 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
                 .fill(Color::WHITE.alpha(0.40)),
         );
     }
+    // 拖动预览时圆点放大并亮起主色光晕：光晕先画在下层，白色圆点盖在上面。
+    let mut knob_el = el().key("player-scrub-knob").w(knob).h(knob).center();
+    if active {
+        let halo = knob * 2.2;
+        knob_el = knob_el.child(
+            el().key("player-scrub-knob-halo")
+                .absolute(-(halo - knob) / 2.0, -(halo - knob) / 2.0)
+                .w(halo)
+                .h(halo)
+                .radius(halo / 2.0)
+                .fill(pal.primary.alpha(0.38)),
+        );
+    }
+    knob_el = knob_el.child(
+        el().key("player-scrub-knob-dot")
+            .w(knob)
+            .h(knob)
+            .radius(knob / 2.0)
+            .fill(Color::WHITE),
+    );
     let track = track.child(
         row()
             .key("player-scrub-fill")
@@ -629,14 +653,36 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             .fill(pal.primary)
             .justify_end()
             .items_center()
-            .child(
-                el().key("player-scrub-knob")
-                    .w(knob)
-                    .h(knob)
-                    .radius(knob / 2.0)
-                    .fill(Color::WHITE),
-            ),
+            .child(knob_el),
     );
+    let mut hit = el()
+        .key("player-scrub-hit")
+        .w_full()
+        .h(28.0)
+        .center_y()
+        .child(track);
+    if let Some(hint) = props.scrub_hint {
+        // 绝对定位的小字药丸浮在进度条正上方：不占底栏高度，松手即消失。
+        hit = hit.child(
+            el().key("player-scrub-hint")
+                .absolute(0.0, -26.0)
+                .w_full()
+                .justify_center()
+                .child(
+                    el().px(10.0)
+                        .py(3.0)
+                        .radius(11.0)
+                        .fill(Color::BLACK.alpha(0.72))
+                        .child(
+                            text(hint.to_owned())
+                                .key("player-scrub-hint-text")
+                                .font(TextStyle::new(12.0, 600.0))
+                                .color(Color::WHITE)
+                                .max_lines(1),
+                        ),
+                ),
+        );
+    }
     col()
         .key("player-scrub")
         .w_full()
@@ -656,13 +702,7 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             state.player_scrub_drag(drag, tx);
         })
         // 视觉轨道很细，但整条可拖热区放大到 28pt，桌面鼠标与手机触摸都够好点。
-        .child(
-            el().key("player-scrub-hit")
-                .w_full()
-                .h(28.0)
-                .center_y()
-                .child(track),
-        )
+        .child(hit)
 }
 
 /// 音量滑块：只在桌面端悬停音量区时原地展开，不常驻底栏。
@@ -936,6 +976,19 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         ));
     }
 
+    // 片头/片尾小旗贴在进度条左右两端，跟着控制坞一起显隐，不占舞台画面。
+    let mut scrub_row = row()
+        .key("player-scrub-row")
+        .w_full()
+        .items_center()
+        .gap(if compact { 2.0 } else { 8.0 });
+    if let Some(marks) = props.skip_marks {
+        scrub_row = scrub_row.child(marks::opening_button::<S>(marks, theme));
+    }
+    scrub_row = scrub_row.child(el().grow(1.0).min_w(0.0).child(scrub::<S>(props, theme)));
+    if let Some(marks) = props.skip_marks {
+        scrub_row = scrub_row.child(marks::ending_button::<S>(marks, theme));
+    }
     let mut dock = col()
         .key("player-dock")
         .w_full()
@@ -947,7 +1000,7 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
             std::f32::consts::PI,
             tv::scrim_gradient(&tv::SCRIM_PLAYER_DOCK),
         )
-        .child(scrub::<S>(props, theme));
+        .child(scrub_row);
     // 手机窄屏放不下主控旁的时间，单独一行：时间左对齐，右侧放旋转与全屏两个图标按钮
     // （手机竖屏底栏不再挤文字按钮，全屏/旋转始终可点）。
     if compact {
@@ -1046,6 +1099,8 @@ mod tests {
             duration: Some(120.0),
             buffered: None,
             scrub_preview: None,
+            scrub_hint: None,
+            skip_marks: None,
             scrub_line: "00:30 / 02:00",
             playing: true,
             live: false,
@@ -1145,6 +1200,8 @@ mod tests {
                 duration: Some(120.0),
                 buffered: Some(90.0),
                 scrub_preview: None,
+                scrub_hint: None,
+                skip_marks: None,
                 scrub_line: "00:30 / 02:00",
                 playing: true,
                 live: false,
@@ -1207,6 +1264,63 @@ mod tests {
             index("player-scrub-buffered") < index("player-scrub-fill"),
             "灰色缓冲段画在主色进度下面"
         );
+    }
+
+    #[test]
+    fn scrub_preview_lights_the_knob_and_floats_a_small_hint() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 60.0,
+                duration: Some(120.0),
+                buffered: Some(90.0),
+                scrub_preview: Some(60.0),
+                scrub_hint: Some("快进 15 秒 · 01:00 / 02:00"),
+                skip_marks: None,
+                scrub_line: "00:60 / 02:00",
+                playing: true,
+                live: false,
+                muted: false,
+                volume: 0.8,
+                volume_open: false,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: false,
+                danmaku_on: false,
+                has_episodes: false,
+                has_lines: false,
+                has_prev: false,
+                has_next: false,
+                fullscreen: false,
+                more_open: false,
+                compact: false,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|info| info.key.as_deref() == Some(key))
+                .map(|info| info.rect)
+                .unwrap_or_else(|| panic!("{key} 必须可定位"))
+        };
+        let track = rect("player-scrub-track");
+        let hint = rect("player-scrub-hint");
+        assert!(
+            hint[1] + hint[3] <= track[1] + 1.0,
+            "小字提示悬在进度条上方：hint {hint:?} 轨道 {track:?}"
+        );
+        assert!(rt.find("player-scrub-knob-halo").is_some(), "圆点亮起光晕");
+        assert!(rt.find("player-scrub-hint-text").is_some());
     }
 
     #[test]
@@ -1278,6 +1392,8 @@ mod tests {
                 duration: Some(120.0),
                 buffered: None,
                 scrub_preview: None,
+                scrub_hint: None,
+                skip_marks: None,
                 scrub_line: "00:30 / 02:00",
                 playing: true,
                 live: false,
@@ -1380,6 +1496,8 @@ mod tests {
                 duration: None,
                 buffered: None,
                 scrub_preview: None,
+                scrub_hint: None,
+                skip_marks: None,
                 scrub_line: "LIVE  00:00",
                 playing: true,
                 live: true,
@@ -1427,6 +1545,8 @@ mod tests {
                 duration: Some(120.0),
                 buffered: None,
                 scrub_preview: None,
+                scrub_hint: None,
+                skip_marks: None,
                 scrub_line: "00:00 / 02:00",
                 playing: false,
                 live: false,
@@ -1824,43 +1944,74 @@ mod tests {
         }
     }
 
-    fn skip_marks_of(opening: bool, ending: bool) -> El {
-        let labels = PlayerSkipMarkLabels {
+    fn chrome_with_marks(opening: bool, ending: bool) -> El {
+        let labels = labels();
+        let mark_labels = PlayerSkipMarkLabels {
             opening: "设为片头",
             ending: "设为片尾",
         };
-        let props = PlayerSkipMarks {
-            stage_width: 960.0,
-            stage_height: 600.0,
+        let marks = PlayerSkipMarks {
             opening_active: opening,
             ending_active: ending,
+            labels: &mark_labels,
+        };
+        let props = PlayerChrome {
+            position: 30.0,
+            duration: Some(120.0),
+            buffered: None,
+            scrub_preview: None,
+            scrub_hint: None,
+            skip_marks: Some(&marks),
+            scrub_line: "00:30 / 02:00",
+            playing: true,
+            live: false,
+            muted: false,
+            volume: 0.8,
+            volume_open: false,
+            rate: 1.0,
+            rate_label: "1x",
+            subtitle_on: true,
+            danmaku_on: false,
+            has_episodes: true,
+            has_lines: true,
+            has_prev: true,
+            has_next: true,
+            fullscreen: false,
+            more_open: false,
+            compact: false,
             labels: &labels,
         };
-        skip_marks::<Host>(&props, &Theme::new(true, &Taps::new()))
+        chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
     }
 
     #[test]
-    fn skip_marks_emit_mark_actions_and_long_press_opens_sheet() {
+    fn skip_marks_sit_at_the_ends_of_the_scrub_row_and_emit_actions() {
         fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
-            col()
-                .key("stage")
-                .w(960.0)
-                .h(600.0)
-                .child(skip_marks_of(true, false))
+            chrome_with_marks(true, false)
         }
         let host = Host::default();
         let actions = host.actions.clone();
         let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         for key in [
-            "player-skip-marks",
+            "player-scrub-row",
             "player-mark-opening",
             "player-mark-ending",
+            "player-scrub-track",
         ] {
             assert!(rt.find(key).is_some(), "{key} 必须可定位");
         }
-        let (x, y) = rt.find("player-mark-opening").unwrap();
-        assert!(x > 880.0 && x < 960.0 && y < 600.0, "标记在舞台右侧内");
+        let (open_x, open_y) = rt.find("player-mark-opening").unwrap();
+        let (track_x, track_y) = rt.find("player-scrub-track").unwrap();
+        let (end_x, end_y) = rt.find("player-mark-ending").unwrap();
+        assert!(
+            open_x < track_x && track_x < end_x,
+            "片头小旗在进度条左端、片尾小旗在右端"
+        );
+        assert!(
+            (open_y - track_y).abs() < 8.0 && (end_y - track_y).abs() < 8.0,
+            "两枚小旗与进度条同一行"
+        );
         rt.click("player-mark-opening");
         rt.frame(0.1);
         assert_eq!(
@@ -1882,6 +2033,18 @@ mod tests {
             actions.borrow().contains(&PlayerAction::OpenSkipSheet),
             "长按标记按钮打开时长浮层"
         );
+    }
+
+    #[test]
+    fn chrome_omits_skip_marks_when_host_gives_none() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            chrome_of(false)
+        }
+        let host = Host::default();
+        let mut rt = rune::Runtime::new(host, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("player-mark-opening").is_none());
+        assert!(rt.find("player-mark-ending").is_none());
     }
 
     fn danmaku_of() -> El {

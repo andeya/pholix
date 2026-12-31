@@ -462,7 +462,14 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         self.clear_pcm();
         clip.set_muted(false);
-        clip.set_volume(f32::from(self.settings.volume()) / 100.0);
+        // 系统媒体音量平台把播放器增益固定在 1.0，音量手势直接改系统媒体音量。
+        let gain = if pholix_platform::system::volume_supported() {
+            1.0
+        } else {
+            f32::from(self.settings.volume()) / 100.0
+        };
+        clip.set_volume(gain);
+        self.refresh_system_volume();
         clip.set_looping(self.play_mode == PlayMode::RepeatOne);
         clip.play();
         self.skip_opening = pholix_playback::skip::TIME_UNSET;
@@ -1284,13 +1291,62 @@ impl AppState {
         }
         self.media.as_ref().is_some_and(rune::Player::muted)
     }
-    /// 用户视角的音量（0..1）；没有播放器时为 1.0。
+    /// 用户视角的播放器增益（0..1）；没有播放器时为 1.0。
     pub(crate) fn player_volume(&self) -> f32 {
         #[cfg(not(target_arch = "wasm32"))]
         if self.pcm_ready() {
             return self.pcm_volume;
         }
         self.media.as_ref().map_or(1.0, rune::Player::volume)
+    }
+    /// 刷新缓存的系统媒体音量（起播与手势起手时调用；非 Android 平台为空操作）。
+    pub(crate) fn refresh_system_volume(&mut self) {
+        if pholix_platform::system::volume_supported()
+            && let Some(volume) = pholix_platform::system::media_volume()
+        {
+            self.system_volume = volume;
+        }
+    }
+    /// 当前生效的输出音量（0..1）：Android 取系统媒体音量，其余平台取播放器增益。
+    pub(crate) fn output_volume(&self) -> f32 {
+        if pholix_platform::system::volume_supported() {
+            self.system_volume.clamp(0.0, 1.0)
+        } else {
+            self.player_volume().clamp(0.0, 1.0)
+        }
+    }
+    /// 设置输出音量：Android 直接改系统媒体音量（顺带解除静音），其余平台改播放器增益。
+    pub(crate) fn set_output_volume(&mut self, volume: f32) -> bool {
+        if self.media.is_none() {
+            return false;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        if pholix_platform::system::volume_supported() {
+            self.system_volume = volume;
+            let _ = pholix_platform::system::set_media_volume(volume);
+            if volume > 0.0 {
+                self.set_player_muted(false);
+            }
+            return true;
+        }
+        self.set_player_volume(volume)
+    }
+    /// 手势起手时的亮度基准（0..1）：已改过亮度取当前应用亮度，否则取系统当前亮度；
+    /// 没有系统亮度接口的平台以 1.0（画面最亮）为基准。
+    pub(crate) fn brightness_base(&self) -> f32 {
+        if self.player_brightness_overridden {
+            return self.player_brightness;
+        }
+        pholix_platform::system::screen_brightness().unwrap_or(1.0)
+    }
+    /// 应用亮度（0..1 绝对亮度）：支持系统亮度的平台写窗口/屏幕亮度，其余平台用舞台遮罩。
+    pub(crate) fn apply_player_brightness(&mut self, brightness: f32) {
+        self.player_brightness = brightness.clamp(0.0, 1.0);
+        self.player_brightness_overridden = true;
+        if pholix_platform::system::brightness_supported() {
+            let _ =
+                pholix_platform::system::set_screen_brightness(self.player_brightness.max(0.01));
+        }
     }
     /// 切换静音；没有播放器时返回 `false`。
     pub(crate) fn toggle_player_mute(&mut self) -> bool {
@@ -1349,13 +1405,13 @@ impl AppState {
         if self.media.is_none() {
             return false;
         }
-        let next = self.player_volume() + delta;
-        self.apply_player_volume(next, false);
+        let next = self.output_volume() + delta;
+        self.set_output_volume(next);
         self.persist_volume();
         true
     }
     pub(crate) fn persist_volume(&mut self) {
-        if self.media.is_none() {
+        if self.media.is_none() || pholix_platform::system::volume_supported() {
             return;
         }
         self.settings
@@ -1677,6 +1733,7 @@ impl AppState {
         let dirty = self.player_locked
             || self.player_speed_hold.is_some()
             || (self.player_brightness - 1.0).abs() > f32::EPSILON
+            || self.player_brightness_overridden
             || self.player_rotation != 0
             || self.player_landscape.is_some()
             || self.drag_axis.is_some()
@@ -1691,9 +1748,15 @@ impl AppState {
             || self.player_notice.is_some();
         self.player_locked = false;
         self.player_speed_hold = None;
+        if self.player_brightness_overridden {
+            let _ = pholix_platform::system::clear_screen_brightness();
+            self.player_brightness_overridden = false;
+        }
         self.player_brightness = 1.0;
         self.player_rotation = 0;
         self.drag_axis = None;
+        self.drag_level_brightness = 0.5;
+        self.drag_level_volume = 0.5;
         self.seek_preview = None;
         self.player_info = false;
         self.player_subtitle_style = false;

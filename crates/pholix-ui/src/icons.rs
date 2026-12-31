@@ -181,26 +181,28 @@ pub fn lines(size: f32, color: Color) -> El {
     )
 }
 
-/// 设为片头 / 跳到开头：左侧竖条 + 两个向左的圆头箭头。
-pub fn skip_start(color: Color) -> El {
-    let shape = stroked(
-        "M12.4 6.8 L7.4 12 L12.4 17.2 M19.4 6.8 L14.4 12 L19.4 17.2",
-        STROKE,
-        color,
-    )
-    .rounded_rect([4.4, 5.6, 2.2, 12.8], 1.1, color);
-    canvas_el(shape)
+/// 片头标记：左侧旗杆 + 向右的燕尾小旗（摆在进度条左端）。
+pub fn mark_opening(color: Color) -> El {
+    let shape = Shape::new()
+        .view_box(BOX, BOX)
+        .stroke_path(&Path::from_svg("M7 4.6 V19.4"), 2.0, LineCap::Round, color)
+        .fill_svg(
+            "M7 5.3 H17.1 Q18.6 5.3 17.9 6.6 L16.2 9.4 L17.9 12.2 Q18.6 13.5 17.1 13.5 H7 Z",
+            color,
+        );
+    sized(shape, 20.0)
 }
 
-/// 设为片尾 / 跳到结尾：两个向右的圆头箭头 + 右侧竖条。
-pub fn skip_end(color: Color) -> El {
-    let shape = stroked(
-        "M11.6 6.8 L16.6 12 L11.6 17.2 M4.6 6.8 L9.6 12 L4.6 17.2",
-        STROKE,
-        color,
-    )
-    .rounded_rect([17.4, 5.6, 2.2, 12.8], 1.1, color);
-    canvas_el(shape)
+/// 片尾标记：右侧旗杆 + 向左的燕尾小旗（摆在进度条右端）。
+pub fn mark_ending(color: Color) -> El {
+    let shape = Shape::new()
+        .view_box(BOX, BOX)
+        .stroke_path(&Path::from_svg("M17 4.6 V19.4"), 2.0, LineCap::Round, color)
+        .fill_svg(
+            "M17 5.3 H6.9 Q5.4 5.3 6.1 6.6 L7.8 9.4 L6.1 12.2 Q5.4 13.5 6.9 13.5 H17 Z",
+            color,
+        );
+    sized(shape, 20.0)
 }
 
 // ---- 跨页面导航与列表图标（可指定尺寸，同一套圆头描边与 24pt 网格） ----

@@ -334,8 +334,10 @@ pub(crate) fn sync_media_session(state: &mut AppState, now: f64) -> bool {
         if state.now_playing.take().is_some() {
             clear_media_session();
         }
+        sync_background_notification(state, None);
         return false;
     };
+    let notice = background_notice(&desired);
     let due = match state.now_playing.as_ref() {
         None => true,
         Some(last) => {
@@ -349,7 +351,42 @@ pub(crate) fn sync_media_session(state: &mut AppState, now: f64) -> bool {
         state.now_playing = Some(desired);
         state.now_playing_at = now;
     }
+    // 通知在会话更新之后同步：首次拉起前台服务时要能拿到 MediaSession token。
+    sync_background_notification(state, Some(notice));
     false
+}
+
+/// 后台播放通知的 `(标题, 副标题, 是否在播)`：只在标题、副标题或播放态变化时更新通知。
+fn background_notice(desired: &NowPlaying) -> (String, String, bool) {
+    let title = if desired.title.is_empty() {
+        DISPLAY_NAME.to_owned()
+    } else {
+        desired.title.clone()
+    };
+    let text = [desired.artist.as_str(), desired.album.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (title, text, desired.playing)
+}
+
+/// 同步 Android 后台播放前台服务与通知；其它平台这两个调用是空操作。
+fn sync_background_notification(state: &mut AppState, notice: Option<(String, String, bool)>) {
+    if state.playback_notice == notice {
+        return;
+    }
+    match &notice {
+        Some((title, text, playing)) => {
+            let _ = pholix_platform::background::keep_playing_in_background(true);
+            let _ = pholix_platform::background::show_playback_notification(title, text, *playing);
+        }
+        None => {
+            let _ = pholix_platform::background::keep_playing_in_background(false);
+            let _ = pholix_platform::background::hide_playback_notification();
+        }
+    }
+    state.playback_notice = notice;
 }
 
 /// 取（必要时创建）进程内唯一的媒体会话；平台不支持或打开失败时返回 `None`。

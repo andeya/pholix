@@ -180,7 +180,9 @@ impl AppState {
         self.player_episode_label.clear();
         self.player_artwork.clear();
         self.player_from_live = true;
-        self.player_back = Screen::Live;
+        if self.screen != Screen::Player {
+            self.player_back = self.screen;
+        }
         // 直播不复用上一部影片的字幕轨与插件弹幕源。
         self.sub_tracks.clear();
         self.resolved_subtitles.clear();

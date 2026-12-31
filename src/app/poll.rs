@@ -26,10 +26,28 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".to_owned())
 }
 
+/// 画中画状态对齐：Android 浮窗进出由系统/Activity 决定，这里把系统状态同步进应用。
+fn poll_picture_in_picture(state: &mut AppState) -> bool {
+    if !pholix_platform::pip::supported() {
+        return false;
+    }
+    let active = pholix_platform::pip::is_active();
+    if state.player_in_pip == active {
+        return false;
+    }
+    state.player_in_pip = active;
+    if !active {
+        // 退出浮窗回到播放页：重新亮出控制栏。
+        state.note_player_interaction();
+    }
+    true
+}
+
 fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut dirty = poll_front(state, tx);
     dirty |= poll_library_undo(state);
     dirty |= poll_data_transfer(state, tx);
+    dirty |= poll_picture_in_picture(state);
     dirty |= state.tick_player_overlays(now);
     dirty |= state.poll_skip_silence();
     if state.screen != Screen::Player {
@@ -724,9 +742,10 @@ fn poll_playback(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let Some(snapshot) = playback_snapshot(state) else {
         return dirty;
     };
-    // 音频播放没有视频表面的逐帧唤醒：控制条可见且正在播放时每 250ms 让窗口 poll 一次，
-    // 位置变化再报告一次脏，进度与控制才会走字（控制条隐藏时画面无变化，不唤醒不重绘）。
-    if snapshot.playing && !snapshot.ended && state.player_controls_visible {
+    // 音频播放没有视频表面的逐帧唤醒：正在播放时每 250ms 让窗口 poll 一次，位置变化再
+    // 报告一次脏，进度与控制才会走字；锁屏/后台也要靠这次唤醒推进进度、落盘历史、跳片尾
+    // 与自动连播（控制条隐藏时画面无变化，不重绘）。
+    if snapshot.playing && !snapshot.ended {
         tx.wake_after(std::time::Duration::from_millis(250));
     }
     // 画面里会变的是整秒时钟（进度条 250ms 走不到一个像素）：整秒变化才重绘。

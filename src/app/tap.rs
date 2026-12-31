@@ -155,6 +155,7 @@ impl AppState {
             pholix_ui::Tap::OpenSearch => return self.open_search(),
             pholix_ui::Tap::OpenFavorites => return self.open_favorites(),
             pholix_ui::Tap::OpenHistory => return self.open_history(),
+            pholix_ui::Tap::OpenBrowse => return self.open_browse(),
             pholix_ui::Tap::BrowseSite(index) => return self.browse_site(index),
             pholix_ui::Tap::LiveRetry => {
                 self.live_error = None;
@@ -214,18 +215,14 @@ impl AppState {
             pholix_ui::Tap::Depot(index) => {
                 self.depot.as_mut().is_some_and(|depot| depot.select(index)) && self.open_depot()
             }
-            pholix_ui::Tap::HomePoster(index) => {
-                self.home.select(index) && self.open_home_poster(index)
-            }
+            pholix_ui::Tap::HomePoster(index) => self.open_home_poster(index),
+            pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
             pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             pholix_ui::Tap::HomeTab(index) => self.home_select_tab(index),
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
-            pholix_ui::Tap::List(index) => {
-                self.list.as_mut().is_some_and(|list| list.select(index))
-                    && self.open_selected_vod()
-            }
+            pholix_ui::Tap::List(index) => self.open_vod_at(index),
             _ => false,
         }
     }
@@ -244,11 +241,10 @@ impl AppState {
     }
     pub(crate) fn tap_list(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
-            pholix_ui::Tap::List(index) => {
-                self.list.as_mut().is_some_and(|list| list.select(index)) && self.activate()
-            }
+            pholix_ui::Tap::List(index) => self.open_vod_at(index),
             _ => false,
         }
     }
@@ -588,18 +584,10 @@ impl AppState {
     }
     pub(crate) fn tap_search(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
-            pholix_ui::Tap::Search(index) => {
-                if self
-                    .search
-                    .as_mut()
-                    .is_some_and(|search| search.select(index))
-                {
-                    return self.handle_search_action(SearchAction::Open(index));
-                }
-                false
-            }
+            pholix_ui::Tap::Search(index) => self.handle_search_action(SearchAction::Open(index)),
             _ => false,
         }
     }
@@ -651,6 +639,7 @@ impl AppState {
     }
     pub(crate) fn tap_favorites(&mut self, tap: pholix_ui::Tap) -> bool {
         match tap {
+            pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
             pholix_ui::Tap::FavoriteClear => self.clear_library(),
             pholix_ui::Tap::FavoriteDeleteAt(index) => self.delete_favorite_at(index),
             pholix_ui::Tap::Favorite(index) => {

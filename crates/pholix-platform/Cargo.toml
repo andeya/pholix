@@ -20,6 +20,9 @@ pholix-playback = { path = "../pholix-playback" }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
+[target.'cfg(target_os = "ios")'.dependencies]
+rune-objc = { workspace = true }
+
 # 系统 WebView 后端（wry）：macOS/Windows/Linux/iOS 用 `build_as_child` 子视图，
 # Android 走 wry 的 Android 通道（Kotlin 胶水在 packaging/android/kotlin，见 src/webview.rs）。
 # 平台集合的唯一来源是 `pholix-webview` 的 `system_webview!`，这里须与之保持一致。

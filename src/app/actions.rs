@@ -333,6 +333,9 @@ impl AppState {
     pub(crate) fn open_sources(&mut self) -> bool {
         self.cancel_request();
         self.error = None;
+        if self.screen != Screen::Sources {
+            self.sources_back = self.screen;
+        }
         if self.source_directory.is_empty() && !self.home.sites().is_empty() {
             self.source_directory = self.home.sites().to_vec();
             self.home.set_total_sites(self.source_directory.len());
@@ -351,6 +354,26 @@ impl AppState {
         self.browse = BrowseState::default();
         self.browse_site_cursor = None;
         self.home_menu = None;
+        self.browse_back = Screen::Sources;
+        self.error = None;
+        self.screen = Screen::Browse;
+        let retry = RetryAction::Home(site.clone());
+        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+    }
+    /// 首页分类标签条末尾的「片源分类」入口：按当前片源打开分类页。
+    pub(crate) fn open_browse(&mut self) -> bool {
+        let site = self
+            .current_site
+            .clone()
+            .filter(|current| self.home.sites().iter().any(|site| site.key == current.key))
+            .or_else(|| self.home.sites().first().cloned());
+        let Some(site) = site else {
+            return false;
+        };
+        self.current_site = Some(site.clone());
+        self.browse = BrowseState::default();
+        self.browse_site_cursor = None;
+        self.browse_back = Screen::Home;
         self.error = None;
         self.screen = Screen::Browse;
         let retry = RetryAction::Home(site.clone());
@@ -1262,6 +1285,28 @@ impl AppState {
         let Some(clip) = self.media.as_ref() else {
             return false;
         };
+        // Android 由宿主 Activity 进入系统 PiP（Rune 的 Player PiP 在 Android 恒为不支持）。
+        if pholix_platform::pip::supported() {
+            let in_pip = self.player_in_pip || pholix_platform::pip::is_active();
+            let (note, changed) = if in_pip {
+                (
+                    pholix_ui::t!("player.pip_exited"),
+                    pholix_platform::pip::exit().is_ok(),
+                )
+            } else {
+                let (width, height) = clip.natural_size().unwrap_or((16, 9));
+                (
+                    pholix_ui::t!("player.pip_entering"),
+                    pholix_platform::pip::enter(width, height).is_ok(),
+                )
+            };
+            self.subtitle_note = if changed {
+                note.to_owned()
+            } else {
+                pholix_ui::t!("player.pip_unsupported").to_owned()
+            };
+            return true;
+        }
         if clip.is_picture_in_picture() {
             clip.exit_picture_in_picture();
             self.subtitle_note = pholix_ui::t!("player.pip_exited").to_owned();
@@ -1496,6 +1541,7 @@ impl AppState {
                 true
             }
             SearchAction::Open(index) => {
+                self.detail_autoplay = false;
                 let Some(hit) = self
                     .search
                     .as_ref()
@@ -1509,6 +1555,9 @@ impl AppState {
                 }
                 self.current_site = Some(hit.site.clone());
                 self.detail = None;
+                self.detail_sources.clear();
+                self.detail_sources_pending = None;
+                self.detail_back = Screen::Search;
                 self.reset_covers();
                 self.screen = Screen::Detail;
                 let retry = RetryAction::Detail {
@@ -1521,6 +1570,25 @@ impl AppState {
                 )
             }
         }
+    }
+    /// 卡片封面播放图标：打开详情并在详情落地后自动起播（失败则停在详情页）。
+    pub(crate) fn open_card_play(&mut self, index: usize) -> bool {
+        let opened = match self.screen {
+            Screen::Home if self.home.active_tab() == 0 => self.open_home_poster(index),
+            Screen::Home | Screen::List => self.open_vod_at(index),
+            Screen::Search => self.handle_search_action(SearchAction::Open(index)),
+            Screen::Favorites => {
+                self.favorites_state
+                    .as_mut()
+                    .is_some_and(|favorites| favorites.select(index))
+                    && self.open_favorite()
+            }
+            _ => false,
+        };
+        if opened {
+            self.detail_autoplay = true;
+        }
+        opened
     }
     pub(crate) fn open_favorites(&mut self) -> bool {
         self.cancel_request();
@@ -1659,6 +1727,7 @@ impl AppState {
     }
     /// 打开收藏项：按记录里的来源站点与影片 id 重新拉详情。
     pub(crate) fn open_favorite(&mut self) -> bool {
+        self.detail_autoplay = false;
         let Some(record) = self
             .favorites_state
             .as_ref()
@@ -1686,6 +1755,9 @@ impl AppState {
         };
         self.current_site = Some(site.clone());
         self.detail = None;
+        self.detail_sources.clear();
+        self.detail_sources_pending = None;
+        self.detail_back = Screen::Favorites;
         self.reset_covers();
         self.error = None;
         self.screen = Screen::Detail;

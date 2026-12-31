@@ -2902,7 +2902,35 @@ fn error_back_from_category_returns_home() {
     assert!(state.back());
     assert!(state.error.is_none());
     assert!(state.retry_action.is_none(), "返回首页同时清掉重试上下文");
-    assert_eq!(state.screen, Screen::Home, "错误页返回首页，而不是空分类页");
+    assert_eq!(
+        state.screen,
+        Screen::Home,
+        "错误页返回分类页的上一层（默认首页），而不是空分类页"
+    );
+}
+
+#[test]
+fn error_back_follows_the_current_page_back_rule() {
+    // 设置页出错：返回回「我的」，不再一律跳首页。
+    let mut state = AppState {
+        screen: Screen::Settings,
+        error: Some("设置保存失败".to_owned()),
+        ..AppState::default()
+    };
+    assert!(state.back());
+    assert!(state.error.is_none());
+    assert_eq!(state.screen, Screen::Me);
+
+    // 详情页出错：返回回到进入详情前的那一页。
+    let mut state = AppState {
+        screen: Screen::Detail,
+        detail_back: Screen::List,
+        error: Some("网络连接失败".to_owned()),
+        ..AppState::default()
+    };
+    assert!(state.back());
+    assert!(state.error.is_none());
+    assert_eq!(state.screen, Screen::List);
 }
 
 #[test]
@@ -3013,6 +3041,184 @@ fn friendly_error_separates_timeout_plugin_and_parse_failures() {
     state.set_error("expected value at line 1 column 1");
     let parse = state.error.as_deref().unwrap();
     assert!(parse.contains("无法解析"), "{parse}");
+}
+
+#[test]
+fn favorite_detail_returns_to_favorites() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        current_site: Some(site.clone()),
+        detail: Some(DetailState::new(Vod {
+            vod_id: "100".to_owned(),
+            vod_name: "测试电影".to_owned(),
+            ..Vod::default()
+        })),
+        history_db: LocalDb(Some(database)),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    assert!(state.toggle_favorite());
+    assert!(state.open_favorites());
+    assert!(state.open_favorite());
+    assert_eq!(state.screen, Screen::Detail);
+    assert_eq!(
+        state.detail_back,
+        Screen::Favorites,
+        "收藏打开详情应回到收藏页"
+    );
+    assert!(state.back());
+    assert_eq!(
+        state.screen,
+        Screen::Favorites,
+        "详情返回不再掉进空列表或分类页"
+    );
+}
+
+#[test]
+fn search_detail_returns_to_search() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let mut search = SearchState::default();
+    search.set_hits(feature_search_hits(vec![catalog::SearchHit {
+        site: site.clone(),
+        vod: Vod {
+            vod_id: "7".to_owned(),
+            vod_name: "搜索影片".to_owned(),
+            ..Vod::default()
+        },
+    }]));
+    let mut state = AppState {
+        screen: Screen::Search,
+        search: Some(search),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    assert!(state.handle_search_action(SearchAction::Open(0)));
+    assert_eq!(state.screen, Screen::Detail);
+    assert_eq!(
+        state.detail_back,
+        Screen::Search,
+        "搜索打开详情应回到搜索页"
+    );
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Search);
+}
+
+#[test]
+fn browse_list_detail_back_chain_follows_where_you_came_from() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+    assert!(state.open_browse(), "首页片源入口应能打开分类页");
+    assert_eq!(state.screen, Screen::Browse);
+    assert_eq!(state.browse_back, Screen::Home);
+    state.current_site = Some(site.clone());
+    state.current_category = Some(category("1", "电影"));
+    assert!(state.open_selected_category());
+    assert_eq!(state.screen, Screen::List);
+    state.list = Some(ListState::new(
+        "电影",
+        vec![Vod {
+            vod_id: "5".to_owned(),
+            vod_name: "列表影片".to_owned(),
+            ..Vod::default()
+        }],
+    ));
+    assert!(state.open_selected_vod());
+    assert_eq!(state.screen, Screen::Detail);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::List, "详情返回回列表");
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Browse, "列表返回回分类页");
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home, "分类页返回回首页");
+}
+
+#[test]
+fn card_play_icon_opens_detail_and_autoplays() {
+    use pholix_core::model::Vod;
+    let site = site("a", "甲站");
+    let mut state = AppState {
+        screen: Screen::List,
+        current_site: Some(site.clone()),
+        list: Some(ListState::new(
+            "电影",
+            vec![Vod {
+                vod_id: "5".to_owned(),
+                vod_name: "列表影片".to_owned(),
+                ..Vod::default()
+            }],
+        )),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    assert!(state.open_card_play(0));
+    assert_eq!(state.screen, Screen::Detail);
+    assert!(state.detail_autoplay, "播放图标进入详情后等详情落地起播");
+    assert!(state.apply_loaded_detail(
+        Box::new(Vod {
+            vod_id: "5".to_owned(),
+            vod_name: "列表影片".to_owned(),
+            vod_play_from: "线路A".to_owned(),
+            vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
+            ..Vod::default()
+        }),
+        Vec::new()
+    ));
+    assert!(!state.detail_autoplay);
+    assert_eq!(state.screen, Screen::Player, "详情落地后自动起播");
+    assert_eq!(state.player_back, Screen::Detail);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Detail);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::List, "返回按原路回列表");
+}
+
+#[test]
+fn directory_source_browse_returns_to_sources() {
+    let site = site("a", "甲站");
+    let mut state = AppState {
+        screen: Screen::Sources,
+        source_directory: vec![site.clone()],
+        home: HomeState::new(vec![site]),
+        ..AppState::default()
+    };
+    assert!(state.open_directory_source(0));
+    assert_eq!(state.screen, Screen::Browse);
+    assert!(state.back());
+    assert_eq!(
+        state.screen,
+        Screen::Sources,
+        "从内容源进分类页返回回内容源"
+    );
+}
+
+#[test]
+fn favorite_live_channel_plays_back_to_favorites() {
+    use pholix_live::model::{Channel, Group, Live};
+    let database = pholix_store::Database::open_in_memory().unwrap();
+    let mut state = AppState {
+        live: Some(LiveState::new(Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec!["https://example.com/live.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                pass: String::new(),
+            }],
+            ..Live::default()
+        })),
+        history_db: LocalDb(Some(database)),
+        ..AppState::default()
+    };
+    assert!(state.toggle_live_favorite());
+    assert!(state.open_favorites());
+    assert!(state.open_favorite());
+    assert_eq!(state.screen, Screen::Player, "收藏直播直接起播");
+    assert_eq!(state.player_back, Screen::Favorites, "直播播放返回回收藏页");
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Favorites);
 }
 
 #[test]
@@ -4202,11 +4408,22 @@ fn skip_marks_long_press_opens_duration_sheet() {
     rt.frame(0.0);
     assert!(
         rt.find("player-mark-opening").is_some(),
-        "舞台有片头图标按钮"
+        "进度条左端有片头图标按钮"
     );
     assert!(
         rt.find("player-mark-ending").is_some(),
-        "舞台有片尾图标按钮"
+        "进度条右端有片尾图标按钮"
+    );
+    let (open_x, open_y) = rt.find("player-mark-opening").unwrap();
+    let (track_x, track_y) = rt.find("player-scrub-track").unwrap();
+    let (end_x, end_y) = rt.find("player-mark-ending").unwrap();
+    assert!(
+        open_x < track_x && track_x < end_x,
+        "片头在进度条左端、片尾在进度条右端"
+    );
+    assert!(
+        (open_y - track_y).abs() < 10.0 && (end_y - track_y).abs() < 10.0,
+        "两枚小旗与进度条同一行"
     );
     let (x, y) = rt.find("player-mark-opening").unwrap();
     rt.pointer_down(x, y);
@@ -5285,6 +5502,28 @@ fn hidden_player_controls_leave_only_the_stage() {
 }
 
 #[test]
+fn pip_window_renders_only_the_video_stage() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_in_pip = true;
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(
+        rt.find("player-stage").is_some() && rt.find("player-video").is_some(),
+        "浮窗仍画视频画面"
+    );
+    assert!(rt.find("player-dock").is_none(), "浮窗里没有控制坞");
+    assert!(rt.find("player-topbar").is_none(), "浮窗里没有顶栏");
+    assert!(
+        rt.find("player-controls-overlay").is_none(),
+        "浮窗里没有全屏控制层"
+    );
+}
+
+#[test]
 fn fullscreen_pointer_move_wakes_hidden_controls() {
     let mut state = AppState {
         screen: Screen::Player,
@@ -6328,6 +6567,26 @@ fn drag_volume_maps_height_to_zero_through_one() {
 }
 
 #[test]
+fn relative_level_puts_the_current_value_at_the_halfway_point() {
+    assert!((relative_level(0.4, 0.0) - 0.0).abs() < f32::EPSILON);
+    assert!(
+        (relative_level(0.4, 0.25) - 0.2).abs() < 1e-6,
+        "下半段线性压到 0"
+    );
+    assert!(
+        (relative_level(0.4, 0.5) - 0.4).abs() < 1e-6,
+        "50% 就是当前系统值"
+    );
+    assert!(
+        (relative_level(0.4, 0.75) - 0.7).abs() < 1e-6,
+        "上半段线性抬到 1"
+    );
+    assert!((relative_level(0.4, 1.0) - 1.0).abs() < 1e-6);
+    assert!((relative_level(1.0, 0.5) - 1.0).abs() < 1e-6);
+    assert!((relative_level(0.0, 0.5) - 0.0).abs() < 1e-6);
+}
+
+#[test]
 fn drag_brightness_maps_height_like_volume() {
     assert!((drag_brightness_target(1.0, 0.0, 400.0) - 1.0).abs() < f32::EPSILON);
     assert!((drag_brightness_target(1.0, 100.0, 400.0) - 0.5).abs() < f32::EPSILON);
@@ -6412,10 +6671,11 @@ fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
     };
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
     state.detail = Some(DetailState::new(vod));
+    state.detail_back = Screen::List;
     state.screen = Screen::Detail;
     assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
     assert!(state.detail.as_ref().unwrap().line_menu_open());
-    assert!(state.back_leave(), "返回先收起线路下拉");
+    assert!(state.back(), "返回先收起线路下拉");
     assert_eq!(state.screen, Screen::Detail, "收起下拉不离开详情页");
     assert!(!state.detail.as_ref().unwrap().line_menu_open());
     assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
@@ -6428,6 +6688,8 @@ fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
         !state.detail.as_ref().unwrap().line_menu_open(),
         "选线后收起下拉"
     );
+    assert!(state.back(), "再按一次返回才离开详情");
+    assert_eq!(state.screen, Screen::List);
 }
 
 /// 测试用预取结果：固定一份直链与线路，`clip` 由测试自行决定状态。
@@ -9550,6 +9812,19 @@ fn settle(rt: &mut Runtime<AppState>, label: &str) -> bool {
     false
 }
 
+/// 点卡片底部片名处：避开封面中央的悬停播放按钮，验证「点卡片直接进详情」。
+fn click_card_body(rt: &mut Runtime<AppState>, key: &str) {
+    let (rect, _) = rt
+        .presented(key)
+        .unwrap_or_else(|| panic!("找不到可见卡片 {key}"));
+    let x = rect[0] + rect[2] * 0.5;
+    let y = rect[1] + rect[3] - 6.0;
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+}
+
 /// 用 `Demo` JS 规则驱动的本地语料配置，验证非 TV 平台的点击导航：
 /// 首页功能入口、空态返回、设置行、浏览返回、详情收藏/简介与播放器返回。
 #[test]
@@ -9654,7 +9929,14 @@ fn fixture_site_ui_click_matrix() {
     assert_eq!(rt.state.screen, Screen::Browse);
     rt.click("back");
     rt.frame(0.1);
-    assert_eq!(rt.state.screen, Screen::Home);
+    assert_eq!(
+        rt.state.screen,
+        Screen::Sources,
+        "从内容源打开的分类页返回回内容源"
+    );
+    rt.click("back");
+    rt.frame(0.1);
+    assert_eq!(rt.state.screen, Screen::Me, "内容源返回「我的」");
 
     rt.click("nav-me");
     rt.frame(0.1);
@@ -9670,7 +9952,7 @@ fn fixture_site_ui_click_matrix() {
     rt.frame(0.2);
     assert!(settle(&mut rt, "分类列表"));
     assert_eq!(rt.state.screen, Screen::List);
-    rt.click("vod-0");
+    click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert!(settle(&mut rt, "影片详情"));
@@ -10110,7 +10392,7 @@ fn fixture_site_end_to_end() {
     assert!(settle(&mut rt, "XML 站列表"), "XML 站列表应加载完成");
     assert!(rt.find("vod-0").is_some(), "列表页应渲染语料影片");
 
-    rt.click("vod-0");
+    click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Detail, "点击影片应进入详情页");
@@ -10171,7 +10453,7 @@ fn fixture_site_end_to_end() {
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::List);
     assert!(settle(&mut rt, "JSON 站列表"), "JSON 站列表应加载完成");
-    rt.click("vod-0");
+    click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Detail);
@@ -10228,7 +10510,7 @@ fn fixture_site_end_to_end() {
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::List);
     assert!(settle(&mut rt, "QuickJS 站列表"));
-    rt.click("vod-0");
+    click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
     rt.frame(0.2);
     assert_eq!(rt.state.screen, Screen::Detail);
@@ -10885,6 +11167,21 @@ fn media_session_tracks_episode_availability_and_clears_on_leave() {
 
     assert!(!sync_media_session(&mut state, 0.0));
     assert!(state.now_playing.is_some(), "播放页会建立系统媒体会话");
+    assert_eq!(
+        state
+            .playback_notice
+            .as_ref()
+            .map(|(title, _, playing)| (title.as_str(), *playing)),
+        Some(("测试电影", true)),
+        "后台播放通知跟随播放页起播"
+    );
+    state.media.as_ref().unwrap().pause();
+    assert!(!sync_media_session(&mut state, 0.5));
+    assert_eq!(
+        state.playback_notice.as_ref().map(|notice| notice.2),
+        Some(false),
+        "暂停同步到后台播放通知"
+    );
 
     assert!(state.step_episode(true));
     let clip = state.media.as_ref().unwrap();
@@ -10895,6 +11192,10 @@ fn media_session_tracks_episode_availability_and_clears_on_leave() {
     state.screen = Screen::Home;
     assert!(!sync_media_session(&mut state, 1.0));
     assert!(state.now_playing.is_none(), "离开播放页会清空系统媒体会话");
+    assert!(
+        state.playback_notice.is_none(),
+        "离开播放页撤掉后台播放通知"
+    );
 }
 
 #[test]
@@ -11031,7 +11332,18 @@ fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
     rt.touch(1, TouchPhase::Started, 300.0, 300.0, 0.0);
     rt.touch(1, TouchPhase::Moved, 520.0, 300.0, 0.02);
     rt.frame(0.03);
-    assert!(rt.find("player-hud-seek").is_some(), "拖动中显示快进 HUD");
+    assert!(
+        rt.find("player-hud-seek").is_none(),
+        "横向拖动不再弹中央大卡片"
+    );
+    assert!(
+        rt.find("player-scrub-hint").is_some(),
+        "拖动中进度条上方浮出小字提示"
+    );
+    assert!(
+        rt.find("player-scrub-knob-halo").is_some(),
+        "拖动中进度条圆点亮起高亮光晕"
+    );
     assert!(rt.state.seek_preview.is_some(), "拖动中记录目标预览位置");
     assert_eq!(
         rt.state.scrub_preview, rt.state.seek_preview,
@@ -11046,7 +11358,12 @@ fn horizontal_drag_seeks_with_a_hud_and_releases_the_target() {
         .map(rune::Player::time)
         .unwrap_or(0.0);
     assert!(after > before + 0.1, "右滑快进，实际 {before} -> {after}");
-    assert!(rt.find("player-hud-seek").is_none(), "松手后 HUD 消失");
+    assert!(rt.find("player-hud-seek").is_none(), "松手后不出现中央卡片");
+    assert!(rt.find("player-scrub-hint").is_none(), "松手后小字提示消失");
+    assert!(
+        rt.find("player-scrub-knob-halo").is_none(),
+        "松手后圆点光晕熄灭"
+    );
     assert_eq!(rt.state.drag_axis, None);
     assert_eq!(rt.state.seek_preview, None);
     assert_eq!(rt.state.scrub_preview, None, "松手后底栏恢复实时进度");
@@ -11137,6 +11454,74 @@ fn right_side_vertical_drag_shows_volume_hud_and_keeps_brightness() {
 }
 
 #[test]
+fn vertical_drag_is_relative_to_the_current_volume() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    assert!(state.set_player_volume(0.4));
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.touch(1, TouchPhase::Started, 760.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 760.0, 240.0, 0.02);
+    rt.frame(0.03);
+    let level = rt.state.drag_level_volume;
+    assert!(level > 0.5, "上滑提高相对档位，实际 {level}");
+    let expected = relative_level(0.4, level);
+    let volume = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::volume)
+        .unwrap_or(0.0);
+    assert!(
+        (volume - expected).abs() < 1e-4,
+        "以当前音量 0.4 为 50% 基准按相对档位映射，实际 {volume}，期望 {expected}"
+    );
+    assert!(volume > 0.4, "上滑应高于当前音量");
+    assert!(rt.find("player-hud-volume").is_some());
+    rt.touch(1, TouchPhase::Ended, 760.0, 240.0, 0.04);
+    rt.frame(0.05);
+    let expected_percent = (expected * 100.0).round() as u8;
+    assert_eq!(
+        rt.state.settings.volume(),
+        expected_percent,
+        "落盘的是绝对音量"
+    );
+}
+
+#[test]
+fn brightness_drag_is_relative_to_the_current_brightness() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.touch(1, TouchPhase::Started, 200.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 200.0, 360.0, 0.02);
+    rt.frame(0.03);
+    let level = rt.state.drag_level_brightness;
+    assert!(level < 0.5, "下滑降低相对档位，实际 {level}");
+    let expected = relative_level(1.0, level);
+    assert!(
+        (rt.state.player_brightness - expected).abs() < 1e-4,
+        "没有系统亮度接口时以 1.0 为当前值按相对档位映射，实际 {}，期望 {expected}",
+        rt.state.player_brightness
+    );
+    assert!(rt.find("player-hud-brightness").is_some());
+    rt.touch(1, TouchPhase::Ended, 200.0, 360.0, 0.04);
+    rt.frame(0.05);
+    assert!(rt.find("player-brightness-dim").is_some());
+}
+
+#[test]
 fn long_pressing_the_picture_speeds_up_until_release() {
     let mut state = AppState {
         screen: Screen::Player,
@@ -11217,6 +11602,52 @@ fn tapping_the_picture_toggles_playback() {
         rt.state.media.as_ref().map(rune::Player::state),
         Some(rune::PlayerState::Playing),
         "再点画面继续播放"
+    );
+}
+
+#[test]
+fn canvas_tap_hides_controls_and_only_middle_tap_toggles_playback() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    assert!(rt.state.player_controls_visible);
+    // 左侧区域单击：收起控制栏，不改播放状态。
+    rt.touch(1, TouchPhase::Started, 100.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Ended, 100.0, 300.0, 0.02);
+    rt.frame(0.1);
+    assert!(
+        !rt.state.player_controls_visible,
+        "点画面非中央区域收起控制栏"
+    );
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Playing),
+        "非中央单击不切换播放"
+    );
+    // 控件收起后单击先唤出控制栏，不切换播放。
+    rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.2);
+    rt.touch(1, TouchPhase::Ended, 480.0, 300.0, 0.22);
+    rt.frame(0.3);
+    assert!(rt.state.player_controls_visible, "控件收起时单击先唤出");
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Playing),
+        "唤出控件时不切换播放"
+    );
+    // 控件可见时点中央区域：暂停。
+    rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.4);
+    rt.touch(1, TouchPhase::Ended, 480.0, 300.0, 0.42);
+    rt.frame(0.5);
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::state),
+        Some(rune::PlayerState::Ready),
+        "中央区域单击切换播放/暂停"
     );
 }
 

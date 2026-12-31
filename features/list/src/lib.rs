@@ -287,6 +287,7 @@ impl ListState {
                         favorite: Some(favorite),
                         favorite_tap: Some(pholix_ui::Tap::CardFavorite(index)),
                         long_press: Some(pholix_ui::Tap::GlobalSearch(index)),
+                        play_tap: Some(pholix_ui::Tap::CardPlay(index)),
                     },
                     Some(index) == self.cursor.selected(),
                     key,

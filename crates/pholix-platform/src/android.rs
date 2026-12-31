@@ -242,12 +242,13 @@ pub(crate) mod imp {
         result.map_err(|error| PlatformError::new(format!("无法切换屏幕方向：{error}")))
     }
 
-    fn request_orientation(
-        env: &mut JNIEnv<'_>,
-        landscape: Option<bool>,
-    ) -> Result<(), BridgeError> {
-        // 原生线程上的 `FindClass` 走系统类加载器，找不到应用类；从进程级 Application
-        // 上下文取它自己的 ClassLoader 再 loadClass，任何线程都能拿到 PholixActivity。
+    /// 取 `PholixActivity.current`。
+    ///
+    /// 原生线程上的 `FindClass` 走系统类加载器，找不到应用类；从进程级 Application
+    /// 上下文取它自己的 ClassLoader 再 loadClass，任何线程都能拿到 PholixActivity。
+    pub(crate) fn activity<'local>(
+        env: &mut JNIEnv<'local>,
+    ) -> Result<JObject<'local>, BridgeError> {
         let context = application(env)?;
         let loader = env
             .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
@@ -268,6 +269,14 @@ pub(crate) mod imp {
                 "Android 宿主 Activity 尚未就绪".to_owned(),
             ));
         }
+        Ok(activity)
+    }
+
+    fn request_orientation(
+        env: &mut JNIEnv<'_>,
+        landscape: Option<bool>,
+    ) -> Result<(), BridgeError> {
+        let activity = activity(env)?;
         let mode = match landscape {
             Some(true) => SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
             Some(false) => SCREEN_ORIENTATION_SENSOR_PORTRAIT,

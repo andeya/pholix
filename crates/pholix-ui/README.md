@@ -11,7 +11,7 @@ Pholix 的设计系统与 Rune 通用播放器组件。播放器组件**只画�
 | 顶栏 | `player::topbar` | 顶部渐变遮罩、返回、标题/副标题、投屏/信息/收藏/旋转/锁屏；锁定时只留解锁按钮 |
 | 手势 HUD | `player::hud` | 中央提示卡：轻提示、快进/快退目标、长按倍速、亮度/音量等级条 |
 | 舞台浮层 | `player::center_play` / `player::buffering` | 暂停时中央播放键、缓冲 spinner + 文案 |
-| 片头片尾标记 | `player::skip_marks` | 舞台右侧纵中两个 40pt 玻璃圆按钮：点按记片头/片尾，长按开自定义时长浮层 |
+| 片头片尾标记 | `PlayerChrome::skip_marks` | 进度条左右两端的小旗标按钮：点按记片头/片尾，长按开自定义时长浮层 |
 | 弹幕层 | `player::danmaku` | 顶部/底部固定弹幕居中、滚动弹幕按预计算轨道横穿画面；字号/不透明度/边线可调 |
 | 字幕层 | `player::subtitle` | 贴舞台下缘居中的字幕文字：字号/颜色/底条/描边阴影可调 |
 | 错误面板 | `player::error_panel` | 错误/自动换源说明 + 重试 / 切换线路 / 返回按钮；换源中只留进度圈与返回 |
@@ -65,8 +65,14 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         more: "设置", less: "收起", fullscreen: "全屏", exit_fullscreen: "退出全屏",
         rotate: "旋转",
     };
+    let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
+    let marks = PlayerSkipMarks {
+        opening_active: false, ending_active: false,
+        labels: &mark_labels,
+    };
     let props = PlayerChrome {
         position: 12.0, duration: Some(120.0), buffered: Some(72.0), scrub_preview: None,
+        scrub_hint: None, skip_marks: Some(&marks),
         scrub_line: "00:12 / 02:00", playing: true, live: false, muted: false,
         volume: 0.8, volume_open: false, rate: 1.0, rate_label: "1x",
         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
@@ -87,12 +93,6 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         kind: PlayerHudKind::Seek,
         text: "快进 15 秒 · 01:30 / 02:00",
         level: None,
-    };
-    let mark_labels = PlayerSkipMarkLabels { opening: "设为片头", ending: "设为片尾" };
-    let marks = PlayerSkipMarks {
-        stage_width: 390.0, stage_height: 600.0,
-        opening_active: false, ending_active: false,
-        labels: &mark_labels,
     };
     let items = [PlayerDanmakuItem {
         time: 0.0, mode: 1, size: 24.0, color: 0xff_ffff, text: "前排",
@@ -132,7 +132,6 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
         .child(player::subtitle(&subtitle))
         .child(player::danmaku(&danmaku))
         .child(player::topbar::<Host>(&top, &theme))
-        .child(player::skip_marks::<Host>(&marks, &theme))
         .child(player::hud(&hud))
         .child(player::center_play::<Host>(&PlayerCenterPlay { label: "播放" }))
         .child(player::chrome::<Host>(&props, &theme))
@@ -181,17 +180,20 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 - 文案由宿主格式化（语言与业务在宿主），例如 `快进 15 秒 · 01:30 / 02:00`、`2x 倍速中`、`亮度 40%`。
 - `level: Some(v)` 时在文案下方画 0..1 的 180×4pt 等级条（亮度/音量）；纯提示与时长为 `None`。
 
-## 片头片尾标记 `player::skip_marks`
+## 片头片尾标记 `PlayerChrome::skip_marks`
 
 | 项 | 作用 |
 |---|---|
-| [`PlayerSkipMarks`](src/player/marks.rs) | 一帧输入：`stage_width` / `stage_height`、`opening_active` / `ending_active`（高亮态）、`labels` |
+| [`PlayerSkipMarks`](src/player/marks.rs) | 一帧输入：`opening_active` / `ending_active`（主色高亮态）、`labels` |
 | [`PlayerSkipMarkLabels`](src/player/marks.rs) | 片头 / 片尾两个按钮的无障碍文案 |
-| `player::skip_marks::<S>(&props, &theme) -> El` | 舞台右侧的两个 40pt 圆形玻璃按钮（整组 key `player-skip-marks`） |
 
-- 定位：靠右 16pt、纵向居中（两个 40pt 按钮 + 8pt 间距），距顶至少 64pt；组件按传入的舞台宽高直接算绝对坐标。
+- 位置：`PlayerChrome::skip_marks` 传入 `Some` 时，在控制坞的 `player-scrub-row` 里把
+  两个 28pt 透明圆按钮贴在进度条左右两端（左侧 `player-mark-opening`、右侧 `player-mark-ending`）；
+  不占舞台画面，随控制坞一起显隐。直播、更多设置展开或锁定时宿主播 `None`。
 - 点按分别发 `PlayerAction::MarkOpening` / `PlayerAction::MarkEnding`；长按任一个发 `PlayerAction::OpenSkipSheet`（自定义时长浮层）。
-- 已手动设定的标记变主色实心圆（图标取 `on_primary`）；未设定为 `BLACK.alpha(0.42)` 玻璃底 + 18% 白描边。
+- 未设定：透明底、`WHITE.alpha(0.72)` 小旗，悬停才浮出 `WHITE.alpha(0.14)` 圆底；已手动设定：
+  `primary.alpha(0.16)` 圆底 + 40% 主色描边 + 主色小旗。图标为 `icons::mark_opening` / `icons::mark_ending`
+  （旗杆 + 燕尾小旗，左右镜像）。
 
 ## 弹幕层与字幕层 `player::{danmaku, subtitle}`
 
@@ -266,7 +268,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 | 区域 | key |
 |---|---|
-| 底栏容器 | `player-dock`、`player-controls-row`、`player-controls`、`player-dock-actions`、`player-time-line` |
+| 底栏容器 | `player-dock`、`player-scrub-row`、`player-controls-row`、`player-controls`、`player-dock-actions`、`player-time-line` |
 | 进度条 | `player-scrub`（slider）、`player-scrub-hit`（28pt 热区）、`player-scrub-track`、`player-scrub-buffered`（灰段，有缓冲数据时出现）、`player-scrub-fill`、`player-scrub-knob` |
 | 时间 | `player-time-row`、`player-scrub-text`、`player-time-total` |
 | 主控 | `player-prev`、`player-rewind`、`player-toggle`、`player-forward`、`player-next` |
@@ -275,7 +277,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 | 顶栏 | `player-top-scrim`（72pt 渐变层）、`player-topbar`、`player-heading`、`player-title`、`player-meta`、`player-top-actions`、`back`、`player-cast`、`player-info`、`player-favorite`、`player-lock`、`player-lock-bar`（锁定条） |
 | HUD | `player-hud`（整层）、`player-hud-{notice,seek,speed,brightness,volume}`、`player-hud-*-text`、`player-hud-bar`、`player-hud-fill` |
 | 舞台浮层 | `player-center-play`、`player-buffering`、`player-buffering-text`、`loading-spinner` |
-| 片头片尾标记 | `player-skip-marks`、`player-mark-opening`、`player-mark-ending` |
+| 片头片尾标记 | `player-mark-opening`（进度条左端）、`player-mark-ending`（进度条右端） |
 | 弹幕层 | `player-danmaku-layer` |
 | 字幕层 | `player-subtitle-layer`、`player-subtitle`、`player-subtitle-bg`（开启深色底条时） |
 | 错误面板 | `player-error-panel`、`player-error-text`、`player-error-actions`、`player-retry`、`player-switch-source`、`player-error-back` |
@@ -304,9 +306,9 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
   `section_style`；等级条 180×4pt、`WHITE.alpha(0.24)` 轨道 + 白色填充。
 - **中央播放键 / 缓冲**：72pt 白色圆（92% 不透明，悬停 100%、按下 82%）+ 黑色播放三角；
   缓冲层是主题主色点阵 spinner + 86% 白文案。
-- **片头/片尾标记**：40pt 圆形玻璃按钮（与顶栏同款 `BLACK.alpha(0.42)` + 18% 白描边）；
-  设定后主色实心圆 + `on_primary` 图标，悬停 88% 主色 / 按下 12% 前景；图标为
-  `icons::skip_start` / `icons::skip_end`（`|<<` `>>|`）。
+- **片头/片尾标记**：进度条两端 28pt 透明圆按钮（热区补到 44pt），常态无底色、悬停
+  `WHITE.alpha(0.14)`、按下 `WHITE.alpha(0.24)`；设定后 `primary.alpha(0.16)` 圆底 + 40% 主色
+  描边 + 主色小旗；图标为 `icons::mark_opening` / `icons::mark_ending`（旗杆 + 燕尾小旗，左右镜像）。
 - **弹幕**：源字号夹到 16..=32 再乘档位；默认字重 600、加粗 800；默认描边
   `(字号 × 0.12).clamp(1, 4)` 黑色 90%，阴影 1×1 模糊 2 黑色 85%；颜色取条目 RGB × 不透明度。
   滚动轨道 7 行、行高 30pt、顶距 12pt；顶部/底部固定弹幕按出现顺序叠行（最多 7 行），
@@ -327,7 +329,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 
 `pholix_ui::icons` 提供 24pt 网格、圆头 1.9pt 描边的线性矢量图标：
 `play`、`back`、`cast`、`info`、`star(filled, color)`、`rotate`、`lock(locked, color)`、
-`fullscreen(exit, color)`、`skip_start`、`skip_end`。播放页顶栏（返回/投屏/信息/收藏/
+`fullscreen(exit, color)`、`mark_opening`、`mark_ending`。播放页顶栏（返回/投屏/信息/收藏/
 旋转/锁）与片头片尾标记共用这套图标，不再用字体箭头拼图标。
 
 ## 测试
@@ -337,7 +339,7 @@ fn view(host: &Host, _cx: &mut Cx<Host>) -> El {
 布局保留换台、禁用上一集/下一集不发动作）与 `clock` 格式，顶栏 3 项（桌面动作映射、手机
 隐藏桌面专属按钮且直播保留信息/无收藏对象不画星、锁定只剩解锁），HUD 五类 key 与等级条，
 中央播放键发 Toggle 与缓冲层 key，片头片尾标记（点按发 MarkOpening/MarkEnding、长按发
-OpenSkipSheet、位于舞台右侧），弹幕 7 项（字号/不透明度、滚动与反向坐标、固定弹幕叠放、
+OpenSkipSheet、贴在进度条左右两端），弹幕 7 项（字号/不透明度、滚动与反向坐标、固定弹幕叠放、
 轨道分配与复用、整层铺满渲染），字幕 3 项（字号样式、颜色档位、底条与底缘居中渲染），
 错误面板 2 项（重试/切换线路/返回动作、换源中只留进度圈与返回），无画面提示 1 项（仅缓冲时画进度圈），
 播放信息浮层 1 项（行 key 渲染与关闭发 Back）。测试直接用 `rune::Runtime::new(host, view, (w, h), Env)` + `rt.find(key)` / `rt.click(key)`
@@ -351,6 +353,6 @@ OpenSkipSheet、位于舞台右侧），弹幕 7 项（字号/不透明度、滚
 `icons.rs`、`tv.rs`（调色板与 token）只依赖 `rune`，不依赖根包或任何 `pholix-*` 领域
 crate。要拆成独立开源 crate，取这三部分，把 `PlayerChrome` / `PlayerTopBar` / `PlayerHud` / `PlayerDanmaku` / `PlayerSubtitle` /
 `PlayerError` / `PlayerNoPicture` / `PlayerInfoSheet` 等当作公开 API、`chrome` / `topbar` /
-`hud` / `center_play` / `buffering` / `skip_marks` / `danmaku` / `subtitle` / `error_panel` /
+`hud` / `center_play` / `buffering` / `danmaku` / `subtitle` / `error_panel` /
 `no_picture` / `info_sheet` 当作入口即可；
 `lib.rs` 里其余（列表、弹窗、页面外壳、导航）是 Pholix 应用的设计系统，可按需另拆。

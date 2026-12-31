@@ -844,6 +844,7 @@ impl FavoritesState {
                                 favorite: None,
                                 favorite_tap: None,
                                 long_press: None,
+                                play_tap: Some(pholix_ui::Tap::CardPlay(position)),
                             },
                             selected == Some(position),
                             format!("favorite-{position}"),
