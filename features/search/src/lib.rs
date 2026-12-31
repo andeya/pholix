@@ -221,20 +221,40 @@ impl SearchState {
     }
 
     fn merge_hits(&mut self, hits: Vec<SearchHit>) {
+        // 先按归一化片名分桶，避免每条新结果都全量重算已有条目的 title_key。
+        let mut by_key: std::collections::HashMap<String, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (index, existing) in self.hits.iter().enumerate() {
+            let key = pholix_core::work::title_key(&existing.vod.vod_name);
+            if !key.is_empty() {
+                by_key.entry(key).or_default().push(index);
+            }
+        }
         for mut hit in hits {
             hit.sources = hit.sources.max(1);
-            if let Some(primary) = self
-                .hits
-                .iter_mut()
-                .find(|existing| pholix_core::work::same_work(&existing.vod, &hit.vod))
-            {
+            let key = pholix_core::work::title_key(&hit.vod.vod_name);
+            let year = pholix_core::work::year(&hit.vod);
+            let matched = by_key.get(&key).and_then(|candidates| {
+                candidates.iter().copied().find(|&index| {
+                    pholix_core::work::years_compatible(
+                        pholix_core::work::year(&self.hits[index].vod),
+                        year,
+                    )
+                })
+            });
+            if let Some(index) = matched {
+                let primary = &mut self.hits[index];
                 primary.sources += hit.sources;
                 if pholix_core::work::merge_vod(&mut primary.vod, &hit.vod) {
                     primary.site = hit.site;
                 }
                 continue;
             }
+            let index = self.hits.len();
             self.hits.push(hit);
+            if !key.is_empty() {
+                by_key.entry(key).or_default().push(index);
+            }
         }
     }
 
@@ -242,12 +262,15 @@ impl SearchState {
         let keyword = self
             .searched
             .as_deref()
-            .unwrap_or_else(|| self.input.text.trim())
-            .to_owned();
-        if !keyword.is_empty() {
-            self.hits
-                .sort_by_key(|hit| title_rank(&hit.vod.vod_name, &keyword));
+            .unwrap_or_else(|| self.input.text.trim());
+        let keyword = pholix_core::work::title_key(keyword);
+        if keyword.is_empty() {
+            return;
         }
+        // 关键词只归一化一次，每条结果的排序键也只算一次。
+        self.hits.sort_by_cached_key(|hit| {
+            title_rank_key(&pholix_core::work::title_key(&hit.vod.vod_name), &keyword)
+        });
     }
 
     #[must_use]
@@ -905,13 +928,11 @@ pub fn title_key(name: &str) -> String {
     pholix_core::work::title_key(name)
 }
 
-/// 关键词命中排序：完全匹配 0、包含 1、其余 2。
-fn title_rank(name: &str, keyword: &str) -> u8 {
-    let name = title_key(name);
-    let keyword = title_key(keyword);
+/// 关键词命中排序：完全匹配 0、包含 1、其余 2；两者均为 [`title_key`] 归一化结果。
+fn title_rank_key(name: &str, keyword: &str) -> u8 {
     if name == keyword {
         0
-    } else if name.contains(&keyword) {
+    } else if name.contains(keyword) {
         1
     } else {
         2
