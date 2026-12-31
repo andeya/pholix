@@ -7,6 +7,7 @@
 //! 在这之后按 Jsoup 语义追加过滤；`:not(...)`/`:has(...)` 内嵌这些伪类时递归解析，
 //! 例如 `.row:not(:contains(广告))`、`.row:has(a:contains(A))`。
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use regex::Regex;
@@ -24,6 +25,35 @@ const MAX_NAME: usize = 128;
 const MAX_DRPY_INPUT: usize = 8 * 1024 * 1024;
 const MAX_DRPY_EXPR: usize = 4 * 1024;
 const MAX_DRPY_ROWS: usize = 4096;
+/// 缓存的 HTML 文档上限：超过后不保留（避免把超大页面常驻在内存里）。
+const DOCUMENT_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    /// 最近一次解析的 HTML 文档。drpy 列表解析会对同一份页面反复调用
+    /// `pdfh`/`pdfa`（逐条、逐字段），源串相同就不必重跑 HTML 解析。
+    static LAST_DOCUMENT: RefCell<Option<(String, Html)>> = const { RefCell::new(None) };
+}
+
+/// 用源串对应的解析文档执行 `run`；连续相同源串直接复用上次的解析结果。
+fn with_document<T>(source: &str, run: impl FnOnce(&Html) -> T) -> T {
+    if source.len() > DOCUMENT_CACHE_MAX_BYTES {
+        return run(&Html::parse_document(source));
+    }
+    LAST_DOCUMENT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if !slot
+            .as_ref()
+            .is_some_and(|(cached, _)| cached.as_str() == source)
+        {
+            *slot = Some((source.to_owned(), Html::parse_document(source)));
+        }
+        if let Some((_, document)) = &*slot {
+            run(document)
+        } else {
+            run(&Html::parse_document(source))
+        }
+    })
+}
 
 struct Field {
     name: String,
@@ -182,12 +212,14 @@ pub fn query(source: &str, plan: &str) -> Result<String, crate::JsError> {
         ));
     }
     let queries = parse_plan(plan).map_err(crate::JsError::new)?;
-    let document = Html::parse_document(source);
-    let mut output = Map::new();
-    for query in queries {
-        let rows = run_query(&document, &query).map_err(crate::JsError::new)?;
-        output.insert(query.name.clone(), Value::Array(rows));
-    }
+    let output = with_document(source, |document| {
+        let mut output = Map::new();
+        for query in queries {
+            let rows = run_query(document, &query).map_err(crate::JsError::new)?;
+            output.insert(query.name.clone(), Value::Array(rows));
+        }
+        Ok::<Map<String, Value>, crate::JsError>(output)
+    })?;
     let text = Value::Object(output).to_string();
     if utf16_len(&text) > MAX_OUTPUT {
         return Err(crate::JsError::new(
@@ -539,20 +571,21 @@ pub(crate) fn drpy_pdfh(source: &str, expression: &str) -> Result<String, crate:
     if selectors.is_empty() {
         return Ok(String::new());
     }
-    let document = Html::parse_document(source);
-    let nodes = drpy_select(&document, &selectors, true)?;
-    let Some(node) = nodes.first().copied() else {
-        return Ok(String::new());
-    };
-    Ok(match option {
-        None => outer_html(node),
-        Some(DrpyOption::Text) => node.text().collect::<String>(),
-        Some(DrpyOption::Html) => node.inner_html(),
-        Some(DrpyOption::Attr(attribute)) => node
-            .value()
-            .attr(attribute.as_str())
-            .unwrap_or("")
-            .to_owned(),
+    with_document(source, |document| {
+        let nodes = drpy_select(document, &selectors, true)?;
+        let Some(node) = nodes.first().copied() else {
+            return Ok(String::new());
+        };
+        Ok(match option {
+            None => outer_html(node),
+            Some(DrpyOption::Text) => node.text().collect::<String>(),
+            Some(DrpyOption::Html) => node.inner_html(),
+            Some(DrpyOption::Attr(attribute)) => node
+                .value()
+                .attr(attribute.as_str())
+                .unwrap_or("")
+                .to_owned(),
+        })
     })
 }
 
@@ -575,25 +608,26 @@ pub(crate) fn drpy_pdfa(source: &str, expression: &str) -> Result<Vec<String>, c
     if selectors.is_empty() {
         return Ok(Vec::new());
     }
-    let document = Html::parse_document(source);
-    let nodes = drpy_select(&document, &selectors, false)?;
-    let mut result = Vec::with_capacity(nodes.len().min(64));
-    for node in nodes {
-        if result.len() == MAX_DRPY_ROWS {
-            return Err(crate::JsError::new("drpy 选择器命中超过 4096 个节点"));
+    with_document(source, |document| {
+        let nodes = drpy_select(document, &selectors, false)?;
+        let mut result = Vec::with_capacity(nodes.len().min(64));
+        for node in nodes {
+            if result.len() == MAX_DRPY_ROWS {
+                return Err(crate::JsError::new("drpy 选择器命中超过 4096 个节点"));
+            }
+            result.push(match &option {
+                None => outer_html(node),
+                Some(DrpyOption::Text) => node.text().collect::<String>(),
+                Some(DrpyOption::Html) => node.inner_html(),
+                Some(DrpyOption::Attr(attribute)) => node
+                    .value()
+                    .attr(attribute.as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            });
         }
-        result.push(match &option {
-            None => outer_html(node),
-            Some(DrpyOption::Text) => node.text().collect::<String>(),
-            Some(DrpyOption::Html) => node.inner_html(),
-            Some(DrpyOption::Attr(attribute)) => node
-                .value()
-                .attr(attribute.as_str())
-                .unwrap_or("")
-                .to_owned(),
-        });
-    }
-    Ok(result)
+        Ok(result)
+    })
 }
 
 /// 按 `&&` 拆分 drpy 选择器链，忽略括号/引号内的 `&&`。
@@ -894,6 +928,17 @@ mod tests {
         let plan = plan(r#""q":{"selector":"li","maxRows":1,"fields":{"a":{}}}"#);
         assert!(query("<li>1</li><li>2</li>", &plan).is_err());
         assert!(query(&"a".repeat(MAX_INPUT + 1), &plan).is_err());
+    }
+
+    #[test]
+    fn drpy_reuses_parsed_document_for_repeated_source_calls() {
+        let first = r#"<ul><li class="item">旧标题</li></ul>"#;
+        let second = r#"<ul><li class="item">新标题</li></ul>"#;
+        assert_eq!(drpy_pdfh(first, ".item&&Text").unwrap(), "旧标题");
+        assert_eq!(drpy_pdfh(first, "li&&class").unwrap(), "item");
+        // 同长度但内容不同的页面不能误用缓存。
+        assert_eq!(drpy_pdfh(second, ".item&&Text").unwrap(), "新标题");
+        assert_eq!(drpy_pdfh(first, ".item&&Text").unwrap(), "旧标题");
     }
 
     #[test]
