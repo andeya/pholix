@@ -79,7 +79,7 @@ fn fetch_youku(
     };
     let (token, cookie) = youku_token(client)?;
     let guid = youku_guid(client);
-    let count = (duration_sec / 60.0).ceil().max(1.0) as u32;
+    let count = ((duration_sec / 60.0).ceil().max(1.0) as u32).min(source::MAX_SEGMENTS);
     let mut entries = Vec::new();
     for number in 1..=count {
         let timestamp = now_ms();

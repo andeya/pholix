@@ -6,6 +6,9 @@ use md5::{Digest as _, Md5};
 /// 弹幕分段时长（毫秒，`FetcherUtil.SEGMENT_DURATION_MS`）。
 pub const SEGMENT_DURATION_MS: u64 = 60_000;
 
+/// 单部影片最多抓取的分段数（约 16.6 小时）：防止异常时长触发无界请求循环。
+pub const MAX_SEGMENTS: u32 = 1_000;
+
 /// 支持弹幕的平台。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -43,12 +46,12 @@ impl Source {
     }
 }
 
-/// 向上取整，至少 1。
+/// 向上取整，至少 1，最多 [`MAX_SEGMENTS`]。
 #[must_use]
 pub fn segment_count(duration_ms: u64) -> u32 {
     u32::try_from(duration_ms.div_ceil(SEGMENT_DURATION_MS).max(1))
         .unwrap_or(u32::MAX)
-        .max(1)
+        .clamp(1, MAX_SEGMENTS)
 }
 
 /// 十六进制小写 MD5。
@@ -217,8 +220,9 @@ pub fn iqiyi_segment_url(tvid: &str, segment_number: u32) -> Option<String> {
     if tvid.len() < 4 {
         return None;
     }
-    let dir1 = &tvid[tvid.len() - 4..tvid.len() - 2];
-    let dir2 = &tvid[tvid.len() - 2..];
+    // `tvid` 来自外站脚本解析；非 ASCII 边界时返回 `None` 而不是 panic。
+    let dir1 = tvid.get(tvid.len() - 4..tvid.len() - 2)?;
+    let dir2 = tvid.get(tvid.len() - 2..)?;
     let token = iqiyi_token(tvid, segment_number);
     Some(format!(
         "https://cmts.iqiyi.com/bullet/{dir1}/{dir2}/{tvid}_60_{segment_number}_{token}.br"
@@ -258,8 +262,12 @@ pub fn mgtv_duration_sec(html: &str) -> Option<u64> {
     }
     let start = html.find("window.__NUXT__=")?;
     let block = &html[start..];
-    let end = block.find("</script>").unwrap_or(block.len());
-    clock_seconds(&block[..end.min(51_200)])
+    let mut end = block.find("</script>").unwrap_or(block.len()).min(51_200);
+    // 页面是多字节 UTF-8：按字节截断前退到字符边界，避免切在中文字符中间 panic。
+    while end > 0 && !block.is_char_boundary(end) {
+        end -= 1;
+    }
+    clock_seconds(&block[..end])
 }
 
 /// 芒果 TV CDN 基址：`status` 非 0 返回空；去尾 `/`、补 `https://`，只保留 https。
@@ -372,8 +380,11 @@ fn parse_clock(text: &str) -> Option<u64> {
         .collect::<Result<_, _>>()
         .ok()?;
     match parts.as_slice() {
-        [hours, minutes, seconds] => Some(hours * 3600 + minutes * 60 + seconds),
-        [minutes, seconds] => Some(minutes * 60 + seconds),
+        [hours, minutes, seconds] => hours
+            .checked_mul(3600)?
+            .checked_add(minutes.checked_mul(60)?)?
+            .checked_add(*seconds),
+        [minutes, seconds] => minutes.checked_mul(60)?.checked_add(*seconds),
         _ => None,
     }
 }
@@ -416,6 +427,31 @@ mod tests {
         assert_eq!(segment_count(60_000), 1);
         assert_eq!(segment_count(60_001), 2);
         assert_eq!(segment_count(125_000), 3);
+        assert_eq!(
+            segment_count(u64::MAX),
+            MAX_SEGMENTS,
+            "异常时长不得超过分段上限"
+        );
+    }
+
+    #[test]
+    fn long_multibyte_pages_and_odd_ids_do_not_panic() {
+        // 50 KiB 之后落在多字节字符中间时不能按字节硬切。
+        let mut html = String::from("window.__NUXT__=");
+        html.push_str(&"中".repeat(17_100));
+        assert_eq!(mgtv_duration_sec(&html), None);
+        // 限长内的时钟仍能读出。
+        let mut html = String::from("window.__NUXT__=");
+        html.push_str(&"中".repeat(100));
+        html.push_str(" 01:02:03 ");
+        html.push_str(&"中".repeat(20_000));
+        assert_eq!(mgtv_duration_sec(&html), Some(3723));
+        // 非 ASCII/超长时钟不 panic。
+        assert_eq!(
+            mgtv_duration_sec("window.__NUXT__=9999999999999999999:00:00"),
+            None
+        );
+        assert!(iqiyi_segment_url("中文", 1).is_none());
     }
 
     #[test]
