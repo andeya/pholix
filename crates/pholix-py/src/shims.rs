@@ -26,6 +26,17 @@ pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
         ensure(vm, name, true)?;
     }
 
+    // 冻结 stdlib 的 `random` 依赖 `os.urandom`，RustPython 没有 os specific module；
+    // 插件常 `import random`，用 Rust 随机源的垫片顶替。
+    ensure(vm, "random", true)?;
+    load(vm, "random", include_str!("../py/random.py"))?;
+
+    // RustPython 缺 posix 原生模块，`import os` 会直接失败；路径/随机/环境用 Python 补齐。
+    ensure(vm, "os", true)?;
+    ensure(vm, "os.path", true)?;
+    load(vm, "os.path", include_str!("../py/os_path.py"))?;
+    load(vm, "os", include_str!("../py/os.py"))?;
+
     ensure(vm, "runtime", true)?;
     ensure(vm, "runtime.net", false)?;
     load(vm, "runtime.net", include_str!("../py/runtime_net.py"))?;
@@ -48,6 +59,12 @@ pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
         "requests.exceptions",
         include_str!("../py/requests_exceptions.py"),
     )?;
+    ensure(vm, "requests.adapters", false)?;
+    load(
+        vm,
+        "requests.adapters",
+        include_str!("../py/requests_adapters.py"),
+    )?;
     load(vm, "requests", include_str!("../py/requests.py"))?;
     load(vm, "bs4", include_str!("../py/bs4.py"))?;
     load(vm, "pyquery", include_str!("../py/pyquery.py"))?;
@@ -56,6 +73,12 @@ pub(crate) fn install(vm: &VirtualMachine) -> PyResult<()> {
     load(vm, "Crypto.Cipher.AES", include_str!("../py/crypto_aes.py"))?;
     ensure(vm, "Crypto.Cipher.DES", false)?;
     load(vm, "Crypto.Cipher.DES", include_str!("../py/crypto_des.py"))?;
+    ensure(vm, "Crypto.Cipher.ARC4", false)?;
+    load(
+        vm,
+        "Crypto.Cipher.ARC4",
+        include_str!("../py/crypto_arc4.py"),
+    )?;
     ensure(vm, "Crypto.Util.Padding", false)?;
     load(
         vm,

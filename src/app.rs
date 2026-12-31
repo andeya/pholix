@@ -40,6 +40,8 @@ mod poll;
 mod services;
 mod setup;
 mod silence;
+#[cfg(test)]
+mod sources_matrix;
 mod state;
 mod store;
 mod subtitle;

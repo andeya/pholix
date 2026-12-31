@@ -858,6 +858,22 @@ mod tests {
         export default Demo;
     "#;
 
+    /// drpy2 插件的实际形态：导出的是规则对象，方法是 `home`/`category`/`play` 等。
+    const DRPY: &str = r#"
+        const rule = {
+            init(extend) { globalThis.__drpy_ext = extend; },
+            // 真实 drpy2 的 home/play 返回 JSON 文本，而不是对象。
+            home() { return JSON.stringify({class: [{type_id: "drpy", type_name: "规则"}]}); },
+            homeVod() { return {list: [{vod_id: "1", vod_name: "首页片"}]}; },
+            async category(tid, pg) { return {list: [{vod_id: tid + "-" + pg, vod_name: "分类片"}]}; },
+            detail(id) { return {list: [{vod_id: id, vod_play_from: "线路",
+                vod_play_url: "第1集$https://v.example/1.m3u8"}]}; },
+            search(key, quick, pg) { return {list: [{vod_name: key + pg}]}; },
+            play(flag, id) { return JSON.stringify({parse: 0, url: id, flag}); }
+        };
+        export default rule;
+    "#;
+
     const SOURCE: &str = r#"
         function homeContent(filter) {
             return { class: [{ type_id: "1", type_name: filter ? "电影" : "全部" }] };
@@ -909,6 +925,35 @@ mod tests {
             .unwrap();
         assert_eq!(item["text"], "42");
         subscription.close();
+    }
+
+    #[test]
+    fn drpy_object_plugin_maps_to_the_spider_trait() {
+        let mut spider = JsSpider::spawn(
+            DRPY,
+            JsSpiderOptions {
+                url: "test://drpy.js".to_owned(),
+                init: Some("https://rule.example/config.json".to_owned()),
+                ..JsSpiderOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            spider.home_content(false).unwrap(),
+            r#"{"class":[{"type_id":"drpy","type_name":"规则"}]}"#
+        );
+        assert_eq!(
+            spider.search_content("雪", false, "1").unwrap(),
+            r#"{"list":[{"vod_name":"雪1"}]}"#
+        );
+        let detail = spider.detail_content(&["42".to_owned()]).unwrap();
+        assert!(detail.contains("线路"), "{detail}");
+        assert_eq!(
+            spider
+                .player_content("线路", "https://v.example/1.m3u8", &[])
+                .unwrap(),
+            r#"{"parse":0,"url":"https://v.example/1.m3u8","flag":"线路"}"#
+        );
     }
 
     #[test]

@@ -521,7 +521,11 @@ fn builder(
 fn validate_hosts(config: &ClientConfig) -> Result<(), NetError> {
     for (host, target) in &config.hosts {
         let target = target.trim();
-        if target.parse::<std::net::IpAddr>().is_err() && target.parse::<SocketAddr>().is_err() {
+        // 值可以是 IP/`ip:port`，也可以是域名别名（TVBox 用它把缓存域名换到 CDN）。
+        if target.parse::<std::net::IpAddr>().is_err()
+            && target.parse::<SocketAddr>().is_err()
+            && crate::doh::host_name(target).is_none()
+        {
             return Err(NetError::new(format!(
                 "invalid host mapping: {host}={target}"
             )));
@@ -699,12 +703,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_host_mapping() {
-        let config = ClientConfig {
-            hosts: BTreeMap::from([("a.example".to_owned(), "not-an-ip".to_owned())]),
+    fn accepts_hostname_alias_mappings_and_rejects_garbage() {
+        let alias = ClientConfig {
+            hosts: BTreeMap::from([("cache.ott.example".to_owned(), "cdn.example".to_owned())]),
             ..ClientConfig::default()
         };
-        assert!(HttpClient::new(&config).is_err());
+        assert!(HttpClient::new(&alias).is_ok());
+
+        let garbage = ClientConfig {
+            hosts: BTreeMap::from([("a.example".to_owned(), "not an ip".to_owned())]),
+            ..ClientConfig::default()
+        };
+        assert!(HttpClient::new(&garbage).is_err());
     }
 
     #[test]

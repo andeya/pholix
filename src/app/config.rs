@@ -89,7 +89,7 @@ pub(crate) fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
             return Err(pholix_ui::t!("config.web_local_unsupported").to_owned());
         }
     };
-    parse_json(&text).map_err(|error| error.to_string())
+    pholix_core::config::parse_json_with_base(&text, url).map_err(|error| error.to_string())
 }
 
 /// 从 `Config` 表挑出与当前地址匹配的最新记录；地址为空或不是 http(s) 时不复用。
@@ -294,7 +294,7 @@ pub(crate) fn default_config_from_urls(
             last_error = Some(pholix_ui::t!("home.default_source_failed").to_owned());
             continue;
         };
-        match parse_json(&text) {
+        match pholix_core::config::parse_json_with_base(&text, url) {
             Ok(ConfigDocument::Vod(config)) if !config.sites.is_empty() => {
                 return Ok(DefaultSource {
                     config: *config,
@@ -331,7 +331,7 @@ pub(crate) fn read_cached_default_config_in(dir: &std::path::Path) -> Option<Def
     if url.is_empty() {
         return None;
     }
-    match parse_json(&text).ok()? {
+    match pholix_core::config::parse_json_with_base(&text, &url).ok()? {
         ConfigDocument::Vod(config) if !config.sites.is_empty() => Some(DefaultSource {
             config: *config,
             text,

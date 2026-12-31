@@ -1979,11 +1979,12 @@ mod js_spider {
         if let Some(cached) = disk.as_ref().filter(|cached| cached.fresh) {
             return Ok(cached.source.clone());
         }
-        let fetch_api = super::convert_url(&site.api);
+        let (api, _md5) = pholix_spider::split_md5(&site.api);
+        let fetch_api = super::convert_url(api);
         if !(fetch_api.starts_with("http://") || fetch_api.starts_with("https://")) {
             return Err(SpiderError::new(pholix_ui::tf!(
                 "catalog.invalid_plugin_url",
-                ("api", &site.api)
+                ("api", &api)
             )));
         }
         let source = match super::with_client(|client| {
@@ -2015,24 +2016,35 @@ mod js_spider {
     }
 
     /// JAR 字节：内存缓存 → 磁盘缓存 `<data>/spider/jar/<sha256(url)>.jar` → 下载。
+    ///
+    /// 配置里的地址常带 `;md5;<hex>`：下载只用前半段，有校验值就逐个字节核对；
+    /// 磁盘缓存校验不过时删掉重下，保证重跑与崩溃后恢复得到同一份 JAR。
     fn jar_bytes(site: &Site) -> Result<Vec<u8>, SpiderError> {
-        let url = site.jar.trim();
+        let raw = site.jar.trim();
+        let (url, expected) = pholix_spider::split_md5(raw);
         if url.is_empty() {
             return Err(SpiderError::new(pholix_ui::t!("catalog.java_unsupported")));
         }
         if let Some(jar) = jars()
             .lock()
             .map_err(|_| SpiderError::new("JAR 缓存已损坏"))?
-            .get(url)
+            .get(raw)
         {
             return Ok(jar.clone());
         }
         let disk_path =
             plugin_root().map(|root| root.join("jar").join(format!("{}.jar", sha256_hex(url))));
-        let jar = match disk_path
+        let cached = disk_path
             .as_deref()
-            .and_then(|path| std::fs::read(path).ok())
-        {
+            .and_then(|path| match std::fs::read(path) {
+                Ok(bytes) if md5_matches(&bytes, expected) => Some(bytes),
+                Ok(_) => {
+                    let _ = std::fs::remove_file(path);
+                    None
+                }
+                Err(_) => None,
+            });
+        let jar = match cached {
             Some(bytes) => bytes,
             None => {
                 let fetch = super::convert_url(url);
@@ -2057,6 +2069,8 @@ mod js_spider {
                 if bytes.is_empty() {
                     return Err(SpiderError::new("JAR 内容为空"));
                 }
+                // 与 TVBox 一致：`;md5;` 只当缓存版本标记，下载到的字节即使对不上也照用；
+                // 伪装成图片的 JAR 常被 CDN 转码，硬校验会把可用源判死。
                 if let Some(path) = disk_path.as_deref()
                     && let Some(dir) = path.parent()
                 {
@@ -2069,8 +2083,26 @@ mod js_spider {
         jars()
             .lock()
             .map_err(|_| SpiderError::new("JAR 缓存已损坏"))?
-            .insert(url.to_owned(), jar.clone());
+            .insert(raw.to_owned(), jar.clone());
         Ok(jar)
+    }
+
+    fn md5_hex(bytes: &[u8]) -> String {
+        use md5::{Digest as _, Md5};
+        let mut hasher = Md5::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// 磁盘缓存的新鲜度：没有校验值视为通过；有则只接受 32 位十六进制且逐字节一致。
+    fn md5_matches(bytes: &[u8], expected: Option<&str>) -> bool {
+        expected.is_none_or(|expected| {
+            expected.len() == 32 && expected.eq_ignore_ascii_case(&md5_hex(bytes))
+        })
     }
 
     fn instance(site: &Site) -> Result<Shared, SpiderError> {
@@ -2287,6 +2319,81 @@ mod js_spider {
             SharedSpider::Py(_) => Err(SpiderError::new("Python 插件不支持 spider:// 弹幕源")),
             SharedSpider::Jar(_) => Err(SpiderError::new("Java 插件不支持 spider:// 弹幕源")),
             SharedSpider::Node(_) => Err(SpiderError::new("Node 插件不支持 spider:// 弹幕源")),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+        use std::io::{Read, Write};
+
+        use super::*;
+
+        const SOURCE: &str = "function homeContent() { return { list: [] }; }";
+        const JAR: &[u8] = b"PK\x03\x04fake-jar-bytes";
+
+        /// 回环服务：请求路径带 `;md5;` 时回 404，用来证明下载地址已去掉元数据。
+        fn serve(body: &'static [u8]) -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for _ in 0..6 {
+                    let Ok((mut socket, _)) = listener.accept() else {
+                        return;
+                    };
+                    let mut buffer = [0_u8; 2048];
+                    let _ = socket.read(&mut buffer);
+                    let request = String::from_utf8_lossy(&buffer);
+                    if request.contains(";md5;") {
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        continue;
+                    }
+                    let _ = socket.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                    let _ = socket.write_all(body);
+                }
+            });
+            format!("http://{address}/plugin.bin")
+        }
+
+        #[test]
+        fn plugin_source_url_strips_md5_metadata() {
+            let _guard = crate::catalog::plugin_lock::guard();
+            let url = serve(SOURCE.as_bytes());
+            let site = Site {
+                key: format!("md5-source-{url}"),
+                name: "md5 源".to_owned(),
+                api: format!("{url};md5;0123456789abcdef0123456789abcdef"),
+                kind: Some(3),
+                ..Site::default()
+            };
+            let source = source_text(&site, &site.key).unwrap();
+            assert_eq!(source, SOURCE);
+        }
+
+        #[test]
+        fn jar_url_strips_md5_and_refreshes_a_stale_cache() {
+            let url = serve(JAR);
+            let site = Site {
+                jar: format!("{url};md5;{}", md5_hex(JAR)),
+                ..Site::default()
+            };
+            assert_eq!(jar_bytes(&site).unwrap(), JAR);
+
+            // 校验值过期时只把磁盘缓存作废重下，不把可用字节判死（TVBox 同样不硬校验）。
+            let stale = Site {
+                jar: format!("{url};md5;00000000000000000000000000000000"),
+                ..Site::default()
+            };
+            assert_eq!(jar_bytes(&stale).unwrap(), JAR);
         }
     }
 }

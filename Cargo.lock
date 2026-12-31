@@ -3430,6 +3430,7 @@ dependencies = [
  "chrono",
  "console_error_panic_hook",
  "js-sys",
+ "md-5 0.10.6",
  "pholix-audio",
  "pholix-core",
  "pholix-danmaku",
@@ -3494,6 +3495,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "url",
 ]
 
 [[package]]

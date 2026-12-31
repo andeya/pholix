@@ -139,6 +139,21 @@ pub trait Spider: Send {
     }
 }
 
+/// 拆开 CatVod 插件地址的 `url;md5;<hex>` 形式。
+///
+/// 配置里的 `spider`/`jar`/插件 `api` 常带 `;md5;` 校验值；下载只能取前半段，
+/// 否则请求路径带着元数据、服务器返回 404。没有元数据时原样返回。
+#[must_use]
+pub fn split_md5(value: &str) -> (&str, Option<&str>) {
+    match value.split_once(";md5;") {
+        Some((url, digest)) => {
+            let digest = digest.trim();
+            (url.trim(), (!digest.is_empty()).then_some(digest))
+        }
+        None => (value.trim(), None),
+    }
+}
+
 /// 站点 `api` 对应的运行时，判定顺序保持一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpiderKind {
@@ -285,6 +300,24 @@ mod tests {
         };
         set_types(&missing, &mut unmatched);
         assert_eq!(unmatched.categories.len(), 2);
+    }
+
+    #[test]
+    fn plugin_urls_drop_md5_metadata() {
+        assert_eq!(
+            split_md5("https://a/x.jar;md5;ABC123"),
+            ("https://a/x.jar", Some("ABC123"))
+        );
+        assert_eq!(
+            split_md5(" https://a/x.js "),
+            ("https://a/x.js", None),
+            "没有元数据时只去空白"
+        );
+        assert_eq!(
+            split_md5("https://a/x.jar;md5; "),
+            ("https://a/x.jar", None),
+            "空校验值按不存在处理"
+        );
     }
 
     #[test]

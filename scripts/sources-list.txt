@@ -1,0 +1,93 @@
+# 真实内容源清单（用户 2026-12-31 提供；已归一化）
+#
+# 归一化规则（一次性人工整理，原始文本另见 docs/sources-validation-plan.md）：
+#   1. 同一行用制表符分隔的两个地址拆成两行；
+#   2. 去掉紧贴配置文件名后的中文备注（王二小、盒子迷）；
+#   3. 去掉与其它行完全等价的重复行（http://boluo.live 出现两次）。
+#   4. 扫描器把中文域名转 punycode 后会再合并一组等价地址：
+#      `tvbox.王二小放牛娃.top` == `tvbox.xn--4kq62z5rby2qupq9ub.top`，故唯一地址为 79。
+# 中文域名（饭太硬/肥猫/摸鱼儿/小不点/王二小/影视仓/李白/盒子迷/宝盒接口）保持原样，
+# 由扫描器用 `url` crate 统一转 punycode；不要手工转写。
+#
+# 每行一个 http(s) 地址；`#` 开头为注释。
+
+http://www.饭太硬.net/tv
+http://www.饭太硬.art/tv
+http://www.饭太硬.cc/tv
+http://fty.xxooo.cf/tv
+http://fty.888484.xyz/tv
+http://fty.333232.xyz/tv
+https://jijietvbox.lol/jieluntan-fty.json
+http://肥猫.net/
+https://0.12yue.de5.net/tvbox/肥猫.json
+http://我不是.摸鱼儿.cc
+https://0.12yue.de5.net/tvbox/摸鱼.json
+http://www.小不点.com
+https://6800.kstore.vip/fish.json
+http://tvbox.王二小放牛娃.top
+https://0.12yue.de5.net/tvbox/王二小.json
+https://d.kstore.dev/download/9280/wex.json
+https://9280.kstore.vip/newwex.json
+http://tvbox.xn--4kq62z5rby2qupq9ub.top
+http://tv.999888987.xyz/
+http://tv.999888123.xyz/
+https://jijietvbox.lol/jieluntan-wxe.json
+https://jijietvbox.lol/jieluntan-ner.json
+https://jijietvbox.lol/jieluntan-n2.json
+https://9280.kstore.vip/wex.json
+https://9280.kstore.space/aiwex.json
+http://ai.xn--4kq62z5rby2qupq9ub.top/
+http://new.王二小放牛娃.top
+http://new.999888123.xyz/
+http://new.999888987.xyz/
+http://124.71.19.220/c/1
+http://www.影视仓.com
+http://xn--5mqx81b535a.com/
+https://700sjro44343.vicp.fun/240731/one/挺好
+https://0.12yue.de5.net/tvbox/挺好.json
+http://ztha.top/TVBox/thdjk.json
+http://ztha.top/TVBox/GYCK.json
+http://boluo.live
+http://vip.boluo.live
+http://李白.shop
+https://700sjro44343.vicp.fun/vip/2505/qiezi/tv.php
+https://700sjro44343.vicp.fun/vip/2505/qiezi/duo.txt
+https://cnb.cool/fish2035/xs/-/git/raw/main/api.json
+https://0.12yue.de5.net/tvbox/潇洒.json
+https://jijietvbox.lol/xiaosha.json
+https://盒子迷.top/
+https://raw.githubusercontent.com/liu673cn/box/main/m.json
+https://raw.liucn.cc/box/m.json
+https://szyyds.cn/tv/x.json
+https://0.12yue.de5.net/tvbox/小马.json
+https://jijietvbox.lol/jieluntan-xiaoma.json
+https://700sjro44343.vicp.fun/eggp/0211/tv.json
+https://tv.203511.xyz/0821.json
+http://home.jundie.top:81/top98.json
+https://0.12yue.de5.net/tvbox/集多.json
+https://0.12yue.de5.net/tvbox/嗷呜.json
+https://jijietvbox.lol/jieluntan-aowu.json
+https://0.12yue.de5.net/tvbox/南风.json
+https://0.12yue.de5.net/tvbox/周J.json
+https://0.12yue.de5.net/tvbox/小米.json
+https://0.12yue.de5.net/tvbox/菜妮丝.json
+https://jijietvbox.lol/jieluntan-cns.json
+https://0.12yue.de5.net/tvbox/东篱.json
+http://xhztv.top/xhz
+http://xhztv.top/4k.json
+https://0.12yue.de5.net/tvbox/聚玩.json
+http://47.96.82.41:5188/api.json
+http://宝盒接口.top
+https://qist.wyfc.qzz.io/jsm.json
+https://www.iyouhun.com/tv/wex
+https://jijietvbox.lol/jieluntan-jinyu.json
+https://gh-proxy.com/
+https://raw.githubusercontent.com/wxrjck/-YSC-/refs/heads/main/wx.json
+https://yqx.imgos.cn/yqx/tv/duo.json
+https://tv.1788.space/ZB
+http://47.120.41.246:8025/vip/jar/zb.php
+http://127.0.0.1:5266/iptv.m3u
+https://g.blfrp.cn/
+https://raw.githubusercontent.com/cyh92/live/refs/heads/main/source/migu.m3u
+https://ds65.tv1288.xyz
+http://211.101.246.28:3000/

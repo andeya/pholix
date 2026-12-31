@@ -35,15 +35,26 @@ impl HostResolver {
 
     /// `hosts` 命中：精确 > 包含 > 整串正则，按此顺序匹配。
     fn mapped(&self, host: &str) -> Option<IpAddr> {
+        self.host_value(host).and_then(parse_address)
+    }
+
+    /// 别名式映射（`cdn.a.example` → `cdn.example`）：值不是 IP 时按域名再解析。
+    fn alias(&self, host: &str) -> Option<String> {
+        let value = self.host_value(host)?;
+        let host = host_name(value)?;
+        (!host.is_empty()).then(|| host.to_owned())
+    }
+
+    fn host_value(&self, host: &str) -> Option<&str> {
         if let Some(value) = self.hosts.get(host) {
-            return parse_address(value);
+            return Some(value.as_str());
         }
         for (pattern, value) in &self.hosts {
             if pattern.is_empty() {
                 continue;
             }
             if crate::pattern::host_matches(host, pattern) {
-                return parse_address(value);
+                return Some(value.as_str());
             }
         }
         None
@@ -71,12 +82,38 @@ fn parse_address(value: &str) -> Option<IpAddr> {
         .or_else(|| value.parse::<SocketAddr>().ok().map(|address| address.ip()))
 }
 
+/// `hosts` 的值允许是域名（TVBox 生态用它把缓存域名换到 CDN 别名）。
+pub(crate) fn host_name(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.parse::<IpAddr>().is_ok() || value.parse::<SocketAddr>().is_ok() {
+        return None;
+    }
+    let host = match value.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) => {
+            host
+        }
+        _ => value,
+    };
+    (!host.is_empty()
+        && host
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_')))
+    .then_some(host)
+}
+
 impl Resolve for HostResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
         if let Some(ip) = self.mapped(&host) {
             let address = SocketAddr::new(ip, 0);
             return Box::pin(async move { Ok(Box::new(std::iter::once(address)) as Addrs) });
+        }
+        if let Some(alias) = self.alias(&host) {
+            return Box::pin(async move {
+                let resolved = tokio::net::lookup_host((alias.as_str(), 0)).await?;
+                let addresses: Vec<SocketAddr> = resolved.collect();
+                Ok(Box::new(addresses.into_iter()) as Addrs)
+            });
         }
         if let Some(doh) = self.doh.clone() {
             let client = self.doh_client(&doh);

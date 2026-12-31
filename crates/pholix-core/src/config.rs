@@ -11,6 +11,7 @@ use std::fmt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
 
 use crate::model::{Parse, Site};
 
@@ -433,11 +434,190 @@ impl std::error::Error for ConfigError {}
 
 /// 解析配置 JSON 文本。
 ///
+/// 生态配置普遍带 `//`、`/* */` 注释与尾逗号（TVBox 的解析器也按宽松模式读），
+/// 这里先在字符串字面量之外清掉它们，再交给 `serde_json`。
+///
 /// # Errors
 /// JSON 语法错误返回 `serde_json::Error`；结构不符合约定返回 [`ConfigError`]。
 pub fn parse_json(text: &str) -> Result<ConfigDocument, Box<dyn std::error::Error + Send + Sync>> {
-    let value: Value = serde_json::from_str(text)?;
-    Ok(parse(&value)?)
+    parse_json_with_base(text, "")
+}
+
+/// 解析配置文本，并把相对路径按配置来源地址补全。
+///
+/// TVBox 生态的 `spider`/`jar`/`api`/`ext` 常写成 `./js/rule.js`、`./jar/all.jar`；
+/// `base` 是这份配置下载时使用的 http(s) 地址（本地文件传空串）。
+///
+/// # Errors
+/// 与 [`parse_json`] 相同。
+pub fn parse_json_with_base(
+    text: &str,
+    base: &str,
+) -> Result<ConfigDocument, Box<dyn std::error::Error + Send + Sync>> {
+    let cleaned = clean_json(text.trim_start_matches('\u{feff}'));
+    let value: Value = serde_json::from_str(&cleaned)?;
+    let document = parse(&value)?;
+    Ok(resolve_document(document, base))
+}
+
+/// 把文档里的相对插件地址补全；Depot 的子配置地址由调用方按同一个 `base` 处理。
+fn resolve_document(document: ConfigDocument, base: &str) -> ConfigDocument {
+    let ConfigDocument::Vod(mut config) = document else {
+        return document;
+    };
+    let resolver = (base.starts_with("http://") || base.starts_with("https://"))
+        .then(|| Url::parse(base).ok())
+        .flatten();
+    config.spider = resolve_reference(&config.spider, resolver.as_ref());
+    resolve_sites(&mut config.sites, resolver.as_ref());
+    for parse in &mut config.parses {
+        parse.url = resolve_reference(&parse.url, resolver.as_ref());
+    }
+    ConfigDocument::Vod(config)
+}
+
+fn resolve_sites(sites: &mut [Site], resolver: Option<&Url>) {
+    for site in sites {
+        site.api = resolve_reference(&site.api, resolver);
+        site.ext = resolve_reference(&site.ext, resolver);
+        site.jar = resolve_reference(&site.jar, resolver);
+        site.bundle = resolve_reference(&site.bundle, resolver);
+    }
+}
+
+/// `./js/a.js`、`/lib/x`、`js/a.js` 这类相对引用才补全；URL、`csp_`、`node:` 与内联 JSON 原样保留。
+fn resolve_reference(value: &str, resolver: Option<&Url>) -> String {
+    let value = value.trim();
+    let Some(base) = resolver else {
+        return value.to_owned();
+    };
+    if value.is_empty() || !is_relative_reference(value) {
+        return value.to_owned();
+    }
+    base.join(value)
+        .map_or_else(|_| value.to_owned(), |url| url.to_string())
+}
+
+fn is_relative_reference(value: &str) -> bool {
+    if value.starts_with("http://")
+        || value.starts_with("https://")
+        || value.starts_with("csp_")
+        || value.starts_with("node:")
+        || value.contains("://")
+    {
+        return false;
+    }
+    if value.starts_with("./") || value.starts_with("../") || value.starts_with('/') {
+        return true;
+    }
+    value.contains('/')
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '{' | '}' | '"' | '\'' | ',' | ':'))
+}
+
+/// 去掉 JSON 字符串字面量之外的 `//`/`/* */` 注释与尾逗号。
+fn clean_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            if escaped {
+                out.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                out.push(ch);
+                escaped = true;
+            } else if ch == '"' {
+                out.push(ch);
+                in_string = false;
+            } else if ch.is_control() {
+                // 宽松解析：生态配置把真实换行/制表符直接写进字符串，转义后语义不变。
+                match ch {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    other => out.push_str(&format!("\\u{:04x}", u32::from(other))),
+                }
+            } else {
+                out.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '/' => match chars.peek() {
+                Some('/') => {
+                    chars.next();
+                    while let Some(&next) = chars.peek() {
+                        if next == '\n' {
+                            break;
+                        }
+                        chars.next();
+                    }
+                }
+                Some('*') => {
+                    chars.next();
+                    let mut previous = '\0';
+                    for next in chars.by_ref() {
+                        if previous == '*' && next == '/' {
+                            break;
+                        }
+                        previous = next;
+                    }
+                }
+                _ => out.push('/'),
+            },
+            _ => out.push(ch),
+        }
+    }
+    drop_trailing_commas(&out)
+}
+
+/// 去掉 `}`/`]` 之前的尾逗号（同样跳过字符串字面量）。
+fn drop_trailing_commas(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let mut lookahead = chars.clone();
+            while let Some(&next) = lookahead.peek() {
+                if next.is_whitespace() {
+                    lookahead.next();
+                } else {
+                    break;
+                }
+            }
+            if matches!(lookahead.peek(), Some('}') | Some(']')) {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// 解析已解码的配置值。
@@ -749,6 +929,78 @@ mod tests {
         assert_eq!(config.sites.len(), 2);
         assert_eq!(config.sites[0].ext, r#"{"url":"http://x"}"#);
         assert_eq!(config.sites[1].ext, "plain");
+    }
+
+    #[test]
+    fn parses_raw_control_characters_inside_strings() {
+        let text = "{\n  \"notice\": \"第一行\n第二行\",\n  \"sites\": [{\"api\": \"http://a\", \"name\": \"A\"}]\n}";
+        let ConfigDocument::Vod(config) = parse_json(text).expect("lenient notice parses") else {
+            panic!("expected a vod config");
+        };
+        assert_eq!(config.notice, "第一行\n第二行");
+        assert_eq!(config.sites.len(), 1);
+    }
+
+    #[test]
+    fn relative_plugin_paths_resolve_against_the_config_url() {
+        let text = r#"{
+            "spider": "./jar/all.jar;md5;abc",
+            "sites": [
+                {"key": "j", "name": "J", "type": 3, "api": "./js/rule.js", "ext": "./js/rule.json"},
+                {"key": "p", "name": "P", "type": 3, "api": "py/rule.py"},
+                {"key": "c", "name": "C", "type": 3, "api": "csp_Demo"},
+                {"key": "e", "name": "E", "type": 3, "api": "./js/x.js",
+                 "ext": "{\"url\":\"https://a.example\"}"}
+            ]
+        }"#;
+        let ConfigDocument::Vod(config) =
+            parse_json_with_base(text, "https://cfg.example/tvbox/a/config.json")
+                .expect("config parses")
+        else {
+            panic!("expected a vod config");
+        };
+        assert_eq!(
+            config.spider,
+            "https://cfg.example/tvbox/a/jar/all.jar;md5;abc"
+        );
+        assert_eq!(
+            config.sites[0].api, "https://cfg.example/tvbox/a/js/rule.js",
+            "spider 的 jar 也按 base 继承"
+        );
+        assert_eq!(config.sites[0].jar, config.spider);
+        assert_eq!(
+            config.sites[1].api, "https://cfg.example/tvbox/a/py/rule.py",
+            "不带 ./ 的相对路径同样补全"
+        );
+        assert_eq!(config.sites[2].api, "csp_Demo");
+        assert_eq!(
+            config.sites[3].ext, "{\"url\":\"https://a.example\"}",
+            "内联 JSON ext 不能被当成相对路径"
+        );
+    }
+
+    #[test]
+    fn parses_commented_and_trailing_comma_configs() {
+        let text = r#"
+        // 生态配置常在第一行放注释
+        {
+            "spider": "https://example.com/./a.jar;md5;abc", /* 行内块注释 */
+            "sites": [
+                {"key": "a", "name": "A", "api": "http://a.example/api.php",},
+                {"key": "b", "name": "B", "api": "https://b.example/x//y"},
+            ],
+        }
+        "#;
+        let ConfigDocument::Vod(config) = parse_json(text).expect("lenient config parses") else {
+            panic!("expected a vod config");
+        };
+        assert_eq!(config.spider, "https://example.com/./a.jar;md5;abc");
+        assert_eq!(config.sites.len(), 2);
+        assert_eq!(config.sites[0].api, "http://a.example/api.php");
+        assert_eq!(
+            config.sites[1].api, "https://b.example/x//y",
+            "字符串里的 // 不能被当注释"
+        );
     }
 
     #[test]

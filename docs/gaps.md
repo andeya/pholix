@@ -145,3 +145,34 @@
 ### 验收（已满足）
 
 - `node:fs` 写入族 + `pholix-py` 的 `http_post` 各带测试（真实临时目录 / 回环 HTTP）。
+
+## 4. 真实内容源清单验证的规则执行缺口（2026-12-31）
+
+输入 `scripts/sources-list.txt`（79 个唯一地址，用户提供），扫描命令
+`bash scripts/sources-matrix.sh`；逐源逐站结果在 `target/sources-matrix/report.{json,md}`
+（归档副本 `docs/evidence/sources-matrix/`）。它不进默认 CI（外网、`#[ignore]`）。
+
+### 已补齐（本轮修复）
+
+- **配置宽松解析**：`//`、`/* */` 注释、尾逗号、BOM（`pholix_core::config::parse_json`），
+  修复 `raw.githubusercontent.com/liu673cn/box/main/m.json`、`xhztv.top/4k.json` 这类生态配置。
+- **`;md5;` 元数据**：`spider`/`jar`/插件 `api` 的 `url;md5;<hex>` 形式下载时只取前半段；
+  md5 只当磁盘缓存版本标记，不硬校验（伪装成 `.png`/`.jpg` 的 JAR 常被 CDN 转码）。
+- **相对插件路径**：`./js/x.js`、`py/x.py`、`./jar/all.jar` 按配置来源地址补全
+  （`parse_json_with_base`；App 的远端配置、内置源与扫描器都传 base）。
+- **drpy2 规则对象**：JS 宿主支持 `export default {home, category, detail, play...}` 并把
+  返回的 JSON 文本直接透传（此前只认 `Spider` 子类），修复爱奇艺/优酷/腾讯/B 站等 drpy 站点。
+- **Python 垫片**：`random`（此前依赖 `os.urandom` 直接 import 失败）、`os`/`os.path` 常用面、
+  `Crypto.Cipher.ARC4`、`requests.adapters`。
+
+### 仍缺（按影响排序，报告可复算）
+
+- **JAR/DEX 运行时**占清单站点 2035/2224。失败组集中在 dexvm 的 JVM/Android/OkHttp 垫片覆盖：
+  `Landroid/app/Application`（×80）、`native method getSpider`（×236）、
+  `Lokhttp3/Interceptor`（×39）、`cyclic class hierarchy`（×24）、
+  加密/受保护 dex（`not a dex file (bad magic)`，×35）。未加密且只依赖已登记类的 jar 已能
+  `home`/`category`，其余按站点逐类登记；`native Guard` 与加密 dex 明确不支持。
+- **Python 文件系统**：`os` 垫片只覆盖路径/随机/环境；`tempfile`、真实 `open` 写入、
+  依赖落盘下载的插件仍失败。
+- **仓库格式**：`{"storeHouse":[...]}`（多仓列表，如 `wx.json`）未支持，当前按无站点配置处理。
+- **Node 站点**：本清单没有 `node:` 站点，运行时子集未被这批真实源覆盖（见 §3）。

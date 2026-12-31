@@ -558,6 +558,73 @@ def proxy(params):
     }
 
     #[test]
+    fn python_random_shim_works_without_os() {
+        let mut spider = spider(
+            r#"
+import random
+
+
+def homeContent(filter):
+    a = random.Random(7).random()
+    b = random.Random(7).random()
+    items = [1, 2, 3, 4]
+    random.shuffle(items)
+    return {"class": [{"type_id": str(random.randint(1, 6)),
+                      "type_name": str(len(random.choice(["x", "y"]))) }],
+            "same": a == b,
+            "sample": len(random.sample([1, 2, 3], 2)),
+            "uniform": random.uniform(0.0, 1.0),
+            "shuffled": sorted(items) == [1, 2, 3, 4]}
+"#,
+        );
+        let home: serde_json::Value =
+            serde_json::from_str(&spider.home_content(true).unwrap()).unwrap();
+        let roll = home["class"][0]["type_id"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        assert!((1..=6).contains(&roll), "randint out of range: {roll}");
+        assert_eq!(home["class"][0]["type_name"], "1");
+        assert_eq!(home["same"], true);
+        assert_eq!(home["sample"], 2);
+        assert_eq!(home["shuffled"], true);
+        let uniform = home["uniform"].as_f64().unwrap();
+        assert!(
+            (0.0..1.0).contains(&uniform),
+            "uniform out of range: {uniform}"
+        );
+    }
+
+    #[test]
+    fn python_os_arc4_and_adapter_shims_satisfy_plugin_imports() {
+        let mut spider = spider(
+            r#"
+import os
+import os.path
+from Crypto.Cipher import ARC4
+from requests.adapters import HTTPAdapter
+
+
+def homeContent(filter):
+    joined = os.path.join("a", "b")
+    ciphertext = ARC4.new(b"secret").encrypt(b"hello")
+    plain = ARC4.new(b"secret").decrypt(ciphertext)
+    adapter = HTTPAdapter(max_retries=2)
+    return {"class": [{"type_id": joined, "type_name": str(len(os.urandom(4))) }],
+            "plain": plain.decode(),
+            "retries": adapter.max_retries}
+"#,
+        );
+        let home: serde_json::Value =
+            serde_json::from_str(&spider.home_content(true).unwrap()).unwrap();
+        assert_eq!(home["class"][0]["type_id"], "a/b");
+        assert_eq!(home["class"][0]["type_name"], "4");
+        assert_eq!(home["plain"], "hello");
+        assert_eq!(home["retries"], 2);
+    }
+
+    #[test]
     fn python_ecosystem_shims_cover_requests_bs4_pyquery_and_crypto() {
         use std::io::{Read as _, Write as _};
 

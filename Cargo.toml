@@ -61,6 +61,8 @@ url = "2"
 base64 = "0.22"
 qrcodegen = "1"
 sha2 = "0.10"
+# JAR 插件地址的 `;md5;` 校验：只核对下载到的那份字节。
+md-5 = "0.10"
 serde = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
