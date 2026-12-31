@@ -14,6 +14,8 @@ mod annotations;
 pub mod dex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+mod regex_cache;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use dex::{JarSpider, JarSpiderOptions};

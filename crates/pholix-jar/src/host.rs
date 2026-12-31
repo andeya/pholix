@@ -1841,7 +1841,7 @@ fn string_replace(vm: &mut Vm, args: &[JValue], limit: usize) -> Result<JValue, 
     let source = text_arg(vm, args, 0);
     let pattern = text_arg(vm, args, 1);
     let replacement = text_arg(vm, args, 2);
-    let Ok(regex) = regex::Regex::new(&pattern) else {
+    let Some(regex) = crate::regex_cache::compiled(&pattern) else {
         return Err(NatErr::Throw(
             vm.throwable_of(ILLEGAL_ARGUMENT, format!("非法正则：{pattern}")),
         ));
@@ -6540,8 +6540,7 @@ fn util_contain_or_match(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr>
     let matched = match (text, pattern) {
         (Some(text), Some(pattern)) => {
             text.contains(&pattern)
-                || regex::Regex::new(&format!("^(?:{pattern})$"))
-                    .ok()
+                || crate::regex_cache::compiled(&format!("^(?:{pattern})$"))
                     .is_some_and(|regex| regex.is_match(&text))
         }
         _ => false,
