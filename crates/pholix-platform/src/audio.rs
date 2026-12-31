@@ -172,6 +172,18 @@ impl PcmSink {
     pub fn clear(&self) {
         self.shared.lock_ring().clear();
     }
+
+    /// 从队头丢弃 `frames` 帧已入队的样本（细同步：音频落后时丢掉一小段）。
+    ///
+    /// 返回实际丢弃的帧数；不足时有多少丢多少。
+    pub fn skip_frames(&self, frames: usize) -> usize {
+        let channels = usize::from(self.shared.channels.max(1));
+        let mut ring = self.shared.lock_ring();
+        let queued = ring.len() / channels;
+        let drop = frames.min(queued);
+        ring.drain(..drop * channels);
+        drop
+    }
 }
 
 /// 真实音频设备上的 PCM 播放器；`Drop` 即关闭。
@@ -259,6 +271,11 @@ impl PcmPlayer {
     /// 丢弃未播放的样本。
     pub fn clear(&self) {
         self.sink.clear();
+    }
+
+    /// 从队头丢弃 `frames` 帧已入队的样本；返回实际丢弃的帧数。
+    pub fn skip_frames(&self, frames: usize) -> usize {
+        self.sink.skip_frames(frames)
     }
 
     /// 底层输出（采样率/声道数/状态查询）。

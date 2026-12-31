@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pholix_decode::Pcm;
 use pholix_decode::container::decode_media;
@@ -24,6 +24,10 @@ use url::Url;
 
 /// 与平台播放器进度相差超过这个值（毫秒）就重新定位解码器。
 const RESYNC_MS: f64 = 500.0;
+/// 细同步：听感上音画相差超过这个值（毫秒）就做一次微调（丢帧/短暂停顿），而不是硬 seek。
+const SYNC_TOLERANCE_MS: f64 = 60.0;
+/// 两次细同步之间的最小间隔，避免来回追赶。
+const SYNC_INTERVAL: Duration = Duration::from_millis(1000);
 /// PCM 接管后设备多久不渲染就判定"没声音"并回退平台音频。
 pub(crate) const PCM_STALL_MS: i64 = 2000;
 /// 接管后环形缓冲连续空这么久就判定"设备在转但没数据"，回退平台音频。
@@ -106,6 +110,8 @@ pub(crate) enum PcmEvent {
     },
     /// 取流/解码/打开输出失败；主线程回退到平台音频。
     Failed(String),
+    /// 做了一次细同步：值为校正前的偏差（毫秒，正数=音频落后于画面，负数=超前）。
+    Adjusted(f64),
 }
 
 /// 一次自解码播放会话（主线程侧句柄）。
@@ -231,6 +237,7 @@ fn run_worker(
     let mut pending: VecDeque<f32> = VecDeque::new();
     let mut pending_frames = 0_usize;
     let mut eof = false;
+    let mut last_adjust: Option<Instant> = None;
     loop {
         if control.is_closed() {
             return Ok(());
@@ -291,6 +298,37 @@ fn run_worker(
             eof = false;
             reader.seek(target_ms)?;
             decoded_ms = target_ms as f64;
+            continue;
+        }
+        // 细同步：偏差在容忍度之外才动，音频落后就丢掉一段，超前就停一会儿再放。
+        if playing
+            && drift.abs() > SYNC_TOLERANCE_MS
+            && last_adjust.is_none_or(|at| at.elapsed() >= SYNC_INTERVAL)
+        {
+            let _ = tx.send(PcmEvent::Adjusted(drift));
+            if drift > 0.0 {
+                // 音频落后：从队头精确丢掉 drift 毫秒（先已入队的，再待入队的，最后解码丢），
+                // 保住后面的缓冲，不会因为清空而断流。
+                let channels = usize::from(channels);
+                let mut drop = (drift * f64::from(rate) / 1000.0).round() as usize;
+                drop -= player.skip_frames(drop);
+                if drop > 0 && pending_frames > 0 {
+                    let take = drop.min(pending_frames);
+                    pending.drain(..take * channels);
+                    pending_frames -= take;
+                    drop -= take;
+                }
+                if drop > 0 {
+                    let skip = frames_ms(drop, rate);
+                    reader.skip(skip, rate)?;
+                    decoded_ms += skip;
+                }
+            } else {
+                player.output().pause();
+                thread::sleep(Duration::from_millis((-drift) as u64));
+                player.output().play();
+            }
+            last_adjust = Some(Instant::now());
             continue;
         }
         if playing && !eof {
@@ -377,6 +415,18 @@ trait PcmReader {
 
     /// 解下一块 PCM；流尾返回 `None`。
     fn next_chunk(&mut self, max_frames: usize) -> Result<Option<Pcm>, String>;
+
+    /// 解码并丢弃约 `ms` 毫秒（按整块丢，粒度为一个解码块）；细同步用。
+    fn skip(&mut self, ms: f64, rate: u32) -> Result<(), String> {
+        let mut remaining = ms;
+        while remaining > 0.5 {
+            let Some(pcm) = self.next_chunk(chunk_frames(rate))? else {
+                return Ok(());
+            };
+            remaining -= frames_ms(pcm.frames(), rate);
+        }
+        Ok(())
+    }
 }
 
 /// 解析出的播放源。
@@ -1207,6 +1257,7 @@ mod tests {
                     break;
                 }
                 Ok(PcmEvent::Failed(message)) => panic!("不应失败: {message}"),
+                Ok(PcmEvent::Adjusted(_)) => {}
                 Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
                 Err(TryRecvError::Disconnected) => panic!("worker 提前退出"),
             }
@@ -1226,6 +1277,7 @@ mod tests {
                     break;
                 }
                 Ok(PcmEvent::Ready { .. }) => panic!("404 不应就绪"),
+                Ok(PcmEvent::Adjusted(_)) => panic!("404 不应同步"),
                 Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
                 Err(TryRecvError::Disconnected) => break,
             }

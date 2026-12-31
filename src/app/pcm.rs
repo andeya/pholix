@@ -182,6 +182,7 @@ impl AppState {
         // 4. 收事件：就绪接管，失败回退。
         let mut ready: Option<std::sync::Arc<pholix_platform::audio::PcmPlayer>> = None;
         let mut failure: Option<String> = None;
+        let mut adjusted: Option<f64> = None;
         if let Some(session) = self.pcm.as_mut() {
             loop {
                 match session.try_recv() {
@@ -193,6 +194,7 @@ impl AppState {
                         session.adopt(player, sample_rate, channels);
                         ready = session.player().cloned();
                     }
+                    Ok(PcmEvent::Adjusted(drift)) => adjusted = Some(drift),
                     Ok(PcmEvent::Failed(message)) => {
                         failure = Some(message);
                         break;
@@ -225,6 +227,13 @@ impl AppState {
             self.pcm_output_playing = false;
             self.audio_effect.set_available(true);
             dirty = true;
+        }
+        if let Some(drift) = adjusted {
+            let direction = if drift > 0.0 { "落后" } else { "超前" };
+            self.push_log(format!(
+                "pcm: 音频{direction} {:.0} ms，已细同步",
+                drift.abs()
+            ));
         }
         if let Some(message) = failure {
             if !message.is_empty() {
