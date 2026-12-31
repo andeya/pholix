@@ -167,9 +167,24 @@
   - 工作区库测试 33 个目标 804 项通过（1 ignored）；`pholix-app --lib` 373 项通过（5 ignored；22 项播放器媒体测试在本沙箱环境失败——AVFoundation 返回 `no playable video track` / `Cannot Decode`，已在未改动的 HEAD 上复现同样失败）。
   - headless 重铸 `packaging/golden/home.png`（与 960×600 深色 `home` 逐字节一致）与 `docs/evidence/ui-redesign-2026-12-30/` 全部场景图；证据包含桌面深/浅、宽屏、手机深/浅关键页面、真窗口播放页与真机首页（含下滑后搜索图标态）。
 
+### P4 页面组织：统一返回栈（2026-12-31）
+
+以第一性原理重新设计页面组织关系：页面跳转不是一堆特例，而是**一个栈**。
+
+- **三类页面**：顶层目的地（首页 / 直播 / 我的）；普通子页（分类 / 列表 / 详情 / 搜索 / 历史 / 收藏 / 内容源 / 设置 / 许可 / EPG / 投屏 / 更新 / 网页）；浮层（选集·线路 / 音效 / 音轨翻译 / 弹幕搜索 / 密钥·字幕站·翻译服务·ChatGPT 账户设置浮层）。浮层盖在宿主页上，不进返回栈。
+- **三条规则**：
+  1. **进子页压栈，返回弹栈**（`push_screen` / `pop_screen`）：从哪进的就回哪去，任何入口自动得到正确返回——收藏进详情回收藏、搜索进详情回搜索、列表长按搜索回列表、首页快捷入口进收藏/历史回首页、设置进内容源回设置、播放页进投屏回播放页。
+  2. **切顶层目的地清栈**（`jump_screen`）：侧栏 / 底部导航 / 电视顶部菜单切 首页 / 直播 / 我的（以及桌面侧栏的 收藏 / 历史）时清空返回栈；顶层页返回只按其天然归属（我的 → 首页、直播 → 首页）。
+  3. **浮层返回只收自己**（`back_overlay`）：清掉浮层状态并回到宿主页（选集·线路 / 音效 / 音轨翻译 / 弹幕搜索 → 播放页，密钥 / 字幕站 / 翻译服务 → 设置，翻译编辑 / ChatGPT → 翻译服务），不弹栈。
+- **播放页**：`enter_player` 把来源页压栈，已在本页或播放浮层上不重复压栈；`player_returns_to_detail()` 统一原先散落的 `player_back == Detail` 判断（选集/线路入口、遥控菜单、进度回写）。
+- **页内层优先于页面返回**：遥控菜单、播放信息 / 更多设置 / 样式 / 跳过时长、设置分组 / 插件 / 文本编辑、首页分类标签、详情线路下拉、对话框都先于页面返回收起。
+- **错误层**：错误覆盖在当前页上，返回先清错误再按当前页规则离开（首页回推荐标签；播放页退出播放回进入前那一页；详情 / 列表 / 分类回上一层；设置回上一级）。
+- **实现**：删除 `detail_back` / `browse_back` / `list_back` / `sources_back` / `cast_back` / `player_back` / `web_back` / `update_back` 八个返回字段；`AppState.nav: Vec<Screen>` 成为唯一事实来源；`Screen::is_overlay/parent` 与 `push_screen/jump_screen/pop_screen/enter_player/player_returns_to_detail` 集中在 `src/app/nav.rs`，原在 `bootstrap.rs` 的 `back` / `back_page` / `back_overlay` / `back_leave` 一并迁入。返回栈为空（直接构造状态）时用 `Screen::parent()` 兜底（内容源 / 历史 / 收藏 / 设置 → 我的，分类 / 搜索 / 详情 / 播放 / 网页 → 首页，列表 → 分类，EPG → 直播，投屏 / 更新 / 许可 → 设置）。
+- **新增回归**：`route_stack_returns_search_to_where_it_opened`（首页搜索回首页、列表长按搜索回列表）、`home_shortcuts_return_home_and_top_level_nav_clears_history`（页眉收藏/历史回首页、我的 → 设置回我的、顶层切换清栈）、`live_epg_and_cast_return_through_the_stack`（直播 ↔ EPG、设置 ↔ 投屏）；既有的收藏 / 搜索 / 分类链 / 卡片自动播放 / 直播收藏 / 投屏返回测试迁到栈断言。`pholix-app --lib` 434 项通过（5 ignored）。
+
 ## 4. 验证与证据
 
-- 单元/行为：`cargo test` 覆盖 `pholix-ui`、各功能 crate 与 `pholix-app --lib`（当前工作区库测试 804 项 + app 373 项通过，1+5 项 ignored，22 项 AVFoundation 环境受限测试跳过），含：桌面搜索无软键盘且有结果计数、TV 软键盘独立视图、设置行重排与二次确认/取消、播放页首屏控件键表与返回/标题叠层、顶层 Tab 无返回按钮，以及无障碍结构/对比度全矩阵审计与首页滚动搜索快捷入口。
+- 单元/行为：`cargo test` 覆盖 `pholix-ui`、各功能 crate 与 `pholix-app --lib`（当前工作区库测试 804 项 + app 434 项通过，1+5 项 ignored，22 项 AVFoundation 环境受限测试跳过；含返回栈路由与页面层级回归），含：桌面搜索无软键盘且有结果计数、TV 软键盘独立视图、设置行重排与二次确认/取消、播放页首屏控件键表与返回/标题叠层、顶层 Tab 无返回按钮，以及无障碍结构/对比度全矩阵审计与首页滚动搜索快捷入口。
 - 视觉：headless 快照桌面 `960×600` 与手机 `390×844`（深浅色），产物在 `target/dev/headless`；
   `packaging/golden/home.png` 在最终验证时重铸。
 - 平台边界：`show_shortcuts()` 在 Android/iOS/TV 为 `false`；`needs_soft_keyboard()` 仅 Android 非 Compact 为 `true`。

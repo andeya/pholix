@@ -64,37 +64,48 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 
 | 文件 | 行数 |
 |---|---|
-| `app/actions.rs` | 970 |
-| `app/bootstrap.rs` | 751 |
-| `app/cast.rs` | 701 |
+| `app/actions.rs` | 1767 |
+| `app/bootstrap.rs` | 1578 |
+| `app/cast.rs` | 714 |
 | `app/chatgpt.rs` | 353 |
-| `app/config.rs` | 140 |
-| `app/core.rs` | 1165 |
-| `app/covers.rs` | 413 |
-| `app/danmaku.rs` | 251 |
-| `app/dialog.rs` | 812 |
+| `app/config.rs` | 410 |
+| `app/core.rs` | 1386 |
+| `app/covers.rs` | 465 |
+| `app/danmaku.rs` | 273 |
+| `app/data_transfer.rs` | 703 |
+| `app/dialog.rs` | 827 |
 | `app/dialog_session.rs` | 81 |
 | `app/dialog_state.rs` | 519 |
 | `app/fonts.rs` | 140 |
-| `app/keys.rs` | 649 |
-| `app/library.rs` | 387 |
-| `app/live.rs` | 788 |
+| `app/keys.rs` | 733 |
+| `app/library.rs` | 1482 |
+| `app/live.rs` | 1013 |
+| `app/media.rs` | 100 |
+| `app/media_session.rs` | 540 |
+| `app/nav.rs` | 230 |
 | `app/open_url.rs` | 141 |
-| `app/playback.rs` | 199 |
-| `app/player.rs` | 784 |
-| `app/poll.rs` | 533 |
-| `app/services.rs` | 950 |
-| `app/setup.rs` | 306 |
-| `app/state.rs` | 198 |
-| `app/store.rs` | 529 |
+| `app/pcm.rs` | 214 |
+| `app/playback.rs` | 317 |
+| `app/player.rs` | 1884 |
+| `app/player_remote.rs` | 523 |
+| `app/poll.rs` | 902 |
+| `app/services.rs` | 959 |
+| `app/setup.rs` | 329 |
+| `app/silence.rs` | 107 |
+| `app/state.rs` | 244 |
+| `app/store.rs` | 662 |
 | `app/subtitle.rs` | 1023 |
 | `app/subtitle_services.rs` | 744 |
-| `app/tap.rs` | 534 |
-| `app/tests.rs` | 5932 |
+| `app/tap.rs` | 780 |
+| `app/tests.rs` | 13352 |
 | `app/translation.rs` | 372 |
-| `app/update.rs` | 68 |
-| `app/view.rs` | 1276 |
-| `app/web.rs` | 115 |
+| `app/update.rs` | 66 |
+| `app/view.rs` | 3694 |
+| `app/voice_subtitle.rs` | 354 |
+| `app/web.rs` | 229 |
+| `app/window.rs` | 42 |
+
+页面路由（2026-12-31 起）：`AppState.screen` 是当前页，`AppState.nav: Vec<Screen>` 是返回栈（栈顶 = 上一层）；`nav.rs` 归口路由模型——`push_screen`（子页进栈）/ `jump_screen`（顶层目的地清栈）/ `pop_screen`（返回弹栈，空栈用 `Screen::parent()` 兜底）/ `enter_player`（进入播放页，来源页进栈）；`Screen::is_overlay()` 标记不进栈的浮层（选集·线路、音效、音轨翻译、弹幕搜索、设置浮层）；`back()` 先收页内层与错误层，再按「浮层→宿主、普通页→弹栈、首页/网页/弹窗/播放/更新→收尾后弹栈」分派。新增入口只调用这些方法，不再新增 `*_back` 字段。
 
 页面状态在 `features/*` 里只保留纯视图；`features/{dlna,library,remote}` 仍是占位（后续单元）。
 
