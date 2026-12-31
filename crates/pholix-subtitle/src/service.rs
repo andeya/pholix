@@ -1722,16 +1722,23 @@ pub fn assrt_mirror_search_requests(keyword: &str) -> Vec<Request> {
 ///
 /// # Errors
 /// HTTP 状态非 2xx。
+static ASSRT_TITLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*introtitle[^"']*["'][^>]*>(.*?)</a>"#)
+        .expect("静态正则合法")
+});
+
+static ASSRT_DOWNLOAD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)location\s*\.\s*href\s*=\s*["']\s*(/download/[^"']+?)\s*["']"#)
+        .expect("静态正则合法")
+});
+
+static HTML_TAG_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("静态正则合法"));
+
 pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, ParseError> {
     check(status)?;
     let origin = Url::parse(base).map_err(|error| ParseError::Input(error.to_string()))?;
-    let title =
-        Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*introtitle[^"']*["'][^>]*>(.*?)</a>"#)
-            .expect("静态正则合法");
-    let download =
-        Regex::new(r#"(?is)location\s*\.\s*href\s*=\s*["']\s*(/download/[^"']+?)\s*["']"#)
-            .expect("静态正则合法");
-    let mut starts: Vec<(usize, String)> = title
+    let mut starts: Vec<(usize, String)> = ASSRT_TITLE_REGEX
         .captures_iter(body)
         .filter_map(|capture| {
             Some((
@@ -1748,7 +1755,7 @@ pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, P
         if name.is_empty() {
             continue;
         }
-        let Some(path) = download
+        let Some(path) = ASSRT_DOWNLOAD_REGEX
             .captures(&body[*start..*end])
             .and_then(|capture| capture.get(1))
             .map(|capture| capture.as_str())
@@ -1773,8 +1780,7 @@ pub fn parse_assrt_mirror(status: u16, body: &str, base: &str) -> Result<Page, P
 
 /// 去掉标签并还原常见实体。
 fn strip_tags(html: &str) -> String {
-    let tags = Regex::new(r"(?s)<[^>]+>").expect("静态正则合法");
-    let text = tags.replace_all(html, "");
+    let text = HTML_TAG_REGEX.replace_all(html, "");
     let text = text
         .replace("&amp;", "&")
         .replace("&lt;", "<")

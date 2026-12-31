@@ -98,11 +98,14 @@ pub fn parse(content: &str, format: Format) -> Result<Vec<Cue>, SubtitleError> {
 }
 
 /// 当前时间对应的字幕文本；区间为 `[start, end)`。
+///
+/// `cues` 需按开始时间升序（[`parse`] 返回的列表已排好序）：二分定位当前时间
+/// 之前最后一条字幕，播放页逐帧查找为 O(log n)；重叠字幕显示开始最晚的一条。
 #[must_use]
 pub fn active(cues: &[Cue], time: f64) -> Option<&str> {
-    cues.iter()
-        .find(|cue| time >= cue.start && time < cue.end)
-        .map(|cue| cue.text.as_str())
+    let index = cues.partition_point(|cue| cue.start <= time);
+    let cue = cues.get(index.checked_sub(1)?)?;
+    (time < cue.end).then_some(cue.text.as_str())
 }
 
 /// 序列化为 SRT：序号、`hh:mm:ss,mmm --> hh:mm:ss,mmm`、文本，条目间空行。
@@ -400,6 +403,13 @@ mod tests {
         assert_eq!(cues[1].text, "第二句\n第二行");
         assert_eq!(active(&cues, 2.0), Some("第一句"));
         assert_eq!(active(&cues, 3.0), None);
+        // 字幕间隙与时间边界（区间左闭右开、按开始时间二分定位）。
+        assert_eq!(active(&cues, 0.0), None);
+        assert_eq!(active(&cues, 1.0), None);
+        assert_eq!(active(&cues, 1.5), Some("第一句"));
+        assert_eq!(active(&cues, 4.5), Some("第二句\n第二行"));
+        assert_eq!(active(&cues, 99.0), None);
+        assert_eq!(active(&cues, f64::NAN), None);
     }
 
     #[test]

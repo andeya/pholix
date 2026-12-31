@@ -15,6 +15,8 @@ pub mod http;
 pub mod http;
 pub mod options;
 #[cfg(not(target_arch = "wasm32"))]
+mod pattern;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod socket;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ws;

@@ -13,6 +13,7 @@ use reqwest::{Method, StatusCode};
 
 use crate::doh::{DohConfig, HostResolver};
 use crate::options::RequestOptions;
+use crate::pattern::host_matches;
 
 /// 客户端配置。
 #[derive(Debug, Clone)]
@@ -541,14 +542,6 @@ fn insert_headers(
         headers.insert(name, value);
     }
     Ok(())
-}
-
-/// 包含或整串正则；空模式命中所有 host。
-fn host_matches(host: &str, pattern: &str) -> bool {
-    let pattern = pattern.trim();
-    pattern.is_empty()
-        || host.contains(pattern)
-        || regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(host))
 }
 
 fn finish(builder: RequestBuilder) -> Result<HttpResponse, NetError> {

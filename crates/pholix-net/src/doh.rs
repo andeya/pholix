@@ -42,9 +42,7 @@ impl HostResolver {
             if pattern.is_empty() {
                 continue;
             }
-            let matched = host.contains(pattern.as_str())
-                || regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(host));
-            if matched {
+            if crate::pattern::host_matches(host, pattern) {
                 return parse_address(value);
             }
         }

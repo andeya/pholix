@@ -41,39 +41,37 @@ pub fn parse(xml: &str, default_offset_minutes: i32) -> Option<Vec<EpgChannel>> 
     let mut root = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(tag)) => {
-                let name = String::from_utf8_lossy(tag.name().as_ref()).into_owned();
-                match name.as_str() {
-                    "tv" => root = true,
-                    "channel" => {
-                        channels.push(EpgChannel {
-                            id: attribute(&tag, b"id").unwrap_or_default(),
-                            ..EpgChannel::default()
-                        });
-                        current = Some(channels.len() - 1);
-                    }
-                    "display-name" => capture = Some("display-name"),
-                    "programme" => {
-                        programme = Some(Pending {
-                            index: current.unwrap_or(0),
-                            start: attribute(&tag, b"start").unwrap_or_default(),
-                            stop: attribute(&tag, b"stop").unwrap_or_default(),
-                            title: String::new(),
-                        });
-                    }
-                    "title" => capture = Some("title"),
-                    "icon" => {
-                        if let (Some(index), Some(src)) = (
-                            current,
-                            attribute(&tag, b"src").filter(|src| !src.is_empty()),
-                        ) && channels[index].icon.is_empty()
-                        {
-                            channels[index].icon = src;
-                        }
-                    }
-                    _ => {}
+            Ok(Event::Start(tag)) => match tag.name().as_ref() {
+                b"tv" => root = true,
+                b"channel" => {
+                    channels.push(EpgChannel {
+                        id: attribute(&tag, b"id").unwrap_or_default(),
+                        ..EpgChannel::default()
+                    });
+                    current = Some(channels.len() - 1);
                 }
-            }
+                b"display-name" => capture = Some("display-name"),
+                b"programme" => {
+                    programme = Some(Pending {
+                        index: current.unwrap_or(0),
+                        start: attribute(&tag, b"start").unwrap_or_default(),
+                        stop: attribute(&tag, b"stop").unwrap_or_default(),
+                        title: String::new(),
+                    });
+                }
+                b"title" => capture = Some("title"),
+                b"icon" => {
+                    if let (Some(index), Some(src)) = (
+                        current,
+                        attribute(&tag, b"src").filter(|src| !src.is_empty()),
+                    ) && let Some(channel) = channels.get_mut(index)
+                        && channel.icon.is_empty()
+                    {
+                        channel.icon = src;
+                    }
+                }
+                _ => {}
+            },
             Ok(Event::Empty(tag)) => {
                 if tag.name().as_ref() == b"channel" {
                     channels.push(EpgChannel {
@@ -85,9 +83,10 @@ pub fn parse(xml: &str, default_offset_minutes: i32) -> Option<Vec<EpgChannel>> 
                         current,
                         attribute(&tag, b"src").filter(|src| !src.is_empty()),
                     )
-                    && channels[index].icon.is_empty()
+                    && let Some(channel) = channels.get_mut(index)
+                    && channel.icon.is_empty()
                 {
-                    channels[index].icon = src;
+                    channel.icon = src;
                 }
             }
             Ok(Event::Text(text)) => {
