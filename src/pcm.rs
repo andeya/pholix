@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pholix_decode::Pcm;
 use pholix_decode::container::decode_media;
@@ -24,10 +24,12 @@ use url::Url;
 
 /// 与平台播放器进度相差超过这个值（毫秒）就重新定位解码器。
 const RESYNC_MS: f64 = 500.0;
-/// 细同步：听感上音画相差超过这个值（毫秒）就做一次微调（丢帧/短暂停顿），而不是硬 seek。
-const SYNC_TOLERANCE_MS: f64 = 60.0;
-/// 两次细同步之间的最小间隔，避免来回追赶。
-const SYNC_INTERVAL: Duration = Duration::from_millis(1000);
+/// 音画偏差超过这个值（毫秒）才开始微重采样校正：更小的偏差听不出来，动了反而引入抖动。
+const SYNC_DEADBAND_MS: f64 = 30.0;
+/// 微重采样的最大比例（±1.5%，约 26 音分，持续一两秒听不出）；更大的偏差靠起播对齐解决。
+const SYNC_MAX_RATIO: f64 = 0.015;
+/// 偏差达到这个值（毫秒）时用满比例，介于死区与它之间线性过渡。
+const SYNC_FULL_MS: f64 = 120.0;
 /// PCM 接管后设备多久不渲染就判定"没声音"并回退平台音频。
 pub(crate) const PCM_STALL_MS: i64 = 2000;
 /// 接管后环形缓冲连续空这么久就判定"设备在转但没数据"，回退平台音频。
@@ -110,7 +112,7 @@ pub(crate) enum PcmEvent {
     },
     /// 取流/解码/打开输出失败；主线程回退到平台音频。
     Failed(String),
-    /// 做了一次细同步：值为校正前的偏差（毫秒，正数=音频落后于画面，负数=超前）。
+    /// 做了一次硬对齐（seek）：值为校正前的偏差（毫秒）。
     Adjusted(f64),
 }
 
@@ -237,7 +239,9 @@ fn run_worker(
     let mut pending: VecDeque<f32> = VecDeque::new();
     let mut pending_frames = 0_usize;
     let mut eof = false;
-    let mut last_adjust: Option<Instant> = None;
+    // 微重采样器与累计"被压缩/拉长掉"的时长：输出帧比输入帧少/多出的毫秒数。
+    let mut stretcher = Stretcher::new();
+    let mut stretched_ms = 0.0_f64;
     loop {
         if control.is_closed() {
             return Ok(());
@@ -284,53 +288,45 @@ fn run_worker(
             eof = false;
             reader.seek(target_ms)?;
             decoded_ms = target_ms as f64;
+            // seek 要花时间（网络、解复用），期间画面已经往前走了：用"现在"的画面位置
+            // 补齐差值（只解码不输出，无网络开销），第一声就落在当前画面上。
+            let now_ms = control.target_ms();
+            if now_ms > target_ms {
+                let skip = (now_ms - target_ms) as f64;
+                reader.skip(skip, rate)?;
+                decoded_ms += skip;
+            }
+            stretcher.reset();
+            stretched_ms = 0.0;
             thread::sleep(IDLE_SLEEP);
             continue;
         }
         let pending_ms = frames_ms(pending_frames, rate);
         let ring_ms = frames_ms(player.latency_frames(), rate);
-        let played_ms = (decoded_ms - pending_ms - ring_ms).max(0.0);
+        // 已被听到的位置 = 解码到的位置 − 被重采样压缩掉的 − 还在队列里的。
+        let played_ms = (decoded_ms - stretched_ms - pending_ms - ring_ms).max(0.0);
         let drift = target_ms as f64 - played_ms;
         if drift.abs() > RESYNC_MS {
+            let _ = tx.send(PcmEvent::Adjusted(drift));
             player.clear();
             pending.clear();
             pending_frames = 0;
             eof = false;
+            stretcher.reset();
+            stretched_ms = 0.0;
             reader.seek(target_ms)?;
             decoded_ms = target_ms as f64;
-            continue;
-        }
-        // 细同步：偏差在容忍度之外才动，音频落后就丢掉一段，超前就停一会儿再放。
-        if playing
-            && drift.abs() > SYNC_TOLERANCE_MS
-            && last_adjust.is_none_or(|at| at.elapsed() >= SYNC_INTERVAL)
-        {
-            let _ = tx.send(PcmEvent::Adjusted(drift));
-            if drift > 0.0 {
-                // 音频落后：从队头精确丢掉 drift 毫秒（先已入队的，再待入队的，最后解码丢），
-                // 保住后面的缓冲，不会因为清空而断流。
-                let channels = usize::from(channels);
-                let mut drop = (drift * f64::from(rate) / 1000.0).round() as usize;
-                drop -= player.skip_frames(drop);
-                if drop > 0 && pending_frames > 0 {
-                    let take = drop.min(pending_frames);
-                    pending.drain(..take * channels);
-                    pending_frames -= take;
-                    drop -= take;
-                }
-                if drop > 0 {
-                    let skip = frames_ms(drop, rate);
-                    reader.skip(skip, rate)?;
-                    decoded_ms += skip;
-                }
-            } else {
-                player.output().pause();
-                thread::sleep(Duration::from_millis((-drift) as u64));
-                player.output().play();
+            let now_ms = control.target_ms();
+            if now_ms > target_ms {
+                let skip = (now_ms - target_ms) as f64;
+                reader.skip(skip, rate)?;
+                decoded_ms += skip;
             }
-            last_adjust = Some(Instant::now());
             continue;
         }
+        // 连续微校正：偏差在死区外时按比例微重采样（音频落后就压缩一点点，超前就拉长一点点），
+        // 不丢帧、不暂停，听感上无痕；这是 mpv/ExoPlayer 一类播放器的做法。
+        let ratio = if playing { stretch_ratio(drift) } else { 1.0 };
         if playing && !eof {
             push_pending(player, &mut pending, &mut pending_frames, channels);
             while control.playing() && !control.is_closed() {
@@ -345,12 +341,16 @@ fn run_worker(
                         }
                         let frames = pcm.frames();
                         decoded_ms += frames_ms(frames, rate);
-                        let accepted = player.push(&pcm.samples);
-                        if accepted < frames {
+                        let samples = stretcher.process(&pcm.samples, channels, ratio);
+                        stretched_ms += frames_ms(frames, rate)
+                            - frames_ms(samples.len() / usize::from(channels.max(1)), rate);
+                        let out_frames = samples.len() / usize::from(channels.max(1));
+                        let accepted = player.push(&samples);
+                        if accepted < out_frames {
                             let channels = usize::from(channels);
                             let start = accepted.saturating_mul(channels);
-                            pending.extend(pcm.samples.iter().skip(start).copied());
-                            pending_frames += frames - accepted;
+                            pending.extend(samples.iter().skip(start).copied());
+                            pending_frames += out_frames - accepted;
                         }
                         if pending_frames > 0 {
                             break;
@@ -364,6 +364,90 @@ fn run_worker(
             }
         }
         thread::sleep(IDLE_SLEEP);
+    }
+}
+
+/// 偏差（毫秒，正数=音频落后）→ 重采样比例（输入帧/输出帧；>1 压缩、<1 拉长）。
+///
+/// 死区内恒为 1；死区到 [`SYNC_FULL_MS`] 之间线性上升，之后封顶在 [`SYNC_MAX_RATIO`]。
+fn stretch_ratio(drift_ms: f64) -> f64 {
+    let excess = drift_ms.abs() - SYNC_DEADBAND_MS;
+    if excess <= 0.0 {
+        return 1.0;
+    }
+    let strength = (excess / (SYNC_FULL_MS - SYNC_DEADBAND_MS)).min(1.0) * SYNC_MAX_RATIO;
+    1.0 + strength * drift_ms.signum()
+}
+
+/// 线性插值的流式重采样器：按 `ratio`（输入帧/输出帧）压缩或拉长音频，用于音画微校正。
+///
+/// 保留上一帧做跨块插值，块边界处连续；比例恰为 1 时直通，不引入任何插值损失。
+struct Stretcher {
+    last: Vec<f32>,
+    pos: f64,
+}
+
+impl Stretcher {
+    fn new() -> Self {
+        Self {
+            last: Vec::new(),
+            pos: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last.clear();
+        self.pos = 0.0;
+    }
+
+    /// 处理一块交错样本，返回重采样后的交错样本。
+    fn process(&mut self, samples: &[f32], channels: u16, ratio: f64) -> Vec<f32> {
+        let channels = usize::from(channels.max(1));
+        let frames = samples.len() / channels;
+        if frames == 0 {
+            return Vec::new();
+        }
+        if (ratio - 1.0).abs() < f64::EPSILON {
+            self.last.clear();
+            self.last
+                .extend_from_slice(&samples[(frames - 1) * channels..]);
+            self.pos = 0.0;
+            return samples.to_vec();
+        }
+        if self.last.len() != channels {
+            // 第一块没有"上一帧"：用本块首帧代替，避免开头被整块直通。
+            self.last = samples[..channels].to_vec();
+            self.pos = 0.0;
+        }
+        // 帧序列：上一块的末帧记作 -1，之后是本块的 0..frames。
+        let frame_at = |index: i64, out: &mut Vec<f32>| {
+            if index < 0 {
+                out.extend_from_slice(&self.last);
+            } else {
+                let start = index as usize * channels;
+                out.extend_from_slice(&samples[start..start + channels]);
+            }
+        };
+        let mut out =
+            Vec::with_capacity((f64::from(samples.len() as u32) / ratio) as usize + channels * 2);
+        let mut pos = self.pos;
+        // 可以插值的最后一帧位置：需要 index+1 <= frames-1。
+        while pos <= f64::from(frames as u32 - 1) {
+            let index = pos.floor() as i64;
+            let frac = (pos - index as f64) as f32;
+            let (mut a, mut b) = (Vec::with_capacity(channels), Vec::with_capacity(channels));
+            frame_at(index, &mut a);
+            frame_at(index + 1, &mut b);
+            for (x, y) in a.iter().zip(&b) {
+                out.push(x + (y - x) * frac);
+            }
+            pos += ratio;
+        }
+        self.pos = pos - f64::from(frames as u32 - 1);
+        self.last.clear();
+        self.last
+            .extend_from_slice(&samples[(frames - 1) * channels..]);
+        out
     }
 }
 
@@ -1283,5 +1367,66 @@ mod tests {
             }
         }
         assert!(failure.is_some(), "404 应回报失败");
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn stretch_ratio_is_identity_inside_the_deadband_and_capped_outside() {
+        assert_eq!(stretch_ratio(0.0), 1.0);
+        assert_eq!(stretch_ratio(29.0), 1.0);
+        assert_eq!(stretch_ratio(-29.0), 1.0);
+        let behind = stretch_ratio(SYNC_FULL_MS);
+        assert!(
+            (behind - (1.0 + SYNC_MAX_RATIO)).abs() < 1e-12,
+            "落后 → 压缩"
+        );
+        let ahead = stretch_ratio(-1_000.0);
+        assert!(
+            (ahead - (1.0 - SYNC_MAX_RATIO)).abs() < 1e-12,
+            "超前 → 拉长，且封顶"
+        );
+        let half = stretch_ratio((SYNC_DEADBAND_MS + SYNC_FULL_MS) / 2.0);
+        assert!(
+            (half - (1.0 + SYNC_MAX_RATIO / 2.0)).abs() < 1e-12,
+            "死区与满比例之间线性"
+        );
+    }
+
+    #[test]
+    fn stretcher_passes_through_at_ratio_one() {
+        let mut stretcher = Stretcher::new();
+        let input: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        assert_eq!(stretcher.process(&input, 2, 1.0), input);
+    }
+
+    #[test]
+    fn stretcher_changes_length_by_the_ratio_and_stays_continuous() {
+        let mut stretcher = Stretcher::new();
+        let rate = 48_000.0;
+        let input: Vec<f32> = (0..48_000).map(|i| (i as f32 / rate) * 1.0).collect();
+        let compressed = stretcher.process(&input, 1, 1.01);
+        let expected = 48_000.0 / 1.01;
+        assert!(
+            (compressed.len() as f64 - expected).abs() < 2.0,
+            "{}",
+            compressed.len()
+        );
+        stretcher.reset();
+        let stretched = stretcher.process(&input, 1, 0.99);
+        assert!(
+            (stretched.len() as f64 - 48_000.0 / 0.99).abs() < 2.0,
+            "{}",
+            stretched.len()
+        );
+        // 跨块连续：两块拼接与一次处理的输出长度一致（差不超过一帧）。
+        stretcher.reset();
+        let (a, b) = input.split_at(24_000);
+        let mut together = stretcher.process(a, 1, 1.01);
+        together.extend(stretcher.process(b, 1, 1.01));
+        assert!((together.len() as i64 - compressed.len() as i64).abs() <= 1);
     }
 }
