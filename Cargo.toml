@@ -107,14 +107,14 @@ rune-media-av = { workspace = true, features = ["macos-media"] }
 rune-media-av = { workspace = true, features = ["windows-media"] }
 # win-install：setup.exe 自解压（RNWININSTALL_V1 overlay / --install-windows / --uninstall）。
 # rune bundle 的 win-setup 校验 exe 内嵌该 marker，否则 setup.exe 不能自解压。
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["win-install"] }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false, features = ["win-install"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `web-browser` 会顺带启用 Rune 的 SVG 图标集；pholix 不用 Rune 图标，
 # 所以改为直接开 rune-image/rune-text 的浏览器后端（`uber-shaders` 已在 workspace 公共特性里）。
 rune = { workspace = true, features = ["web-video"] }
-rune-image = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["web-browser"] }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["web-browser"] }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false, features = ["web-browser"] }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false, features = ["web-browser"] }
 wasm-bindgen = "0.2"
 # 浏览器时钟（`std::time` 在 wasm32-unknown-unknown 上 panic）。
 js-sys = "0.3"
@@ -131,11 +131,11 @@ rune = { workspace = true, features = ["a11y-tree"] }
 # 封面/台标实际是 JPEG 与 WebP；只开 png 时真实站点图片一律解码失败（封面全空）。
 # `uber-shaders` 不能省：Rune b07b195 缺少它时渲染器退回 FlatCore，只画矩形与紧凑文字，
 # 图片、视频表面等非扁平图元一律跳过（Android/iOS 上表现为封面全空、播放黑屏）。
-rune = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["full-runtime", "text-full", "text-edit", "media", "png", "jpeg", "webp", "uber-shaders"] }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
-rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false }
-rune-objc = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false, features = ["full-runtime", "text-full", "text-edit", "media", "png", "jpeg", "webp", "uber-shaders"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false }
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516", default-features = false }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "45c8ed15007fc86cc2dbfc76eb2cc37d8cc09516" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
