@@ -3461,12 +3461,12 @@ dependencies = [
  "pholix-subtitle",
  "pholix-ui",
  "pholix-webview",
- "pholix-winres",
  "qrcodegen",
  "rune",
  "rune-image",
  "rune-media-av",
  "rune-text",
+ "rune-update",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3849,10 +3849,6 @@ dependencies = [
  "percent-encoding",
  "serde_json",
 ]
-
-[[package]]
-name = "pholix-winres"
-version = "0.1.0"
 
 [[package]]
 name = "pholix-youtube"
@@ -5232,6 +5228,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91#b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91"
+
+[[package]]
 name = "rune-shape"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91#b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91"
@@ -5392,6 +5393,18 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91#b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91#b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91"
+dependencies = [
+ "rune-core",
+ "rune-deflate",
+ "rune-json",
+ "rune-sha",
+ "rune-win32",
 ]
 
 [[package]]

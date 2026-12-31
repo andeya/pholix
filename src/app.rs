@@ -51,6 +51,8 @@ mod view;
 mod voice_subtitle;
 mod web;
 mod window;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod windows;
 
 // 子模块对 `app` 内其它子模块同样可见：统一在此再导出。
 pub(crate) use cast::*;
@@ -2145,6 +2147,17 @@ pub fn app() -> App<AppState> {
     let app = app.cpu_first(rune::CpuFirst::Gpu);
     app
 }
+
+/// 桌面应用的显示名：与 `rune.toml [bundle] name` 一致，Windows 安装器据此命名快捷方式。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg_attr(
+    not(target_os = "windows"),
+    allow(
+        dead_code,
+        reason = "只有 Windows 安装器命名快捷方式读它；测试在任意桌面平台校验与 rune.toml 一致"
+    )
+)]
+const APP_NAME: &str = "Pholix";
 
 /// 桌面应用的包标识：单实例守卫的名字，也是打包配置里的反向域名 ID。
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]

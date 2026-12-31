@@ -30,6 +30,14 @@ mod webparse;
 
 /// 桌面、Android、iOS 共用的启动函数。
 pub fn start() {
+    // Windows 安装器入口：双击 setup.exe（RNWINSETUP_V1 overlay）或带
+    // `--install-windows`/`--uninstall` 参数时在此接管并退出；普通启动立即返回。
+    // 调用也保证 `RNWININSTALL_V1` marker 存活在最终 PE 里（rune bundle 校验）。
+    #[cfg(windows)]
+    rune_update::win_install::run_if_asked_with_product(|| None, || None);
+    // Windows：接管 exe 内嵌图标，并给安装版补齐桌面快捷方式。
+    #[cfg(windows)]
+    app::windows::startup();
     app::run();
 }
 

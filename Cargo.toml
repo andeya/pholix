@@ -103,6 +103,9 @@ rune-media-av = { workspace = true, features = ["macos-media"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 # Windows 的系统媒体会话（SMTC）需要 rune-media-av 的 windows-media 后端。
 rune-media-av = { workspace = true, features = ["windows-media"] }
+# win-install：setup.exe 自解压（RNWININSTALL_V1 overlay / --install-windows / --uninstall）。
+# rune bundle 的 win-setup 校验 exe 内嵌该 marker，否则 setup.exe 不能自解压。
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "b07b1955354c2a3c58e9a0a2ca5f4fab569c1b91", default-features = false, features = ["win-install"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `web-browser` 会顺带启用 Rune 的 SVG 图标集；pholix 不用 Rune 图标，
@@ -120,11 +123,6 @@ web-sys = { version = "0.3", features = ["HtmlMediaElement", "Location", "Perfor
 # 只影响测试构建，发布产物不启用。
 [dev-dependencies]
 rune = { workspace = true, features = ["a11y-tree"] }
-
-# Windows 打包：build.rs 用 pholix-winres 生成 `.res` 在链接期内嵌 manifest+图标
-# （macOS 交叉没有 rc 工具链，见 docs/rune-pkg.md）。
-[build-dependencies]
-pholix-winres = { path = "crates/pholix-winres" }
 
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。

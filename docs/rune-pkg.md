@@ -50,15 +50,23 @@ ios run；所有平台逻辑都在 rune-pkg 内。
   `aarch64-linux-android`（arm64-v8a）、`armv7-linux-androideabi`（armeabi-v7a）；
   Windows 交叉需要 `x86_64-pc-windows-msvc`；Web 需要 `wasm32-unknown-unknown`；
   iOS 需要 `aarch64-apple-ios` 与 `aarch64-apple-ios-sim`。
-- Windows 在 macOS/Linux 上交叉（`cargo xwin`）时，ring 等 C 依赖的 cc 构建还要求
-  `llvm-ar` 在 PATH 上（或导出 `AR_x86_64_pc_windows_msvc`）。本机未装 Homebrew llvm 时，
-  可复用 rustup 工具链自带的：`PATH="$(rustup which --toolchain nightly rustc | xargs dirname):$PATH"`，
-  或显式 `export AR_x86_64_pc_windows_msvc=$HOME/.rustup/toolchains/*/lib/rustlib/x86_64-apple-darwin/bin/llvm-ar`。
-- Windows 资源内嵌由根包 `build.rs` + `crates/pholix-winres` 在链接期完成：macOS 交叉没有
-  `rc.exe`/`llvm-rc`，`init` 生成的 `.rc` 无人编译，rune-pkg 的 `check_windows_bin` 又要求
-  exe 内已有 RT_MANIFEST/RT_ICON——因此按 LLVM `WindowsResource` 的 `.res` 二进制格式
-  （16 字节 `WinResMagic` + 空条目 + `0xffff` 转义数字 ID）直接生成 `.res` 作为 lld-link 输入。
-  非 Windows 目标为 no-op；`packaging/windows/pholix.rc` 已删除（被该路径取代）。
+- Windows 在 macOS/Linux 上交叉（`cargo xwin`）时，ring 等 C 依赖的 cc 构建需要 `llvm-ar`
+  归档 COFF 对象；rune-pkg 自动发现（已导出的 `AR_x86_64_pc_windows_msvc`/`AR` → PATH 上的
+  裸 `llvm-ar` → rustup 工具链自带的 `<toolchain>/lib/rustlib/<host>/bin/llvm-ar`），
+  无需手动导出。
+- Windows 资源内嵌由 rune-pkg 在构建期完成（`win_res` 零依赖生成器，格式同上游
+  `rune-update::win_install::resources`）：每次 `pkg windows` 构建前按 `packaging/windows/`
+  的 manifest/ico 生成 `.res`，经 `RUSTFLAGS=-C link-arg=…` 让 exe 在链接期带上
+  RT_MANIFEST/RT_ICON，通过 `check_windows_bin` 的字节比对；`.cargo/config.toml` 的
+  `rustflags`（如 `+crt-static`）会被复刻合并进 `RUSTFLAGS`。`llvm-ar` 自动发现
+  （env → PATH → rustup 工具链自带）。`pkg windows` 总是跑 cargo 构建（cargo 判新鲜度），
+  exe 在但依赖已变时也会重编译。根包不再自带 build.rs / pholix-winres。
+- 应用侧的 Windows 安装形态（`src/app/windows.rs`）：
+  - 窗口/任务栏/Alt+Tab 图标取 exe 内嵌的图标组 1（`rune::set_app_icon_resource(1)`）；
+    Rune 不会自动读 exe 图标，不调用就退回系统默认图标。
+  - 桌面快捷方式：rune 安装器默认只建开始菜单项（`--desktop-shortcut` 才建桌面 `.lnk`）。
+    安装版（`HKCU` 卸载项 `InstallLocation` 指向当前 exe 目录）首次启动时补建桌面快捷方式，
+    并在安装根写 `desktop-shortcut` 标记；之后用户删掉快捷方式不再复原，卸载时随安装根一起清。
 
 ## 本项目的固定用法
 

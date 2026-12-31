@@ -104,6 +104,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | `app/voice_subtitle.rs` | 354 |
 | `app/web.rs` | 229 |
 | `app/window.rs` | 42 |
+| `app/windows.rs` | 181 |
 
 页面路由（2026-12-31 起）：`AppState.screen` 是当前页，`AppState.nav: Vec<Screen>` 是返回栈（栈顶 = 上一层）；`nav.rs` 归口路由模型——`push_screen`（子页进栈）/ `jump_screen`（顶层目的地清栈）/ `pop_screen`（返回弹栈，空栈用 `Screen::parent()` 兜底）/ `enter_player`（进入播放页，来源页进栈）；`Screen::is_overlay()` 标记不进栈的浮层（选集·线路、音效、音轨翻译、弹幕搜索、设置浮层）；`back()` 先收页内层与错误层，再按「浮层→宿主、普通页→弹栈、首页/网页/弹窗/播放/更新→收尾后弹栈」分派。新增入口只调用这些方法，不再新增 `*_back` 字段。
 
