@@ -85,20 +85,32 @@ impl LibraryFilter {
         self.group == LibraryGroup::Month
     }
 
-    /// 查询词按空白拆 token，大小写不敏感，每个 token 都要落在某个字段里。
-    fn matches(&self, fields: &[String]) -> bool {
+    /// 查询词按空白拆 token（已转小写）；空查询返回 `None`，调用方跳过字段构造。
+    fn query_tokens(&self) -> Option<Vec<String>> {
         let query = self.query.text.trim().to_lowercase();
         if query.is_empty() {
-            return true;
+            return None;
         }
+        Some(query.split_whitespace().map(str::to_owned).collect())
+    }
+
+    /// 大小写不敏感，每个 token 都要落在某个字段里。
+    fn matches_tokens(tokens: &[String], fields: &[String]) -> bool {
         let values: Vec<String> = fields
             .iter()
             .map(|field| field.trim().to_lowercase())
             .filter(|field| !field.is_empty())
             .collect();
-        query
-            .split_whitespace()
+        tokens
+            .iter()
             .all(|token| values.iter().any(|value| value.contains(token)))
+    }
+
+    /// 查询词按空白拆 token，大小写不敏感，每个 token 都要落在某个字段里。
+    #[cfg(test)]
+    fn matches(&self, fields: &[String]) -> bool {
+        self.query_tokens()
+            .is_none_or(|tokens| Self::matches_tokens(&tokens, fields))
     }
 }
 
@@ -254,26 +266,46 @@ fn library_groups(
 }
 
 /// 过滤并按时间排序后的可见下标（稳定排序，时间相同保持原顺序）。
+///
+/// 空查询不构造搜索字段；记录本来就按目标方向排好时跳过排序，避免每帧重复
+/// 过滤/排序整份记录。
 fn library_order<T>(
     records: &[T],
     filter: &LibraryFilter,
     time_of: impl Fn(&T) -> i64,
     fields_of: impl Fn(&T) -> Vec<String>,
 ) -> Vec<usize> {
+    let tokens = filter.query_tokens();
     let mut indices: Vec<usize> = records
         .iter()
         .enumerate()
-        .filter(|(_, record)| filter.matches(&fields_of(record)))
+        .filter(|(_, record)| {
+            tokens
+                .as_ref()
+                .is_none_or(|tokens| LibraryFilter::matches_tokens(tokens, &fields_of(record)))
+        })
         .map(|(index, _)| index)
         .collect();
-    indices.sort_by(|&a, &b| {
-        let (left, right) = (time_of(&records[a]), time_of(&records[b]));
-        if filter.sort_desc {
-            right.cmp(&left)
-        } else {
-            left.cmp(&right)
-        }
-    });
+    let in_order = |indices: &[usize]| {
+        indices.windows(2).all(|pair| {
+            let (left, right) = (time_of(&records[pair[0]]), time_of(&records[pair[1]]));
+            if filter.sort_desc {
+                left >= right
+            } else {
+                left <= right
+            }
+        })
+    };
+    if !in_order(&indices) {
+        indices.sort_by(|&a, &b| {
+            let (left, right) = (time_of(&records[a]), time_of(&records[b]));
+            if filter.sort_desc {
+                right.cmp(&left)
+            } else {
+                left.cmp(&right)
+            }
+        });
+    }
     indices
 }
 
@@ -524,7 +556,7 @@ impl HistoryState {
             body = body.child(library_no_match("history", theme));
         } else {
             let now = now_millis();
-            let selected = self.selected_position();
+            let selected = (self.cursor.index() < visible.len()).then_some(self.cursor.index());
             // 手机历史页一张卡占满内容宽；桌面用默认 300pt 横排。
             let card_width = pholix_ui::responsive::current().uses_bottom_nav().then(|| {
                 rune::memo::window_size().map_or(358.0, |(width, _)| {
@@ -802,7 +834,7 @@ impl FavoritesState {
             body = body.child(library_no_match("favorites", theme));
         } else {
             let now = now_millis();
-            let selected = self.selected_position();
+            let selected = (self.cursor.index() < visible.len()).then_some(self.cursor.index());
             let columns = pholix_ui::responsive::current_columns();
             let positions: Vec<usize> = (0..visible.len()).collect();
             let groups = library_groups(

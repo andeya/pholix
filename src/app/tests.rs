@@ -6701,6 +6701,26 @@ fn danmaku_lane_plan_maps_domain_entries_for_the_component() {
 }
 
 #[test]
+fn danmaku_window_keeps_only_the_visible_span() {
+    let entries: Vec<_> = (0..300)
+        .map(|index| pholix_danmaku::Entry {
+            time: f64::from(index),
+            mode: 1,
+            size: 24.0,
+            color: 0xff_ff_ff,
+            text: format!("第{index}条"),
+        })
+        .collect();
+    // 8 秒窗口：时间落在 [92.5, 100.5] 的条目参与本帧渲染。
+    let (start, end) = danmaku_window(&entries, 100.5, 8.0);
+    assert_eq!((start, end), (93, 101));
+    // 窗口再长也最多取同屏上限条，避免把整部片子的弹幕映射成组件项。
+    let (start, end) = danmaku_window(&entries, 250.0, 1000.0);
+    assert_eq!(end - start, pholix_ui::player::danmaku::MAX_ON_SCREEN);
+    assert_eq!(end, 251);
+}
+
+#[test]
 fn inline_danmaku_inserts_at_playback_time_and_prunes_old_entries() {
     let entry = |time: f64, text: &str| pholix_danmaku::Entry {
         time,
@@ -12646,6 +12666,29 @@ fn skip_silence_toggles_and_jumps_over_scanned_gaps() {
         .map(rune::Player::time)
         .unwrap_or(0.0);
     assert!(time >= 0.55, "命中静音段后跳到段尾，实际 {time}");
+    // 多段静音时二分定位当前段；段尾不算命中（演示片长 1 秒）。
+    rt.state.silence_gaps = vec![(0.0, 0.2), (0.5, 0.6), (0.8, 0.9)];
+    rt.state.media.as_ref().expect("clip").seek(0.2);
+    rt.frame(0.02);
+    let time = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    assert!((0.15..0.5).contains(&time), "段尾不算命中，实际 {time}");
+    rt.state.media.as_ref().expect("clip").seek(0.52);
+    rt.frame(0.02);
+    let time = rt
+        .state
+        .media
+        .as_ref()
+        .map(rune::Player::time)
+        .unwrap_or(0.0);
+    assert!(
+        (0.59..0.8).contains(&time),
+        "命中第二段后跳到段尾，实际 {time}"
+    );
 }
 
 #[test]

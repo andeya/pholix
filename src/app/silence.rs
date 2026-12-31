@@ -93,10 +93,14 @@ impl AppState {
             return dirty;
         }
         let time = clip.time();
-        if let Some(&(_, end)) = self
+        // 静音段按开始时间升序且互不重叠；二分找最后一段 start <= time。
+        let index = self
             .silence_gaps
-            .iter()
-            .find(|&&(start, end)| time >= start && time < end)
+            .partition_point(|&(start, _)| start <= time);
+        if let Some(&(_, end)) = index
+            .checked_sub(1)
+            .and_then(|index| self.silence_gaps.get(index))
+            && time < end
         {
             // 只向前跳：若目标仍在同一个静音段里（浮点误差），由下一次 tick 再推。
             clip.seek(end);

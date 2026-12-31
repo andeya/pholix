@@ -57,7 +57,7 @@ pub(crate) use cast::*;
 pub(crate) use chatgpt::*;
 pub(crate) use config::*;
 pub(crate) use covers::*;
-pub(crate) use danmaku::{danmaku_items, danmaku_lane_plan};
+pub(crate) use danmaku::{danmaku_items, danmaku_lane_plan, danmaku_window};
 pub(crate) use data_transfer::*;
 pub(crate) use dialog_state::*;
 pub(crate) use fonts::*;
@@ -543,7 +543,7 @@ pub struct AppState {
     skip_ending_input: TextEdit,
     /// 片头片尾时长浮层的校验错误。
     player_skip_error: Option<String>,
-    /// 跳过静音扫描出的静音段（秒，起止）。
+    /// 跳过静音扫描出的静音段（秒，起止；按开始时间升序且互不重叠）。
     silence_gaps: Vec<(f64, f64)>,
     /// 已发起静音扫描的播放地址；同地址不重复扫。
     silence_scan_url: String,

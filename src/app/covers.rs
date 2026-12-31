@@ -115,11 +115,14 @@ impl AppState {
             {
                 continue;
             }
-            if self
+            let in_queue = self
                 .cover_queue
                 .iter()
-                .any(|job| job.slot == CoverSlot::Search(key.clone()))
-            {
+                .any(|job| matches!(&job.slot, CoverSlot::Search(existing) if *existing == key));
+            let in_flight = self.cover_pending.iter().any(
+                |(_, slot, _)| matches!(slot, CoverSlot::Search(existing) if *existing == key),
+            );
+            if in_queue || in_flight {
                 continue;
             }
             self.enqueue_cover(CoverSlot::Search(key), &pic, &hit.site.header);

@@ -24,6 +24,22 @@ pub(crate) fn danmaku_lane_plan(entries: &[pholix_danmaku::Entry], seconds: f64)
     pholix_ui::player::danmaku::lane_plan(&items, seconds)
 }
 
+/// 当前帧可见弹幕的时间窗口（条目已按时间升序）。
+///
+/// 与组件 [`pholix_ui::player::danmaku::danmaku`] 的取窗规则一致：只映射在屏与即将
+/// 上屏的条目，避免 30fps 重绘时把整部片子的弹幕都映射成组件项。
+pub(crate) fn danmaku_window(
+    entries: &[pholix_danmaku::Entry],
+    now: f64,
+    seconds: f64,
+) -> (usize, usize) {
+    let end = entries.partition_point(|entry| entry.time <= now);
+    let start = entries[..end]
+        .partition_point(|entry| entry.time < now - seconds)
+        .max(end.saturating_sub(pholix_ui::player::danmaku::MAX_ON_SCREEN));
+    (start, end)
+}
+
 impl AppState {
     /// 起播时拉弹幕；优先用插件下发的弹幕源，其次按播放地址识别平台。
     pub(crate) fn load_danmaku(&mut self, source: &str) {

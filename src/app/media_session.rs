@@ -120,7 +120,7 @@ pub(crate) fn poll_media_session(state: &mut AppState, now: f64) -> bool {
 /// 媒体会话封面字节：data URI 立即解码，远程地址走封面缓存/下载管线，失败不重试。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn poll_session_artwork(state: &mut AppState) -> bool {
-    let raw = state.player_artwork.trim().to_owned();
+    let raw = state.player_artwork.trim();
     if raw.is_empty() {
         let cleared = state.session_artwork.take().is_some()
             | state.session_artwork_pending.take().is_some()
@@ -131,13 +131,13 @@ pub(crate) fn poll_session_artwork(state: &mut AppState) -> bool {
     if state
         .session_artwork
         .as_ref()
-        .is_some_and(|art| art.source == raw)
+        .is_some_and(|art| art.source.as_str() == raw)
+        || state.session_artwork_miss.as_str() == raw
     {
         return false;
     }
-    if state.session_artwork_miss == raw {
-        return false;
-    }
+    // 稳态逐帧检查零分配；只有封面变化或下载在途时才持有字符串。
+    let raw = raw.to_owned();
     if let Some(image) = pholix_core::data_uri::decode_image(&raw) {
         state.session_artwork_pending = None;
         return store_session_artwork(state, &raw, image.bytes, Some(image.mime));
@@ -325,34 +325,36 @@ pub(crate) fn apply_media_command(state: &mut AppState, command: MediaCommand) -
 }
 
 /// 把当前播放状态同步到系统媒体会话；离开播放页或没有播放器时清空会话。
+///
+/// 逐帧调用：先用借用视图判断是否需要更新，只有元数据变化或进度逢秒节流到期时
+/// 才构造拥有所有权的 [`NowPlaying`] 与后台通知文案，稳态下每帧零分配。
 pub(crate) fn sync_media_session(state: &mut AppState, now: f64) -> bool {
-    let desired = match (state.screen, state.media.as_ref()) {
-        (Screen::Player, Some(clip)) => Some(desired_now_playing(state, clip)),
-        _ => None,
-    };
-    let Some(desired) = desired else {
+    let in_player = state.screen == Screen::Player;
+    let Some(clip) = state.media.as_ref().filter(|_| in_player) else {
         if state.now_playing.take().is_some() {
             clear_media_session();
         }
         sync_background_notification(state, None);
         return false;
     };
-    let notice = background_notice(&desired);
     let due = match state.now_playing.as_ref() {
         None => true,
         Some(last) => {
-            now_playing_changed(last, &desired)
-                || last.position_ms.abs_diff(desired.position_ms) >= 1000
-                || (desired.playing && now - state.now_playing_at >= 1.0)
+            let view = now_playing_view(state, clip);
+            last.differs_from(&view)
+                || last.position_ms.abs_diff(view.position_ms) >= 1000
+                || (view.playing && now - state.now_playing_at >= 1.0)
         }
     };
     if due {
+        let desired = desired_now_playing(state, clip);
+        let notice = background_notice(&desired);
         update_media_session(&desired);
         state.now_playing = Some(desired);
         state.now_playing_at = now;
+        // 通知在会话更新之后同步：首次拉起前台服务时要能拿到 MediaSession token。
+        sync_background_notification(state, Some(notice));
     }
-    // 通知在会话更新之后同步：首次拉起前台服务时要能拿到 MediaSession token。
-    sync_background_notification(state, Some(notice));
     false
 }
 
@@ -363,11 +365,12 @@ fn background_notice(desired: &NowPlaying) -> (String, String, bool) {
     } else {
         desired.title.clone()
     };
-    let text = [desired.artist.as_str(), desired.album.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let text = match (desired.artist.is_empty(), desired.album.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => desired.album.clone(),
+        (false, true) => desired.artist.clone(),
+        (false, false) => format!("{} · {}", desired.artist, desired.album),
+    };
     (title, text, desired.playing)
 }
 
@@ -477,33 +480,96 @@ fn clear_media_session() {
     }
 }
 
-/// 当前播放器与剧集状态对应的系统媒体会话条目。
-pub(crate) fn desired_now_playing(state: &AppState, clip: &Player) -> NowPlaying {
+/// 当前播放状态的借用视图：逐帧比较时无需分配，只在真正更新会话时转成 [`NowPlaying`]。
+struct NowPlayingView<'a> {
+    title: &'a str,
+    artist: &'a str,
+    artwork: &'a str,
+    artwork_bytes: Option<&'a ArtworkBytes>,
+    duration_ms: Option<u64>,
+    position_ms: u64,
+    playing: bool,
+    can_next: bool,
+    can_previous: bool,
+}
+
+impl<'a> NowPlayingView<'a> {
+    #[cfg(test)]
+    fn from_now_playing(now: &'a NowPlaying) -> Self {
+        Self {
+            title: &now.title,
+            artist: &now.artist,
+            artwork: &now.artwork,
+            artwork_bytes: now.artwork_bytes.as_ref(),
+            duration_ms: now.duration_ms,
+            position_ms: now.position_ms,
+            playing: now.playing,
+            can_next: now.can_next,
+            can_previous: now.can_previous,
+        }
+    }
+
+    fn to_now_playing(&self) -> NowPlaying {
+        NowPlaying {
+            title: self.title.to_owned(),
+            artist: self.artist.to_owned(),
+            album: String::new(),
+            artwork: self.artwork.to_owned(),
+            artwork_bytes: self.artwork_bytes.cloned(),
+            duration_ms: self.duration_ms,
+            position_ms: self.position_ms,
+            playing: self.playing,
+            can_next: self.can_next,
+            can_previous: self.can_previous,
+        }
+    }
+}
+
+impl NowPlaying {
+    /// 除进度外的会话字段是否与期望值不同。
+    fn differs_from(&self, view: &NowPlayingView<'_>) -> bool {
+        self.title != view.title
+            || self.artist != view.artist
+            || !self.album.is_empty()
+            || self.artwork != view.artwork
+            || self.artwork_bytes.as_ref() != view.artwork_bytes
+            || self.duration_ms != view.duration_ms
+            || self.playing != view.playing
+            || self.can_next != view.can_next
+            || self.can_previous != view.can_previous
+    }
+}
+
+/// 当前播放器与剧集状态的借用视图（不分配）。
+fn now_playing_view<'a>(state: &'a AppState, clip: &Player) -> NowPlayingView<'a> {
     let (can_next, can_previous) = episode_step_availability(state);
-    let artwork = state.player_artwork.trim().to_owned();
-    #[cfg(not(target_arch = "wasm32"))]
-    let artwork_bytes = state
-        .session_artwork
-        .as_ref()
-        .filter(|bytes| bytes.source == artwork)
-        .cloned();
-    #[cfg(target_arch = "wasm32")]
-    let artwork_bytes = None;
-    NowPlaying {
-        title: state.player_title.clone(),
-        artist: state.player_artist.clone(),
-        album: String::new(),
+    let artwork = state.player_artwork.trim();
+    let duration_ms = clip
+        .duration()
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .map(|duration| (duration * 1000.0).round() as u64);
+    NowPlayingView {
+        title: &state.player_title,
+        artist: &state.player_artist,
         artwork,
-        artwork_bytes,
-        duration_ms: clip
-            .duration()
-            .filter(|duration| duration.is_finite() && *duration > 0.0)
-            .map(|duration| (duration * 1000.0).round() as u64),
+        #[cfg(not(target_arch = "wasm32"))]
+        artwork_bytes: state
+            .session_artwork
+            .as_ref()
+            .filter(|bytes| bytes.source.as_str() == artwork),
+        #[cfg(target_arch = "wasm32")]
+        artwork_bytes: None,
+        duration_ms,
         position_ms: (clip.time().max(0.0) * 1000.0).round() as u64,
         playing: clip.is_playing(),
         can_next,
         can_previous,
     }
+}
+
+/// 当前播放器与剧集状态对应的系统媒体会话条目。
+pub(crate) fn desired_now_playing(state: &AppState, clip: &Player) -> NowPlaying {
+    now_playing_view(state, clip).to_now_playing()
 }
 
 /// 上一集/下一集（直播为上一台/下一台）是否可用。
@@ -527,14 +593,7 @@ fn episode_step_availability(state: &AppState) -> (bool, bool) {
 }
 
 /// 除进度外的会话字段是否有变化（元数据、播放/暂停、切集可用性）。
+#[cfg(test)]
 pub(crate) fn now_playing_changed(last: &NowPlaying, next: &NowPlaying) -> bool {
-    last.title != next.title
-        || last.artist != next.artist
-        || last.album != next.album
-        || last.artwork != next.artwork
-        || last.artwork_bytes != next.artwork_bytes
-        || last.duration_ms != next.duration_ms
-        || last.playing != next.playing
-        || last.can_next != next.can_next
-        || last.can_previous != next.can_previous
+    last.differs_from(&NowPlayingView::from_now_playing(next))
 }

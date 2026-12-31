@@ -1690,11 +1690,15 @@ fn player_danmaku_layer(state: &AppState, clip: &Player, stage_height: f32) -> E
     if !state.danmaku_on {
         return el().key("player-danmaku-layer");
     }
-    let items = danmaku_items(&state.danmaku);
+    let now = clip.time();
+    let seconds = f64::from(state.settings.danmaku_seconds());
+    let (start, end) = danmaku_window(&state.danmaku, now, seconds);
+    let items = danmaku_items(&state.danmaku[start..end]);
+    let lanes = state.danmaku_lanes.get(start..end).unwrap_or(&[]);
     let style = pholix_ui::player::PlayerDanmakuStyle {
         scale: state.settings.danmaku_scale(),
         alpha: state.settings.danmaku_alpha(),
-        seconds: f64::from(state.settings.danmaku_seconds()),
+        seconds,
         show_scroll: state.settings.danmaku_show_scroll(),
         show_top: state.settings.danmaku_show_top(),
         show_bottom: state.settings.danmaku_show_bottom(),
@@ -1704,8 +1708,8 @@ fn player_danmaku_layer(state: &AppState, clip: &Player, stage_height: f32) -> E
     };
     let props = pholix_ui::player::PlayerDanmaku {
         items: &items,
-        lanes: &state.danmaku_lanes,
-        now: clip.time(),
+        lanes,
+        now,
         stage_height,
         style: &style,
     };
