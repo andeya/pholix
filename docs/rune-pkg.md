@@ -41,6 +41,25 @@ ios run；所有平台逻辑都在 rune-pkg 内。
 `android run`、`ios run`、`headless` 默认 debug。所有会写盘或编译的命令都支持
 `--dry-run`；编译类命令支持 `-F/--features` 与 `--no-default-features`。
 
+## 必备 rustup target 与 Windows 交叉工具链
+
+- 每个平台都要求对应的 rustup target 已安装；`cargo pkg doctor --strict` 逐项列出，
+  `android build` 在编译前也会逐个 ABI 校验（缺一个 ABI 的目标会在任何编译前报
+  `Missing Rust target <triple> for ABI <abi>: run rustup target add <triple>`，而不是
+  等前面的 ABI 编译完才报 E0463）。Android 的 `[android] abis` 需要
+  `aarch64-linux-android`（arm64-v8a）、`armv7-linux-androideabi`（armeabi-v7a）；
+  Windows 交叉需要 `x86_64-pc-windows-msvc`；Web 需要 `wasm32-unknown-unknown`；
+  iOS 需要 `aarch64-apple-ios` 与 `aarch64-apple-ios-sim`。
+- Windows 在 macOS/Linux 上交叉（`cargo xwin`）时，ring 等 C 依赖的 cc 构建还要求
+  `llvm-ar` 在 PATH 上（或导出 `AR_x86_64_pc_windows_msvc`）。本机未装 Homebrew llvm 时，
+  可复用 rustup 工具链自带的：`PATH="$(rustup which --toolchain nightly rustc | xargs dirname):$PATH"`，
+  或显式 `export AR_x86_64_pc_windows_msvc=$HOME/.rustup/toolchains/*/lib/rustlib/x86_64-apple-darwin/bin/llvm-ar`。
+- Windows 资源内嵌由根包 `build.rs` + `crates/pholix-winres` 在链接期完成：macOS 交叉没有
+  `rc.exe`/`llvm-rc`，`init` 生成的 `.rc` 无人编译，rune-pkg 的 `check_windows_bin` 又要求
+  exe 内已有 RT_MANIFEST/RT_ICON——因此按 LLVM `WindowsResource` 的 `.res` 二进制格式
+  （16 字节 `WinResMagic` + 空条目 + `0xffff` 转义数字 ID）直接生成 `.res` 作为 lld-link 输入。
+  非 Windows 目标为 no-op；`packaging/windows/pholix.rc` 已删除（被该路径取代）。
+
 ## 本项目的固定用法
 
 ```sh
