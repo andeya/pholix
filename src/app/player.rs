@@ -276,8 +276,7 @@ impl AppState {
         self.player_from_live = false;
         // 自动换源会在这里交接待续位置；手动选集通常为 0。
         self.result_position_ms = std::mem::take(&mut self.fallback_resume_ms);
-        self.player_back = Screen::Detail;
-        self.screen = Screen::Player;
+        self.enter_player();
         self.episode_url.clone_from(&episode.url);
         self.history_key = self.detail.as_ref().map_or_else(String::new, |detail| {
             pholix_core::browse::work_key(detail.vod())

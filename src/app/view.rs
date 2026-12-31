@@ -1496,7 +1496,7 @@ fn player_title(state: &AppState) -> String {
 }
 /// 选集/线路浮层入口；直播或非详情来源时没有。
 fn player_picker_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<El> {
-    (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail).then(
+    (state.detail.is_some() && !state.player_from_live && state.player_returns_to_detail()).then(
         || {
             row()
                 .key("player-picker-controls")
@@ -1540,7 +1540,7 @@ fn player_picker_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<
 }
 /// 选集/线路之外的顺序开关：桌面整屏抽屉里只放这两个，避免和底栏的选集/线路重复。
 fn player_order_controls(state: &AppState, theme: &pholix_ui::Theme) -> Option<El> {
-    (state.detail.is_some() && !state.player_from_live && state.player_back == Screen::Detail).then(
+    (state.detail.is_some() && !state.player_from_live && state.player_returns_to_detail()).then(
         || {
             row()
                 .key("player-order-controls")
@@ -2746,7 +2746,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         exit_fullscreen: pholix_ui::t!("player.exit_fullscreen"),
         rotate: pholix_ui::t!("player.rotate"),
     };
-    let has_detail = state.detail.is_some() && state.player_back == Screen::Detail;
+    let has_detail = state.detail.is_some() && state.player_returns_to_detail();
     let (has_prev, has_next) = if state.player_from_live {
         (true, true)
     } else if has_detail {

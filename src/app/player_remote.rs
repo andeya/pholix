@@ -96,7 +96,7 @@ pub(crate) fn player_remote_items(state: &AppState) -> Vec<PlayerRemoteItem> {
         PlayerRemoteGroup::Playback,
     ));
     if !state.player_from_live {
-        if state.detail.is_some() && state.player_back == Screen::Detail {
+        if state.detail.is_some() && state.player_returns_to_detail() {
             items.push(PlayerRemoteItem::new(
                 pholix_ui::t!("detail.picker_episode").to_owned(),
                 pholix_ui::Tap::PlayerEpisodes,
@@ -383,8 +383,7 @@ mod tests {
         AppState {
             screen: Screen::Player,
             detail: Some(pholix_feature_detail::DetailState::default()),
-            detail_back: Screen::Detail,
-            player_back: Screen::Detail,
+            nav: vec![Screen::Detail],
             subtitle_on: true,
             danmaku_on: true,
             ..AppState::default()

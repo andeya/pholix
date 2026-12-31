@@ -26,6 +26,7 @@ impl AppState {
         let (report_tx, report_rx) = mpsc::channel();
         let mut state = Self {
             screen: Screen::Home,
+            nav: Vec::new(),
             home,
             me: MeState::default(),
             // 电视首屏把焦点放在顶部入口条（搜索/直播/我的），避免选中的海报落在首屏折线以下。
@@ -41,11 +42,7 @@ impl AppState {
             home_categories: Vec::new(),
             category_feed: None,
             home_feed: None,
-            detail_back: Screen::Home,
-            browse_back: Screen::Home,
             detail_autoplay: false,
-            list_back: Screen::Browse,
-            sources_back: Screen::Me,
             depot: None,
             parses: Vec::new(),
             web_parse: None,
@@ -111,7 +108,6 @@ impl AppState {
             player_sleep_at: None,
             player_sleep_remaining: None,
             player_notice: None,
-            cast_back: Screen::Settings,
             player_subtitle_style: false,
             player_danmaku_style: false,
             player_skip_sheet: false,
@@ -156,7 +152,6 @@ impl AppState {
             epg_state: None,
             epg_pending: None,
             epg_tick: 0.0,
-            player_back: Screen::Detail,
             play_rate: prefs.speed,
             subtitles: Vec::new(),
             sub_tracks: Vec::new(),
@@ -283,7 +278,6 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             remote_status: Arc::new(Mutex::new(pholix_remote::Status::default())),
             web: None,
-            web_back: Screen::Home,
             web_rx,
             #[cfg(not(target_arch = "wasm32"))]
             web_tx,
@@ -296,7 +290,6 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             dialog_tx,
             update: UpdateState::default(),
-            update_back: Screen::Home,
         };
         state.sync_remote();
         state.apply_boot_live();
@@ -355,7 +348,7 @@ impl AppState {
             RetryAction::Home(site) => {
                 self.current_site = Some(site.clone());
                 self.browse = BrowseState::default();
-                self.screen = Screen::Browse;
+                self.push_screen(Screen::Browse);
                 let retry = RetryAction::Home(site.clone());
                 self.set_request(catalog::home(site, self.wake.0.clone()), retry)
             }
@@ -369,7 +362,7 @@ impl AppState {
                 let on_home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
                 self.current_site = Some(site.clone());
                 if !on_home_tab {
-                    self.screen = Screen::List;
+                    self.push_screen(Screen::List);
                 }
                 if append {
                     if let Ok(number) = page.parse::<u32>() {
@@ -402,7 +395,7 @@ impl AppState {
             }
             RetryAction::Detail { site, id } => {
                 self.current_site = Some(site.clone());
-                self.screen = Screen::Detail;
+                self.push_screen(Screen::Detail);
                 let retry = RetryAction::Detail {
                     site: site.clone(),
                     id: id.clone(),
@@ -411,7 +404,7 @@ impl AppState {
             }
             RetryAction::Player { site, flag, id } => {
                 self.current_site = Some(site.clone());
-                self.screen = Screen::Player;
+                self.push_screen(Screen::Player);
                 let retry = RetryAction::Player {
                     site: site.clone(),
                     flag: flag.clone(),
@@ -521,10 +514,7 @@ impl AppState {
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
-        self.detail_back = Screen::Home;
-        self.browse_back = Screen::Home;
-        self.list_back = Screen::Browse;
-        self.screen = Screen::Home;
+        self.jump_screen(Screen::Home);
         self.error = None;
         self.start_home_feed();
     }
@@ -712,7 +702,7 @@ impl AppState {
         self.reload_home_tab()
     }
     /// 按当前标签重置内容区：推荐回到货架并补封面，分类请求第一页。
-    fn reload_home_tab(&mut self) -> bool {
+    pub(crate) fn reload_home_tab(&mut self) -> bool {
         self.cancel_request();
         self.error = None;
         self.list = None;
@@ -868,10 +858,9 @@ impl AppState {
         self.detail = None;
         self.detail_sources.clear();
         self.detail_sources_pending = None;
-        self.detail_back = Screen::Home;
         self.reset_covers();
         self.error = None;
-        self.screen = Screen::Detail;
+        self.push_screen(Screen::Detail);
         let retry = RetryAction::Detail {
             site: item.site.clone(),
             id: item.vod.vod_id.clone(),
@@ -1070,8 +1059,7 @@ impl AppState {
         };
         self.list = None;
         self.error = None;
-        self.list_back = self.screen;
-        self.screen = Screen::List;
+        self.push_screen(Screen::List);
         self.list_page = 1;
         self.list_pages = 0;
         self.list_append = false;
@@ -1180,235 +1168,14 @@ impl AppState {
                 .filter(|source| !(source.site.key == site.key && source.vod_id == id))
                 .collect()
         });
-        self.detail_back = if self.screen == Screen::Home {
-            Screen::Home
-        } else {
-            Screen::List
-        };
         self.reset_covers();
         self.error = None;
-        self.screen = Screen::Detail;
+        self.push_screen(Screen::Detail);
         let retry = RetryAction::Detail {
             site: site.clone(),
             id: id.clone(),
         };
         self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
-    }
-    pub(crate) fn back(&mut self) -> bool {
-        // 播放页遥控菜单是播放页内的一层：返回先收起它，再谈退出播放或错误层。
-        if self.screen == Screen::Player && self.close_player_remote_menu() {
-            return true;
-        }
-        if self.error.take().is_some() {
-            self.cancel_request();
-            if self.screen == Screen::Player {
-                // 播放页错误层在层内返回：回到进入播放前那一页（详情/首页/直播）。
-                self.playback_failed = false;
-                self.fallback_stage = None;
-                return self.back_leave();
-            }
-            if self.screen == Screen::Home {
-                if self.home.active_tab() > 0 {
-                    // 首页分类请求失败后返回：回到推荐，不在错误标签上停留。
-                    self.home.set_active_tab(0);
-                    self.reload_home_tab();
-                }
-                return true;
-            }
-            // 其它页面的错误层只是覆盖在当前页上：清掉错误后按该页自己的返回规则离开
-            // （详情/列表/分类/内容源回上一层，设置回上一级，浮层回到宿主页）。
-        }
-        // 叠在「更多设置」上的浮层是最上层：返回按栈顶到栈底依次收起，
-        // 最后才收「更多设置」本身，再退出播放。
-        if self.screen == Screen::Player && self.player_skip_sheet {
-            self.player_skip_sheet = false;
-            return true;
-        }
-        if self.screen == Screen::Player && self.player_danmaku_style {
-            self.player_danmaku_style = false;
-            return true;
-        }
-        if self.screen == Screen::Player && self.player_subtitle_style {
-            self.player_subtitle_style = false;
-            return true;
-        }
-        // 播放信息浮层同理：返回先收起。
-        if self.screen == Screen::Player && self.player_info {
-            self.player_info = false;
-            return true;
-        }
-        // 展开的「更多设置」是播放页内的一层：返回先收起它，再退出播放。
-        if self.screen == Screen::Player && self.player_more {
-            self.player_more = false;
-            return true;
-        }
-        if self.screen == Screen::Settings && self.plugins.take().is_some() {
-            return true;
-        }
-        if matches!(self.screen, Screen::Settings | Screen::DanmakuSearch)
-            && self.text_edit.take().is_some()
-        {
-            return true;
-        }
-        if self.screen == Screen::Settings && self.settings.back_page() {
-            return true;
-        }
-        if self.screen == Screen::Home && self.depot.take().is_some() {
-            return true;
-        }
-        if self.screen == Screen::Home && self.home_menu.take().is_some() {
-            return true;
-        }
-        // 首页分类标签是推荐页内的一层：返回先退出标签条，再回到推荐。
-        if self.screen == Screen::Home
-            && self.depot.is_none()
-            && self.home_menu.is_none()
-            && (self.home.tab_focus() || self.home.active_tab() > 0)
-        {
-            if self.home.tab_focus() {
-                self.home.set_tab_focus(false);
-                return true;
-            }
-            self.home.set_active_tab(0);
-            return self.reload_home_tab();
-        }
-        // 详情页展开的线路下拉是页内一层：返回先收起它，再离开详情。
-        if self.screen == Screen::Detail
-            && self
-                .detail
-                .as_mut()
-                .is_some_and(DetailState::close_line_menu)
-        {
-            return true;
-        }
-        match self.screen {
-            Screen::Home
-            | Screen::Web
-            | Screen::Dialog
-            | Screen::Player
-            | Screen::DanmakuSearch
-            | Screen::Update => self.back_leave(),
-            Screen::Picker
-            | Screen::Keys
-            | Screen::SubtitleServices
-            | Screen::TranslationServiceEdit
-            | Screen::ChatGptAccount
-            | Screen::TranslationServices => self.back_overlay(),
-            _ => self.back_page(),
-        }
-    }
-    /// 普通页面的上一层：只改屏幕。
-    pub(crate) fn back_page(&mut self) -> bool {
-        self.cancel_request();
-        let next = match self.screen {
-            Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
-            Screen::Sources => std::mem::replace(&mut self.sources_back, Screen::Me),
-            Screen::Browse => std::mem::replace(&mut self.browse_back, Screen::Home),
-            Screen::List => std::mem::replace(&mut self.list_back, Screen::Browse),
-            Screen::Detail => std::mem::replace(&mut self.detail_back, Screen::Home),
-            Screen::Cast => std::mem::replace(&mut self.cast_back, Screen::Settings),
-            Screen::License => Screen::Settings,
-            Screen::Epg => Screen::Live,
-            Screen::AudioEffect | Screen::VoiceSubtitle => Screen::Player,
-            _ => Screen::Home,
-        };
-        self.screen = next;
-        if self.screen == Screen::Me {
-            self.sync_me_summary();
-        }
-        if self.screen == Screen::Home {
-            if pholix_ui::responsive::uses_leanback_nav() {
-                self.home_menu = Some(0);
-            }
-            self.refresh_home_history();
-            self.resume_home_tab();
-        }
-        true
-    }
-    /// 浮层页面：清掉浮层状态再回到宿主屏幕。
-    pub(crate) fn back_overlay(&mut self) -> bool {
-        self.cancel_request();
-        match self.screen {
-            Screen::Picker => {
-                self.picker = None;
-                self.screen = Screen::Player;
-            }
-            Screen::Keys => {
-                self.keys = None;
-                self.screen = Screen::Settings;
-            }
-            Screen::SubtitleServices => {
-                self.subtitle_services = None;
-                self.screen = Screen::Settings;
-            }
-            Screen::TranslationServiceEdit => {
-                self.translation_edit = None;
-                self.translation_probe_rx = None;
-                self.screen = Screen::TranslationServices;
-            }
-            Screen::ChatGptAccount => {
-                self.cancel_chatgpt_sign_in();
-                self.chatgpt_page = None;
-                self.screen = Screen::TranslationServices;
-            }
-            _ => {
-                self.translation_services = None;
-                self.translation_sort_rx = None;
-                self.translation_sort_pending = 0;
-                self.translation_sort_timings.clear();
-                self.screen = Screen::Settings;
-            }
-        }
-        true
-    }
-    /// 有额外收尾的页面：网页、弹窗、播放、搜索弹幕、更新。
-    pub(crate) fn back_leave(&mut self) -> bool {
-        self.cancel_request();
-        match self.screen {
-            Screen::Home => false,
-            Screen::Web => self.close_web(),
-            Screen::Update => self.close_update(),
-            Screen::Dialog => {
-                if let Some(dialog) = self.dialog.as_mut() {
-                    if !dialog.cancelable {
-                        return false;
-                    }
-                    dialog.cancel();
-                }
-                self.finish_dialog();
-                true
-            }
-            Screen::DanmakuSearch => {
-                self.danmaku_search_page = None;
-                self.danmaku_manual = None;
-                self.screen = Screen::Player;
-                true
-            }
-            _ => {
-                self.clear_preload();
-                self.sniff_pending = None;
-                self.sniff_resume = None;
-                self.cancel_translation_task();
-                if self.screen == Screen::Player && self.player_back == Screen::Detail {
-                    self.finish_player_for_detail();
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                self.clear_pcm();
-                if let Some(clip) = self.media.take() {
-                    clip.pause();
-                }
-                self.media_playback = None;
-                self.screen = self.player_back;
-                if self.screen == Screen::Home {
-                    if pholix_ui::responsive::uses_leanback_nav() {
-                        self.home_menu = Some(0);
-                    }
-                    self.refresh_home_history();
-                    self.resume_home_tab();
-                }
-                true
-            }
-        }
     }
     /// 后台任务完成；返回状态是否变化。
     pub(crate) fn apply_loaded(&mut self, loaded: Loaded) -> bool {

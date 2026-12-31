@@ -333,14 +333,11 @@ impl AppState {
     pub(crate) fn open_sources(&mut self) -> bool {
         self.cancel_request();
         self.error = None;
-        if self.screen != Screen::Sources {
-            self.sources_back = self.screen;
-        }
         if self.source_directory.is_empty() && !self.home.sites().is_empty() {
             self.source_directory = self.home.sites().to_vec();
             self.home.set_total_sites(self.source_directory.len());
         }
-        self.screen = Screen::Sources;
+        self.push_screen(Screen::Sources);
         true
     }
     pub(crate) fn open_directory_source(&mut self, index: usize) -> bool {
@@ -354,9 +351,8 @@ impl AppState {
         self.browse = BrowseState::default();
         self.browse_site_cursor = None;
         self.home_menu = None;
-        self.browse_back = Screen::Sources;
         self.error = None;
-        self.screen = Screen::Browse;
+        self.push_screen(Screen::Browse);
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
@@ -373,9 +369,8 @@ impl AppState {
         self.current_site = Some(site.clone());
         self.browse = BrowseState::default();
         self.browse_site_cursor = None;
-        self.browse_back = Screen::Home;
         self.error = None;
-        self.screen = Screen::Browse;
+        self.push_screen(Screen::Browse);
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
@@ -477,7 +472,7 @@ impl AppState {
     }
     pub(crate) fn open_settings(&mut self) -> bool {
         self.cancel_request();
-        self.screen = Screen::Settings;
+        self.push_screen(Screen::Settings);
         self.text_edit = None;
         self.error = None;
         self.settings.back_page();
@@ -489,7 +484,7 @@ impl AppState {
         self.error = None;
         match target {
             pholix_ui::NavTarget::Home => {
-                self.screen = Screen::Home;
+                self.jump_screen(Screen::Home);
                 self.home_menu = None;
                 self.refresh_home_history();
                 self.resume_home_tab();
@@ -497,8 +492,14 @@ impl AppState {
             }
             pholix_ui::NavTarget::Live => self.open_live(),
             pholix_ui::NavTarget::Me => self.open_me(),
-            pholix_ui::NavTarget::Favorites => self.open_favorites(),
-            pholix_ui::NavTarget::History => self.open_history(),
+            pholix_ui::NavTarget::Favorites => {
+                self.jump_screen(Screen::Favorites);
+                self.open_favorites()
+            }
+            pholix_ui::NavTarget::History => {
+                self.jump_screen(Screen::History);
+                self.open_history()
+            }
         }
     }
     /// 打开「我的」顶层页。
@@ -506,7 +507,7 @@ impl AppState {
         self.cancel_request();
         self.error = None;
         self.home_menu = None;
-        self.screen = Screen::Me;
+        self.jump_screen(Screen::Me);
         self.sync_me_summary();
         true
     }
@@ -539,7 +540,7 @@ impl AppState {
         self.cancel_request();
         let url = self.settings.settings().config_url;
         self.text_edit = Some(TextSettingState::config_url(&url));
-        self.screen = Screen::Settings;
+        self.push_screen(Screen::Settings);
         self.error = None;
         true
     }
@@ -1380,7 +1381,7 @@ impl AppState {
         let mut history = HistoryState::new(records, self.home.sites().to_vec());
         history.filter = super::library::LibraryFilter::from_settings(&self.settings.settings());
         self.history_state = Some(history);
-        self.screen = Screen::History;
+        self.push_screen(Screen::History);
         self.reset_covers();
         let headers = std::collections::BTreeMap::new();
         for (index, pic) in pics.iter().enumerate() {
@@ -1398,7 +1399,7 @@ impl AppState {
         else {
             return false;
         };
-        self.play_history_record(record, Screen::History)
+        self.play_history_record(record)
     }
     /// 首页最近观看横条第 `index` 条直接续播。
     pub(crate) fn play_home_history(&mut self, index: usize) -> bool {
@@ -1411,14 +1412,10 @@ impl AppState {
         else {
             return false;
         };
-        self.play_history_record(record, Screen::Home)
+        self.play_history_record(record)
     }
-    /// 起播一条历史记录；返回 `back` 决定退出播放后回到哪一页。
-    fn play_history_record(
-        &mut self,
-        record: pholix_store::model::HistoryRecord,
-        back: Screen,
-    ) -> bool {
+    /// 起播一条历史记录；退出播放后回到进入播放前的那一页。
+    fn play_history_record(&mut self, record: pholix_store::model::HistoryRecord) -> bool {
         let site = record.site_key.as_deref().and_then(|key| {
             self.home
                 .sites()
@@ -1445,9 +1442,8 @@ impl AppState {
         self.player_episode_label.clear();
         self.player_artwork = record.vod_pic.unwrap_or_default();
         self.player_from_live = false;
-        self.player_back = back;
         self.error = None;
-        self.screen = Screen::Player;
+        self.enter_player();
         if let Some(site) = site
             && needs_player_content(&site)
         {
@@ -1480,7 +1476,7 @@ impl AppState {
             }
         }
         self.search_word_query = None;
-        self.screen = Screen::Search;
+        self.push_screen(Screen::Search);
         self.sync_card_favorites();
         true
     }
@@ -1499,7 +1495,7 @@ impl AppState {
             search.set_words(settings.hot_words, false);
         }
         self.search_word_query = None;
-        self.screen = Screen::Search;
+        self.push_screen(Screen::Search);
         self.sync_card_favorites();
         self.handle_search_action(SearchAction::Start(keyword.to_owned()))
     }
@@ -1557,9 +1553,8 @@ impl AppState {
                 self.detail = None;
                 self.detail_sources.clear();
                 self.detail_sources_pending = None;
-                self.detail_back = Screen::Search;
                 self.reset_covers();
-                self.screen = Screen::Detail;
+                self.push_screen(Screen::Detail);
                 let retry = RetryAction::Detail {
                     site: hit.site.clone(),
                     id: hit.vod.vod_id.clone(),
@@ -1602,7 +1597,7 @@ impl AppState {
         let mut favorites = FavoritesState::new(records);
         favorites.filter = super::library::LibraryFilter::from_settings(&self.settings.settings());
         self.favorites_state = Some(favorites);
-        self.screen = Screen::Favorites;
+        self.push_screen(Screen::Favorites);
         self.reset_covers();
         let headers = std::collections::BTreeMap::new();
         for (index, pic) in pics.iter().enumerate() {
@@ -1757,10 +1752,9 @@ impl AppState {
         self.detail = None;
         self.detail_sources.clear();
         self.detail_sources_pending = None;
-        self.detail_back = Screen::Favorites;
         self.reset_covers();
         self.error = None;
-        self.screen = Screen::Detail;
+        self.push_screen(Screen::Detail);
         let retry = RetryAction::Detail {
             site: site.clone(),
             id: vod_id.to_owned(),

@@ -329,7 +329,7 @@ impl AppState {
             }
             pholix_remote::Action::Search(word) => {
                 self.search = Some(SearchState::with_keyword(&word));
-                self.screen = Screen::Search;
+                self.push_screen(Screen::Search);
                 self.handle_search_action(SearchAction::Start(word))
             }
             pholix_remote::Action::Danmaku(payload) => self.inject_danmaku(&payload),
@@ -559,8 +559,7 @@ impl AppState {
         self.update.progress = (0, 0);
         self.update.note.clear();
         if manual {
-            self.update_back = self.screen;
-            self.screen = Screen::Update;
+            self.push_screen(Screen::Update);
         }
         let repo = update_repo();
         let asset = update_asset();
@@ -658,11 +657,7 @@ impl AppState {
     }
     /// 需要让用户看到更新页时切过去，并记住返回的页面。
     pub(crate) fn open_update_page_view(&mut self) {
-        if self.screen == Screen::Update {
-            return;
-        }
-        self.update_back = self.screen;
-        self.screen = Screen::Update;
+        self.push_screen(Screen::Update);
     }
     /// 下载完成后：进度补满并弹系统通知。
     pub(crate) fn announce_update_ready(&mut self) {

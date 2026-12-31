@@ -697,7 +697,7 @@ fn share_page_urls_are_not_media_urls() {
 fn sniffed_media_url_replaces_the_share_page_when_playing() {
     let mut state = AppState {
         screen: Screen::Player,
-        player_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         ..AppState::default()
     };
     let (tx, rx) = mpsc::channel();
@@ -728,7 +728,7 @@ fn sniffed_media_url_replaces_the_share_page_when_playing() {
 fn sniff_failure_falls_back_to_the_original_source() {
     let mut state = AppState {
         screen: Screen::Player,
-        player_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         ..AppState::default()
     };
     let (tx, rx) = mpsc::channel();
@@ -2488,7 +2488,7 @@ fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
     // 网格里按 Enter 进详情，返回回到首页分类标签。
     assert!(state.activate());
     assert_eq!(state.screen, Screen::Detail);
-    assert_eq!(state.detail_back, Screen::Home);
+    assert_eq!(state.nav.last(), Some(&Screen::Home));
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
     assert_eq!(state.home.active_tab(), 1, "从详情返回仍停在原分类标签");
@@ -2924,7 +2924,7 @@ fn error_back_follows_the_current_page_back_rule() {
     // 详情页出错：返回回到进入详情前的那一页。
     let mut state = AppState {
         screen: Screen::Detail,
-        detail_back: Screen::List,
+        nav: vec![Screen::List],
         error: Some("网络连接失败".to_owned()),
         ..AppState::default()
     };
@@ -3063,8 +3063,8 @@ fn favorite_detail_returns_to_favorites() {
     assert!(state.open_favorite());
     assert_eq!(state.screen, Screen::Detail);
     assert_eq!(
-        state.detail_back,
-        Screen::Favorites,
+        state.nav.last(),
+        Some(&Screen::Favorites),
         "收藏打开详情应回到收藏页"
     );
     assert!(state.back());
@@ -3096,8 +3096,8 @@ fn search_detail_returns_to_search() {
     assert!(state.handle_search_action(SearchAction::Open(0)));
     assert_eq!(state.screen, Screen::Detail);
     assert_eq!(
-        state.detail_back,
-        Screen::Search,
+        state.nav.last(),
+        Some(&Screen::Search),
         "搜索打开详情应回到搜索页"
     );
     assert!(state.back());
@@ -3111,7 +3111,7 @@ fn browse_list_detail_back_chain_follows_where_you_came_from() {
     let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
     assert!(state.open_browse(), "首页片源入口应能打开分类页");
     assert_eq!(state.screen, Screen::Browse);
-    assert_eq!(state.browse_back, Screen::Home);
+    assert_eq!(state.nav.last(), Some(&Screen::Home));
     state.current_site = Some(site.clone());
     state.current_category = Some(category("1", "电影"));
     assert!(state.open_selected_category());
@@ -3132,6 +3132,89 @@ fn browse_list_detail_back_chain_follows_where_you_came_from() {
     assert_eq!(state.screen, Screen::Browse, "列表返回回分类页");
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home, "分类页返回回首页");
+}
+
+#[test]
+fn route_stack_returns_search_to_where_it_opened() {
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+    assert!(state.open_search());
+    assert_eq!(state.screen, Screen::Search);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home, "首页搜索返回回首页");
+
+    // 列表卡片长按搜索：返回回列表，不再一律回首页。
+    let mut state = AppState {
+        screen: Screen::List,
+        list: Some(ListState::new("电影", Vec::new())),
+        ..AppState::with_home(HomeState::new(vec![site]))
+    };
+    assert!(state.search_keyword("测试影片"));
+    assert_eq!(state.screen, Screen::Search);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::List);
+}
+
+#[test]
+fn home_shortcuts_return_home_and_top_level_nav_clears_history() {
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site]));
+    // 首页页眉快捷入口：收藏/历史返回回首页。
+    assert!(state.open_favorites());
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+    assert!(state.open_history());
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+
+    // 从「我的」进设置再返回：回「我的」。
+    assert!(state.open_me());
+    assert!(state.open_settings());
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Me);
+
+    // 进入子页后切顶层目的地：返回栈清空，返回键回顶层页的默认上层（首页）。
+    assert!(state.open_sources());
+    assert_eq!(state.screen, Screen::Sources);
+    assert!(!state.nav.is_empty());
+    assert!(state.navigate_nav(pholix_ui::NavTarget::Me));
+    assert!(state.nav.is_empty(), "顶层切换清空返回栈");
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home);
+}
+
+#[test]
+fn live_epg_and_cast_return_through_the_stack() {
+    use pholix_live::model::{Channel, Group, Live};
+    let mut state = AppState {
+        live: Some(LiveState::new(Live {
+            groups: vec![Group {
+                name: "央视".to_owned(),
+                channel: vec![Channel {
+                    name: "CCTV1".to_owned(),
+                    urls: vec!["https://example.com/live.m3u8".to_owned()],
+                    ..Channel::default()
+                }],
+                pass: String::new(),
+            }],
+            ..Live::default()
+        })),
+        ..AppState::default()
+    };
+    assert!(state.open_live());
+    assert!(state.open_epg());
+    assert_eq!(state.screen, Screen::Epg);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Live, "节目单返回回直播");
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Home, "直播返回回首页");
+
+    assert!(state.open_me());
+    assert!(state.open_settings());
+    state.open_cast();
+    assert_eq!(state.screen, Screen::Cast);
+    assert!(state.back());
+    assert_eq!(state.screen, Screen::Settings, "设置进入投屏返回设置");
 }
 
 #[test]
@@ -3166,7 +3249,7 @@ fn card_play_icon_opens_detail_and_autoplays() {
     ));
     assert!(!state.detail_autoplay);
     assert_eq!(state.screen, Screen::Player, "详情落地后自动起播");
-    assert_eq!(state.player_back, Screen::Detail);
+    assert!(state.player_returns_to_detail());
     assert!(state.back());
     assert_eq!(state.screen, Screen::Detail);
     assert!(state.back());
@@ -3216,7 +3299,11 @@ fn favorite_live_channel_plays_back_to_favorites() {
     assert!(state.open_favorites());
     assert!(state.open_favorite());
     assert_eq!(state.screen, Screen::Player, "收藏直播直接起播");
-    assert_eq!(state.player_back, Screen::Favorites, "直播播放返回回收藏页");
+    assert_eq!(
+        state.nav.last(),
+        Some(&Screen::Favorites),
+        "直播播放返回回收藏页"
+    );
     assert!(state.back());
     assert_eq!(state.screen, Screen::Favorites);
 }
@@ -3454,7 +3541,7 @@ fn player_picker_opens_episodes_and_returns_to_playback() {
         vod_play_url: "第1集$https://a/1#第2集$https://a/2$$$第1集$https://b/1".to_owned(),
         ..Vod::default()
     }));
-    state.player_back = Screen::Detail;
+    state.nav = vec![Screen::Detail];
     state.screen = Screen::Player;
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
@@ -3503,7 +3590,7 @@ fn long_series_state() -> AppState {
         vod_play_url: format!("{}$$${}", episodes.join("#"), other.join("#")),
         ..Vod::default()
     }));
-    state.player_back = Screen::Detail;
+    state.nav = vec![Screen::Detail];
     state.screen = Screen::Player;
     state
 }
@@ -4014,6 +4101,7 @@ fn live_group_sidebar_tap_selects_the_group() {
 #[test]
 fn settings_screen_opens_navigates_and_returns() {
     let mut state = AppState::default();
+    assert!(state.open_me());
     assert!(state.open_settings());
     assert_eq!(state.screen, Screen::Settings);
     assert_eq!(
@@ -5641,7 +5729,7 @@ fn player_prev_next_are_disabled_at_episode_edges() {
         vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
         ..Vod::default()
     }));
-    state.player_back = Screen::Detail;
+    state.nav = vec![Screen::Detail];
     state.ensure_media();
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
@@ -5978,8 +6066,7 @@ fn tv_remote_menu_renders_group_tabs_and_current_group_items() {
                 .to_owned(),
             ..Vod::default()
         })),
-        player_back: Screen::Detail,
-        detail_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         subtitle_on: true,
         danmaku_on: true,
         ..AppState::default()
@@ -6041,8 +6128,7 @@ fn tv_remote_menu_left_right_switches_focus_groups() {
             vod_play_url: "第1集$https://example.com/1.m3u8".to_owned(),
             ..Vod::default()
         })),
-        player_back: Screen::Detail,
-        detail_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         subtitle_on: true,
         danmaku_on: true,
         ..AppState::default()
@@ -6363,7 +6449,7 @@ fn exhausted_fallback_hides_switch_and_player_dock() {
 fn player_back_closes_the_more_panel_before_leaving() {
     let mut state = AppState {
         screen: Screen::Player,
-        player_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         player_more: true,
         ..AppState::default()
     };
@@ -6379,7 +6465,7 @@ fn player_back_closes_the_more_panel_before_leaving() {
 fn player_error_back_returns_to_the_previous_screen() {
     let mut state = AppState {
         screen: Screen::Player,
-        player_back: Screen::Detail,
+        nav: vec![Screen::Detail],
         error: Some("播放失败：网络不可用".to_owned()),
         ..AppState::default()
     };
@@ -6671,7 +6757,7 @@ fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
     };
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
     state.detail = Some(DetailState::new(vod));
-    state.detail_back = Screen::List;
+    state.nav = vec![Screen::List];
     state.screen = Screen::Detail;
     assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
     assert!(state.detail.as_ref().unwrap().line_menu_open());
@@ -9748,7 +9834,7 @@ fn update_manual_check_reports_up_to_date_and_failure_then_retries() {
             stage: UpdateStage::Checking,
             ..UpdateState::default()
         },
-        update_back: Screen::Settings,
+        nav: vec![Screen::Settings],
         ..AppState::default()
     };
     assert!(state.apply_update_event(UpdateEvent::Checked(Ok(None))));
@@ -9774,7 +9860,7 @@ fn update_progress_and_cancel_update_page_state() {
             progress: (0, 0),
             ..UpdateState::default()
         },
-        update_back: Screen::Settings,
+        nav: vec![Screen::Settings],
         ..AppState::default()
     };
     assert!(state.apply_update_event(UpdateEvent::Progress(1, 4)));
@@ -11997,7 +12083,11 @@ fn player_topbar_cast_and_info_open_their_layers() {
     rt.click("player-cast");
     rt.frame(0.1);
     assert_eq!(rt.state.screen, Screen::Cast, "顶栏投屏按钮进入投屏页");
-    assert_eq!(rt.state.cast_back, Screen::Player, "从播放页进入回播放页");
+    assert_eq!(
+        rt.state.nav.last(),
+        Some(&Screen::Player),
+        "从播放页进入回播放页"
+    );
     assert!(rt.state.back());
     assert_eq!(rt.state.screen, Screen::Player, "投屏页返回播放页");
 }

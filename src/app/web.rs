@@ -7,9 +7,7 @@ impl AppState {
     pub(crate) fn poll_web(&mut self) -> bool {
         let mut dirty = false;
         while let Ok(url) = self.web_rx.try_recv() {
-            if self.screen != Screen::Web {
-                self.web_back = self.screen;
-            }
+            self.push_screen(Screen::Web);
             if let Some(mut previous) = self.web.take()
                 && let Some(session) = previous.session.as_mut()
             {
@@ -22,7 +20,6 @@ impl AppState {
                 session,
                 note: String::new(),
             });
-            self.screen = Screen::Web;
             dirty = true;
         }
         dirty
@@ -114,7 +111,7 @@ impl AppState {
         {
             session.close();
         }
-        self.screen = self.web_back;
+        self.screen = self.pop_screen();
         true
     }
     /// 用系统默认浏览器打开当前登录页。

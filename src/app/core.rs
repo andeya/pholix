@@ -8,7 +8,7 @@ use super::*;
 impl AppState {
     /// 打开播放页的线路/选集浮层；直播与纯投屏没有可选项。
     pub(crate) fn open_picker(&mut self, kind: PickerKind) -> bool {
-        if self.player_from_live || self.player_back != Screen::Detail || self.detail.is_none() {
+        if self.player_from_live || !self.player_returns_to_detail() || self.detail.is_none() {
             return false;
         }
         if let Some(detail) = self.detail.as_mut() {
@@ -820,10 +820,7 @@ impl AppState {
         self.player_from_live = false;
         self.fallback_resume_ms = 0;
         self.result_position_ms = cast.position_ms;
-        if self.screen != Screen::Player {
-            self.player_back = self.screen;
-        }
-        self.screen = Screen::Player;
+        self.enter_player();
         self.history_key.clear();
         self.episode_url = cast.url.clone();
         self.skip_segments.clear();
@@ -917,7 +914,7 @@ impl AppState {
         self.browse = BrowseState::default();
         self.list = None;
         self.error = None;
-        self.screen = Screen::Browse;
+        self.push_screen(Screen::Browse);
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
@@ -1051,10 +1048,7 @@ impl AppState {
         self.player_from_live = false;
         self.fallback_resume_ms = 0;
         self.result_position_ms = 0;
-        if self.screen != Screen::Player {
-            self.player_back = self.screen;
-        }
-        self.screen = Screen::Player;
+        self.enter_player();
         self.history_key.clear();
         self.episode_url.clear();
         self.skip_segments.clear();
@@ -1167,7 +1161,7 @@ impl AppState {
                     self.home = HomeState::new(Vec::new());
                     self.home_shelves.clear();
                     self.home_feed = None;
-                    self.screen = Screen::Home;
+                    self.jump_screen(Screen::Home);
                     self.error = None;
                     if !cfg!(test) {
                         self.start_default_source();
@@ -1185,7 +1179,7 @@ impl AppState {
                 self.home = HomeState::new(Vec::new());
                 self.home_shelves.clear();
                 self.home_feed = None;
-                self.screen = Screen::Home;
+                self.jump_screen(Screen::Home);
                 self.error = None;
             }
         }
@@ -1213,7 +1207,7 @@ impl AppState {
             self.update.rx = None;
             self.update.stage = UpdateStage::Available;
         }
-        self.screen = self.update_back;
+        self.screen = self.pop_screen();
         true
     }
 
@@ -1360,7 +1354,7 @@ impl AppState {
             }
             SettingsAction::Plugins => self.open_plugins(),
             SettingsAction::License => {
-                self.screen = Screen::License;
+                self.push_screen(Screen::License);
             }
             SettingsAction::Cast => self.open_cast(),
             _ => {
@@ -1371,12 +1365,7 @@ impl AppState {
 
     /// 打开投屏页并搜索局域网设备；从播放页进入时返回播放页，从设置页进入回设置页。
     pub(crate) fn open_cast(&mut self) {
-        self.cast_back = if self.screen == Screen::Player {
-            Screen::Player
-        } else {
-            Screen::Settings
-        };
-        self.screen = Screen::Cast;
+        self.push_screen(Screen::Cast);
         self.cast.searching = true;
         self.cast.status.clear();
         self.cast_rx = Some(spawn_cast_search(self.wake.0.clone()));

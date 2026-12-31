@@ -29,6 +29,7 @@ mod library;
 mod live;
 mod media;
 mod media_session;
+mod nav;
 mod open_url;
 #[cfg(not(target_arch = "wasm32"))]
 mod pcm;
@@ -306,6 +307,47 @@ pub(crate) enum Screen {
     License,
 }
 
+impl Screen {
+    /// 覆盖在宿主页上的浮层：不进返回栈，返回只是收起回宿主页。
+    pub(crate) fn is_overlay(self) -> bool {
+        matches!(
+            self,
+            Screen::Picker
+                | Screen::AudioEffect
+                | Screen::VoiceSubtitle
+                | Screen::DanmakuSearch
+                | Screen::Keys
+                | Screen::SubtitleServices
+                | Screen::TranslationServices
+                | Screen::TranslationServiceEdit
+                | Screen::ChatGptAccount
+        )
+    }
+
+    /// 返回栈为空时当前页的默认归属上一层。
+    pub(crate) fn parent(self) -> Screen {
+        match self {
+            Screen::Home | Screen::Live | Screen::Me => Screen::Home,
+            Screen::Sources | Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
+            Screen::Browse | Screen::Search | Screen::Detail | Screen::Player | Screen::Web => {
+                Screen::Home
+            }
+            Screen::List => Screen::Browse,
+            Screen::Epg => Screen::Live,
+            Screen::Cast | Screen::Update | Screen::License => Screen::Settings,
+            Screen::Picker
+            | Screen::AudioEffect
+            | Screen::VoiceSubtitle
+            | Screen::DanmakuSearch => Screen::Player,
+            Screen::Keys | Screen::SubtitleServices | Screen::TranslationServices => {
+                Screen::Settings
+            }
+            Screen::TranslationServiceEdit | Screen::ChatGptAccount => Screen::TranslationServices,
+            Screen::Dialog => Screen::Home,
+        }
+    }
+}
+
 fn format_seconds(seconds: i64) -> String {
     let seconds = seconds.max(0);
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -350,6 +392,8 @@ pub(crate) enum RetryAction {
 #[derive(Debug)]
 pub struct AppState {
     screen: Screen,
+    /// 返回栈：栈顶是当前页的上一层；顶层目的地切换时清空。
+    nav: Vec<Screen>,
     home: HomeState,
     /// 我的页：入口焦点。
     me: MeState,
@@ -377,16 +421,8 @@ pub struct AppState {
     category_feed: Option<catalog::CategoryFeed>,
     /// 首页货架流：任一站点到达即刷新。
     home_feed: Option<Receiver<catalog::FeedEvent>>,
-    /// 详情页返回目标：进入详情前的页面（首页/列表/收藏/搜索）。
-    detail_back: Screen,
-    /// 分类页返回目标：从首页或「管理内容源」进入。
-    browse_back: Screen,
-    /// 列表页返回目标：从分类页或首页分类进入。
-    list_back: Screen,
     /// 卡片播放图标进入详情后，详情落地即起播第一集/续播。
     detail_autoplay: bool,
-    /// 管理内容源页返回目标：从「我的」或首页空态进入。
-    sources_back: Screen,
     depot: Option<DepotState>,
     parses: Vec<Parse>,
     /// 网页解析会话（`Parse` type 0/2/3/4）：系统 WebView 里等 iframe 出播放地址。
@@ -495,8 +531,6 @@ pub struct AppState {
     player_sleep_remaining: Option<u64>,
     /// 播放页轻提示（收藏结果、定时设置等）。
     player_notice: Option<PlayerNotice>,
-    /// 投屏页返回目标：从播放页进入回播放页，从设置页进入回设置页。
-    cast_back: Screen,
     /// 播放页「字幕样式」浮层是否展开。
     player_subtitle_style: bool,
     /// 播放页「弹幕样式」浮层是否展开。
@@ -570,7 +604,6 @@ pub struct AppState {
     epg_state: Option<EpgState>,
     epg_pending: Option<Receiver<Vec<pholix_live::epg::EpgChannel>>>,
     epg_tick: f64,
-    player_back: Screen,
     play_rate: f32,
     subtitles: Vec<pholix_subtitle::Cue>,
     sub_tracks: Vec<pholix_core::model::Sub>,
@@ -754,7 +787,6 @@ pub struct AppState {
     #[cfg(not(target_arch = "wasm32"))]
     remote_status: Arc<Mutex<pholix_remote::Status>>,
     web: Option<WebState>,
-    web_back: Screen,
     web_rx: Receiver<String>,
     #[cfg(not(target_arch = "wasm32"))]
     web_tx: mpsc::Sender<String>,
@@ -769,8 +801,6 @@ pub struct AppState {
     dialog_tx: mpsc::Sender<DialogRequest>,
     /// 应用内更新状态。
     update: UpdateState,
-    /// 从哪个页面进入更新页。
-    update_back: Screen,
 }
 
 /// 插件线程发来的对话框请求；非回调对话框用 `reply` 回传结果，回调式对话框携带 `session`。
@@ -1146,7 +1176,7 @@ fn demo_player_detail(s: &mut AppState) {
     });
     detail.set_primary_source("示例站点甲");
     s.detail = Some(detail);
-    s.player_back = Screen::Detail;
+    s.nav = vec![Screen::Detail];
 }
 
 /// 长剧集 + 多来源线路详情页：验证线路下拉（收起/展开）与剧集/范围表格。
@@ -1749,7 +1779,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     5_025_000
                 ));
                 s.detail = Some(detail);
-                s.player_back = Screen::Detail;
+                s.nav = vec![Screen::Detail];
                 assert!(s.open_picker(PickerKind::Episode));
             }),
             // 线路浮层：多来源同名簇 + 各自来源标签，以线路表格展示。
@@ -1784,7 +1814,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 ));
                 assert!(detail.select_flag(1));
                 s.detail = Some(detail);
-                s.player_back = Screen::Detail;
+                s.nav = vec![Screen::Detail];
                 assert!(s.open_picker(PickerKind::Flag));
             }),
             // 播放页内错误层：全部线路与换源都失败时的重试/换源/返回。
@@ -1813,8 +1843,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                             .to_owned(),
                     ..pholix_core::model::Vod::default()
                 }));
-                s.detail_back = Screen::Detail;
-                s.player_back = Screen::Detail;
+                s.nav = vec![Screen::Detail];
                 s.ensure_media();
                 s.player_title = "示例影片".to_owned();
                 s.player_artist = "第1集".to_owned();
@@ -2068,7 +2097,7 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                     session: None,
                     note: String::new(),
                 });
-                s.web_back = Screen::Home;
+                s.nav = vec![Screen::Home];
                 s.screen = Screen::Web;
             }),
         ],

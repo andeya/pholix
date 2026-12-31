@@ -146,7 +146,7 @@ impl AppState {
                 self.player_episode_label.clear();
                 self.player_artwork.clear();
                 self.player_from_live = true;
-                self.screen = Screen::Player;
+                self.enter_player();
                 self.start_player(&target, &header, false);
                 return true;
             }
@@ -180,9 +180,7 @@ impl AppState {
         self.player_episode_label.clear();
         self.player_artwork.clear();
         self.player_from_live = true;
-        if self.screen != Screen::Player {
-            self.player_back = self.screen;
-        }
+        self.enter_player();
         // 直播不复用上一部影片的字幕轨与插件弹幕源。
         self.sub_tracks.clear();
         self.resolved_subtitles.clear();
@@ -191,7 +189,6 @@ impl AppState {
         self.danmaku_sources.clear();
         self.danmaku_tracks.clear();
         self.danmaku_index = 0;
-        self.screen = Screen::Player;
         self.start_player(&url, &header, false);
         true
     }
@@ -236,7 +233,7 @@ impl AppState {
             }
         }
         self.epg_state = Some(state);
-        self.screen = Screen::Epg;
+        self.push_screen(Screen::Epg);
         true
     }
     /// 播放节目单选中项：已结束走时移模板，正在播直接起播。
@@ -265,9 +262,8 @@ impl AppState {
         self.player_episode_label.clear();
         self.player_artwork.clear();
         self.player_from_live = true;
-        self.player_back = Screen::Epg;
         self.live_line = 0;
-        self.screen = Screen::Player;
+        self.enter_player();
         self.start_player(&url, &header, false);
         true
     }
@@ -587,7 +583,7 @@ impl AppState {
     pub(crate) fn open_live(&mut self) -> bool {
         self.cancel_request();
         self.error = None;
-        self.screen = Screen::Live;
+        self.jump_screen(Screen::Live);
         if self.live.is_none() && !self.live_loading {
             if self.live_sources.is_empty() {
                 self.start_live_load();
