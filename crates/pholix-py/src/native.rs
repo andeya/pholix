@@ -3,7 +3,40 @@
 //! Python 层（`requests` / `bs4` / `pyquery` / `Crypto` / `cryptography`）只做对象模型，
 //! 网络、解析和块加密都在 Rust 侧完成，避免在 RustPython 里重新实现一遍生态。
 
+use std::cell::RefCell;
+
 use rustpython_vm::pymodule;
+use scraper::Html;
+
+/// 缓存的 HTML 文档上限：超过后不保留（避免把超大页面常驻在内存里）。
+const DOCUMENT_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+thread_local! {
+    /// 最近一次解析的 HTML 文档：bs4/pyquery 垫片常对同一份页面反复查询
+    /// （`find`/`find_all`/`select`），源串相同就不必重跑 HTML 解析。
+    static LAST_DOCUMENT: RefCell<Option<(String, Html)>> = const { RefCell::new(None) };
+}
+
+/// 用源串对应的解析文档执行 `run`；连续相同源串直接复用上次的解析结果。
+fn with_document<T>(html: &str, run: impl FnOnce(&Html) -> T) -> T {
+    if html.len() > DOCUMENT_CACHE_MAX_BYTES {
+        return run(&Html::parse_document(html));
+    }
+    LAST_DOCUMENT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if !slot
+            .as_ref()
+            .is_some_and(|(cached, _)| cached.as_str() == html)
+        {
+            *slot = Some((html.to_owned(), Html::parse_document(html)));
+        }
+        if let Some((_, document)) = &*slot {
+            run(document)
+        } else {
+            run(&Html::parse_document(html))
+        }
+    })
+}
 
 pub(crate) use pholix_shim::module_def;
 
@@ -25,7 +58,9 @@ mod pholix_shim {
     use rustpython_vm::PyResult;
     use rustpython_vm::VirtualMachine;
     use rustpython_vm::builtins::PyStrRef;
-    use scraper::{Html, Selector};
+    use scraper::Selector;
+
+    use super::with_document;
     use serde_json::{Map, Value};
     use sha1::Sha1;
     use sha2::{Digest as _, Sha256, Sha512};
@@ -107,12 +142,13 @@ mod pholix_shim {
         let selector = text_arg(&selector, vm, "selector")?;
         let selector = Selector::parse(selector.trim())
             .map_err(|error| vm.new_value_error(format!("无效 CSS 选择器：{error:?}")))?;
-        let document = Html::parse_document(&html);
-        let nodes: Vec<Value> = document
-            .select(&selector)
-            .take(2000)
-            .map(node_json)
-            .collect();
+        let nodes: Vec<Value> = with_document(&html, |document| {
+            document
+                .select(&selector)
+                .take(2000)
+                .map(node_json)
+                .collect()
+        });
         Ok(Value::Array(nodes).to_string())
     }
 
@@ -136,12 +172,13 @@ mod pholix_shim {
         let selector = build_selector(tag.trim(), &attrs);
         let selector = Selector::parse(&selector)
             .map_err(|error| vm.new_value_error(format!("无效查找条件：{error:?}")))?;
-        let document = Html::parse_document(&html);
-        let nodes: Vec<Value> = document
-            .select(&selector)
-            .take(2000)
-            .map(node_json)
-            .collect();
+        let nodes: Vec<Value> = with_document(&html, |document| {
+            document
+                .select(&selector)
+                .take(2000)
+                .map(node_json)
+                .collect()
+        });
         Ok(Value::Array(nodes).to_string())
     }
 
@@ -379,5 +416,31 @@ mod pholix_shim {
             let _ = write!(out, "{byte:02x}");
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+    use scraper::Selector;
+
+    #[test]
+    fn document_cache_reuses_identical_source_and_refreshes_on_change() {
+        let selector = Selector::parse(".item").unwrap();
+        let text = |html: &str| -> String {
+            with_document(html, |document| {
+                document
+                    .select(&selector)
+                    .next()
+                    .map(|node| node.text().collect::<String>())
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(text(r#"<li class="item">旧</li>"#), "旧");
+        assert_eq!(text(r#"<li class="item">旧</li>"#), "旧");
+        // 同长度但内容不同的页面不能误用缓存。
+        assert_eq!(text(r#"<li class="item">新</li>"#), "新");
     }
 }
