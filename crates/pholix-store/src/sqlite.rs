@@ -363,6 +363,21 @@ impl Database {
         )
     }
 
+    /// 最近 60 条历史的条数（与 [`Self::histories`] 同口径，最多 60）。
+    ///
+    /// 不加载行与元数据，供“我的”页摘要这类只需要计数的场景使用。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn histories_count(&self, cid: i32, since: i64) -> Result<i64> {
+        let count = self.conn.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM History WHERE cid=?1 AND createTime>=?2 LIMIT 60)",
+            params![cid, since],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// 按配置与片名查同名历史。
     ///
     /// # Errors
@@ -608,6 +623,19 @@ impl Database {
         let mut records = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         self.attach_keep_meta(&mut records)?;
         Ok(records)
+    }
+
+    /// 指定类型收藏的条数，不加载行与元数据。
+    ///
+    /// # Errors
+    /// 查询失败。
+    pub fn keeps_count(&self, kind: i32) -> Result<i64> {
+        let count = self.conn.query_row(
+            "SELECT COUNT(*) FROM Keep WHERE type=?1",
+            params![kind],
+            |row| row.get(0),
+        )?;
+        Ok(count)
     }
 
     /// 按主键查收藏；不存在返回 `None`。
@@ -1138,6 +1166,52 @@ mod tests {
         database.save_track(&track).unwrap();
         assert_eq!(database.tracks().unwrap().len(), 1);
         assert!(database.tracks().unwrap()[0].selected);
+    }
+
+    #[test]
+    fn count_queries_match_list_queries() {
+        let database = database();
+        for index in 0..70 {
+            database
+                .save_history(&HistoryRecord {
+                    key: format!("h{index}"),
+                    create_time: 100 + index,
+                    ..HistoryRecord::default()
+                })
+                .unwrap();
+        }
+        database
+            .save_history(&HistoryRecord {
+                key: "old".into(),
+                create_time: 1,
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        assert_eq!(database.histories(0, 50).unwrap().len(), 60);
+        assert_eq!(database.histories_count(0, 50).unwrap(), 60);
+        assert_eq!(database.histories(0, 10_000).unwrap().len(), 0);
+        assert_eq!(database.histories_count(0, 10_000).unwrap(), 0);
+        for (index, kind) in [0, 1, 1, 2].into_iter().enumerate() {
+            database
+                .save_keep(&KeepRecord {
+                    key: format!("k{index}"),
+                    kind,
+                    ..KeepRecord::default()
+                })
+                .unwrap();
+        }
+        for kind in 0..=2 {
+            let listed = database
+                .keeps()
+                .unwrap()
+                .into_iter()
+                .filter(|record| record.kind == kind)
+                .count();
+            assert_eq!(
+                usize::try_from(database.keeps_count(kind).unwrap()).unwrap(),
+                listed
+            );
+        }
     }
 
     #[test]

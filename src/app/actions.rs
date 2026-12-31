@@ -513,9 +513,9 @@ impl AppState {
     }
     /// 刷新「我的」页入口摘要：近 60 天历史数、收藏总数与启用内容源数。
     pub(crate) fn sync_me_summary(&mut self) {
-        let history = self.history_db.recent().map_or(0, |records| records.len());
-        let favorites = self.history_db.keeps(0).map_or(0, |records| records.len())
-            + self.history_db.keeps(1).map_or(0, |records| records.len());
+        let history = self.history_db.recent_count().unwrap_or(0);
+        let favorites = self.history_db.keeps_count(0).unwrap_or(0)
+            + self.history_db.keeps_count(1).unwrap_or(0);
         let sources = self.home.sites().len();
         self.me.set_summary(pholix_feature_me::MeSummary {
             history,

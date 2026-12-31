@@ -352,6 +352,25 @@ impl LocalDb {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn recent_count(&self) -> Option<usize> {
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
+        let count = self.0.as_ref()?.histories_count(0, since).ok()?;
+        usize::try_from(count).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn recent_count(&self) -> Option<usize> {
+        let since = now_millis().saturating_sub(HISTORY_RETENTION_MS);
+        Some(
+            web_records::<pholix_store::model::HistoryRecord>(WEB_HISTORY_KEY)
+                .into_iter()
+                .filter(|record| record.cid == 0 && record.create_time >= since)
+                .take(60)
+                .count(),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn named(&self, name: &str) -> Vec<pholix_store::model::HistoryRecord> {
         self.0
             .as_ref()
@@ -430,6 +449,22 @@ impl LocalDb {
             .collect();
         records.sort_by_key(|record| std::cmp::Reverse(record.create_time));
         Some(records)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keeps_count(&self, kind: i32) -> Option<usize> {
+        let count = self.0.as_ref()?.keeps_count(kind).ok()?;
+        usize::try_from(count).ok()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn keeps_count(&self, kind: i32) -> Option<usize> {
+        Some(
+            web_records::<pholix_store::model::KeepRecord>(WEB_KEEPS_KEY)
+                .into_iter()
+                .filter(|record| record.kind == kind)
+                .count(),
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
