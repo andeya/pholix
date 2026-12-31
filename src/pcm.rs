@@ -34,6 +34,9 @@ pub(crate) const PCM_SETTLE_MS: i64 = 500;
 pub(crate) const PCM_FADE_MS: i64 = 250;
 /// 接管判定要求环形缓冲至少垫这么多毫秒数据（与解码块长 `CHUNK_MS` 对齐）。
 pub(crate) const PCM_MIN_QUEUED_MS: f64 = 40.0;
+/// 画面真正上屏并推进这么久之后才让 PCM 出声。
+/// 视频还没出画就先放音频、等视频起播再重新对齐，用户听到的就是"先有声、然后断一下"。
+pub(crate) const PCM_VIDEO_START_MS: i64 = 200;
 /// 每次解码块的时长上限（毫秒）。
 const CHUNK_MS: u32 = 40;
 /// 解码线程没有可推数据时的休眠间隔。
@@ -51,6 +54,8 @@ pub(crate) struct PcmControl {
     target_ms: AtomicU64,
     playing: AtomicBool,
     closed: AtomicBool,
+    /// 通知解码线程"按新目标重新定位"（起播对齐、起播前的同步），在它出声之前完成。
+    resync: AtomicBool,
 }
 
 impl PcmControl {
@@ -62,6 +67,15 @@ impl PcmControl {
     /// 平台播放器是否处于播放态。
     pub(crate) fn set_playing(&self, playing: bool) {
         self.playing.store(playing, Ordering::Relaxed);
+    }
+
+    /// 请求一次重新定位（清空缓冲并 seek 到最新目标），用于起播对齐。
+    pub(crate) fn request_resync(&self) {
+        self.resync.store(true, Ordering::Release);
+    }
+
+    fn take_resync(&self) -> bool {
+        self.resync.swap(false, Ordering::AcqRel)
     }
 
     /// 关闭会话：解码线程在下一个循环退出。
@@ -255,6 +269,17 @@ fn run_worker(
         let Some(player) = player_handle.as_ref() else {
             continue;
         };
+        // 主线程要求重新定位（起播对齐）：先清空缓冲再 seek，全程无声，不会在出声中途跳。
+        if control.take_resync() {
+            player.clear();
+            pending.clear();
+            pending_frames = 0;
+            eof = false;
+            reader.seek(target_ms)?;
+            decoded_ms = target_ms as f64;
+            thread::sleep(IDLE_SLEEP);
+            continue;
+        }
         let pending_ms = frames_ms(pending_frames, rate);
         let ring_ms = frames_ms(player.latency_frames(), rate);
         let played_ms = (decoded_ms - pending_ms - ring_ms).max(0.0);

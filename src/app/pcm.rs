@@ -2,9 +2,34 @@
 
 use super::*;
 use crate::pcm::{
-    PCM_FADE_MS, PCM_MIN_QUEUED_MS, PCM_SETTLE_MS, PCM_STALL_MS, PCM_STARVE_MS, PcmEvent,
-    PcmSession,
+    PCM_FADE_MS, PCM_MIN_QUEUED_MS, PCM_SETTLE_MS, PCM_STALL_MS, PCM_STARVE_MS, PCM_VIDEO_START_MS,
+    PcmEvent, PcmSession,
 };
+
+/// 视频是否已经"真的在播"：上屏画面时间推进了 [`PCM_VIDEO_START_MS`] 才算。
+///
+/// 视频还没出画就先放音频、等视频起播再重新对齐，用户听到的是"先有声、然后断一下"，
+/// 这正是起播断续的来源，所以音频必须等画面自己走起来。回退/重播或大幅跳转（seek）
+/// 都会重新计时，音频等新画面落地后再出声。
+pub(crate) fn video_steady(
+    playing: bool,
+    presented: f64,
+    last: &mut f64,
+    from: &mut Option<f64>,
+) -> bool {
+    if !playing {
+        // 暂停期间记得住画面位置，恢复时不用重新等；回退只由"播放中倒退"触发。
+        *last = presented;
+        return false;
+    }
+    let rewound = presented + 0.05 < *last;
+    let jumped = presented - *last > 0.75;
+    if rewound || jumped || from.is_none() {
+        *from = Some(presented);
+    }
+    *last = presented;
+    from.is_some_and(|start| presented - start >= PCM_VIDEO_START_MS as f64 / 1000.0)
+}
 use std::sync::mpsc::TryRecvError;
 
 impl AppState {
@@ -22,6 +47,8 @@ impl AppState {
         self.pcm_owned = false;
         self.pcm_gain = 1.0;
         self.pcm_gain_at = None;
+        self.pcm_video_pos = 0.0;
+        self.pcm_video_from = None;
     }
 
     /// 起播新源后调用：登记直连 http(s) 的点播源并尝试开启会话。
@@ -80,6 +107,8 @@ impl AppState {
         self.pcm_starve_at = None;
         self.pcm_settle_at = None;
         self.pcm_rendered = 0;
+        self.pcm_video_pos = 0.0;
+        self.pcm_video_from = None;
         self.audio_effect.set_available(false);
     }
 
@@ -213,28 +242,47 @@ impl AppState {
             return true;
         }
         // 5. 同步进度/播放态、音量与静音到 PCM。
+        // 目标用「上屏画面时间」而不是音频时钟：声音跟观众看到的画面走（唇音同步），
+        // 也避免"视频没出画、音频先响，起播后再对齐"的断音。
         let (target_ms, playing) = self.media.as_ref().map_or((0, false), |clip| {
-            let time = (clip.time().max(0.0) * 1000.0).round() as u64;
-            (time, clip.state() == rune::PlayerState::Playing)
+            let pos = clip
+                .presented_time()
+                .unwrap_or_else(|| clip.time())
+                .max(0.0);
+            (
+                (pos * 1000.0).round() as u64,
+                clip.state() == rune::PlayerState::Playing,
+            )
         });
+        let pos = target_ms as f64 / 1000.0;
+        let steady = video_steady(
+            playing,
+            pos,
+            &mut self.pcm_video_pos,
+            &mut self.pcm_video_from,
+        );
         let volume = self.pcm_volume.clamp(0.0, 1.0);
         let muted = self.pcm_muted;
         let was_playing = self.pcm_output_playing;
         let mut output_playing = false;
         if let Some(session) = self.pcm.as_ref() {
             session.control().set_target(target_ms);
-            session.control().set_playing(playing);
+            session.control().set_playing(steady);
             if let Some(player) = session.player() {
                 let output = player.output();
                 output.set_volume(volume);
                 output.set_muted(muted);
-                if playing && !was_playing {
-                    output.play();
+                if steady {
+                    if !was_playing {
+                        // 出声之前先对齐：清缓冲 + seek 到当前画面，第一声就不偏。
+                        session.control().request_resync();
+                        output.play();
+                        dirty = true;
+                    }
                     output_playing = true;
-                } else if !playing && was_playing {
+                } else if was_playing {
                     output.pause();
-                } else {
-                    output_playing = was_playing;
+                    output_playing = false;
                 }
             }
         }
@@ -252,7 +300,7 @@ impl AppState {
         });
         if let Some((rendered, queued_ms)) = probe {
             let now = now_millis();
-            self.pcm_tick(now, playing, rendered, queued_ms, &mut dirty);
+            self.pcm_tick(now, steady, rendered, queued_ms, &mut dirty);
         }
         dirty
     }

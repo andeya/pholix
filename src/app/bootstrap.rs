@@ -152,6 +152,10 @@ impl AppState {
             #[cfg(not(target_arch = "wasm32"))]
             pcm_gain_at: None,
             #[cfg(not(target_arch = "wasm32"))]
+            pcm_video_pos: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            pcm_video_from: None,
+            #[cfg(not(target_arch = "wasm32"))]
             pcm_auto: !cfg!(test),
             #[cfg(not(target_arch = "wasm32"))]
             session_artwork: None,

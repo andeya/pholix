@@ -607,6 +607,12 @@ pub struct AppState {
     /// 上一次推进增益的时刻（算跨帧步长）。
     #[cfg(not(target_arch = "wasm32"))]
     pcm_gain_at: Option<i64>,
+    /// 上一次采到的画面时间（判定回退/重播与大跳）。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_video_pos: f64,
+    /// 画面开始"真正在走"的位置；够 `PCM_VIDEO_START_MS` 才允许 PCM 出声。
+    #[cfg(not(target_arch = "wasm32"))]
+    pcm_video_from: Option<f64>,
     /// 是否自动开启自解码 PCM 会话（单元测试默认关闭，避免真实网络请求）。
     #[cfg(not(target_arch = "wasm32"))]
     pcm_auto: bool,

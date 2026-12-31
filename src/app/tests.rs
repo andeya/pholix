@@ -13390,6 +13390,26 @@ fn pcm_takeover_waits_for_stable_frames_and_never_drops_audio() {
     assert!((clip.volume() - 0.7).abs() < 1e-6, "音量还给用户意图");
 }
 
+/// 音频等"画面真的在走"才出声：视频未出画时有声、起播再对齐，就是用户听到的两次断续。
+#[test]
+fn pcm_audio_waits_until_the_video_picture_is_really_rolling() {
+    use crate::app::pcm::video_steady;
+    let start = crate::pcm::PCM_VIDEO_START_MS as f64 / 1000.0;
+    let (mut last, mut from) = (0.0, None);
+    // 播放器报"在播"但画面还没落地（或只走了几帧）：不出声。
+    assert!(!video_steady(true, 0.0, &mut last, &mut from));
+    assert!(!video_steady(true, start * 0.4, &mut last, &mut from));
+    // 画面连续走到 PCM_VIDEO_START_MS：可以出声。
+    assert!(video_steady(true, start, &mut last, &mut from));
+    // 暂停立刻停声，恢复不需要重新等（画面位置没有倒退）。
+    assert!(!video_steady(false, start + 1.0, &mut last, &mut from));
+    assert!(video_steady(true, start + 1.0, &mut last, &mut from));
+    // 回退/重播：重新计时，等新画面走起来再说。
+    assert!(!video_steady(true, 0.0, &mut last, &mut from));
+    assert!(!video_steady(true, start * 0.5, &mut last, &mut from));
+    assert!(video_steady(true, start, &mut last, &mut from));
+}
+
 /// 平台播放器是否被"系统静音/音量清零"（区别于用户自己的静音意图）。
 fn clip_flipped_muted(state: &AppState) -> bool {
     state
