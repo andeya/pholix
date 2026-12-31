@@ -1,0 +1,10 @@
+[package]
+name = "pholix-winres"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Windows .res 资源文件生成（manifest + ico 内嵌），供根包 build.rs 在链接期嵌入 exe"
+publish = false
+
+[lints]
+workspace = true

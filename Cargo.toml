@@ -121,6 +121,11 @@ web-sys = { version = "0.3", features = ["HtmlMediaElement", "Location", "Perfor
 [dev-dependencies]
 rune = { workspace = true, features = ["a11y-tree"] }
 
+# Windows 打包：build.rs 用 pholix-winres 生成 `.res` 在链接期内嵌 manifest+图标
+# （macOS 交叉没有 rc 工具链，见 docs/rune-pkg.md）。
+[build-dependencies]
+pholix-winres = { path = "crates/pholix-winres" }
+
 [workspace.dependencies]
 # 公共特性必须能在所有目标（含 wasm）编译；桌面宿主特性挂在下面的原生依赖上。
 # 封面/台标实际是 JPEG 与 WebP；只开 png 时真实站点图片一律解码失败（封面全空）。
