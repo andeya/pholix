@@ -13,6 +13,11 @@ out_dir = "dist"
 # Rune's Metal backend requires macOS 13; below that the CPU renderer cannot draw the video surface.
 min_macos = "13.0"
 
+[bundle.linux]
+# hicolor 多尺寸图标：PNG 按 IHDR 尺寸落到 usr/share/icons/hicolor/<W>x<H>/apps/dev.pholix.png，
+# SVG 落到 scalable/apps/dev.pholix.svg（上游 #13707）。
+icons = ["assets/icon-256.png", "assets/icon-1024.png", "assets/icon.svg"]
+
 [android]
 manifest = "packaging/android/AndroidManifest.xml"
 res = "packaging/android/res"
@@ -65,5 +70,4 @@ golden = "packaging/golden"
 
 [rune-pkg.linux]
 id = "dev.pholix"
-icon = "assets/icon.svg"
 category = "AudioVideo"
