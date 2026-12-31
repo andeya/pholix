@@ -1435,6 +1435,44 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             // 远端配置先进入「选择点播配置」页（e2e.sh 用）。
             ("home-depot", |_s: &mut AppState| {}),
             // 「我的」顶层页。
+            // 剧集名是日期+期数（综艺常见），格子窄时必须省略在格内，不能横向压到相邻格。
+            ("detail-episodes", |s: &mut AppState| {
+                let names = [
+                    "20170708第1期",
+                    "20170715第2期",
+                    "20170722第3期",
+                    "20170729第4期",
+                    "20170805第5期",
+                    "20170812第6期",
+                    "20170819第7期",
+                    "20170826第8期",
+                    "20170902第9期",
+                    "20170909第10期",
+                    "20170916第11期",
+                    "20170923第12期",
+                ];
+                let url = names
+                    .iter()
+                    .map(|name| format!("{name}$https://example.com/{name}"))
+                    .collect::<Vec<_>>()
+                    .join("#");
+                let vod = pholix_core::model::Vod {
+                    vod_name: "综合综艺：超长片名的节目".to_owned(),
+                    vod_play_from: "线路".to_owned(),
+                    vod_play_url: url,
+                    vod_remarks: "更新至第12期".to_owned(),
+                    ..pholix_core::model::Vod::default()
+                };
+                s.current_site = Some(Site {
+                    key: "a".to_owned(),
+                    name: "示例站点甲".to_owned(),
+                    kind: Some(3),
+                    ..Site::default()
+                });
+                s.detail = Some(DetailState::new(vod));
+                s.nav = vec![Screen::Home];
+                s.screen = Screen::Detail;
+            }),
             ("me", |s: &mut AppState| {
                 s.open_me();
                 s.me.set_summary(pholix_feature_me::MeSummary {

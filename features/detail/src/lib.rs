@@ -1629,6 +1629,9 @@ fn table_grid(
                     .h(row_height)
                     .px(8.0)
                     .center()
+                    // 文字省略在布局里已经算好；这里再按格裁切，防止某些平台的文字绘制
+                    // 不跟随省略、把整串字画到相邻格（Windows 上实测会）。
+                    .clip_rounded(0.0)
                     .fill(if selected {
                         pal.primary
                     } else {
