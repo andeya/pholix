@@ -1649,7 +1649,7 @@ fn table_grid(
                                 if selected { 700.0 } else { 500.0 },
                             ))
                             .color(if selected { pal.on_primary } else { pal.ink })
-                            .max_lines(1),
+                            .truncate(),
                     )
                     .on_press(theme.press(cell.tap)),
             );
@@ -2704,5 +2704,67 @@ mod tests {
         assert!(rt.state.toggle_line_group(0));
         assert!(rt.state.toggle_line_group(0));
         assert!(!rt.state.line_group_collapsed(0), "再点一次恢复展开");
+    }
+}
+
+#[cfg(test)]
+mod layout_guards {
+    use super::*;
+
+    /// 剧集名很长（社区站常见）时，格子里的文字必须被省略在格内：横向溢出会压到相邻格，
+    /// 在真机上表现为整行文字重影成"乱码"。用布局树直接量：每段剧集文字都完整落在某一格内。
+    #[test]
+    fn long_episode_labels_stay_inside_their_cells() {
+        const COUNT: usize = 11;
+        let episodes: Vec<String> = (1..=COUNT)
+            .map(|index| format!("无名之辈2：这是很长的一集名字第{index}集$https://a/{index}"))
+            .collect();
+        let vod = Vod {
+            vod_name: "好事BlingBling".to_owned(),
+            vod_play_from: "优酷".to_owned(),
+            vod_play_url: episodes.join("#"),
+            ..Vod::default()
+        };
+        let state = (DetailState::new(vod), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &(DetailState, pholix_ui::Taps),
+             _cx: &mut rune::Cx<(DetailState, pholix_ui::Taps)>| {
+                state.0.view(&pholix_ui::Theme::new(true, &state.1))
+            },
+            (1520.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let cells: Vec<[f32; 4]> = (0..COUNT)
+            .filter_map(|index| {
+                rt.elements()
+                    .into_iter()
+                    .find(|el| el.key.as_deref() == Some(format!("episode-{index}").as_str()))
+                    .map(|el| el.rect)
+            })
+            .collect();
+        assert_eq!(cells.len(), COUNT, "每个剧集格都要可定位");
+        let labels: Vec<[f32; 4]> = rt
+            .elements()
+            .into_iter()
+            .filter(|el| {
+                el.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("无名之辈2："))
+            })
+            .map(|el| el.rect)
+            .collect();
+        assert_eq!(labels.len(), COUNT, "每格一段剧集文字");
+        for label in &labels {
+            let inside = cells.iter().any(|cell| {
+                let [x, _, w, _] = cell;
+                label[0] >= *x - 0.5 && label[0] + label[2] <= *x + *w + 0.5
+            });
+            assert!(
+                inside,
+                "剧集文字 {label:?} 必须完整落在某一格内，不能溢出到相邻格"
+            );
+        }
     }
 }
