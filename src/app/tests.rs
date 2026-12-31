@@ -3001,9 +3001,19 @@ fn player_request_retry_shows_loading_spinner() {
     assert!(state.retry_failed());
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
+    // 起播解析在途：显示播放页外壳，舞台中央是「正在加载…」，而不是切到独立的浅色加载页。
     assert!(
-        rt.find("loading-spinner").is_some(),
-        "重试等待播放地址时显示 spinning"
+        rt.find("player-stage-loading").is_some(),
+        "等待播放地址时在播放页内显示加载中"
+    );
+    assert!(rt.find("player-buffering-text").is_some());
+    assert!(
+        rt.find("back").is_some(),
+        "等待期间可以返回，不会卡在占位页"
+    );
+    assert!(
+        rt.find("loading-state").is_none(),
+        "不再显示独立的浅色加载占位页"
     );
 }
 
@@ -5662,7 +5672,12 @@ fn sniffing_before_play_shows_loading_not_no_source() {
     };
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    assert!(rt.find("loading-state").is_some(), "嗅探在途显示加载态");
+    // 嗅探在途先显示播放页本身（返回键 + 舞台中央「正在加载…」），不切到独立占位页。
+    assert!(
+        rt.find("player-stage-loading").is_some(),
+        "嗅探在途在播放页内显示加载中"
+    );
+    assert!(rt.find("back").is_some(), "等待期间可返回");
     assert!(rt.find("player-error").is_none(), "不能先闪没有可播放地址");
     drop(tx);
 }

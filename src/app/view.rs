@@ -889,11 +889,6 @@ fn special_view(
     match state.screen {
         Screen::Player => match &state.web_parse {
             Some(job) => parse_view(job, dark),
-            None if (state.pending.is_some() || state.sniff_pending.is_some())
-                && state.media.is_none() =>
-            {
-                loading(theme, pholix_ui::t!("player.title"))
-            }
             None => player_view(
                 state,
                 dark,
@@ -2056,6 +2051,38 @@ pub(super) fn shows_center_play(state: &AppState, clip: &Player, buffering: bool
         )
 }
 
+/// 起播解析中的播放页外壳：黑底 + 返回键 + 舞台中央「正在加载…」，与播放页同一套观感。
+/// 请求/嗅探/网页解析在途且还没有播放器时用它，而不是切到浅色的独立加载占位页。
+fn player_loading_view(theme: &pholix_ui::Theme) -> El {
+    let props = pholix_ui::player::PlayerBuffering {
+        label: pholix_ui::t!("app.loading"),
+    };
+    col()
+        .key("player")
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK)
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .pt(12.0)
+                .child(pholix_ui::sheet_back(
+                    pholix_ui::t!("app.back"),
+                    "back",
+                    theme,
+                    pholix_ui::Tap::Back,
+                )),
+        )
+        .child(
+            el().key("player-stage-loading")
+                .w_full()
+                .grow(1.0)
+                .fill(Color::BLACK)
+                .child(pholix_ui::player::buffering(&props, theme)),
+        )
+}
+
 fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::ChromeInsets) -> El {
     let theme = pholix_ui::Theme::new(true, &state.taps);
     let pal = theme.tv();
@@ -2066,11 +2093,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     let compact = pholix_ui::responsive::current().uses_bottom_nav() || window_w < 880.0;
     // 弹幕/底部固定弹幕仍按舞台高度定位；真实舞台由弹性布局吃掉剩余高度。
     let stage_height = (window_h - if compact { 280.0 } else { 200.0 }).max(200.0);
-    // 请求、嗅探或网页解析在途时还没有播放器，先给加载态，不要闪一下「没有可播放地址」。
+    // 请求、嗅探或网页解析在途时还没有播放器：给播放页外壳（黑底 + 返回键 + 舞台中央「正在加载」），
+    // 不切到浅色占位页——等待期间用户能看见播放器、也能直接返回。
     if state.media.is_none()
         && (state.pending.is_some() || state.sniff_pending.is_some() || state.web_parse.is_some())
     {
-        return loading(&theme, pholix_ui::t!("player.title"));
+        return player_loading_view(&theme);
     }
     let Some(clip) = state.media.as_ref() else {
         if let Some(message) = state.error.as_deref() {
