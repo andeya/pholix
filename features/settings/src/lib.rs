@@ -4,7 +4,6 @@ use pholix_ui::ListCursor;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
-
 /// 跨会话保留的播放偏好。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

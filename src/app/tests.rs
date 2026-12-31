@@ -5418,7 +5418,6 @@ fn vertical_drag_changes_the_player_volume() {
     );
 }
 
-
 #[test]
 fn voice_subtitle_page_cycles_target_language_and_returns() {
     let mut state = AppState {

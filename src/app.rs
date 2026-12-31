@@ -335,9 +335,7 @@ impl Screen {
             Screen::List => Screen::Browse,
             Screen::Epg => Screen::Live,
             Screen::Cast | Screen::Update | Screen::License => Screen::Settings,
-            Screen::Picker
-            | Screen::VoiceSubtitle
-            | Screen::DanmakuSearch => Screen::Player,
+            Screen::Picker | Screen::VoiceSubtitle | Screen::DanmakuSearch => Screen::Player,
             Screen::Keys | Screen::SubtitleServices | Screen::TranslationServices => {
                 Screen::Settings
             }

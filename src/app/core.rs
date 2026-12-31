@@ -19,7 +19,6 @@ impl AppState {
         true
     }
 
-
     /// 记录一次播放页交互：立即显示控件并重新计时。
     pub(crate) fn note_player_interaction(&mut self) {
         if self.screen == Screen::Player {

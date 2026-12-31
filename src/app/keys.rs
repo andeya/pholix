@@ -158,9 +158,7 @@ fn key_down(state: &mut AppState) -> bool {
         Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
             key_down_library(state)
         }
-        Screen::Settings | Screen::AudioEffect | Screen::VoiceSubtitle | Screen::Dialog => {
-            key_down_settings(state)
-        }
+        Screen::Settings | Screen::VoiceSubtitle | Screen::Dialog => key_down_settings(state),
         _ => key_down_rest(state),
     }
 }
@@ -247,9 +245,7 @@ fn key_up(state: &mut AppState) -> bool {
         Screen::History | Screen::Favorites | Screen::Search | Screen::DanmakuSearch => {
             key_up_library(state)
         }
-        Screen::Settings | Screen::AudioEffect | Screen::VoiceSubtitle | Screen::Dialog => {
-            key_up_settings(state)
-        }
+        Screen::Settings | Screen::VoiceSubtitle | Screen::Dialog => key_up_settings(state),
         _ => key_up_rest(state),
     }
 }
@@ -369,10 +365,9 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
         Screen::Detail => key_horizontal_flag(state, dir),
         Screen::Picker => key_horizontal_picker(state, dir),
         Screen::Live => key_horizontal_live(state, dir),
-        Screen::Settings
-        | Screen::VoiceSubtitle
-        | Screen::TranslationServices
-        | Screen::Dialog => key_horizontal_settings(state, dir),
+        Screen::Settings | Screen::VoiceSubtitle | Screen::TranslationServices | Screen::Dialog => {
+            key_horizontal_settings(state, dir)
+        }
         Screen::Player => key_horizontal_player(state, dir),
         _ => false,
     }
