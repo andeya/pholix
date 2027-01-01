@@ -426,6 +426,9 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
         .new_global_ref(&loader)
         .map_err(|error| format!("Java 插件加载器引用创建失败：{error}"))?;
     let classes = init_jar(env, &runtime.context, &loader)?;
+    if cfg!(debug_assertions) {
+        export_decrypted(env, &runtime.context);
+    }
     let shared = Arc::new(JarLoader {
         classes: classes.0,
         jar: loader,
@@ -582,6 +585,22 @@ fn code_cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, S
         .l()
         .map_err(jni_error)?;
     text_of(env, &path)
+}
+
+/// 把加固壳解密出的 `config.jar` 复制到外部数据目录：debug 构建里能把载荷 dex 拿出来
+/// 静态列出它引用的全部宿主类，不用靠崩溃日志一个个试。
+fn export_decrypted(env: &mut JNIEnv<'_>, context: &GlobalRef) {
+    let Ok(cache) = code_cache_dir(env, context) else {
+        return;
+    };
+    let source = PathBuf::from(cache).join("sharedb").join("config.jar");
+    if !source.exists() {
+        return;
+    }
+    let Some(target) = external_dir(env, context) else {
+        return;
+    };
+    let _ = std::fs::copy(&source, target.join("decrypted-config.jar"));
 }
 
 /// 把一次加载失败追加到外部数据目录的 `pholix-jar.log`（只 debug 构建）。

@@ -12,3 +12,16 @@ TVBox/FongMi 也是由宿主 APK 提供这些类（见其 `build.gradle:apiJar` 
   重新生成：把同目录说明里的 smali 交给 smali.jar 汇编即可。
 - 加载方式：`art.rs` 用 `include_bytes!` 内嵌，进程内建一个 `InMemoryDexClassLoader`
   作为所有 JAR `DexClassLoader` 的父加载器，不依赖 APK assets 打包。
+
+## host-deps.dex
+
+加固载荷（`ftyshinidie.guard` 解密后的 dex）静态引用 TVBox 运行时提供的第三方库；
+真机崩溃日志给出第一条：`com.github.catvod.spider.merge.jt.<clinit>` →
+`NoClassDefFoundError: okhttp3.ConnectionPool`。
+
+- 组成：`okhttp 3.14.9` + `okio 1.17.6`（Java 版，不含 Kotlin 依赖）+ `gson 2.11.0`，
+  用 `d8 --min-api 26` 合成为一个 dex（657 KB）。
+- 生成：`d8 --min-api 26 --output out okhttp-3.14.9.jar okio-1.17.6.jar gson-2.11.0.jar`，
+  产物改名为 `host-deps.dex`。
+- 注入：`scripts/android-apk.sh` 把它作为 `classes3.dex` 放进 APK，使宿主类在
+  应用类加载器里可见——TVBox/FongMi 也是把它们打进 APK 的 dex。
