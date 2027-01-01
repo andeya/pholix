@@ -145,3 +145,26 @@
 
 结果：完整链路通过 118 → 129，首页通过 512 个站点（其中 JAR 316），`home_fail_sites` 2370 → 2200。
 剩余 JAR 失败的 43% 是原生加固 JAR（`.so` 内 `getSpider`）：非 Android 平台明确不支持；Android 上改为交给系统运行时（ART）执行，见 `docs/gaps.md` §4。
+
+## 内置源选取（debug 构建）
+
+选取标准：社区名气靠前（[awesome-tvbox](https://github.com/jiji262/awesome-tvbox)、
+[tvbox.org](https://tvbox.org)、爱盼等 2026-12 推荐列表）且采集规则在目标平台可执行。
+「可执行」按 2026-12 全量扫描（`bash scripts/sources-matrix.sh`）判定：JSON/XML/JS/PY 规则站点
+全平台可执行；JAR 站点仅 Android（系统运行时）可执行，其它平台只有未加固的可执行。
+
+| 源 | 名气 | 站点构成 | 全平台可执行 |
+| --- | --- | --- | --- |
+| 饭太硬 | 一线（多份榜单首选） | 49 站：46 JAR（加固）、3 JS | 否（Android 可） |
+| 王二小 | 一线 | 99 站全部加固 JAR | 否（Android 可） |
+| 肥猫 | 一线 | 43 站：42 JAR | 否 |
+| 菜妮丝 | 一线 | 36 站：21 JAR（15 加固）、15 规则 | 否 |
+| 摸鱼儿 | 一线 | 100 站全部 JAR | 否 |
+| 荐片 `tv.203511.xyz/0821.json` | 二线（饭太硬/tvbox.org 均推荐） | 36 站：26 规则（72%）、10 JAR（2 加固） | 部分，占比最高 |
+
+没有一线源是全平台可执行的；因此 debug 内置源按平台排序：
+
+- Android：饭太硬 → 荐片（失败时按序回退）。
+- 其它平台：荐片 → 饭太硬。
+
+改动 `src/app/config.rs` 的 `DEFAULT_CONFIG_URLS` 即可换源。

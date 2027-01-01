@@ -8,7 +8,8 @@
 //! -- --ignored --nocapture`）。
 //!
 //! 可选开关：`PHOLIX_SOURCES_LIMIT`（只跑前 N 条）、`PHOLIX_SOURCES_MATCH`
-//! （只跑 URL 含该子串的条目）、`PHOLIX_SOURCES_SKIP_PROBE`（只做抓取与配置解析）。
+//! （只跑 URL 含任一子串的条目，多个子串用 `|` 分隔）、`PHOLIX_SOURCES_SKIP_PROBE`
+//! （只做抓取与配置解析）。
 //! 抓取结果缓存在 `PHOLIX_SOURCES_MATRIX`（默认 `target/sources-matrix`）下，
 //! 重跑不再打同一地址；`PHOLIX_SOURCES_REFRESH=1` 强制重新抓取。
 
@@ -1270,10 +1271,19 @@ fn sources_matrix() {
     let text = fs::read_to_string(fixture_path()).unwrap();
     let all = source_urls(&text);
     let total = all.len();
-    let matcher = std::env::var("PHOLIX_SOURCES_MATCH").ok();
+    let needles: Vec<String> = std::env::var("PHOLIX_SOURCES_MATCH")
+        .map(|value| {
+            value
+                .split('|')
+                .map(str::trim)
+                .filter(|needle| !needle.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut targets: Vec<String> = all
         .into_iter()
-        .filter(|url| matcher.as_deref().is_none_or(|needle| url.contains(needle)))
+        .filter(|url| needles.is_empty() || needles.iter().any(|needle| url.contains(needle)))
         .collect();
     if let Some(limit) = env_usize("PHOLIX_SOURCES_LIMIT") {
         targets.truncate(limit);

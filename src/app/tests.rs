@@ -1091,6 +1091,31 @@ fn default_config_urls_take_the_first_usable_source() {
 }
 
 #[test]
+fn builtin_source_follows_the_build_profile() {
+    // debug：内置源按平台排序（Android 先饭太硬，其它平台先荐片）；release：不内置任何源。
+    #[cfg(debug_assertions)]
+    {
+        let urls = default_config_urls();
+        assert!(urls.contains(&"http://www.饭太硬.net/tv".to_owned()));
+        assert!(urls.contains(&"https://tv.203511.xyz/0821.json".to_owned()));
+        #[cfg(target_os = "android")]
+        assert_eq!(urls[0], "http://www.饭太硬.net/tv");
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(urls[0], "https://tv.203511.xyz/0821.json");
+    }
+    #[cfg(not(debug_assertions))]
+    assert!(default_config_urls().is_empty(), "release 不内置源");
+}
+
+#[test]
+fn no_builtin_source_spawns_no_fetch() {
+    assert!(
+        fetch_default_config_from(&[], None).is_none(),
+        "没有内置地址就不该起线程，更不能报拉取失败"
+    );
+}
+
+#[test]
 fn default_source_fetches_http_config_from_a_live_server() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

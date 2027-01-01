@@ -234,10 +234,31 @@ pub(crate) fn load_config_preferring_with_error(
 /// 内置推荐源地址列表：首次启动且没有用户配置时按序尝试，成功后缓存到数据目录。
 ///
 /// 这是数据不是代码：换源只改这里。社区源随时可能失效，因此失败只进可重试空态。
-pub(crate) const DEFAULT_CONFIG_URLS: &[&str] = &[
-    "https://raw.githubusercontent.com/qist/tvbox/master/0821.json",
-    "https://raw.githubusercontent.com/qist/tvbox/master/jsm.json",
-];
+/// debug 构建内置社区名气靠前、且采集规则在当前平台都能执行的源（见
+/// `docs/sources-validation-plan.md`「内置源选取」）；release 不内置任何源，首页直接进
+/// 空态引导，由用户自己填地址（中文域名由 HTTP 层按 IDNA 转 punycode）。
+///
+/// - Android 有系统 Java 运行时，可跑加固 JAR：饭太硬（社区公认最稳）在前。
+/// - 其它平台的 JAR 站点只有未加固的可执行，因此以纯规则站点为主的荐片在前。
+#[cfg(target_os = "android")]
+pub(crate) const DEFAULT_CONFIG_URLS: &[&str] = if cfg!(debug_assertions) {
+    &[
+        "http://www.饭太硬.net/tv",
+        "https://tv.203511.xyz/0821.json",
+    ]
+} else {
+    &[]
+};
+
+#[cfg(not(target_os = "android"))]
+pub(crate) const DEFAULT_CONFIG_URLS: &[&str] = if cfg!(debug_assertions) {
+    &[
+        "https://tv.203511.xyz/0821.json",
+        "http://www.饭太硬.net/tv",
+    ]
+} else {
+    &[]
+};
 
 /// 内置源缓存文件名（数据目录下）。
 const DEFAULT_CONFIG_CACHE: &str = "default-config.json";
@@ -385,7 +406,19 @@ pub(crate) fn write_cached_default_config(_source: &DefaultSource) {}
 pub(crate) fn fetch_default_config(
     wake: Option<Waker>,
 ) -> Option<Receiver<Result<DefaultSource, String>>> {
-    let urls = default_config_urls();
+    fetch_default_config_from(&default_config_urls(), wake)
+}
+
+/// 没有内置地址（release）时不起线程：调用方直接留在空态，不显示拉取失败。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_default_config_from(
+    urls: &[String],
+    wake: Option<Waker>,
+) -> Option<Receiver<Result<DefaultSource, String>>> {
+    if urls.is_empty() {
+        return None;
+    }
+    let urls = urls.to_vec();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("pholix-default-source".to_owned())

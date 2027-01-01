@@ -91,3 +91,16 @@ https://g.blfrp.cn/
 https://raw.githubusercontent.com/cyh92/live/refs/heads/main/source/migu.m3u
 https://ds65.tv1288.xyz
 http://211.101.246.28:3000/
+#
+# 社区优选补充（2026-12 抽检）（awesome-tvbox / tvbox.org / 爱盼 推荐列表中未收录者）
+https://raw.githubusercontent.com/xyq254245/xyqonlinerule/main/XYQTVBox.json
+https://gh-proxy.com/https://raw.githubusercontent.com/xmbjm/svip/refs/heads/main/svip.json
+https://raw.githubusercontent.com/yoursmile66/TVBox/main/XC.json
+https://tvbox.org/cfg/official.json
+https://12586.kstore.space/123.json
+https://jihulab.com/ymz1231/xymz/-/raw/main/ymshaoer
+https://www.252035.xyz/z/FongMi.json
+http://yc.wya6.cn/wykj.php
+https://9763.kstore.vip/aowu.json
+http://550.3vcn.work/wdjyys.json
+https://tv.nxog.top/m/111.php?ou=公众号欧歌app&mz=index&jar=index&123&b=tv
