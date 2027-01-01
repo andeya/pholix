@@ -28,9 +28,81 @@ struct Runtime {
 
 static RUNTIME: LazyLock<Mutex<Option<Arc<Runtime>>>> = LazyLock::new(|| Mutex::new(None));
 
+/// 宿主 API dex（`com.github.catvod.crawler.Spider` 等）的进程级加载器。
+///
+/// TVBox/FongMi 由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器；
+/// 我们不打包 Java 类，改为内嵌一份最小 API dex，用 `InMemoryDexClassLoader` 打开。
+static API_LOADER: LazyLock<Mutex<Option<GlobalRef>>> = LazyLock::new(|| Mutex::new(None));
+
+/// 取宿主 API 加载器（首次调用时建，之后复用）。
+fn api_loader(env: &mut JNIEnv<'_>, runtime: &Runtime) -> Result<GlobalRef, String> {
+    let mut slot = API_LOADER
+        .lock()
+        .map_err(|_| "宿主 API 加载器表已损坏".to_owned())?;
+    if let Some(loader) = slot.as_ref() {
+        return Ok(loader.clone());
+    }
+    let dex = include_bytes!("../api/catvod-api.dex");
+    let bytes_len = dex.len();
+    let bytes = env
+        .byte_array_from_slice(dex)
+        .map_err(|error| format!("宿主 API dex 复制失败：{error}"))?;
+    // `InMemoryDexClassLoader` 要求直接缓冲：先分配再拷入，最后把位置归零。
+    let length = i32::try_from(bytes_len).map_err(|_| "宿主 API dex 过大".to_owned())?;
+    let buffer = env
+        .call_static_method(
+            "java/nio/ByteBuffer",
+            "allocateDirect",
+            "(I)Ljava/nio/ByteBuffer;",
+            &[JValue::Int(length)],
+        )
+        .map_err(|error| exception_or_jni(env, error, "宿主 API dex 缓冲分配失败"))?
+        .l()
+        .map_err(jni_error)?;
+    env.call_method(
+        &buffer,
+        "put",
+        "([B)Ljava/nio/ByteBuffer;",
+        &[JValue::Object(&bytes)],
+    )
+    .map_err(|error| exception_or_jni(env, error, "宿主 API dex 拷贝失败"))?;
+    env.call_method(
+        &buffer,
+        "position",
+        "(I)Ljava/nio/ByteBuffer;",
+        &[JValue::Int(0)],
+    )
+    .map_err(|error| exception_or_jni(env, error, "宿主 API dex 缓冲复位失败"))?;
+    let parent = env
+        .call_method(
+            &runtime.context,
+            "getClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            &[],
+        )
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let loader = env
+        .new_object(
+            "dalvik/system/InMemoryDexClassLoader",
+            "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+            &[JValue::Object(&buffer), JValue::Object(&parent)],
+        )
+        .map_err(|error| exception_or_jni(env, error, "宿主 API dex 加载失败"))?;
+    let loader = env
+        .new_global_ref(&loader)
+        .map_err(|error| format!("宿主 API 加载器引用创建失败：{error}"))?;
+    *slot = Some(loader.clone());
+    Ok(loader)
+}
+
 /// 已加载并初始化过的 JAR，按内容哈希复用（多站点常共用一个 jar）。
 static LOADERS: LazyLock<Mutex<HashMap<String, Arc<JarLoader>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 加固壳初始化会改动共享的 cache 目录，建加载器与 `Init.init` 必须串行（见 `loader`）。
+static INIT_LOCK: Mutex<()> = Mutex::new(());
 
 /// ART 运行时是否已注入。
 #[must_use]
@@ -73,6 +145,8 @@ fn lock_loaders() -> Result<std::sync::MutexGuard<'static, HashMap<String, Arc<J
 struct JarLoader {
     jar: GlobalRef,
     classes: GlobalRef,
+    /// jar 自带的 `Init` 类（加固壳）；有它才能走 `Init.getSpider(name)` 这条入口。
+    init: Option<GlobalRef>,
 }
 
 /// 工作线程入口：与 [`crate::dex::run_dex`] 同一合同。
@@ -104,6 +178,7 @@ pub(crate) fn run_art(
             instance
         }
         Err(message) => {
+            record(env, &runtime.context, &format!("start {class}: {message}"));
             let _ = ready.send(Err(message));
             return;
         }
@@ -137,6 +212,29 @@ fn start(
     init: Option<&str>,
 ) -> Result<GlobalRef, String> {
     let loader = loader(env, runtime, jar)?;
+    // 加固壳的解密 dex 由它的 `.so` 自己管：`Init.getSpider(类名)` 是它给出的取实例入口，
+    // 直接 `loadClass` 可能拿到一个还没填充的加载器。取不到再退回类加载。
+    let instance = match loader
+        .init
+        .as_ref()
+        .and_then(|init| spider_from_init(env, &runtime.context, init, class))
+    {
+        Some(instance) => instance,
+        None => instantiate_by_class(env, &loader, class)?,
+    };
+    let Some(extend) = init else {
+        return Ok(instance);
+    };
+    init_instance(env, &runtime.context, &instance, extend)?;
+    Ok(instance)
+}
+
+/// 用 `classes` 加载站点类并构造实例；壳的加载器找不到时退回我们建的 `DexClassLoader`。
+fn instantiate_by_class(
+    env: &mut JNIEnv<'_>,
+    loader: &JarLoader,
+    class: &str,
+) -> Result<GlobalRef, String> {
     let class_name = jstring(env, class)?;
     let class = match env
         .call_method(
@@ -173,14 +271,78 @@ fn start(
         .map_err(|error| exception_or_jni(env, error, "Java 插件构造失败"))?
         .l()
         .map_err(jni_error)?;
-    let instance = env
-        .new_global_ref(&instance)
-        .map_err(|error| format!("Java 插件实例引用创建失败：{error}"))?;
-    let Some(extend) = init else {
-        return Ok(instance);
+    env.new_global_ref(&instance)
+        .map_err(|error| format!("Java 插件实例引用创建失败：{error}"))
+}
+
+/// 经加固壳自己的 `Init.getSpider(类名)` 取实例；没有这个方法或调用失败时返回 `None`。
+///
+/// 用反射取方法而不是 JNI 签名：壳 `getSpider` 的返回类型是 CatVod 的 `Spider`，
+/// 我们不需要把那个类加载起来才能调用它。
+fn spider_from_init(
+    env: &mut JNIEnv<'_>,
+    context: &GlobalRef,
+    init: &GlobalRef,
+    class: &str,
+) -> Option<GlobalRef> {
+    let context_class = env.find_class("java/lang/String").ok()?;
+    let parameters = env
+        .new_object_array(1, "java/lang/Class", context_class)
+        .ok()?;
+    let method_name = jstring(env, "getSpider").ok()?;
+    let method = match env
+        .call_method(
+            init,
+            "getMethod",
+            "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+            &[JValue::Object(&method_name), JValue::Object(&parameters)],
+        )
+        .and_then(|value| value.l())
+    {
+        Ok(method) => method,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return None;
+        }
     };
-    init_instance(env, &runtime.context, &instance, extend)?;
-    Ok(instance)
+    let simple = class.rsplit('.').next().unwrap_or(class);
+    for name in [simple, class] {
+        let argument = jstring(env, name).ok()?;
+        let arguments = env
+            .new_object_array(1, "java/lang/Object", &argument)
+            .ok()?;
+        let receiver = JObject::null();
+        let outcome = env
+            .call_method(
+                &method,
+                "invoke",
+                "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
+                &[JValue::Object(&receiver), JValue::Object(&arguments)],
+            )
+            .and_then(|value| value.l());
+        match outcome {
+            Ok(object) if !object.is_null() => {
+                if let Ok(instance) = env.new_global_ref(&object) {
+                    if cfg!(debug_assertions) {
+                        record(env, context, &format!("getSpider({name}) 成功"));
+                    }
+                    return Some(instance);
+                }
+            }
+            _ => {
+                if cfg!(debug_assertions) {
+                    let shown = take_exception(env).map_or_else(
+                        || "null".to_owned(),
+                        |(kind, message)| format!("{kind}：{message}"),
+                    );
+                    record(env, context, &format!("getSpider({name}) 失败：{shown}"));
+                } else {
+                    let _ = env.exception_clear();
+                }
+            }
+        }
+    }
+    None
 }
 
 /// `init(Context, String)` → `init(String)` → `init()`：按插件实现的那一个调用一次。
@@ -224,19 +386,28 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
     if let Some(loader) = lock_loaders()?.get(&key) {
         return Ok(Arc::clone(loader));
     }
+    // 加固壳 `DexNative.<clinit>` 会先删 `<cache>/.ftyfnw*`、再写自己的 `.so`、再 `System.load`。
+    // 两个 jar 并发初始化就会互相删掉对方刚写出的 `.so`，表现为 `dlopen failed … not found`；
+    // 所以「建加载器 + Init.init」必须串行，这与 FongMi 逐把加锁加载 jar 的做法一致。
+    let _serial = INIT_LOCK
+        .lock()
+        .map_err(|_| "JAR 初始化锁已损坏".to_owned())?;
+    if let Some(loader) = lock_loaders()?.get(&key) {
+        return Ok(Arc::clone(loader));
+    }
     let path = store_jar(env, &runtime.context, jar, &key)?;
-    let cache = cache_dir(env, &runtime.context)?;
-    let parent = env
-        .call_method(
-            &runtime.context,
-            "getClassLoader",
-            "()Ljava/lang/ClassLoader;",
-            &[],
-        )
-        .map_err(jni_error)?
-        .l()
-        .map_err(jni_error)?;
-    let path_arg = jstring(env, &path)?;
+    // 加固壳用 `getResourceAsStream("assets/…so")` 取自己的库：ART 的 `DexPathList` 会按
+    // zip 条目命中（实测不需要把 assets 解出来并进 dexPath，那样反而污染壳的路径推断）。
+    let dex_path = path.clone();
+    // 与 FongMi 对齐：优化目录、库搜索路径都取自 jar 所在目录。
+    let cache = PathBuf::from(&path)
+        .parent()
+        .and_then(|dir| dir.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "JAR 缓存目录不是 UTF-8".to_owned())?;
+    // 父加载器必须能提供 `com.github.catvod.crawler.Spider`（见 [`api_loader`]）。
+    let parent = api_loader(env, runtime)?;
+    let path_arg = jstring(env, &dex_path)?;
     let cache_arg = jstring(env, &cache)?;
     let library_search = jstring(env, &cache)?;
     let loader = env
@@ -247,7 +418,7 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
                 JValue::Object(&path_arg),
                 JValue::Object(&cache_arg),
                 JValue::Object(&library_search),
-                JValue::Object(&parent),
+                JValue::Object(parent.as_obj()),
             ],
         )
         .map_err(|error| exception_or_jni(env, error, "Java 插件加载失败"))?;
@@ -256,8 +427,9 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
         .map_err(|error| format!("Java 插件加载器引用创建失败：{error}"))?;
     let classes = init_jar(env, &runtime.context, &loader)?;
     let shared = Arc::new(JarLoader {
-        classes,
+        classes: classes.0,
         jar: loader,
+        init: classes.1,
     });
     lock_loaders()?.insert(key, Arc::clone(&shared));
     Ok(shared)
@@ -268,7 +440,7 @@ fn init_jar(
     env: &mut JNIEnv<'_>,
     context: &GlobalRef,
     loader: &GlobalRef,
-) -> Result<GlobalRef, String> {
+) -> Result<(GlobalRef, Option<GlobalRef>), String> {
     let init_name = jstring(env, "com.github.catvod.spider.Init")?;
     let init = match env.call_method(
         loader,
@@ -277,7 +449,7 @@ fn init_jar(
         &[JValue::Object(&init_name)],
     ) {
         Ok(class) => class.l().map_err(jni_error)?,
-        Err(_) if is_missing_class(env) => return global(env, loader),
+        Err(_) if is_missing_class(env) => return Ok((global(env, loader)?, None)),
         Err(error) => return Err(exception_or_jni(env, error, "Java 插件加载失败")),
     };
     // 静态方法只能通过 `Class` 对象反射调用：`getMethod("init", Context.class).invoke(null, context)`。
@@ -310,21 +482,43 @@ fn init_jar(
     )
     .map_err(|error| exception_or_jni(env, error, "Java 插件初始化失败（Init.init）"))?;
     // 加固壳在 `Init.init` 里建自己的 `Init$Loader`（override `loadClass`/`findClass` 取解密 dex）。
-    // 站点类只存在于解密 dex，必须走它；普通 JAR 没有 `getLoader` 时退回我们建的加载器。
-    let init_object: jni::objects::JObject<'_> = init;
-    let init_class = jni::objects::JClass::from(init_object);
-    let guard = env
-        .call_static_method(&init_class, "getLoader", "()Ljava/lang/ClassLoader;", &[])
-        .ok()
-        .and_then(|value| value.l().ok())
-        .filter(|object| !object.is_null());
-    let _ = env.exception_clear();
-    match guard {
+    // 站点类只存在于解密 dex，必须走它。访问器各版本不同：CatVod 用 `getLoader`，
+    // fty 系加固用 `loader`（`DexClassLoader`）/`classLoader`；都没有才退回我们建的加载器。
+    let init_class = jni::objects::JClass::from(init);
+    // JNI 按声明的完整签名查找方法：`loader()` 声明的是 `DexClassLoader`，
+    // 用 `ClassLoader` 去取会得到 NoSuchMethodError，所以逐个配对真实签名。
+    let sources: [(&str, &str); 3] = [
+        ("getLoader", "()Ljava/lang/ClassLoader;"),
+        ("loader", "()Ldalvik/system/DexClassLoader;"),
+        ("classLoader", "()Ljava/lang/ClassLoader;"),
+    ];
+    let guard = sources.into_iter().find_map(|(name, sig)| {
+        let mut source = env
+            .call_static_method(&init_class, name, sig, &[])
+            .ok()
+            .and_then(|value| value.l().ok())
+            .filter(|object| !object.is_null());
+        // 失败的取法会挂起异常，先清掉再写日志：`record` 自己也要走 JNI。
+        let _ = env.exception_clear();
+        if cfg!(debug_assertions) {
+            let shown = source.as_ref().map_or_else(
+                || "null".to_owned(),
+                |object| format!("{}", text_of(env, object).unwrap_or("?".to_owned())),
+            );
+            record(env, context, &format!("Init.{name}() = {shown}"));
+        }
+        source.take()
+    });
+    let classes = match guard {
         Some(guard) => env
             .new_global_ref(&guard)
-            .map_err(|error| format!("Java 插件类加载器引用创建失败：{error}")),
-        None => global(env, loader),
-    }
+            .map_err(|error| format!("Java 插件类加载器引用创建失败：{error}"))?,
+        None => global(env, loader)?,
+    };
+    let init_ref = env
+        .new_global_ref(&init_class)
+        .map_err(|error| format!("Java 插件 Init 引用创建失败：{error}"))?;
+    Ok((classes, Some(init_ref)))
 }
 
 /// 给同一个对象再建一个全局引用（`GlobalRef` 不能 clone，`Arc` 之外需要独立持有时用它）。
@@ -333,7 +527,7 @@ fn global<'local>(env: &mut JNIEnv<'local>, object: &GlobalRef) -> Result<Global
         .map_err(|error| format!("Java 引用创建失败：{error}"))
 }
 
-/// 把 JAR 写到 code cache 并设为只读：targetSdk 34+ 要求动态加载的 dex 文件不可写。
+/// 把 JAR 写进 cache 并设为只读：targetSdk 34+ 要求动态加载的 dex 文件不可写。
 fn store_jar(
     env: &mut JNIEnv<'_>,
     context: &GlobalRef,
@@ -345,6 +539,12 @@ fn store_jar(
     let path = dir.join(format!("{key}.jar"));
     if !path.exists() {
         std::fs::write(&path, jar).map_err(|error| format!("JAR 缓存写入失败：{error}"))?;
+        let head = jar.get(..4).unwrap_or(jar);
+        record(
+            env,
+            context,
+            &format!("store {key}.jar {} bytes head {head:02x?}", jar.len()),
+        );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
             .map_err(|error| format!("JAR 缓存设为只读失败：{error}"))?;
     }
@@ -354,8 +554,9 @@ fn store_jar(
 }
 
 fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String> {
+    // `getCacheDir` 是加固壳自己写 `.so` 与解密 dex 的目录；jar 放在这里与 FongMi 的 `Path.jar()` 一致。
     let dir = env
-        .call_method(context, "getCodeCacheDir", "()Ljava/io/File;", &[])
+        .call_method(context, "getCacheDir", "()Ljava/io/File;", &[])
         .or_else(|_| env.call_method(context, "getFilesDir", "()Ljava/io/File;", &[]))
         .map_err(jni_error)?
         .l()
@@ -366,6 +567,67 @@ fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String
         .l()
         .map_err(jni_error)?;
     text_of(env, &path)
+}
+
+/// `Context.getCodeCacheDir()`：加固壳的 `sharedb/config.jar` 就落在这里。
+fn code_cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String> {
+    let dir = env
+        .call_method(context, "getCodeCacheDir", "()Ljava/io/File;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let path = env
+        .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    text_of(env, &path)
+}
+
+/// 把一次加载失败追加到外部数据目录的 `pholix-jar.log`（只 debug 构建）。
+///
+/// 为什么：ART 抛出的 Java 异常被我们 catch 后转成 `Err`，logcat 里看不到栈；
+/// 真机排障需要一个不用 root、`adb shell cat /sdcard/Android/data/<pkg>/files/…` 就能拿到的地方。
+fn record(env: &mut JNIEnv<'_>, context: &GlobalRef, message: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(directory) = external_dir(env, context) else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("pholix-jar.log"))
+    else {
+        return;
+    };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let _ = std::io::Write::write_all(&mut file, format!("{seconds} {message}\n").as_bytes());
+}
+
+/// `Context.getExternalFilesDir(null)` 的绝对路径；拿不到就不记日志，不影响加载。
+fn external_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Option<PathBuf> {
+    let null = JObject::null();
+    let dir = env
+        .call_method(
+            context,
+            "getExternalFilesDir",
+            "(Ljava/lang/String;)Ljava/io/File;",
+            &[JValue::Object(&null)],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    let path = env
+        .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])
+        .ok()?
+        .l()
+        .ok()?;
+    let text = text_of(env, &path).ok()?;
+    Some(PathBuf::from(text))
 }
 
 fn call(
