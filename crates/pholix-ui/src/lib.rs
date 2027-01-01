@@ -419,7 +419,21 @@ pub fn page_with_toolbar(
     body: El,
     wall: Option<&rune::Image>,
 ) -> El {
-    let toolbar = tv_toolbar(theme, logo, title, trailing);
+    page_with_toolbar_titled(theme, logo, title, None, trailing, body, wall)
+}
+
+/// [`page_with_toolbar`] 的可点击标题版：标题本身是入口（首页用它切片源）。
+#[must_use]
+pub fn page_with_toolbar_titled(
+    theme: &Theme,
+    logo: Option<&rune::Image>,
+    title: &str,
+    title_tap: Option<Tap>,
+    trailing: Option<El>,
+    body: El,
+    wall: Option<&rune::Image>,
+) -> El {
+    let toolbar = tv_toolbar_titled(theme, logo, title, title_tap, trailing);
     let header = header_frame(row().w_full().items_center().child(toolbar));
     page_root(
         theme,
@@ -517,6 +531,18 @@ pub fn tv_toolbar(
     title: &str,
     trailing: Option<El>,
 ) -> El {
+    tv_toolbar_titled(theme, logo, title, None, trailing)
+}
+
+/// 工具栏的标题可点击版：标题右侧加展开箭头，点击进入 `title_tap` 指向的入口。
+#[must_use]
+pub fn tv_toolbar_titled(
+    theme: &Theme,
+    logo: Option<&rune::Image>,
+    title: &str,
+    title_tap: Option<Tap>,
+    trailing: Option<El>,
+) -> El {
     let pal = theme.tv();
     let mut bar = row().key("page-toolbar").w_full().items_center().gap(12.0);
     if let Some(logo) = logo {
@@ -529,14 +555,25 @@ pub fn tv_toolbar(
                 .pixels_fit(logo.pixels(), SurfaceFit::Fit),
         );
     }
-    bar = bar.child(
-        text(title.to_owned())
-            .key("page-title")
-            .font(tv::title_style())
-            .color(pal.ink)
+    let title_text = text(title.to_owned())
+        .key("page-title")
+        .font(tv::title_style())
+        .color(pal.ink)
+        .grow(1.0)
+        .max_lines(1);
+    bar = bar.child(match title_tap {
+        // 标题既是页面名字也是入口：右侧箭头让「可点」这件事自己说出来。
+        Some(tap) => row()
+            .key("page-title-row")
             .grow(1.0)
-            .max_lines(1),
-    );
+            .min_w(0.0)
+            .items_center()
+            .gap(6.0)
+            .child(title_text.grow(0.0))
+            .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
+            .on_press(theme.press(tap)),
+        None => title_text,
+    });
     if let Some(trailing) = trailing {
         bar = bar.child(trailing);
     }

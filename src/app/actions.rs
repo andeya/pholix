@@ -375,10 +375,14 @@ impl AppState {
         self.set_request(catalog::home(site, self.wake.0.clone()), retry)
     }
     /// 请求某个片源的分类页；在途期间由分类页显示加载态。
+    ///
+    /// 换片源会让首页那次聚合的货架与分类标签全部过时，所以同一次操作里一并作废并重拉，
+    /// 否则用户选完片源返回首页，看到的仍是旧片源的内容。
     fn open_browse_site(&mut self, site: Site) -> bool {
         self.cancel_request();
         self.error = None;
         self.current_site = Some(site.clone());
+        self.start_home_feed();
         self.browse = BrowseState::default();
         let retry = RetryAction::Home(site.clone());
         self.set_request(catalog::home(site, self.wake.0.clone()), retry);
@@ -459,6 +463,9 @@ impl AppState {
         self.apply_source_filter();
         true
     }
+    /// 按启用状态重建首页片源集合；集合真的变了，首页那次聚合的货架与分类标签就作废重拉。
+    ///
+    /// 停用的片源不该继续出现在首页，所以失效发生在唯一的 setter 里，调用点不需要自己记得。
     pub(crate) fn apply_source_filter(&mut self) {
         let disabled = self.settings.settings().disabled_sites.clone();
         let active: Vec<Site> = self
@@ -467,8 +474,16 @@ impl AppState {
             .filter(|site| !disabled.contains(&site.key))
             .cloned()
             .collect();
+        let changed = active.len() != self.home.sites().len()
+            || active
+                .iter()
+                .zip(self.home.sites())
+                .any(|(left, right)| left.key != right.key);
         self.home.set_sites(active);
         self.home.set_total_sites(self.source_directory.len());
+        if changed {
+            self.start_home_feed();
+        }
     }
     pub(crate) fn open_settings(&mut self) -> bool {
         self.cancel_request();

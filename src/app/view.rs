@@ -688,10 +688,19 @@ fn home_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         let loading = state.list_append && state.pending.is_some();
         list.body_with_more(theme, loading, auto_load_more)
     });
+    // 页头标题即当前片源名，点它切源；没选中片源时回落「首页」。
+    let site = state.current_site.as_ref().map(|site| {
+        if site.name.trim().is_empty() {
+            site.key.as_str()
+        } else {
+            site.name.as_str()
+        }
+    });
     state.home.view_observed(
         theme,
         state.home_menu,
         category,
+        site,
         |state: &mut AppState, visible, tx| {
             // 搜索框滚出视口时页头出现搜索快捷入口；状态没变就跳过重建，避免滚动时反复重绘。
             if !state.home.set_search_hidden(!visible) {

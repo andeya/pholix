@@ -512,9 +512,17 @@ impl HomeState {
     ///
     /// 桌面/手机由侧栏或底部导航承载直播/我的，首页只呈现内容；
     /// 电视等无实体键盘的大屏没有可点的侧栏，顶部保留一排方向键可达的入口。
+    ///
+    /// `site` 是当前片源名：页头标题显示它并承接切源入口（与 FongMi 同构），`None` 时回落「首页」。
     #[must_use]
-    pub fn view(&self, theme: &pholix_ui::Theme, menu: Option<usize>, category: Option<El>) -> El {
-        self.view_inner::<()>(theme, menu, category, None)
+    pub fn view(
+        &self,
+        theme: &pholix_ui::Theme,
+        menu: Option<usize>,
+        category: Option<El>,
+        site: Option<&str>,
+    ) -> El {
+        self.view_inner::<()>(theme, menu, category, site, None)
     }
 
     /// 与 [`Self::view`] 相同，另在搜索框滚入/滚出视口时回调宿主状态：
@@ -525,9 +533,16 @@ impl HomeState {
         theme: &pholix_ui::Theme,
         menu: Option<usize>,
         category: Option<El>,
+        site: Option<&str>,
         on_search_visibility: impl Fn(&mut S, bool, &mut rune::Tx) + 'static,
     ) -> El {
-        self.view_inner(theme, menu, category, Some(Box::new(on_search_visibility)))
+        self.view_inner(
+            theme,
+            menu,
+            category,
+            site,
+            Some(Box::new(on_search_visibility)),
+        )
     }
 
     fn view_inner<S: 'static>(
@@ -535,6 +550,7 @@ impl HomeState {
         theme: &pholix_ui::Theme,
         menu: Option<usize>,
         category: Option<El>,
+        site: Option<&str>,
         on_search_visibility: Option<SearchVisibilityObserver<S>>,
     ) -> El {
         let pal = theme.tv();
@@ -628,10 +644,12 @@ impl HomeState {
         // 桌面侧栏已经展示品牌标志与名称；页头只在没有侧栏的手机与电视保留标志，避免同一屏出现两次品牌。
         let rail = !leanback && !compact;
         let logo = if rail { None } else { self.logo.as_ref() };
-        pholix_ui::page_with_toolbar(
+        let title = header_title(site);
+        pholix_ui::page_with_toolbar_titled(
             theme,
             logo,
-            pholix_ui::t!("home.title"),
+            &title,
+            Some(pholix_ui::Tap::OpenBrowse),
             trailing,
             rows,
             self.wall.as_ref(),
@@ -661,14 +679,6 @@ impl HomeState {
                 pholix_ui::Tap::HomeTab(tab),
             ));
         }
-        strip = strip.child(home_tab(
-            pholix_ui::t!("home.tab_browse"),
-            false,
-            false,
-            "home-tab-browse".to_owned(),
-            theme,
-            pholix_ui::Tap::OpenBrowse,
-        ));
         strip
     }
 
@@ -833,6 +843,15 @@ fn search_entry(theme: &pholix_ui::Theme) -> El {
                 ),
         )
         .on_press(theme.press(pholix_ui::Tap::OpenSearch))
+}
+
+/// 首页页头标题：有当前片源就用片源名（与 FongMi 同构，标题本身就是切源入口），否则回落「首页」。
+#[must_use]
+pub fn header_title(site: Option<&str>) -> String {
+    match site.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => name.to_owned(),
+        None => pholix_ui::t!("home.title").to_owned(),
+    }
 }
 
 /// 分类标签：选中为主色胶囊，未选中为呼吸态文字；键盘/遥控聚焦时加焦点描边。
@@ -1062,7 +1081,49 @@ mod tests {
         });
         state
             .0
-            .view(&pholix_ui::Theme::new(true, &state.1), None, category)
+            .view(&pholix_ui::Theme::new(true, &state.1), None, category, None)
+    }
+
+    /// 页头标题就是当前片源名：有源时显示源名，没有源时回落「首页」。
+    #[test]
+    fn header_title_shows_the_active_source() {
+        assert_eq!(header_title(Some("玩偶哥哥")), "玩偶哥哥");
+        let fallback = pholix_ui::t!("home.title");
+        assert_eq!(header_title(Some("   ")), fallback, "空白源名回落");
+        assert_eq!(header_title(None), fallback);
+    }
+
+    /// 片源名在页头可点：点标题发 `OpenBrowse`，也就是打开切源面板。
+    #[test]
+    fn tapping_the_page_title_opens_the_source_picker() {
+        let state = (HomeState::new(vec![site("a", "A")]), pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(
+            state,
+            |state: &(HomeState, pholix_ui::Taps),
+             _cx: &mut rune::Cx<(HomeState, pholix_ui::Taps)>| {
+                let category = (state.0.active_tab() > 0).then(|| {
+                    el().key("home-category-body")
+                        .w_full()
+                        .child(text("分类内容"))
+                });
+                state.0.view(
+                    &pholix_ui::Theme::new(true, &state.1),
+                    None,
+                    category,
+                    Some("玩偶哥哥"),
+                )
+            },
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("page-title-row").is_some(), "有源名时标题是入口");
+        rt.click("page-title-row");
+        assert_eq!(
+            rt.state.1.drain(),
+            vec![pholix_ui::Tap::OpenBrowse],
+            "点标题就是切源"
+        );
     }
 
     #[test]

@@ -10835,6 +10835,61 @@ fn browse_page_lists_sources_and_categories_with_site_switching() {
     assert_eq!(state.browse_site_cursor, None);
 }
 
+/// 分类页切到另一个片源后，首页那次聚合的货架与分类标签必须作废：
+/// 否则用户选完片源返回首页，看到的还是旧片源的内容，等于「选了什么都没变」。
+#[test]
+fn switching_browse_source_invalidates_the_home_feed() {
+    let first = site("a", "站点甲");
+    let second = site("b", "站点乙");
+    let mut state = AppState {
+        screen: Screen::Browse,
+        current_site: Some(first.clone()),
+        home_shelves: vec![catalog::FeedShelf {
+            title: "站点甲推荐".to_owned(),
+            items: Vec::new(),
+        }],
+        ..AppState::with_home(HomeState::new(vec![first, second]))
+    };
+    state
+        .home
+        .set_categories(vec!["电影".to_owned(), "剧集".to_owned()]);
+    assert!(state.browse_site(1), "切到第二个片源");
+    assert_eq!(
+        state.current_site.as_ref().map(|site| site.key.as_str()),
+        Some("b")
+    );
+    assert!(state.home_shelves.is_empty(), "切源后旧货架必须清空");
+    assert!(
+        state.home.categories().is_empty(),
+        "切源后旧分类标签必须清空"
+    );
+}
+
+/// 管理内容源里启用/停用一个源同样改变首页聚合的输入：
+/// 旧货架必须立刻作废，否则停用的站点还会在首页出现。
+#[test]
+fn toggling_a_source_invalidates_the_home_feed() {
+    let first = site("a", "甲站");
+    let second = site("b", "乙站");
+    let mut state = AppState {
+        screen: Screen::Sources,
+        source_directory: vec![first.clone(), second.clone()],
+        home_shelves: vec![catalog::FeedShelf {
+            title: "甲站推荐".to_owned(),
+            items: Vec::new(),
+        }],
+        ..AppState::with_home(HomeState::new(vec![first, second]))
+    };
+    state.home.set_categories(vec!["电影".to_owned()]);
+    assert!(state.toggle_source(0), "停用甲站");
+    assert_eq!(state.home.sites().len(), 1);
+    assert!(state.home_shelves.is_empty(), "停用片源后旧货架必须清空");
+    assert!(
+        state.home.categories().is_empty(),
+        "停用片源后旧分类标签必须清空"
+    );
+}
+
 #[test]
 fn browse_without_sources_offers_manage_sources() {
     let mut state = AppState {

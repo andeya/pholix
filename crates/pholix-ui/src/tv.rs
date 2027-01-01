@@ -154,6 +154,8 @@ pub const HOVER_SCALE_CARD: f32 = 1.02;
 pub const POSTER_ASPECT: f32 = 0.75;
 /// 首页工具栏标志（40dp，与 40pt 圆形控件同高）。
 pub const LOGO_SIZE: f32 = 40.0;
+/// 可点标题右侧的展开箭头尺寸：与标题字高视觉齐平，不喧宾夺主。
+pub const TOOLBAR_CHEVRON: f32 = 14.0;
 /// 字号阶梯（六级命名）：角标 10sp。
 pub const TYPE_BADGE: f32 = 10.0;
 /// 小字说明 12.5sp（0.5pt 取整保留既有排版密度）。
