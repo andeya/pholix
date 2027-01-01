@@ -126,6 +126,8 @@ impl AppState {
     }
     pub(crate) fn activate_modal(&mut self) -> bool {
         match self.screen {
+            // 焦点不在输入框时的确认键（电视遥控器）：有结果就打开选中的那条，没有就搜索。
+            Screen::Search => self.search.as_mut().is_some_and(SearchState::activate),
             Screen::Me => self.activate_me(),
             Screen::History => self.play_history(),
             Screen::Favorites => self.open_favorite(),

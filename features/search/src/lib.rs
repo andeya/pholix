@@ -328,19 +328,31 @@ impl SearchState {
             && (self.searched.is_none() || self.searched.as_deref() == Some(self.keyword()))
     }
 
-    fn submit(&mut self) {
-        if self.results_current() {
-            self.action = Some(SearchAction::Open(self.cursor.index()));
-            return;
-        }
+    /// 「搜索」按钮、输入法搜索键与软键盘搜索键：按输入框里的关键词发起搜索，返回是否发起。
+    ///
+    /// 结果已经是这个词时也重新搜索，不替用户打开某条结果：这几个键都只说了「搜」，
+    /// 而触屏上没有可见的选中项，打开一条用户没点的结果只会像是按错了。
+    /// 同一次搜索还在等首批结果时不重复发起。
+    fn submit(&mut self) -> bool {
         if self.loading && self.searched.as_deref() == Some(self.keyword()) {
-            return;
+            return false;
         }
         let keyword = self.keyword().to_owned();
         if keyword.is_empty() {
-            return;
+            return false;
         }
         self.action = Some(SearchAction::Start(keyword));
+        true
+    }
+
+    /// 遥控器/键盘的确认键（焦点不在输入框时）：结果对应当前关键词就打开选中的那条，
+    /// 否则按 [`Self::submit`] 搜索。返回是否产生了动作。
+    pub fn activate(&mut self) -> bool {
+        if self.results_current() {
+            self.action = Some(SearchAction::Open(self.cursor.index()));
+            return true;
+        }
+        self.submit()
     }
 
     /// 点击选中；越界返回 `false`。
@@ -970,15 +982,41 @@ mod tests {
     }
 
     #[test]
-    fn submit_opens_the_selected_hit() {
+    fn activate_opens_the_selected_hit() {
         let mut state = SearchState::default();
         state.set_hits(vec![hit("A"), hit("B")]);
         assert!(state.move_down());
-        state.submit();
+        assert!(state.activate());
         assert_eq!(state.take_action(), Some(SearchAction::Open(1)));
         assert_eq!(
             state.selected().map(|hit| hit.vod.vod_name.as_str()),
             Some("B")
+        );
+    }
+
+    #[test]
+    fn activate_searches_when_no_result_matches_the_keyword() {
+        let mut state = SearchState::default();
+        state.begin_search("旧词");
+        state.set_hits(vec![hit("A")]);
+        state.set_input("英雄");
+        assert!(state.activate());
+        assert_eq!(
+            state.take_action(),
+            Some(SearchAction::Start("英雄".to_owned()))
+        );
+    }
+
+    #[test]
+    fn submit_researches_even_when_results_are_current() {
+        let mut state = SearchState::default();
+        state.begin_search("测试");
+        state.set_hits(vec![hit("A")]);
+        assert!(state.submit());
+        assert_eq!(
+            state.take_action(),
+            Some(SearchAction::Start("测试".to_owned())),
+            "「搜索」只做搜索，不替用户打开某条结果"
         );
     }
 
@@ -1184,14 +1222,12 @@ mod tests {
     }
 
     #[test]
-    fn editing_after_results_searches_again() {
+    fn editing_after_results_searches_the_new_keyword() {
         let mut state = SearchState::default();
         state.begin_search("测试");
         state.set_hits(vec![hit("A")]);
-        state.submit();
-        assert_eq!(state.take_action(), Some(SearchAction::Open(0)));
         state.type_char('2');
-        state.submit();
+        assert!(state.submit());
         assert_eq!(
             state.take_action(),
             Some(SearchAction::Start("测试2".to_owned()))
@@ -1246,6 +1282,25 @@ mod tests {
         assert_eq!(
             state.take_action(),
             Some(SearchAction::Start("记录乙".to_owned()))
+        );
+    }
+
+    #[test]
+    fn submit_button_researches_when_results_are_already_showing() {
+        fn view(state: &SearchState, _cx: &mut rune::Cx<SearchState>) -> El {
+            state.view(&pholix_ui::Theme::new(true, &pholix_ui::Taps::new()))
+        }
+        let mut state = SearchState::default();
+        state.begin_search("测试");
+        state.set_hits(vec![hit("A"), hit("B")]);
+        let mut rt = rune::Runtime::new(state, view, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("search-submit");
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.take_action(),
+            Some(SearchAction::Start("测试".to_owned())),
+            "结果页上再点「搜索」仍是搜索，不是打开选中的结果"
         );
     }
 
