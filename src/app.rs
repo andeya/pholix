@@ -2136,6 +2136,10 @@ fn initial_state() -> AppState {
         .find(|(scene, _)| *scene == name.trim())
     {
         setup(&mut state);
+        // 场景就是取证的最终态：`AppState::default()` 在零配置时已挂上的内置源回流
+        // 会经 `adopt_config` 跳回首页盖掉场景，这里直接丢弃（后台线程照旧只写缓存）。
+        state.default_source = None;
+        state.home.set_source_loading(false);
     }
     state
 }
@@ -2155,7 +2159,10 @@ pub fn app() -> App<AppState> {
     // 窗口仍先以 CpuPainter 秒开，再在后台交接给 Metal；`RUNE_CPU_FIRST=only` 仍可强制纯 CPU。
     #[cfg(target_os = "macos")]
     let app = app.cpu_first(rune::CpuFirst::Gpu);
-    app
+    // UI 线程卡顿看门狗：卡住超过 500ms 时从看门狗线程采样 UI 线程调用栈并打到 stderr。
+    // 排查"点了一下整个界面不动"这类问题时，这是唯一能直接指出卡在哪一行的证据。
+    app.stall_watchdog(std::time::Duration::from_millis(500))
+        .on_stall(|report| eprintln!("rune: {}", report.details()))
 }
 
 /// 桌面应用的显示名：与 `rune.toml [bundle] name` 一致，Windows 安装器据此命名快捷方式。
