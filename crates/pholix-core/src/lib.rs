@@ -1,6 +1,7 @@
 //! 领域模型、配置兼容层与纯工具函数；不依赖任何 UI、网络或 Rune 类型。
 
 pub mod browse;
+pub mod category;
 pub mod config;
 mod config_decode;
 pub mod data_uri;

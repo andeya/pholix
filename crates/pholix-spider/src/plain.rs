@@ -323,8 +323,9 @@ pub fn fetch_result(
 /// 两种格式都无法识别时给出带正文片段的错误。
 pub fn parse_result_body(body: &str, kind: i32) -> std::result::Result<VodResult, SpiderError> {
     let text = body.trim_start_matches('\u{feff}').trim();
+    // 插件在无内容时返回空串（加固壳在其它平台尤其如此）：当作空结果，别当成解析失败。
     if text.is_empty() {
-        return Err(SpiderError::new("站点返回了空内容"));
+        return Ok(VodResult::default());
     }
     if kind == 0 {
         // 标成 type 0 却返回 JSON 的站点很多：先看首字符，空 XML 结果也回退 JSON。
@@ -1095,6 +1096,12 @@ mod tests {
         let error = parse_result_body("<html>访问被拦截</html>", 1).unwrap_err();
         assert!(error.message.contains("无法识别"));
         assert!(error.message.contains("访问被拦截"));
-        assert!(parse_result_body("   ", 1).is_err());
+    }
+
+    /// 插件返回空串（加固壳在其它平台常见）当作空结果：首页走空态，而不是「解析失败」。
+    #[test]
+    fn empty_body_is_an_empty_result_not_an_error() {
+        let result = parse_result_body("   ", 1).unwrap();
+        assert!(result.list.is_empty() && result.categories.is_empty());
     }
 }

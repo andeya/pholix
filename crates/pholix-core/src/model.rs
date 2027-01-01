@@ -405,11 +405,20 @@ pub struct Category {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filter {
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub key: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "lenient::string"
+    )]
     pub init: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "lenient::vec")]
@@ -821,6 +830,25 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    /// 筛选项的 key/name/init 允许 `null`：一个 null 不能让整页分类解析失败。
+    #[test]
+    fn filters_tolerate_null_fields() {
+        let result: Result = serde_json::from_value(json!({
+            "class": [{"type_id": "1", "type_name": "电影"}],
+            "filters": {
+                "1": [
+                    {"key": "area", "name": null, "init": "", "value": [{"n": "全部", "v": ""}]},
+                    {"key": null, "name": "年份", "init": null, "value": []}
+                ]
+            }
+        }))
+        .unwrap();
+        let filters = &result.filters["1"];
+        assert_eq!(filters.len(), 2);
+        assert!(filters[0].name.is_empty(), "null 名字降级为空串");
+        assert!(filters[1].key.is_empty() && filters[1].init.is_empty());
+    }
 
     #[test]
     fn site_keeps_tv_keys() {

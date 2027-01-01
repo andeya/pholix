@@ -165,8 +165,12 @@ pub fn category(
     })
 }
 
-/// 首页聚合：站点数上限。
-pub const FEED_SITE_LIMIT: usize = 4;
+/// 首页聚合：参与尝试的站点数上限（先到的货架够用即停，见 [`FEED_SHELF_SUFFICIENT`]）。
+pub const FEED_SITE_LIMIT: usize = 16;
+/// 首页聚合：同时在跑的工作数与正在跑的站点数上限。
+pub const FEED_SITE_WORKERS: usize = 4;
+/// 首页聚合：货架达到这个数量就不再等待其它站点。
+pub const FEED_SHELF_SUFFICIENT: usize = 3;
 /// 首页聚合：货架数上限。
 pub const FEED_SHELF_LIMIT: usize = 3;
 /// 首页聚合：每个货架的影片数上限。
@@ -217,13 +221,7 @@ pub struct FeedEvent {
 pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedEvent>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // 直连站点优先：插件站点启动慢、依赖远端源码，放后面兜底。
-        let mut targets: Vec<Site> = sites
-            .into_iter()
-            .filter(|site| !site.api.trim().is_empty())
-            .collect();
-        targets.sort_by_key(pholix_spider::plain::is_spider);
-        targets.truncate(FEED_SITE_LIMIT);
+        let targets = feed_targets(sites);
         if targets.is_empty() {
             return None;
         }
@@ -232,17 +230,29 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
             .name("pholix-feed".to_owned())
             .spawn(move || {
                 let (site_tx, site_rx) = mpsc::channel::<(Vec<FeedShelf>, Vec<FeedCategory>)>();
-                for site in targets {
+                let workers = FEED_SITE_WORKERS.min(targets.len());
+                let queue = std::sync::Arc::new(std::sync::Mutex::new(targets));
+                let enough = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                for index in 0..workers {
                     let site_tx = site_tx.clone();
+                    let queue = std::sync::Arc::clone(&queue);
+                    let enough = std::sync::Arc::clone(&enough);
                     let _ = std::thread::Builder::new()
-                        .name("pholix-feed-site".to_owned())
+                        .name(format!("pholix-feed-site-{index}"))
                         .spawn(move || {
-                            let (shelves, categories) = guarded(
-                                || (Vec::new(), Vec::new()),
-                                || feed_shelves_for_site(&site),
-                            );
-                            if !shelves.is_empty() || !categories.is_empty() {
-                                let _ = site_tx.send((shelves, categories));
+                            loop {
+                                if enough.load(std::sync::atomic::Ordering::Relaxed) {
+                                    break;
+                                }
+                                let site = queue.lock().ok().and_then(|mut queue| queue.pop());
+                                let Some(site) = site else { break };
+                                let (shelves, categories) = guarded(
+                                    || (Vec::new(), Vec::new()),
+                                    || feed_shelves_for_site(&site),
+                                );
+                                if !shelves.is_empty() || !categories.is_empty() {
+                                    let _ = site_tx.send((shelves, categories));
+                                }
                             }
                         });
                 }
@@ -261,6 +271,7 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                     };
                     merge_feed_shelves(&mut shelves, incoming);
                     merge_feed_categories(&mut categories, incoming_categories);
+                    let sufficient = shelves.len() >= FEED_SHELF_SUFFICIENT;
                     if tx
                         .send(FeedEvent {
                             shelves: shelves.clone(),
@@ -273,6 +284,10 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                     if let Some(wake) = &wake {
                         wake();
                     }
+                    if sufficient {
+                        enough.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
                 }
             })
             .ok()?;
@@ -283,6 +298,48 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
         let _ = (sites, wake);
         None
     }
+}
+
+/// 首页聚合的站点顺序：直连（采集类）与插件站点轮流取，各占一半名额。
+///
+/// 社区配置里常有整族失效的采集站（同一批 CMS 域名），也有整族可跑的插件站；
+/// 只按「直连优先」排序会让失效的一族占满名额，首页整页空白。交错后两边都有机会上屏。
+#[cfg(not(target_arch = "wasm32"))]
+fn feed_targets(sites: Vec<Site>) -> Vec<Site> {
+    let mut plain: Vec<Site> = Vec::new();
+    let mut spider: Vec<Site> = Vec::new();
+    for site in sites {
+        if site.api.trim().is_empty() {
+            continue;
+        }
+        if pholix_spider::plain::is_spider(&site) {
+            spider.push(site);
+        } else {
+            plain.push(site);
+        }
+    }
+    let mut targets = Vec::with_capacity(FEED_SITE_LIMIT);
+    let mut plain_iter = plain.into_iter();
+    let mut spider_iter = spider.into_iter();
+    loop {
+        let mut progressed = false;
+        if targets.len() < FEED_SITE_LIMIT
+            && let Some(site) = plain_iter.next()
+        {
+            targets.push(site);
+            progressed = true;
+        }
+        if targets.len() < FEED_SITE_LIMIT
+            && let Some(site) = spider_iter.next()
+        {
+            targets.push(site);
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    targets
 }
 
 /// 单站点可提供的货架与分类标签：首页自带列表进「推荐」，再按常见分类取第一页。
@@ -326,7 +383,7 @@ fn site_feed_categories(
         let name = category.type_name.trim();
         if category.type_id.trim().is_empty()
             || name.is_empty()
-            || tabs.iter().any(|tab| tab.name.eq_ignore_ascii_case(name))
+            || tabs.iter().any(|tab| same_category_group(&tab.name, name))
         {
             continue;
         }
@@ -341,7 +398,13 @@ fn site_feed_categories(
     tabs
 }
 
-/// 合并各站点的分类标签：同名分类合并来源（不丢弃后来站点），按常见分类顺序稳定排序，不设总量上限。
+/// 合并各站点的分类标签：同一分组（[`same_category_group`]）合并来源，标签沿用第一次出现的叫法，
+/// 按常见分类顺序稳定排序，不设总量上限。
+/// 两个分类是否同一组：同大类（电影/电影片/影片）或归一化名字相同。
+fn same_category_group(left: &str, right: &str) -> bool {
+    pholix_core::category::group_key(left) == pholix_core::category::group_key(right)
+}
+
 fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedCategory>) {
     for mut category in incoming {
         let name = category.name.trim().to_owned();
@@ -350,7 +413,7 @@ fn merge_feed_categories(categories: &mut Vec<FeedCategory>, incoming: Vec<FeedC
         }
         if let Some(existing) = categories
             .iter_mut()
-            .find(|existing| existing.name.eq_ignore_ascii_case(&name))
+            .find(|existing| same_category_group(&existing.name, &name))
         {
             for source in category.sources.drain(..) {
                 if source.category.type_id.trim().is_empty() {
@@ -3805,6 +3868,45 @@ mod feed_tests {
         assert_eq!(many.len(), 30, "分类标签不设数量上限，排版靠横向滚动自适应");
     }
 
+    /// 同一类内容的叫法不同（电影 / 电影片 / 影片）也聚成一个标签，来源全部保留。
+    #[test]
+    fn merge_categories_groups_similar_names() {
+        let mut tabs = Vec::new();
+        merge_feed_categories(
+            &mut tabs,
+            vec![
+                feed_category("电影片", "a", "1"),
+                feed_category("连续剧", "a", "2"),
+                feed_category("大陆综艺", "a", "3"),
+                feed_category("国产动漫", "a", "4"),
+            ],
+        );
+        merge_feed_categories(
+            &mut tabs,
+            vec![
+                feed_category("电影", "b", "10"),
+                feed_category("影片", "c", "20"),
+                feed_category("电视剧", "b", "11"),
+                feed_category("剧集", "c", "21"),
+                feed_category("日韩综艺", "b", "12"),
+                feed_category("日韩动漫", "b", "13"),
+                feed_category("动作片", "b", "30"),
+            ],
+        );
+        let names: Vec<&str> = tabs.iter().map(|tab| tab.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["电影片", "连续剧", "大陆综艺", "国产动漫", "动作片"],
+            "相似叫法聚成一个标签，标签沿用第一次出现的叫法；题材各自成组"
+        );
+        let movie = tabs.first().expect("电影标签");
+        assert_eq!(movie.sources.len(), 3, "电影片/电影/影片 三个来源都保留");
+        assert_eq!(tabs[1].sources.len(), 3, "连续剧/电视剧/剧集 合并");
+        assert_eq!(tabs[2].sources.len(), 2, "大陆综艺与日韩综艺合并");
+        assert_eq!(tabs[3].sources.len(), 2, "国产动漫与日韩动漫合并");
+        assert_eq!(tabs[4].sources.len(), 1, "题材分类不并进大类");
+    }
+
     fn feed_vod(id: &str, name: &str) -> Vod {
         Vod {
             vod_id: id.to_owned(),
@@ -4117,5 +4219,86 @@ mod sniff_tests {
             }
             other => panic!("sniff failed: {other:?}"),
         }
+    }
+}
+
+/// 取证专用：单站点首页与错误的原始结果（`scripts/sources-matrix.sh` 的首页探测走这里）。
+#[cfg(test)]
+pub(crate) fn fetch_home_page_debug(site: &Site) -> Result<VodResult, pholix_spider::SpiderError> {
+    fetch_home_page(site)
+}
+
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "ios"
+    )
+))]
+mod home_feed_tests {
+    #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    use super::*;
+
+    fn plain_site(key: &str) -> Site {
+        Site {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            kind: Some(1),
+            api: format!("https://{key}.example/api.php/provide/vod"),
+            ..Site::default()
+        }
+    }
+
+    fn spider_site(key: &str) -> Site {
+        Site {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            kind: Some(3),
+            api: format!("csp_{key}"),
+            ..Site::default()
+        }
+    }
+
+    /// 一批采集站全失效时，插件站仍要拿到名额：两类站点交错排序，且不超过上限。
+    #[test]
+    fn feed_targets_interleaves_plain_and_spider_sites() {
+        let mut sites = Vec::new();
+        for index in 0..6 {
+            sites.push(plain_site(&format!("plain{index}")));
+        }
+        for index in 0..3 {
+            sites.push(spider_site(&format!("spider{index}")));
+        }
+        sites.push(Site {
+            key: "blank".to_owned(),
+            api: "  ".to_owned(),
+            ..Site::default()
+        });
+        let targets = feed_targets(sites);
+        assert_eq!(targets.len(), 9, "6 采集 + 3 插件，空 api 的不计入");
+        let keys: Vec<&str> = targets.iter().map(|site| site.key.as_str()).collect();
+        assert_eq!(
+            keys[..6],
+            [
+                "plain0", "spider0", "plain1", "spider1", "plain2", "spider2"
+            ]
+        );
+    }
+
+    /// 只有一类站点时，按原顺序取满名额。
+    #[test]
+    fn feed_targets_keeps_single_kind_order() {
+        let sites: Vec<Site> = (0..3)
+            .map(|index| spider_site(&format!("s{index}")))
+            .collect();
+        let keys: Vec<String> = feed_targets(sites)
+            .into_iter()
+            .map(|site| site.key)
+            .collect();
+        assert_eq!(keys, ["s0", "s1", "s2"]);
     }
 }
