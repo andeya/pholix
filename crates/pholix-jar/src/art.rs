@@ -361,6 +361,9 @@ fn spider_from_init(
 }
 
 /// `init(Context, String)` → `init(String)` → `init()`：按插件实现的那一个调用一次。
+///
+/// CatVod 的 `init` 是可选的（基类默认空实现，插件可完全不声明）：三个签名都不存在时
+/// 视为不需要初始化，直接放行；只有签名存在而抛异常才算失败。
 fn init_instance(
     env: &mut JNIEnv<'_>,
     context: &GlobalRef,
@@ -378,18 +381,47 @@ fn init_instance(
         ("(Ljava/lang/String;)V", &without_context),
         ("()V", &[]),
     ];
-    let mut missing = None;
     for (sig, args) in attempts {
         match env.call_method(instance, "init", sig, args) {
             Ok(_) => return Ok(()),
-            Err(error) if is_missing_method(env) => missing = Some(error),
-            Err(error) => return Err(exception_or_jni(env, error, "Java 插件 init 失败")),
+            // 先取异常再判类型：`pending_is` 会把异常清掉，先判就丢掉了 init 抛出的真实原因。
+            Err(error) => match take_exception(env) {
+                Some((class, _)) if class.ends_with("NoSuchMethodError") => {}
+                Some((class, message)) if message.is_empty() => {
+                    return Err(format!("Java 插件 init{sig} 失败：{class}"));
+                }
+                Some((class, message)) => {
+                    return Err(format!("Java 插件 init{sig} 失败：{class}: {message}"));
+                }
+                None => return Err(format!("Java 插件 init{sig} 失败：{error}")),
+            },
         }
     }
-    Err(match missing {
-        Some(error) => format!("Java 插件 init 失败：{error}"),
-        None => "Java 插件 init 失败".to_owned(),
-    })
+    // 三个签名都没有：插件不需要初始化（TVBox 的 `init` 本来就是可选的）。
+    debug_class(env, context, instance, "init");
+    Ok(())
+}
+
+/// debug 构建里把实例的类名写进日志：`init` 全落空时靠它判断拿到的是什么对象。
+fn debug_class(env: &mut JNIEnv<'_>, context: &GlobalRef, instance: &GlobalRef, stage: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let name = env
+        .call_method(instance, "getClass", "()Ljava/lang/Class;", &[])
+        .and_then(|value| value.l())
+        .and_then(|class| {
+            env.call_method(&class, "getName", "()Ljava/lang/String;", &[])
+                .and_then(|value| value.l())
+        })
+        .ok()
+        .and_then(|name| text_of(env, &name).ok());
+    let _ = env.exception_clear();
+    record(
+        env,
+        context,
+        &format!("{stage}: 实例类 = {}", name.as_deref().unwrap_or("?")),
+    );
 }
 
 /// 取或建这个 JAR 的 `DexClassLoader`；首次加载时调用 jar 自带的 `Init.init(Context)`。
