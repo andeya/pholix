@@ -256,6 +256,20 @@ fn source_urls(text: &str) -> Vec<String> {
     urls
 }
 
+/// 图片类型但正文已还原成 JSON：按配置处理，不能当成占位图片丢掉（饭太硬）。
+#[test]
+fn shape_follows_the_decoded_text_not_the_content_type() {
+    assert_eq!(
+        shape_of("{\"sites\":[]}", "http://a/tv", "image/x-ms-bmp"),
+        "json"
+    );
+    assert_eq!(
+        shape_of("\u{FFFD}\u{FFFD}JFIF", "http://a/tv", "image/x-ms-bmp"),
+        "binary"
+    );
+    assert_eq!(shape_of("#EXTM3U\n", "http://a/tv", "text/plain"), "live");
+}
+
 /// 离线门禁：清单可规范化、无重复、host 已是 ASCII（中文域名已转 punycode）。
 #[test]
 fn sources_list_normalizes_and_dedupes() {
@@ -887,9 +901,7 @@ fn run_search(site: &Site, keyword: &str) -> Stage {
 fn shape_of(text: &str, canonical: &str, content_type: &str) -> String {
     let trimmed = text.trim_start_matches('\u{feff}').trim();
     let content_type = content_type.to_ascii_lowercase();
-    if content_type.starts_with("image/") || content_type.starts_with("application/octet-stream") {
-        return "binary".to_owned();
-    }
+    // 正文已按钥匙串还原，形状以还原后的文本为准；图片类型只在其不是配置时才算二进制。
     if live_parser::is_m3u(trimmed) || canonical.ends_with(".m3u") {
         return "live".to_owned();
     }
@@ -898,6 +910,9 @@ fn shape_of(text: &str, canonical: &str, content_type: &str) -> String {
     }
     if trimmed.starts_with('<') {
         return "html".to_owned();
+    }
+    if content_type.starts_with("image/") || content_type.starts_with("application/octet-stream") {
+        return "binary".to_owned();
     }
     "text".to_owned()
 }
