@@ -60,6 +60,11 @@ if usb_controller_wedged > /tmp/pholix-usb-wedge.txt; then
 2. 完全关机。
 3. 按住电源键 10 秒（Intel T2 机型这一步同时复位 SMC），松开，等 5 秒再开机。
 4. 开机后先插手机，跑 bash scripts/android-connect.sh 90 确认 usb 树里出现手机。
+注意：要复位的是这台电脑，重启手机没有用。本机当前的连续运行时间如下，
+重启后会归零，用它确认是否真的重启过：
+HELP
+  uptime
+  cat <<HELP2
 
 不想重启也能先把手机上的活干完：走无线调试，不碰这条 USB 主控。
 手机上「开发者选项 → 无线调试」打开，点「使用配对码配对设备」：
@@ -67,7 +72,7 @@ if usb_controller_wedged > /tmp/pholix-usb-wedge.txt; then
   adb connect <手机IP>:<调试端口>  # 无线调试页面上显示的那个端口
   adb devices -l                  # 出现 <手机IP>:<端口> device 即可装包
 证据（近 ${wedge_window} 内核日志；插拔一次手机会刷新，据此可确认是主控而非线）：
-HELP
+HELP2
   sed 's/^/  /' /tmp/pholix-usb-wedge.txt
 elif adb devices | awk 'NR > 1 && NF >= 2 && $1 !~ /^emulator-/ {print $2}' | grep -q unauthorized; then
   cat <<'HELP'
