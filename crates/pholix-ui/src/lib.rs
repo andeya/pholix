@@ -870,6 +870,7 @@ mod tests {
                     "resume-0".to_owned(),
                     &theme,
                     Tap::HomeHistory(0),
+                    Tap::HomeHistoryResume(0),
                 ))
             },
             (960.0, 600.0),
@@ -905,6 +906,7 @@ mod tests {
                     "resume-1".to_owned(),
                     &theme,
                     Tap::HomeHistory(1),
+                    Tap::HomeHistoryResume(1),
                 ))
             },
             (960.0, 600.0),
@@ -939,6 +941,7 @@ mod tests {
                 "resume-0".to_owned(),
                 &theme,
                 Tap::HomeHistory(0),
+                Tap::HomeHistoryResume(0),
             ))
         }
         let render = |site: Option<&'static str>| {
@@ -974,6 +977,7 @@ mod tests {
                 "resume-0".to_owned(),
                 &theme,
                 Tap::HomeHistory(0),
+                Tap::HomeHistoryResume(0),
             ))
         }
         let render = |time: Option<&'static str>| {
@@ -1014,6 +1018,7 @@ mod tests {
                     "resume-0".to_owned(),
                     &theme,
                     Tap::HomeHistory(0),
+                    Tap::HomeHistoryResume(0),
                 ))
                 .child(vod_card(
                     PosterCard {
@@ -1387,8 +1392,10 @@ pub enum Tap {
     CardPlay(usize),
     /// 长按卡片：按片名发起全局搜索（首页海报 / 列表 / 搜索结果）。
     GlobalSearch(usize),
-    /// 首页最近观看横条：点第几条直接续播。
+    /// 首页最近观看卡片本身：打开该作品的详情页。
     HomeHistory(usize),
+    /// 首页最近观看卡片上的播放角标：直接从上次进度续播。
+    HomeHistoryResume(usize),
     /// 首页快捷导航（电视/大屏方向键条目）：搜索/直播/我的。
     HomeMenu(usize),
     /// 首页分类标签：0 推荐，其后依次是分类标签。
@@ -2677,6 +2684,7 @@ pub fn resume_card(
     key: String,
     theme: &Theme,
     tap: Tap,
+    play_tap: Tap,
 ) -> El {
     let pal = theme.tv();
     let width = card
@@ -2770,12 +2778,20 @@ pub fn resume_card(
         label.push(' ');
         label.push_str(time);
     }
+    // 角标是独立目标：点它立刻续播，点卡片其余地方进详情页。常显，不靠 hover 揭示——
+    // 触屏上根本没有 hover，藏起来的按钮等于不存在。
     let play_chip = el()
+        .key(format!("{key}-play"))
         .w(44.0)
         .h(44.0)
         .radius(22.0)
         .fill(Color::BLACK.alpha(0.5))
         .border(1.0, pal.overlay_stroke)
+        .hover(Color::BLACK.alpha(0.68))
+        .hit_slop(tv::touch_slop(44.0))
+        .role("button")
+        .label(t!("home.resume_play").to_owned())
+        .on_press(theme.press(play_tap))
         .center()
         .child(icons::play(Color::WHITE));
     let mut frame = el()
@@ -2801,8 +2817,7 @@ pub fn resume_card(
                 .w_full()
                 .h_full()
                 .center()
-                .child(play_chip)
-                .group_opacity(0.0, 1.0),
+                .child(play_chip),
         )
         .child(footer);
     let mut tags = row().absolute(8.0, 8.0).gap(4.0);

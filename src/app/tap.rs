@@ -216,7 +216,8 @@ impl AppState {
             }
             pholix_ui::Tap::HomePoster(index) => self.open_home_poster(index),
             pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
-            pholix_ui::Tap::HomeHistory(index) => self.play_home_history(index),
+            pholix_ui::Tap::HomeHistory(index) => self.open_home_history_detail(index),
+            pholix_ui::Tap::HomeHistoryResume(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             pholix_ui::Tap::HomeTab(index) => self.home_select_tab(index),
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),

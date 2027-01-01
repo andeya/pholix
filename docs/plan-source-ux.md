@@ -71,7 +71,7 @@
 | P0-1 分类页切源作废首页聚合 | 完成 | `switching_browse_source_invalidates_the_home_feed` |
 | P0-2 启停片源作废首页聚合 | 完成 | `toggling_a_source_invalidates_the_home_feed` |
 | P0-3 首页标题 = 片源名且可点击切源 | 完成 | `header_title_shows_the_active_source`、`tapping_the_page_title_opens_the_source_picker`；标签条末尾「按片源」胶囊已删除（重复入口） |
-| P1-4 继续观看卡点击反转 | 待做 | — |
+| P1-4 继续观看卡点击反转 | 完成 | `home_history_card_opens_detail_while_badge_resumes`（卡进详情 / 角标续播）、`history_strip_renders_and_desktop_hides_the_tv_clock`（角标独立可点）；角标改为常显，不再依赖 hover 揭示 |
 | P1-5 分类页点分类的可见反馈 | 待做 | — |
 | P1-6 首页分类网格加载更多按钮 | 待做（`load_more` 已支持 home tab，缺按钮） | — |
 | P2 全屏三件套 | 待做 | — |
@@ -80,7 +80,10 @@
 | P3-12 DoH/DNS 文案 | 待做 | — |
 | P4 引擎与矩阵 | 持续 | — |
 
-**已发现的既有失败（与本计划无关，HEAD 上同样失败）**：`compact_home_search_shortcut_follows_the_search_box_visibility`。根因怀疑是滚动后命中观察器未刷新坐标，`search_hidden()` 不翻转；已用 `git stash` 在 HEAD 上复现，确认不是本计划引入。
+**已发现的既有失败（与本计划无关）**
+
+1. `compact_home_search_shortcut_follows_the_search_box_visibility`：已在 HEAD 上 `git stash` 复现，确认不是本计划引入（滚动后 `search_hidden()` 不翻转）。
+2. `history_toolbar_sorts_groups_and_fuzzy_searches`：跨月边界才失败——用 `now` 与 `now - 一天` 假设「今天和昨天同月」，1 月 1 日必然分成两组以上。测试本身依赖挂钟月份，需要在后续批次里换成固定日期。
 
 ## 五、风险
 

@@ -913,7 +913,7 @@ fn home_tab(
         .on_press(theme.press(tap))
 }
 
-/// 最近观看横条：横向滚动，点击直接续播。
+/// 最近观看横条：横向滚动；点卡片进详情，点角标直接续播点角标直接续播。
 fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
     let mut strip = row().key("home-history").w_full().gap(16.0).scroll_x();
     for (index, item) in state.history.iter().enumerate() {
@@ -932,6 +932,7 @@ fn history_strip(state: &HomeState, theme: &pholix_ui::Theme) -> El {
             format!("home-history-{index}"),
             theme,
             pholix_ui::Tap::HomeHistory(index),
+            pholix_ui::Tap::HomeHistoryResume(index),
         ));
     }
     strip
@@ -1375,8 +1376,24 @@ mod tests {
         assert!(rt.find("home-clock").is_none(), "桌面页头不重复系统时钟");
         assert!(rt.find("home-history-title").is_some());
         assert!(rt.find("home-history-0").is_some());
-        rt.click("home-history-0");
-        assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::HomeHistory(0)]);
+        assert!(rt.find("home-history-0-play").is_some(), "角标是独立目标");
+        rt.click("home-history-0-play");
+        assert_eq!(
+            rt.state.1.drain(),
+            vec![pholix_ui::Tap::HomeHistoryResume(0)],
+            "点角标直接续播"
+        );
+        // 角标之外的卡面（这里取卡片偏下一侧）进详情页。
+        let (x, y) = rt.find("home-history-0").expect("卡片可定位");
+        rt.pointer_down(x, y + 50.0);
+        rt.frame(0.1);
+        rt.pointer_up(x, y + 50.0);
+        rt.frame(0.05);
+        assert_eq!(
+            rt.state.1.drain(),
+            vec![pholix_ui::Tap::HomeHistory(0)],
+            "点卡面进详情"
+        );
     }
 
     #[test]

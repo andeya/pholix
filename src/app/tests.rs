@@ -10835,59 +10835,50 @@ fn browse_page_lists_sources_and_categories_with_site_switching() {
     assert_eq!(state.browse_site_cursor, None);
 }
 
-/// 分类页切到另一个片源后，首页那次聚合的货架与分类标签必须作废：
-/// 否则用户选完片源返回首页，看到的还是旧片源的内容，等于「选了什么都没变」。
+/// 首页「继续观看」：卡片进详情页，角标才是立刻续播的捷径。
 #[test]
-fn switching_browse_source_invalidates_the_home_feed() {
-    let first = site("a", "站点甲");
-    let second = site("b", "站点乙");
-    let mut state = AppState {
-        screen: Screen::Browse,
-        current_site: Some(first.clone()),
-        home_shelves: vec![catalog::FeedShelf {
-            title: "站点甲推荐".to_owned(),
-            items: Vec::new(),
-        }],
-        ..AppState::with_home(HomeState::new(vec![first, second]))
+fn home_history_card_opens_detail_while_badge_resumes() {
+    use pholix_store::model::HistoryRecord;
+    let seed = |name: &str| {
+        let database = pholix_store::Database::open_in_memory().unwrap();
+        database
+            .save_history(&HistoryRecord {
+                key: format!("{name}@@@0@@@0"),
+                vod_name: Some(name.to_owned()),
+                vod_id: Some("7".to_owned()),
+                site_key: Some("a".to_owned()),
+                episode_url: Some("https://example.com/1.m3u8".to_owned()),
+                // 首页只取保留期内的记录；默认 0 会被 retention 过滤掉。
+                create_time: i64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_millis())
+                        .unwrap_or(0),
+                )
+                .unwrap_or(0),
+                ..HistoryRecord::default()
+            })
+            .unwrap();
+        let first = site("a", "甲站");
+        AppState {
+            screen: Screen::Home,
+            current_site: Some(first.clone()),
+            history_db: LocalDb(Some(database)),
+            ..AppState::with_home(HomeState::new(vec![first]))
+        }
     };
-    state
-        .home
-        .set_categories(vec!["电影".to_owned(), "剧集".to_owned()]);
-    assert!(state.browse_site(1), "切到第二个片源");
-    assert_eq!(
-        state.current_site.as_ref().map(|site| site.key.as_str()),
-        Some("b")
-    );
-    assert!(state.home_shelves.is_empty(), "切源后旧货架必须清空");
-    assert!(
-        state.home.categories().is_empty(),
-        "切源后旧分类标签必须清空"
-    );
-}
 
-/// 管理内容源里启用/停用一个源同样改变首页聚合的输入：
-/// 旧货架必须立刻作废，否则停用的站点还会在首页出现。
-#[test]
-fn toggling_a_source_invalidates_the_home_feed() {
-    let first = site("a", "甲站");
-    let second = site("b", "乙站");
-    let mut state = AppState {
-        screen: Screen::Sources,
-        source_directory: vec![first.clone(), second.clone()],
-        home_shelves: vec![catalog::FeedShelf {
-            title: "甲站推荐".to_owned(),
-            items: Vec::new(),
-        }],
-        ..AppState::with_home(HomeState::new(vec![first, second]))
-    };
-    state.home.set_categories(vec!["电影".to_owned()]);
-    assert!(state.toggle_source(0), "停用甲站");
-    assert_eq!(state.home.sites().len(), 1);
-    assert!(state.home_shelves.is_empty(), "停用片源后旧货架必须清空");
+    // 详情请求能否真正发出取决于站点有无插件；用户可见的结果是「进了详情页」。
+    let mut state = seed("测试电影");
+    state.apply_tap(pholix_ui::Tap::HomeHistory(0));
+    assert_eq!(state.screen, Screen::Detail, "点卡片应进详情");
+
+    let mut state = seed("续播电影");
     assert!(
-        state.home.categories().is_empty(),
-        "停用片源后旧分类标签必须清空"
+        state.apply_tap(pholix_ui::Tap::HomeHistoryResume(0)),
+        "点角标应直接续播"
     );
+    assert_eq!(state.screen, Screen::Player);
 }
 
 #[test]

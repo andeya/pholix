@@ -1735,6 +1735,11 @@ impl AppState {
         else {
             return false;
         };
+        self.open_detail_by_key(site_key, vod_id)
+    }
+
+    /// 用「站点 key + 影片 id」打开详情页并请求详情；收藏与历史共用这一条路。
+    fn open_detail_by_key(&mut self, site_key: &str, vod_id: &str) -> bool {
         let Some(site) = self
             .home
             .sites()
@@ -1751,13 +1756,23 @@ impl AppState {
         self.reset_covers();
         self.error = None;
         self.push_screen(Screen::Detail);
+        let id = vod_id.to_owned();
         let retry = RetryAction::Detail {
             site: site.clone(),
-            id: vod_id.to_owned(),
+            id: id.clone(),
         };
-        self.set_request(
-            catalog::detail(site, vod_id.to_owned(), self.wake.0.clone()),
-            retry,
-        )
+        self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
+    }
+
+    /// 首页「继续观看」卡片：进详情页；老记录缺站点/影片 id 时退回续播，不让点击落空。
+    pub(crate) fn open_home_history_detail(&mut self, index: usize) -> bool {
+        self.detail_autoplay = false;
+        let Some(record) = self.home_history_records().into_iter().nth(index) else {
+            return false;
+        };
+        match (record.site_key.as_deref(), record.vod_id.as_deref()) {
+            (Some(site_key), Some(vod_id)) => self.open_detail_by_key(site_key, vod_id),
+            _ => self.play_history_record(record),
+        }
     }
 }
