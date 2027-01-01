@@ -10883,6 +10883,70 @@ fn home_history_card_opens_detail_while_badge_resumes() {
 
 /// 多片源分类页的标题要带当前片源名；否则分类名相同时，切源看起来毫无变化。
 #[test]
+fn browse_title_names_the_current_source() {
+    use pholix_core::model::Category;
+    let first = site("a", "甲站");
+    let second = site("b", "乙站");
+    let mut state = AppState {
+        screen: Screen::Browse,
+        current_site: Some(first.clone()),
+        ..AppState::with_home(HomeState::new(vec![first.clone(), second]))
+    };
+    state.browse = BrowseState::with_categories(
+        "甲站".to_owned(),
+        vec![Category {
+            type_id: "1".to_owned(),
+            type_name: "电影".to_owned(),
+            ..Category::default()
+        }],
+    );
+    // 分类页标题直接取 BrowseState::title()，这里锁定它带片源名，并确认页头确实渲染出来了。
+    let expected = state.browse.title();
+    assert!(expected.contains("甲站"), "标题应带片源名：{expected}");
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    assert!(rt.find("page-title").is_some(), "页头标题应渲染");
+    assert!(rt.find("browse-sources").is_some(), "多片源保留切换条");
+}
+
+/// 在分类页点分类标签，必须进列表页——点了什么都不发生就是功能缺失。
+#[test]
+fn tapping_a_category_chip_opens_the_list() {
+    use pholix_core::model::Category;
+    let first = site("a", "甲站");
+    let mut state = AppState {
+        screen: Screen::Browse,
+        current_site: Some(first.clone()),
+        ..AppState::with_home(HomeState::new(vec![first]))
+    };
+    state.browse = BrowseState::with_categories(
+        "甲站".to_owned(),
+        vec![
+            Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            },
+            Category {
+                type_id: "2".to_owned(),
+                type_name: "剧集".to_owned(),
+                ..Category::default()
+            },
+        ],
+    );
+    state.apply_tap(pholix_ui::Tap::Category(1));
+    assert_eq!(state.screen, Screen::List, "点分类标签应进列表页");
+    assert_eq!(
+        state
+            .browse
+            .selected()
+            .map(|category| category.type_id.as_str()),
+        Some("2"),
+        "选中的分类要与点击的一致"
+    );
+}
+
+#[test]
 fn browse_without_sources_offers_manage_sources() {
     let mut state = AppState {
         screen: Screen::Browse,
