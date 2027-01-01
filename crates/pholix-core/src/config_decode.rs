@@ -46,8 +46,24 @@ fn utf8_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(body).into_owned()
 }
 
+/// 跳过开头的空白和 `//`、`/* */` 注释后以 `{` 或 `[` 开头（社区配置常带作者声明注释）。
 fn looks_like_json(text: &str) -> bool {
-    text.starts_with('{') || text.starts_with('[')
+    let mut rest = text.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("//") {
+            rest = after
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after
+                .split_once("*/")
+                .map_or("", |(_, tail)| tail)
+                .trim_start();
+        } else {
+            return rest.starts_with('{') || rest.starts_with('[');
+        }
+    }
 }
 
 /// 图片伪装：二进制里每个 `xxxxxxxx**` 标记之后的 ASCII 都是 base64，每个标记一个候选。
@@ -145,19 +161,24 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// `2423` 布局（十六进制文本）：`2423`（`$#`）+ hex(key) + `2324`（`#$`）+ hex(密文) + hex(13 位 iv)。
+/// `2423` 布局（整体十六进制）：`$#` + key + `#$` + 密文 + 13 位 iv。
+///
+/// key 不足 16 位右补 `0`；iv 不足 16 位右补 `0`。密钥和 iv 是原始字节，不能改大小写。
 fn cbc(data: &str) -> Option<String> {
-    let decoded = latin1(&hex_decode(data)?).to_ascii_lowercase();
-    let key_start = decoded.find("$#")? + 2;
-    let key_end = decoded[key_start..].find("#$")? + key_start;
-    let key = pad_key(&decoded[key_start..key_end])?;
+    let decoded = hex_decode(data)?;
+    let key_start = find_bytes(&decoded, b"$#")? + 2;
+    let key_end = key_start + find_bytes(&decoded[key_start..], b"#$")?;
+    let key = pad_key(&latin1(&decoded[key_start..key_end]))?;
     let iv_start = decoded.len().checked_sub(13)?;
-    let iv = pad_key(&decoded[iv_start..])?;
-    let body_start = data.find("2324")? + 4;
-    let body_end = data.len().checked_sub(26)?;
-    let body = hex_decode(data.get(body_start..body_end)?)?;
-    let plain = decrypt_padded(&body, &key, Some(&iv))?;
+    let iv = pad_key(&latin1(&decoded[iv_start..]))?;
+    let plain = decrypt_padded(&decoded[key_end + 2..iv_start], &key, Some(&iv))?;
     Some(String::from_utf8_lossy(&plain).into_owned())
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn ecb(data: &str, key: &str) -> Option<String> {

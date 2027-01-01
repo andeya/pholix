@@ -118,10 +118,75 @@ fn cbc_2423_prefix_is_decrypted() {
     assert_eq!(decode_body(data.as_bytes(), None).trim(), TINY);
 }
 
+/// 南风 `XC.json` 的形状：3 位密钥、iv 里有大小写字母和数字（不能被改写大小写）。
+#[test]
+fn cbc_2423_short_key_and_mixed_case_iv_are_decrypted() {
+    let key = "283";
+    let iv: &[u8; 13] = b"AbC1798697570";
+    let mut body = TINY.as_bytes().to_vec();
+    body.extend(std::iter::repeat_n(0u8, 16));
+    let cipher_text = cbc::Encryptor::<aes::Aes128>::new_from_slices(
+        format!("{key:0<16}").as_bytes(),
+        [iv.as_slice(), b"000"].concat().as_slice(),
+    )
+    .expect("key/iv")
+    .encrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut body, TINY.len())
+    .expect("pkcs7")
+    .to_vec();
+    let data = format!(
+        "2423{}2324{}{}",
+        hex_text(key.as_bytes()),
+        hex_text(&cipher_text),
+        hex_text(iv)
+    );
+    assert_eq!(decode_body(data.as_bytes(), None).trim(), TINY);
+}
+
+/// 解出来的正文以 `//` 注释开头（南风 `XC.json` 如此），仍应被当作配置接受。
+#[test]
+fn decrypted_body_starting_with_comment_is_accepted() {
+    let key = "283";
+    let iv: &[u8; 13] = b"AbC1798697570";
+    let plain = format!("// 本人无公众号，谨防受骗\n{TINY}");
+    let mut body = plain.as_bytes().to_vec();
+    body.extend(std::iter::repeat_n(0u8, 16));
+    let cipher_text = cbc::Encryptor::<aes::Aes128>::new_from_slices(
+        format!("{key:0<16}").as_bytes(),
+        [iv.as_slice(), b"000"].concat().as_slice(),
+    )
+    .expect("key/iv")
+    .encrypt_padded_mut::<cipher::block_padding::Pkcs7>(&mut body, plain.len())
+    .expect("pkcs7")
+    .to_vec();
+    let data = format!(
+        "2423{}2324{}{}",
+        hex_text(key.as_bytes()),
+        hex_text(&cipher_text),
+        hex_text(iv)
+    );
+    assert_eq!(decode_body(data.as_bytes(), None), plain);
+}
+
 #[test]
 fn non_json_garbage_is_returned_as_utf8_text() {
     assert_eq!(
         decode_body(b"<html>not a config</html>", None),
         "<html>not a config</html>"
     );
+}
+
+/// 真实南风 `XC.json` 正文（2026-12 抓取）：3 位密钥、带注释的明文。
+#[test]
+fn real_nanfeng_body_decodes_to_a_vod_config() {
+    let body = include_bytes!("fixtures/xc-nanfeng-2423.bin");
+    let text = decode_body(body, None);
+    let config = config::parse_json_with_base(
+        &text,
+        "https://raw.githubusercontent.com/yoursmile66/TVBox/main/XC.json",
+    )
+    .expect("decodes into a vod config");
+    let config::ConfigDocument::Vod(config) = config else {
+        panic!("expected a vod config");
+    };
+    assert!(config.sites.len() > 50, "sites: {}", config.sites.len());
 }
