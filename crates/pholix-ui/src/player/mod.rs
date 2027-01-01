@@ -307,6 +307,8 @@ pub struct PlayerChrome<'a> {
     pub more_open: bool,
     /// 进度条两端的片头/片尾标记；`None` 时两端不画（直播或更多设置展开时）。
     pub skip_marks: Option<&'a PlayerSkipMarks<'a>>,
+    /// 内嵌章节的起点（秒），在轨道上画成短竖刻度；首章（0 秒）不画。
+    pub chapters: &'a [f64],
     pub compact: bool,
     pub labels: &'a PlayerLabels<'a>,
 }
@@ -613,6 +615,31 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         .radius(track_h / 2.0)
         .fill(Color::WHITE.alpha(0.20))
         .items_center();
+    // 章节刻度：每个章节起点一道细竖线。Rune 的 absolute 只接 pt，分数位置用
+    // "w_frac(起点/总长) 的透明占位 + justify_end 把刻度顶到占位末尾"表达——与下面放 knob 的
+    // 手法相同；刻度画在缓冲段之上、进度段之下，已播放和未播放的章节都能看见。
+    if let Some(duration) = duration.filter(|duration| *duration > 0.0) {
+        for (index, start) in props.chapters.iter().enumerate() {
+            let Some(fraction) = chapter_fraction(*start, duration) else {
+                continue;
+            };
+            track = track.child(
+                row()
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .items_center()
+                    .child(el().w_frac(fraction).h_full())
+                    .child(
+                        el().key(format!("player-chapter-{index}"))
+                            .w(2.0)
+                            .h(track_h.max(5.0))
+                            .radius(1.0)
+                            .fill(Color::WHITE.alpha(0.55)),
+                    ),
+            );
+        }
+    }
     if buffered > 0.0 {
         track = track.child(
             el().key("player-scrub-buffered")
@@ -703,6 +730,14 @@ fn scrub<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
         })
         // 视觉轨道很细，但整条可拖热区放大到 28pt，桌面鼠标与手机触摸都够好点。
         .child(hit)
+}
+
+/// 章节起点在轨道上的位置（0..=1）；首章（起点 0）与越界起点不画。
+fn chapter_fraction(start: f64, duration: f64) -> Option<f32> {
+    if !start.is_finite() || start <= 0.0 || start >= duration {
+        return None;
+    }
+    Some((start / duration) as f32)
 }
 
 /// 音量滑块：只在桌面端悬停音量区时原地展开，不常驻底栏。
@@ -1101,6 +1136,7 @@ mod tests {
             scrub_preview: None,
             scrub_hint: None,
             skip_marks: None,
+            chapters: &[],
             scrub_line: "00:30 / 02:00",
             playing: true,
             live: false,
@@ -1202,6 +1238,7 @@ mod tests {
                 scrub_preview: None,
                 scrub_hint: None,
                 skip_marks: None,
+                chapters: &[],
                 scrub_line: "00:30 / 02:00",
                 playing: true,
                 live: false,
@@ -1267,6 +1304,90 @@ mod tests {
     }
 
     #[test]
+    fn chapter_marks_sit_at_their_start_fraction_and_skip_the_first_chapter() {
+        fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
+            let labels = labels();
+            let props = PlayerChrome {
+                position: 10.0,
+                duration: Some(100.0),
+                buffered: None,
+                scrub_preview: None,
+                scrub_hint: None,
+                skip_marks: None,
+                // 首章从 0 开始（不画）；第二章在 25%；越界的 100 和 NaN 也不画。
+                chapters: &[0.0, 25.0, 100.0, f64::NAN],
+                scrub_line: "00:10 / 01:40",
+                playing: true,
+                live: false,
+                muted: false,
+                volume: 0.8,
+                volume_open: false,
+                rate: 1.0,
+                rate_label: "1x",
+                subtitle_on: false,
+                danmaku_on: false,
+                has_episodes: false,
+                has_lines: false,
+                has_prev: false,
+                has_next: false,
+                fullscreen: false,
+                more_open: false,
+                compact: false,
+                labels: &labels,
+            };
+            chrome::<Host>(&props, &Theme::new(true, &Taps::new()))
+        }
+        let mut rt = rune::Runtime::new(
+            Host::default(),
+            view,
+            (960.0, 600.0),
+            rune::Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let keys: Vec<&str> = elements
+            .iter()
+            .filter_map(|info| info.key.as_deref())
+            .collect();
+        assert!(
+            keys.contains(&"player-chapter-1") && !keys.contains(&"player-chapter-0"),
+            "只画第二章：{keys:?}"
+        );
+        assert_eq!(
+            keys.iter()
+                .filter(|k| k.starts_with("player-chapter-"))
+                .count(),
+            1,
+            "越界与 NaN 章节不画"
+        );
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|info| info.key.as_deref() == Some(key))
+                .map(|info| info.rect)
+                .unwrap_or_else(|| panic!("{key} 必须可定位"))
+        };
+        let track = rect("player-scrub-track");
+        let mark = rect("player-chapter-1");
+        // 刻度是 2pt 宽，占位撑到 25% 后再放刻度：刻度左缘在 25% 处。
+        assert!(
+            (mark[0] - (track[0] + track[2] * 0.25)).abs() < 0.6,
+            "第二章刻度在 25%：{mark:?} 轨道 {track:?}"
+        );
+        assert!(
+            elements
+                .iter()
+                .position(|info| info.key.as_deref() == Some("player-chapter-1"))
+                .unwrap()
+                < elements
+                    .iter()
+                    .position(|info| info.key.as_deref() == Some("player-scrub-fill"))
+                    .unwrap(),
+            "刻度画在主色进度下面"
+        );
+    }
+
+    #[test]
     fn scrub_preview_lights_the_knob_and_floats_a_small_hint() {
         fn view(_host: &Host, _cx: &mut rune::Cx<Host>) -> El {
             let labels = labels();
@@ -1277,6 +1398,7 @@ mod tests {
                 scrub_preview: Some(60.0),
                 scrub_hint: Some("快进 15 秒 · 01:00 / 02:00"),
                 skip_marks: None,
+                chapters: &[],
                 scrub_line: "00:60 / 02:00",
                 playing: true,
                 live: false,
@@ -1394,6 +1516,7 @@ mod tests {
                 scrub_preview: None,
                 scrub_hint: None,
                 skip_marks: None,
+                chapters: &[],
                 scrub_line: "00:30 / 02:00",
                 playing: true,
                 live: false,
@@ -1498,6 +1621,7 @@ mod tests {
                 scrub_preview: None,
                 scrub_hint: None,
                 skip_marks: None,
+                chapters: &[],
                 scrub_line: "LIVE  00:00",
                 playing: true,
                 live: true,
@@ -1547,6 +1671,7 @@ mod tests {
                 scrub_preview: None,
                 scrub_hint: None,
                 skip_marks: None,
+                chapters: &[],
                 scrub_line: "00:00 / 02:00",
                 playing: false,
                 live: false,
@@ -1962,6 +2087,7 @@ mod tests {
             scrub_preview: None,
             scrub_hint: None,
             skip_marks: Some(&marks),
+            chapters: &[],
             scrub_line: "00:30 / 02:00",
             playing: true,
             live: false,

@@ -2799,6 +2799,8 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             ending_active: SkipSide::Ending.value(state) > 0,
             labels: &mark_labels,
         });
+    // 内嵌章节起点（MP4/MKV 的章节轨）；没有章节的片源为空，轨道上不画刻度。
+    let chapter_starts: Vec<f64> = clip.chapters().iter().map(|c| c.start).collect();
     let props = pholix_ui::player::PlayerChrome {
         position,
         duration,
@@ -2806,6 +2808,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         scrub_preview: state.scrub_preview,
         scrub_hint: scrub_hint.as_deref(),
         skip_marks: marks.as_ref(),
+        chapters: &chapter_starts,
         scrub_line: &scrub_text,
         playing: clip.state() == rune::PlayerState::Playing,
         live: state.player_from_live,
