@@ -1319,9 +1319,13 @@ impl AppState {
         }
         true
     }
+    /// 首页「最近观看」横条的数据：按观看时间倒序，同一作品只留最近一次（最多 8 条）。
+    fn home_history_records(&self) -> Vec<pholix_store::model::HistoryRecord> {
+        pholix_playback::history::dedup_recent(self.history_db.recent().unwrap_or_default(), 8)
+    }
     /// 刷新首页「最近观看」横条（最多 8 条），并排队封面。
     pub(crate) fn refresh_home_history(&mut self) {
-        let records = Self::dedupe_history_by_name(self.history_db.recent().unwrap_or_default(), 8);
+        let records = self.home_history_records();
         let previews = records
             .iter()
             .map(|record| HistoryPreview {
@@ -1352,28 +1356,13 @@ impl AppState {
     /// 同名记录只留最近一条；限长 `limit`。
     ///
     /// 「继续观看」按片子归并：不同片源/入口的同一部片子只出现一次。
-    fn dedupe_history_by_name(
-        records: Vec<pholix_store::model::HistoryRecord>,
-        limit: usize,
-    ) -> Vec<pholix_store::model::HistoryRecord> {
-        let mut kept = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for record in records {
-            let name = record.vod_name.as_deref().map(str::trim).unwrap_or("");
-            if !name.is_empty() && !seen.insert(name.to_lowercase()) {
-                continue;
-            }
-            kept.push(record);
-            if kept.len() >= limit {
-                break;
-            }
-        }
-        kept
-    }
     /// 读取最近 60 条历史并切到历史页。
     pub(crate) fn open_history(&mut self) -> bool {
         self.cancel_request();
-        let records = self.history_db.recent().unwrap_or_default();
+        let records = pholix_playback::history::dedup_recent(
+            self.history_db.recent().unwrap_or_default(),
+            60,
+        );
         let pics: Vec<String> = records
             .iter()
             .map(|record| record.vod_pic.clone().unwrap_or_default())
@@ -1403,13 +1392,7 @@ impl AppState {
     }
     /// 首页最近观看横条第 `index` 条直接续播。
     pub(crate) fn play_home_history(&mut self, index: usize) -> bool {
-        let Some(record) = self
-            .history_db
-            .recent()
-            .unwrap_or_default()
-            .into_iter()
-            .nth(index)
-        else {
+        let Some(record) = self.home_history_records().into_iter().nth(index) else {
             return false;
         };
         self.play_history_record(record)
