@@ -1,5 +1,7 @@
 //! 桌面主窗口的运行时属性：保存窗口句柄并应用「窗口始终置顶」偏好。
 
+// `load_settings` 等只在桌面平台用得上，移动端整段被 cfg 掉，导入跟着一起收窄。
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use super::*;
 
 /// 当前主窗口句柄：由 `App::on_window` 在原生窗口创建/重建时刷新。
