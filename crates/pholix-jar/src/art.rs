@@ -1,9 +1,14 @@
 //! Android 上的 Jar 爬虫宿主：通过 JNI 把 CatVod `Spider` 交给系统运行时（ART）。
 //!
 //! 这是 TVBox 生态的原始合同：`DexClassLoader` 加载 JAR → 调用 jar 自带的
-//! `com.github.catvod.spider.Init.init(Context)` → `loadClass` + 无参构造 → `init(ext)`，
-//! 之后按 `Spider` trait 反射调用。加固 JAR 的壳 dex 会在 `Init.init` 里释放并加载
-//! 自己的 `.so`、解密真实 dex——这些都在 ART 里发生，Rust 只负责加载与调用。
+//! `com.github.catvod.spider.Init.init(Context)` → `loadClass` + 无参构造 → `init(Context, ext)`，
+//! 之后按 `Spider` 合同反射调用。加固 JAR 的壳 dex 会在 `Init.init` 里释放并加载
+//! 自己的 `.so`、把真实 dex 解密到 `code_cache/sharedb/config.jar`、用它建好加载器后**立刻删掉
+//! 这个文件**（ART 已把 dex 读进内存，之后照样能出类）——产物不在磁盘上不是故障。
+//!
+//! 站点类 `XxxGuard` 只是壳里的桩：构造时向壳要真实实例，所有调用原样转发。
+//! 真实实例以及它们 `super.init(Context)`、`client()`、`safeDns()` 所依赖的父类行为，
+//! 都由宿主 API dex（`api/catvod-api.dex`，见其 README）提供。
 //!
 //! `JavaVM` 与 `Application` 上下文由根包在启动时用 [`install_runtime`] 注入。
 
@@ -139,8 +144,8 @@ fn lock_loaders() -> Result<std::sync::MutexGuard<'static, HashMap<String, Arc<J
 }
 
 /// 一个 JAR 的类来源：`jar` 是我们建的 `DexClassLoader`（壳 dex 在这里）；
-/// `classes` 是真正出站点类的那一个——加固壳在 `Init.init` 里自己建 `Init$Loader`，
-/// 站点类只存在于它的解密 dex 里，必须经 `Init.getLoader()` 拿到的加载器去取。
+/// `classes` 是真正出站点类的那个——加固壳在 `Init.init` 里经原生代码解密出 dex 并建好加载器，
+/// 经 `Init.loader()` 暴露出来。普通 JAR 没有这一层，两者是同一个加载器。
 struct JarLoader {
     jar: GlobalRef,
     classes: GlobalRef,
@@ -215,6 +220,9 @@ pub(crate) fn run_art(
 }
 
 /// 加载 JAR（必要时初始化 jar 自带的 `Init`）并创建、初始化插件实例。
+///
+/// 加载器按 JAR 内容在进程内共用；一个站点起不来是它自己的事（类缺失或构造抛异常），
+/// 不重建加载器、不重跑 `Init.init`：那会把一个站点的失败放大成同一 JAR 下所有站点的失败。
 fn start(
     env: &mut JNIEnv<'_>,
     runtime: &Runtime,
@@ -223,20 +231,7 @@ fn start(
     init: Option<&str>,
 ) -> Result<GlobalRef, String> {
     let handle = loader(env, runtime, jar)?;
-    match spawn(env, runtime, &handle, class, init) {
-        Ok(instance) => Ok(instance),
-        Err(first) => {
-            if handle.init.is_none() {
-                return Err(first);
-            }
-            // 加固壳的解密产物会坏在进程被杀、并发写 `.so` 之后：此时 `Init.getSpider` 恒为 null，
-            // 手动清应用数据能恢复。把这一步做成自愈：丢掉壳缓存与加载器，重建一次再试。
-            reset_shell(env, runtime, jar)?;
-            let loader = loader(env, runtime, jar)?;
-            spawn(env, runtime, &loader, class, init)
-                .map_err(|error| format!("{first}；重置加固壳缓存后重试：{error}"))
-        }
-    }
+    spawn(env, runtime, &handle, class, init)
 }
 
 /// 取一个插件实例：先按 JAR 自己的加载器实例化（壳的 Guard 构造器会自己向壳要实例），
@@ -248,6 +243,12 @@ fn spawn(
     class: &str,
     init: Option<&str>,
 ) -> Result<GlobalRef, String> {
+    // 壳的 `Init.getSpider` 在每个新附加的线程上第一次调用一定返回 null（真机实测：不预热时
+    // 所有 Guard 桩都拿不到真实实例，`init` 一调就 NPE），而桩的构造器正是靠它拿实例。
+    // 先用一个不存在的名字把它叫醒，再构造桩。
+    if let Some(frame_init) = loader.init.as_ref() {
+        let _ = call_shell_get_spider(env, frame_init, SHELL_WARMUP_CLASS);
+    }
     let instance = match instantiate_by_class(env, loader, class) {
         Ok(instance) => instance,
         Err(error) => match loader
@@ -266,29 +267,7 @@ fn spawn(
     Ok(instance)
 }
 
-/// 丢掉加固壳的解密产物与对应加载器，让下一次 `loader()` 重新走 `Init.init`。
-fn reset_shell(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<(), String> {
-    lock_loaders()?.remove(&digest_key(jar));
-    let cache = code_cache_dir(env, &runtime.context)?;
-    let sharedb = PathBuf::from(cache).join("sharedb");
-    match std::fs::remove_dir_all(&sharedb) {
-        Ok(()) => {
-            record(
-                env,
-                &runtime.context,
-                &format!("加固壳缓存已重置：{}", sharedb.display()),
-            );
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("加固壳缓存重置失败：{error}")),
-    }
-}
-
 /// 用 JAR 自己的 `DexClassLoader` 加载站点类并构造实例；那里找不到才用壳的解密加载器。
-///
-/// 这个顺序不是风格问题：加固壳的原生 `getSpider` 按类所属加载器找实例，
-/// 先用壳内部加载器解析类就永远拿不到实例（见 [`start`] 的注释）。
 fn instantiate_by_class(
     env: &mut JNIEnv<'_>,
     loader: &JarLoader,
@@ -338,53 +317,71 @@ fn instantiate_by_class(
         .map_err(|error| format!("Java 插件实例引用创建失败：{error}"))
 }
 
-/// 经加固壳自己的 `Init.getSpider(类名)` 取实例；没有这个方法或调用失败时返回 `None`。
+/// 预热用的类名：壳里不可能有它，`Init.getSpider` 对它只会返回 null。
+const SHELL_WARMUP_CLASS: &str = "__pholix_warmup__";
+
+/// 调一次加固壳的静态 `Init.getSpider(name)`：返回 null 或抛异常都算 `None`（异常已清掉）。
 ///
 /// 用反射取方法而不是 JNI 签名：壳 `getSpider` 的返回类型是 CatVod 的 `Spider`，
 /// 我们不需要把那个类加载起来才能调用它。
-fn spider_from_init(
-    env: &mut JNIEnv<'_>,
-    context: &GlobalRef,
-    init: &GlobalRef,
-    class: &str,
-) -> Option<GlobalRef> {
+fn call_shell_get_spider<'local>(
+    env: &mut JNIEnv<'local>,
+    init: &JObject<'_>,
+    name: &str,
+) -> Option<JObject<'local>> {
     let context_class = env.find_class("java/lang/String").ok()?;
     let parameters = env
-        .new_object_array(1, "java/lang/Class", context_class)
+        .new_object_array(1, "java/lang/Class", &context_class)
         .ok()?;
     let method_name = jstring(env, "getSpider").ok()?;
-    let method = match env
+    let method = env
         .call_method(
             init,
             "getMethod",
             "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
             &[JValue::Object(&method_name), JValue::Object(&parameters)],
         )
-        .and_then(|value| value.l())
-    {
+        .and_then(|value| value.l());
+    let method = match method {
         Ok(method) => method,
         Err(_) => {
             let _ = env.exception_clear();
             return None;
         }
     };
+    let argument = jstring(env, name).ok()?;
+    let arguments = env
+        .new_object_array(1, "java/lang/Object", &argument)
+        .ok()?;
+    let receiver = JObject::null();
+    let outcome = env
+        .call_method(
+            &method,
+            "invoke",
+            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
+            &[JValue::Object(&receiver), JValue::Object(&arguments)],
+        )
+        .and_then(|value| value.l());
+    match outcome {
+        Ok(object) if !object.is_null() => Some(object),
+        _ => {
+            let _ = env.exception_clear();
+            None
+        }
+    }
+}
+
+/// 经加固壳自己的 `Init.getSpider(类名)` 取实例，先试简名再试全名；拿不到返回 `None`。
+fn spider_from_init(
+    env: &mut JNIEnv<'_>,
+    context: &GlobalRef,
+    init: &GlobalRef,
+    class: &str,
+) -> Option<GlobalRef> {
     let simple = class.rsplit('.').next().unwrap_or(class);
     for name in [simple, class] {
-        let argument = jstring(env, name).ok()?;
-        let arguments = env
-            .new_object_array(1, "java/lang/Object", &argument)
-            .ok()?;
-        let receiver = JObject::null();
-        let outcome = env
-            .call_method(
-                &method,
-                "invoke",
-                "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-                &[JValue::Object(&receiver), JValue::Object(&arguments)],
-            )
-            .and_then(|value| value.l());
-        match outcome {
-            Ok(object) if !object.is_null() => {
+        match call_shell_get_spider(env, init, name) {
+            Some(object) => {
                 if let Ok(instance) = env.new_global_ref(&object) {
                     if cfg!(debug_assertions) {
                         record(env, context, &format!("getSpider({name}) 成功"));
@@ -392,15 +389,9 @@ fn spider_from_init(
                     return Some(instance);
                 }
             }
-            _ => {
+            None => {
                 if cfg!(debug_assertions) {
-                    let shown = take_exception(env).map_or_else(
-                        || "null".to_owned(),
-                        |(kind, message)| format!("{kind}：{message}"),
-                    );
-                    record(env, context, &format!("getSpider({name}) 失败：{shown}"));
-                } else {
-                    let _ = env.exception_clear();
+                    record(env, context, &format!("getSpider({name}) 返回 null"));
                 }
             }
         }
@@ -408,10 +399,11 @@ fn spider_from_init(
     None
 }
 
-/// `init(Context, String)` → `init(String)` → `init()`：按插件实现的那一个调用一次。
+/// 调插件的 `init(Context, extend)`。
 ///
-/// CatVod 的 `init` 是可选的（基类默认空实现，插件可完全不声明）：三个签名都不存在时
-/// 视为不需要初始化，直接放行；只有签名存在而抛异常才算失败。
+/// 这是 CatVod `Spider` 上唯一的 init 入口：宿主基类把它转给 `init(Context)`，插件按需覆盖其一。
+/// 抛出的任何异常都原样上报——包括 `NoSuchMethodError`，它说明宿主 API 缺了插件要调的方法，
+/// 不是「这个插件不需要 init」。
 fn init_instance(
     env: &mut JNIEnv<'_>,
     context: &GlobalRef,
@@ -419,57 +411,14 @@ fn init_instance(
     extend: &str,
 ) -> Result<(), String> {
     let extend = jstring(env, extend)?;
-    let with_context = vec![JValue::Object(context.as_obj()), JValue::Object(&extend)];
-    let without_context = vec![JValue::Object(&extend)];
-    let attempts: [(&str, &[JValue]); 3] = [
-        (
-            "(Landroid/content/Context;Ljava/lang/String;)V",
-            &with_context,
-        ),
-        ("(Ljava/lang/String;)V", &without_context),
-        ("()V", &[]),
-    ];
-    for (sig, args) in attempts {
-        match env.call_method(instance, "init", sig, args) {
-            Ok(_) => return Ok(()),
-            // 先取异常再判类型：`pending_is` 会把异常清掉，先判就丢掉了 init 抛出的真实原因。
-            Err(error) => match take_exception(env) {
-                Some((class, _)) if class.ends_with("NoSuchMethodError") => {}
-                Some((class, message)) if message.is_empty() => {
-                    return Err(format!("Java 插件 init{sig} 失败：{class}"));
-                }
-                Some((class, message)) => {
-                    return Err(format!("Java 插件 init{sig} 失败：{class}: {message}"));
-                }
-                None => return Err(format!("Java 插件 init{sig} 失败：{error}")),
-            },
-        }
-    }
-    // 三个签名都没有：插件不需要初始化（TVBox 的 `init` 本来就是可选的）。
-    debug_class(env, context, instance, "init");
-    Ok(())
-}
-
-/// debug 构建里把实例的类名写进日志：`init` 全落空时靠它判断拿到的是什么对象。
-fn debug_class(env: &mut JNIEnv<'_>, context: &GlobalRef, instance: &GlobalRef, stage: &str) {
-    if !cfg!(debug_assertions) {
-        return;
-    }
-    let name = env
-        .call_method(instance, "getClass", "()Ljava/lang/Class;", &[])
-        .and_then(|value| value.l())
-        .and_then(|class| {
-            env.call_method(&class, "getName", "()Ljava/lang/String;", &[])
-                .and_then(|value| value.l())
-        })
-        .ok()
-        .and_then(|name| text_of(env, &name).ok());
-    let _ = env.exception_clear();
-    record(
-        env,
-        context,
-        &format!("{stage}: 实例类 = {}", name.as_deref().unwrap_or("?")),
-    );
+    env.call_method(
+        instance,
+        "init",
+        "(Landroid/content/Context;Ljava/lang/String;)V",
+        &[JValue::Object(context.as_obj()), JValue::Object(&extend)],
+    )
+    .map(|_| ())
+    .map_err(|error| exception_or_jni(env, error, "Java 插件 init 失败"))
 }
 
 /// JAR 内容哈希（十六进制）：加载器与磁盘缓存的键。
@@ -529,17 +478,6 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
         .new_global_ref(&loader)
         .map_err(|error| format!("Java 插件加载器引用创建失败：{error}"))?;
     let classes = init_jar(env, &runtime.context, &loader)?;
-    if let Some(init) = classes.1.as_ref()
-        && adopt_shared_artifact(env, &runtime.context, init)?
-    {
-        // 重新初始化后 `Init.loader()` 已指向存在的产物，这里不需要额外动作。
-    }
-    if cfg!(debug_assertions) {
-        export_decrypted(env, &runtime.context);
-        if let Some(init) = classes.1.as_ref() {
-            probe_shell(env, &runtime.context, init);
-        }
-    }
     let shared = Arc::new(JarLoader {
         classes: classes.0,
         jar: loader,
@@ -586,35 +524,6 @@ fn invoke_shell_init(
     Ok(())
 }
 
-/// 壳把解密 dex 写到 `cacheDir/sharedb` 而加载器指向 `codeCacheDir/sharedb` 时，
-/// 把文件搬过去并重新初始化一次，让 `Init.loader()` 指向真实存在的产物。
-fn adopt_shared_artifact(
-    env: &mut JNIEnv<'_>,
-    context: &GlobalRef,
-    init: &GlobalRef,
-) -> Result<bool, String> {
-    let code = PathBuf::from(code_cache_dir(env, context)?)
-        .join("sharedb")
-        .join("config.jar");
-    if code.exists() {
-        return Ok(false);
-    }
-    let cached = PathBuf::from(cache_dir(env, context)?)
-        .join("sharedb")
-        .join("config.jar");
-    if !cached.exists() {
-        return Ok(false);
-    }
-    if let Some(parent) = code.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("加固壳产物目录创建失败：{error}"))?;
-    }
-    std::fs::copy(&cached, &code).map_err(|error| format!("加固壳产物搬移失败：{error}"))?;
-    record(env, context, "加固壳产物搬移到 codeCacheDir 并重新初始化");
-    invoke_shell_init(env, context, init.as_obj())?;
-    Ok(true)
-}
-
 /// jar 自带的 `Init.init(Context)`：加固壳在这里加载 `.so`、解密真实 dex。没有 `Init` 类则跳过。
 fn init_jar(
     env: &mut JNIEnv<'_>,
@@ -632,10 +541,10 @@ fn init_jar(
         Err(_) if is_missing_class(env) => return Ok((global(env, loader)?, None)),
         Err(error) => return Err(exception_or_jni(env, error, "Java 插件加载失败")),
     };
+    capture_shell_artifact(env, context);
     invoke_shell_init(env, context, &init)?;
-    // 加固壳在 `Init.init` 里建自己的 `Init$Loader`（override `loadClass`/`findClass` 取解密 dex）。
-    // 站点类只存在于解密 dex，必须走它。访问器各版本不同：CatVod 用 `getLoader`，
-    // fty 系加固用 `loader`（`DexClassLoader`）/`classLoader`；都没有才退回我们建的加载器。
+    // 壳解密出的 dex 由它自己的加载器出类，访问器各版本不同：CatVod 用 `getLoader`，
+    // fty 系加固用 `loader`（`DexClassLoader`）/`classLoader`；都没有就还是我们建的那个。
     let init_class = jni::objects::JClass::from(init);
     // JNI 按声明的完整签名查找方法：`loader()` 声明的是 `DexClassLoader`，
     // 用 `ClassLoader` 去取会得到 NoSuchMethodError，所以逐个配对真实签名。
@@ -744,136 +653,69 @@ fn code_cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, S
     text_of(env, &path)
 }
 
-/// 探针：壳的原生解密依赖 `Init.classLoader()` 上的 `assets/*`；把「它到底能看到什么」写进日志。
-///
-/// 只看结果不看猜测：这个 classLoader 是不是 JAR 的加载器、加密载荷与 `.so` 能否从它解析出来。
-fn probe_shell(env: &mut JNIEnv<'_>, context: &GlobalRef, init: &GlobalRef) {
-    let class_loader = reflect_class_loader(env, init);
+/// debug：壳把解密产物写出、建好加载器后立刻删掉文件（只留内存映射），事后拿不到载荷。
+/// 这里起一个线程盯住 `code_cache/sharedb/config.jar`，一出现就整份读走，拷到外部数据目录的
+/// `decrypted-config.jar`，用来静态核对载荷引用了哪些宿主类（见 `api/README.md`）；最多盯 20 秒。
+fn capture_shell_artifact(env: &mut JNIEnv<'_>, context: &GlobalRef) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let (Ok(code), Ok(jar_dir), Some(target)) = (
+        code_cache_dir(env, context),
+        cache_dir(env, context),
+        external_dir(env, context),
+    ) else {
+        return;
+    };
     let _ = env.exception_clear();
-    let shown = match class_loader.as_ref() {
-        None => "null".to_owned(),
-        Some(loader) => {
-            let text = call_to_string(env, loader);
-            text_of(env, &text).unwrap_or_else(|_| "?".to_owned())
-        }
-    };
-    record(env, context, &format!("壳 Init.classLoader() = {shown}"));
-    let Some(loader) = class_loader else {
-        return;
-    };
-    let so = resource_url(env, &loader, "assets/ftyguard_v8.so");
-    let payload = resource_url(env, &loader, "assets/ftyshinidie.guard");
-    record(
-        env,
-        context,
-        &format!("壳资源 guard.so = {so}，载荷 guard = {payload}"),
-    );
+    let source = PathBuf::from(&code).join("sharedb").join("config.jar");
+    let spawned = std::thread::Builder::new()
+        .name("shell-capture".to_owned())
+        .spawn(move || {
+            // 壳自己的原始 jar 也导出一份：核对 Guard 桩与壳 Init 的字节码时不用再猜。
+            if let Ok(entries) = std::fs::read_dir(PathBuf::from(&jar_dir).join("pholix-jar"))
+                && let Some(entry) = entries
+                    .flatten()
+                    .find(|entry| entry.path().extension().is_some_and(|ext| ext == "jar"))
+                && let Ok(bytes) = std::fs::read(entry.path())
+                && let Err(error) = std::fs::write(target.join("shell-original.jar"), &bytes)
+            {
+                eprintln!("shell-capture: 导出壳 jar 失败：{error}");
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut best: Option<Vec<u8>> = None;
+            while std::time::Instant::now() < deadline {
+                match std::fs::read(&source) {
+                    // 写到一半也会被读到，所以只保留最完整（最长）的那一份。
+                    Ok(bytes) if bytes.len() > best.as_ref().map_or(0, Vec::len) => {
+                        best = Some(bytes);
+                    }
+                    Ok(_) => {}
+                    Err(_) if best.is_some() => break,
+                    Err(_) => {}
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if let Some(bytes) = best
+                && let Err(error) = std::fs::write(target.join("decrypted-config.jar"), &bytes)
+            {
+                eprintln!("shell-capture: 导出载荷失败：{error}");
+            }
+        });
+    if let Err(error) = spawned {
+        record(env, context, &format!("载荷捕获线程启动失败：{error}"));
+    }
 }
 
-/// 反射调 `Init.classLoader()`：静态方法用 `Method.invoke(null, …)`，不必把 `GlobalRef` 转 `JClass`。
-fn reflect_class_loader<'local>(
-    env: &mut JNIEnv<'local>,
-    init: &GlobalRef,
-) -> Option<JObject<'local>> {
-    let name = jstring(env, "classLoader").ok()?;
-    let types = env
-        .new_object_array(0, "java/lang/Class", JObject::null())
-        .ok()?;
-    let method = env
-        .call_method(
-            init,
-            "getMethod",
-            "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
-            &[JValue::Object(&name), JValue::Object(&types)],
-        )
-        .and_then(|value| value.l())
-        .ok()?;
-    let receiver = JObject::null();
-    let arguments = env
-        .new_object_array(0, "java/lang/Object", JObject::null())
-        .ok()?;
-    env.call_method(
-        &method,
-        "invoke",
-        "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-        &[JValue::Object(&receiver), JValue::Object(&arguments)],
-    )
-    .and_then(|value| value.l())
-    .ok()
-    .filter(|object| !object.is_null())
-}
-
-/// `obj.toString()`；失败返回 null 对象（调用方按需展示）。
-fn call_to_string<'local>(env: &mut JNIEnv<'local>, obj: &JObject<'local>) -> JObject<'local> {
-    env.call_method(obj, "toString", "()Ljava/lang/String;", &[])
-        .and_then(|value| value.l())
-        .unwrap_or_else(|_| {
-            let _ = env.exception_clear();
-            JObject::null()
-        })
-}
-
-/// `loader.getResource(name)` 的字符串形式；找不到就是 `null`。
-fn resource_url(env: &mut JNIEnv<'_>, loader: &JObject<'_>, name: &str) -> String {
-    let Ok(path) = jstring(env, name) else {
-        return "?".to_owned();
-    };
-    let url = env
-        .call_method(
-            loader,
-            "getResource",
-            "(Ljava/lang/String;)Ljava/net/URL;",
-            &[JValue::Object(&path)],
-        )
-        .and_then(|value| value.l())
-        .ok();
+/// 取出并清掉当前挂起的 Java 异常，解包成真正要报告的那个异常对象。
+fn pending_throwable<'local>(env: &mut JNIEnv<'local>) -> Option<JObject<'local>> {
+    let throwable = env.exception_occurred().ok()?;
+    if throwable.is_null() {
+        return None;
+    }
     let _ = env.exception_clear();
-    match url {
-        None => "null".to_owned(),
-        Some(url) => {
-            let text = call_to_string(env, &url);
-            text_of(env, &text).unwrap_or_else(|_| "?".to_owned())
-        }
-    }
-}
-
-/// 把加固壳解密出的 `config.jar` 复制到外部数据目录：debug 构建里能把载荷 dex 拿出来
-/// 静态列出它引用的全部宿主类，不用靠崩溃日志一个个试。
-fn export_decrypted(env: &mut JNIEnv<'_>, context: &GlobalRef) {
-    let Ok(cache) = code_cache_dir(env, context) else {
-        return;
-    };
-    let source = PathBuf::from(&cache).join("sharedb").join("config.jar");
-    // 壳没产出解密 dex 时 `Init.loader()` 依然返回带该路径的加载器，`getSpider` 于是恒为 null：
-    // 这一行把「路径在、文件不在」区分出来，省得猜。
-    let describe = |path: &PathBuf| {
-        path.metadata().map_or_else(
-            |error| format!("缺失（{error}）"),
-            |meta| format!("{} 字节", meta.len()),
-        )
-    };
-    let cached = PathBuf::from(cache_dir(env, context).unwrap_or_default())
-        .join("sharedb")
-        .join("config.jar");
-    record(
-        env,
-        context,
-        &format!(
-            "壳解密产物 codeCache={}，cache={}",
-            describe(&source),
-            describe(&cached)
-        ),
-    );
-    if !source.exists() {
-        return;
-    }
-    let Some(target) = external_dir(env, context) else {
-        return;
-    };
-    match std::fs::copy(&source, target.join("decrypted-config.jar")) {
-        Ok(bytes) => record(env, context, &format!("导出解密 dex：{bytes} 字节")),
-        Err(error) => record(env, context, &format!("导出解密 dex 失败：{error}")),
-    }
+    let throwable: JObject = throwable.into();
+    Some(invocation_cause(env, &throwable).unwrap_or(throwable))
 }
 
 /// 把一次加载失败追加到外部数据目录的 `pholix-jar.log`（只 debug 构建）。
@@ -1046,13 +888,7 @@ fn text_of(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Result<String, String>
 ///
 /// 先 `ExceptionClear` 再读对象：JNI 不允许在异常挂起时调用大多数函数。
 fn take_exception(env: &mut JNIEnv<'_>) -> Option<(String, String)> {
-    let throwable = env.exception_occurred().ok()?;
-    if throwable.is_null() {
-        return None;
-    }
-    let _ = env.exception_clear();
-    let throwable: JObject = throwable.into();
-    let throwable = invocation_cause(env, &throwable).unwrap_or(throwable);
+    let throwable = pending_throwable(env)?;
     let class = env
         .call_method(&throwable, "getClass", "()Ljava/lang/Class;", &[])
         .ok()?

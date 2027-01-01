@@ -148,7 +148,15 @@
     `DexClassLoader` 加载 jar、调用 jar 自带的 `Init.init(Context)`、反射调用 `Spider` 方法。
     加固 JAR（壳 dex 在 `Init.init` 里释放并加载自己的 `.so`、解密真实 dex，如饭太硬的
     `ftyguard_v8.so` + `.guard`）在这里可以运行；非 Android 平台跑不了的正是这一类。
-    真机验证待补：本轮开发机未连接 Android 设备，只完成了交叉编译。
+    壳解密出的 `code_cache/sharedb/config.jar` 在建好加载器后即被壳删除（dex 留在内存），
+    产物缺失不是故障。真机（Honor DIO-AN00，arm64 debug）已验证饭太硬站点首页出内容。
+    宿主必须提供载荷会调用的父类方法（`api/catvod-api.dex`：`init(Context)`/`client()`/
+    `safeDns()` 等，见 `api/README.md`），缺一个就是 `NoSuchMethodError`、站点 init 中断；
+    第三方库同样由宿主 dex 提供（`api/host-deps.dex`：okhttp/okio/gson/sardine-android/simple-xml）。
+    仍缺：载荷一处引用的 cronet okhttp transport 依赖运行时 Cronet 引擎，无法以 dex 补齐。
+    壳的 `Init.getSpider(name)` 在每个新附加的 JNI 线程上第一次调用必返回 null（真机实测：
+    不处理时所有 `XxxGuard` 桩都拿不到真实实例，冷启动整站 NPE），`art.rs` 在构造站点实例前
+    先用一个不存在的类名把它叫醒；壳的 native 内部为何如此未查明。
   - **非 Android 原生端**：明文 JAR 走纯 Rust 的 `dexvm`（`pholix-jar::dex`），宿主垫片与按 DEX
     引用表登记的兜底 stub 见 `host*.rs`/`auto_stubs.rs`；完整链路通过 129 个站点。
     加固 JAR 在加载前按 zip 条目（`assets/*.guard`、`assets/*.so`）识别，直接报
