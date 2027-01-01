@@ -150,7 +150,11 @@ pub(crate) mod imp {
         let context = env
             .new_global_ref(&context)
             .map_err(|error| format!("Android 上下文引用创建失败：{error}"))?;
-        Ok((*vm, context))
+        // SAFETY: 与 `create_vm` 同一来源——Rune 在 `JNI_OnLoad` 记下的进程级 `JavaVM*`，进程存活期间有效；
+        // `JavaVM` 没有 `Drop`，这里再包一层句柄交给调用方，不会重复销毁。
+        let vm = unsafe { JavaVM::from_raw(vm.get_java_vm_pointer()) }
+            .map_err(|error| error.to_string())?;
+        Ok((vm, context))
     }
 
     pub(crate) fn application<'local>(
