@@ -1,6 +1,6 @@
 # rune-android（vendored Kotlin 宿主补丁）
 
-上游 Rune 的 Android Kotlin 宿主（`crates/rune/android/src/main/java/dev/rune/`，pin `b07b195`）的
+上游 Rune 的 Android Kotlin 宿主（`crates/rune/android/src/main/java/dev/rune/`，pin `45c8ed1`）的
 最小补丁副本，只通过 `rune.toml` 的 `[android] rune_kotlin_dir` 覆盖编译，不修改 Rust 侧。
 
 ## 问题
@@ -20,7 +20,7 @@ Abort message: 'JNI DETECTED ERROR IN APPLICATION: non-zero capacity for nullptr
 `NewDirectByteBuffer(nullptr, 1)`，ART 直接 abort（不可捕获）。同一设备上 MediaCodec 路径使用
 Rune 的 `AImageReader(AIMAGE_FORMAT_PRIVATE)` + `AHardwareBuffer`（GPU 采样），已验证正常出画。
 
-## 改动（其余源码与上游 rev b07b195 一致）
+## 改动（其余源码与上游 rev 45c8ed1 一致）
 
 - `RuneMediaPlayer.kt`：两处 `RuneHlsEngine(...)` 构造传入 `wakeHandle`；companion 新增
   `createAhbSurface` / `acquireAhbFrame` / `flushAhbFrames` / `releaseAhbFrames` 四个 internal
