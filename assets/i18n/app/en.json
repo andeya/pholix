@@ -27,6 +27,7 @@
   "app.link_unsupported": "Unsupported link",
   "app.load_failed": "Failed to load",
   "app.loading": "Loading…",
+  "app.load_more": "Load more",
   "app.media_status": "Media state: {{state}}",
   "app.external_handoff": "Opened in an external app: {{url}}",
   "app.open_browser_failed": "Could not open the browser: {{error}}",

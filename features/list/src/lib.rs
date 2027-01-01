@@ -337,6 +337,17 @@ impl ListState {
                 None => footer,
             };
             body = body.child(footer);
+            // 内容不足一屏时哨兵永远不会进入视口，显式按钮保证「还有下一页」始终可达。
+            if !loading {
+                body = body.child(col().w_full().items_center().pt(4.0).child(
+                    pholix_ui::tap_button(
+                        pholix_ui::t!("app.load_more"),
+                        "list-more-button".to_owned(),
+                        theme,
+                        pholix_ui::Tap::ListMore,
+                    ),
+                ));
+            }
         }
         body
     }
@@ -434,6 +445,10 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.1, 0, "首屏离底部还远，不应触发加载");
         assert!(rt.find("list-more").is_some(), "未到末页时底部保留哨兵");
+        assert!(
+            rt.find("list-more-button").is_some(),
+            "还有下一页时底部给显式按钮，内容不足一屏也能取"
+        );
         rt.update(|_state: &mut State, tx: &mut Tx| {
             tx.scroll_to_y("page-scroll", 100000.0);
         });

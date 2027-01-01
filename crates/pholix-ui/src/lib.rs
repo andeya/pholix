@@ -1396,6 +1396,8 @@ pub enum Tap {
     HomeHistory(usize),
     /// 首页最近观看卡片上的播放角标：直接从上次进度续播。
     HomeHistoryResume(usize),
+    /// 列表/首页分类网格底部的「加载更多」按钮：内容不足一屏时也能往下取。
+    ListMore,
     /// 首页快捷导航（电视/大屏方向键条目）：搜索/直播/我的。
     HomeMenu(usize),
     /// 首页分类标签：0 推荐，其后依次是分类标签。

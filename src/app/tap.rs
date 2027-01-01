@@ -223,6 +223,7 @@ impl AppState {
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::List(index) => self.open_vod_at(index),
+            pholix_ui::Tap::ListMore => self.load_more(),
             _ => false,
         }
     }
@@ -245,6 +246,7 @@ impl AppState {
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::List(index) => self.open_vod_at(index),
+            pholix_ui::Tap::ListMore => self.load_more(),
             _ => false,
         }
     }

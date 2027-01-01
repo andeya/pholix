@@ -27,6 +27,7 @@
   "app.link_unsupported": "不支持的链接",
   "app.load_failed": "加载失败",
   "app.loading": "正在加载…",
+  "app.load_more": "加载更多",
   "app.media_status": "媒体状态：{{state}}",
   "app.external_handoff": "已交给外部应用打开：{{url}}",
   "app.open_browser_failed": "无法打开浏览器：{{error}}",

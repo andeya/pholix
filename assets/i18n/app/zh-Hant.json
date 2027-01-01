@@ -27,6 +27,7 @@
   "app.link_unsupported": "不支援的連結",
   "app.load_failed": "載入失敗",
   "app.loading": "正在載入…",
+  "app.load_more": "載入更多",
   "app.media_status": "媒體狀態：{{state}}",
   "app.external_handoff": "已交給外部應用開啟：{{url}}",
   "app.open_browser_failed": "無法開啟瀏覽器：{{error}}",

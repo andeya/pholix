@@ -73,7 +73,7 @@
 | P0-3 首页标题 = 片源名且可点击切源 | 完成 | `header_title_shows_the_active_source`、`tapping_the_page_title_opens_the_source_picker`；标签条末尾「按片源」胶囊已删除（重复入口） |
 | P1-4 继续观看卡点击反转 | 完成 | `home_history_card_opens_detail_while_badge_resumes`（卡进详情 / 角标续播）、`history_strip_renders_and_desktop_hides_the_tv_clock`（角标独立可点）；角标改为常显，不再依赖 hover 揭示 |
 | P1-5 分类页点分类的可见反馈 | 待做 | — |
-| P1-6 首页分类网格加载更多按钮 | 待做（`load_more` 已支持 home tab，缺按钮） | — |
+| P1-6 首页分类网格加载更多入口 | 完成 | 列表/首页分类底部新增显式「加载更多」（`list-more-button` → `Tap::ListMore` → `load_more()`），滚动哨兵保留；`scrolling_near_the_end_auto_loads_the_next_page` 覆盖 |
 | P2 全屏三件套 | 待做 | — |
 | P3-10 直播加载失败 | 待做 | — |
 | P3-11 网盘 WebView 直登 | 待做 | — |
