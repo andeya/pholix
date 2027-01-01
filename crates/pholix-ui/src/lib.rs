@@ -1670,6 +1670,9 @@ pub enum Tap {
     /// 直播源标题：点一次切到下一个配置源。
     LiveSource,
     Search(usize),
+    /// 历史页卡片：打开该作品的详情页。
+    HistoryDetail(usize),
+    /// 历史页卡片上的播放角标（以及 Enter）：直接从上次进度续播。
     History(usize),
     /// 历史页工具栏的「清空观看历史」图标按钮（需二次点击确认）。
     HistoryClear,

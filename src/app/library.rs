@@ -611,8 +611,7 @@ impl HistoryState {
                             selected == Some(position),
                             format!("history-{position}"),
                             theme,
-                            pholix_ui::Tap::History(position),
-                            // 历史页这一版卡片与角标同一动作：续播。首页卡片才区分「详情 / 续播」。
+                            pholix_ui::Tap::HistoryDetail(position),
                             pholix_ui::Tap::History(position),
                         )
                     })

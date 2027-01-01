@@ -10881,6 +10881,45 @@ fn home_history_card_opens_detail_while_badge_resumes() {
     assert_eq!(state.screen, Screen::Player);
 }
 
+/// 历史页与首页同一规则：点卡面进详情，点角标续播。
+#[test]
+fn history_card_opens_detail_while_badge_resumes() {
+    use pholix_store::model::HistoryRecord;
+    let first = site("a", "甲站");
+    let record = HistoryRecord {
+        key: "测试电影@@@0@@@0".to_owned(),
+        vod_name: Some("测试电影".to_owned()),
+        vod_id: Some("7".to_owned()),
+        site_key: Some("a".to_owned()),
+        episode_url: Some("https://example.com/1.m3u8".to_owned()),
+        create_time: i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0),
+        )
+        .unwrap_or(0),
+        ..HistoryRecord::default()
+    };
+    let seed = |record: HistoryRecord, first: &pholix_core::model::Site| AppState {
+        screen: Screen::History,
+        current_site: Some(first.clone()),
+        history_state: Some(HistoryState::new(vec![record], vec![first.clone()])),
+        ..AppState::with_home(HomeState::new(vec![first.clone()]))
+    };
+
+    let mut state = seed(record.clone(), &first);
+    state.apply_tap(pholix_ui::Tap::HistoryDetail(0));
+    assert_eq!(state.screen, Screen::Detail, "点历史卡面应进详情");
+
+    let mut state = seed(record, &first);
+    assert!(
+        state.apply_tap(pholix_ui::Tap::History(0)),
+        "点角标应直接续播"
+    );
+    assert_eq!(state.screen, Screen::Player);
+}
+
 /// 多片源分类页的标题要带当前片源名；否则分类名相同时，切源看起来毫无变化。
 #[test]
 fn browse_title_names_the_current_source() {
@@ -10905,7 +10944,10 @@ fn browse_title_names_the_current_source() {
     assert!(expected.contains("甲站"), "标题应带片源名：{expected}");
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    assert!(rt.find("page-title").is_some(), "页头标题应渲染");
+    assert!(
+        rt.find("page-title").is_some(),
+        "页头标题应渲染页头标题应渲染"
+    );
     assert!(rt.find("browse-sources").is_some(), "多片源保留切换条");
 }
 

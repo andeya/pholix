@@ -625,6 +625,12 @@ impl AppState {
         match tap {
             pholix_ui::Tap::HistoryClear => self.clear_library(),
             pholix_ui::Tap::HistoryDeleteAt(index) => self.delete_history_at(index),
+            pholix_ui::Tap::HistoryDetail(index) => {
+                self.history_state
+                    .as_mut()
+                    .is_some_and(|history| history.select(index))
+                    && self.open_history_detail()
+            }
             pholix_ui::Tap::History(index) => {
                 self.history_state
                     .as_mut()

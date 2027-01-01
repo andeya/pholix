@@ -1764,12 +1764,30 @@ impl AppState {
         self.set_request(catalog::detail(site, id, self.wake.0.clone()), retry)
     }
 
-    /// 首页「继续观看」卡片：进详情页；老记录缺站点/影片 id 时退回续播，不让点击落空。
+    /// 首页「继续观看」卡片：进详情页。
     pub(crate) fn open_home_history_detail(&mut self, index: usize) -> bool {
-        self.detail_autoplay = false;
         let Some(record) = self.home_history_records().into_iter().nth(index) else {
             return false;
         };
+        self.open_record_detail(record)
+    }
+
+    /// 历史页卡片：进详情页（与首页同一规则，选中的那条）。
+    pub(crate) fn open_history_detail(&mut self) -> bool {
+        let Some(record) = self
+            .history_state
+            .as_ref()
+            .and_then(HistoryState::selected)
+            .cloned()
+        else {
+            return false;
+        };
+        self.open_record_detail(record)
+    }
+
+    /// 一条历史记录进详情页；老记录缺站点/影片 id 时退回续播，不让点击落空。
+    fn open_record_detail(&mut self, record: pholix_store::model::HistoryRecord) -> bool {
+        self.detail_autoplay = false;
         match (record.site_key.as_deref(), record.vod_id.as_deref()) {
             (Some(site_key), Some(vod_id)) => self.open_detail_by_key(site_key, vod_id),
             _ => self.play_history_record(record),

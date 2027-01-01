@@ -73,6 +73,7 @@
 | P0-3 首页标题 = 片源名且可点击切源 | 完成 | `header_title_shows_the_active_source`、`tapping_the_page_title_opens_the_source_picker`；标签条末尾「按片源」胶囊已删除（重复入口） |
 | P1-4 继续观看卡点击反转 | 完成 | `home_history_card_opens_detail_while_badge_resumes`（卡进详情 / 角标续播）、`history_strip_renders_and_desktop_hides_the_tv_clock`（角标独立可点）；角标改为常显，不再依赖 hover 揭示 |
 | P1-5 分类页点分类的可见反馈 | 完成 | 标题改为 `BrowseState::title()`（多片源也带当前片源名）；`tapping_a_category_chip_opens_the_list` 证明点击确实进列表（此前「没作用」是分类名相同 + 标题无线索）；`browse_title_names_the_current_source` 锁住标题来源 |
+| P1-7 历史页卡面/角标规则统一 | 完成 | `history_card_opens_detail_while_badge_resumes`；`open_record_detail` 为首页与历史页共用入口 |
 | P1-6 首页分类网格加载更多入口 | 完成 | 列表/首页分类底部新增显式「加载更多」（`list-more-button` → `Tap::ListMore` → `load_more()`），滚动哨兵保留；`scrolling_near_the_end_auto_loads_the_next_page` 覆盖 |
 | P2 全屏三件套 | 待做 | — |
 | P3-10 直播加载失败 | 待做 | — |
@@ -91,7 +92,7 @@
 | --- | --- | --- | --- |
 | N1 | 首页搜索框滚出视口后 `search_hidden()` 不翻转，页头搜索快捷图标不出现 | 用户可见：滚走搜索框后少了入口 | `compact_home_search_shortcut_follows_the_search_box_visibility` 在 HEAD 上稳定失败；滚动坐标已确认变化（98 → -222），观察器未回调 |
 | N2 | `history_toolbar_sorts_groups_and_fuzzy_searches` 用挂钟月份假设「今天和昨天同月」 | 每月 1 日必失败，门禁噪音 | 本日（1 月 1 日）实跑失败 |
-| N3 | 历史页卡片与角标仍是同一动作（续播），首页是「卡面详情 / 角标续播」 | 同一视觉组件两套规则，长期会让人困惑 | 本轮为控制范围保留，需产品决策后统一 |
+| N3 | 历史页卡片与角标仍是同一动作（续播） | 已按你的决定统一：卡面进详情、角标续播，与首页同一规则 | `history_card_opens_detail_while_badge_resumes` |
 | N4 | 分类页标题的「实际渲染文本」自动化只能断言来源字符串 | 视觉层需真机截图确认 | 本机无文本查询 API，`a11y` 角色查询对纯文本不生效 |
 | N5 | 首页标题改成片源名后，无片源时回落「首页」 | 首屏空态用户仍认得出是首页，但需要在真机上确认观感 | 本轮实现 |
 
