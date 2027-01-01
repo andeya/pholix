@@ -75,7 +75,9 @@
 | P1-5 分类页点分类的可见反馈 | 完成 | 标题改为 `BrowseState::title()`（多片源也带当前片源名）；`tapping_a_category_chip_opens_the_list` 证明点击确实进列表（此前「没作用」是分类名相同 + 标题无线索）；`browse_title_names_the_current_source` 锁住标题来源 |
 | P1-7 历史页卡面/角标规则统一 | 完成 | `history_card_opens_detail_while_badge_resumes`；`open_record_detail` 为首页与历史页共用入口 |
 | P1-6 首页分类网格加载更多入口 | 完成 | 列表/首页分类底部新增显式「加载更多」（`list-more-button` → `Tap::ListMore` → `load_more()`），滚动哨兵保留；`scrolling_near_the_end_auto_loads_the_next_page` 覆盖 |
-| P2 全屏三件套 | 待做 | — |
+| P2-9 双击画面自动全屏 | 已存在 | `app::tests` 的「双击画面进入全屏」用例（`rt.pointer_down/up` 两次 → `player_fullscreen`） |
+| P2-7 全屏隐藏系统栏 | 已实现，待真机确认 | `pholix_platform::android::set_system_bars_hidden`：API 30+ 走 `WindowInsetsController.hide(systemBars|displayCutout)`，26–29 走 `setSystemUiVisibility`；Rune 宿主本身只做边到边布局，不隐藏系统栏（查 `RuneActivity.kt` 的 `configureEdgeToEdge` 确认） |
+| P2-8 退出全屏继续播放 | 待真机复现 | 代码里没有任何「退出全屏即暂停」的路径（`set_player_fullscreen` 只改状态与窗口）；需真机日志确认是否由 Android 侧行为引起 |
 | P3-10 直播加载失败 | 待做 | — |
 | P3-11 网盘 WebView 直登 | 待做 | — |
 | P3-12 DoH/DNS 文案 | 待做 | — |

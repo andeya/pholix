@@ -47,6 +47,47 @@ pub fn set_orientation(landscape: Option<bool>) -> Result<(), PlatformError> {
     }
 }
 
+/// 旧版（API < 30）沉浸式全屏的系统栏可见性标志。
+///
+/// 隐藏时用 `IMMERSIVE_STICKY | FULLSCREEN | HIDE_NAVIGATION`，并从屏幕边缘滑出；
+/// 恢复时只保留边到边布局标志，与 Rune 的 `configureEdgeToEdge` 保持一致。
+#[must_use]
+pub fn legacy_system_bar_flags(hidden: bool) -> i32 {
+    // android.view.View 的 SYSTEM_UI_FLAG_*：LAYOUT_STABLE=1、HIDE_NAVIGATION=2、
+    // FULLSCREEN=4、LAYOUT_HIDE_NAVIGATION=0x200、LAYOUT_FULLSCREEN=0x400、IMMERSIVE_STICKY=0x1000。
+    const LAYOUT_STABLE: i32 = 0x1;
+    const HIDE_NAVIGATION: i32 = 0x2;
+    const FULLSCREEN: i32 = 0x4;
+    const LAYOUT_HIDE_NAVIGATION: i32 = 0x200;
+    const LAYOUT_FULLSCREEN: i32 = 0x400;
+    const IMMERSIVE_STICKY: i32 = 0x1000;
+    let layout = LAYOUT_STABLE | LAYOUT_HIDE_NAVIGATION | LAYOUT_FULLSCREEN;
+    if hidden {
+        layout | HIDE_NAVIGATION | FULLSCREEN | IMMERSIVE_STICKY
+    } else {
+        layout
+    }
+}
+
+/// 进入/退出沉浸式全屏：隐藏或恢复状态栏与导航栏。
+///
+/// Rune 的 Android 宿主只做边到边布局与系统栏图标配色，不隐藏系统栏；播放器全屏必须自己调
+/// `WindowInsetsController`（API 30+）或 `View.setSystemUiVisibility`（API 26–29）。
+///
+/// # Errors
+/// 非 Android 目标、JNI 不可用或宿主 Activity 尚未就绪。
+pub fn set_system_bars_hidden(hidden: bool) -> Result<(), PlatformError> {
+    #[cfg(target_os = "android")]
+    {
+        imp::set_system_bars_hidden(hidden)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = hidden;
+        Err(PlatformError::new("当前平台不支持隐藏系统栏"))
+    }
+}
+
 /// 走 `PackageInstaller` 安装 `path` 指向的 APK（系统弹安装确认框）。
 ///
 /// # Errors
@@ -421,6 +462,19 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    /// 旧版沉浸式标志：进入全屏时隐藏系统栏并从边缘滑出，退出时恢复边到边布局。
+    #[test]
+    fn legacy_flags_hide_bars_and_restore_edge_to_edge() {
+        let hidden = legacy_system_bar_flags(true);
+        assert_eq!(hidden & 0x2, 0x2, "隐藏导航栏");
+        assert_eq!(hidden & 0x4, 0x4, "全屏");
+        assert_eq!(hidden & 0x1000, 0x1000, "沉浸式粘性");
+        let shown = legacy_system_bar_flags(false);
+        let layout = 0x1 | 0x200 | 0x400;
+        assert_eq!(shown, layout, "退出后只保留边到边布局");
+        assert_eq!(shown & (0x2 | 0x4 | 0x1000), 0, "退出后系统栏可见");
+    }
 
     #[test]
     fn rejects_empty_uri() {

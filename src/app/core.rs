@@ -41,6 +41,12 @@ impl AppState {
     pub(crate) fn set_player_fullscreen(&mut self, active: bool, tx: &mut Tx) {
         self.player_fullscreen = active;
         tx.set_full_screen(active);
+        // Rune 的 Android 宿主只做边到边布局，不隐藏系统栏；沉浸式要自己调系统 API。
+        // 系统栏属于体验层：失败不阻断进入全屏，但要留一条日志给真机排查。
+        #[cfg(target_os = "android")]
+        if let Err(error) = pholix_platform::android::set_system_bars_hidden(active) {
+            eprintln!("android system bars: {error}");
+        }
         if self.screen == Screen::Player {
             self.note_player_interaction();
         }
