@@ -608,7 +608,7 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         );
     }
     let mut body = col().key("browse").w_full().gap(16.0);
-    let title = if sites.len() > 1 {
+    if sites.len() > 1 {
         let mut chips = row().key("browse-sources").w_full().flex_wrap().gap(8.0);
         for (index, site) in sites.iter().enumerate() {
             let name = if site.name.trim().is_empty() {
@@ -644,10 +644,9 @@ fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
                 )
                 .child(chips),
         );
-        pholix_ui::t!("browse.title").to_owned()
-    } else {
-        state.browse.title()
-    };
+    }
+    // 标题一律带当前片源名：切源后分类名一模一样时，用户靠它看出切换生效。
+    let title = state.browse.title();
     if state.pending.is_some() {
         body = body.child(
             col()

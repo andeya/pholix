@@ -10881,6 +10881,7 @@ fn home_history_card_opens_detail_while_badge_resumes() {
     assert_eq!(state.screen, Screen::Player);
 }
 
+/// 多片源分类页的标题要带当前片源名；否则分类名相同时，切源看起来毫无变化。
 #[test]
 fn browse_without_sources_offers_manage_sources() {
     let mut state = AppState {
