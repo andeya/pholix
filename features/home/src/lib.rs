@@ -513,7 +513,7 @@ impl HomeState {
     /// 桌面/手机由侧栏或底部导航承载直播/我的，首页只呈现内容；
     /// 电视等无实体键盘的大屏没有可点的侧栏，顶部保留一排方向键可达的入口。
     ///
-    /// `site` 是当前片源名：页头标题显示它并承接切源入口（与 FongMi 同构），`None` 时回落「首页」。
+    /// `site` 是当前片源名：页头标题显示它并承接切源入口，`None` 时回落「首页」。
     #[must_use]
     pub fn view(
         &self,
@@ -875,7 +875,7 @@ pub fn summarize_reason(reason: &str) -> String {
     summary
 }
 
-/// 首页页头标题：有当前片源就用片源名（与 FongMi 同构，标题本身就是切源入口），否则回落「首页」。
+/// 首页页头标题：有当前片源就用片源名（标题本身就是切源入口），否则回落「首页」。
 #[must_use]
 pub fn header_title(site: Option<&str>) -> String {
     match site.map(str::trim).filter(|name| !name.is_empty()) {

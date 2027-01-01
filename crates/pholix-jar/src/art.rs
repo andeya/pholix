@@ -29,7 +29,7 @@ static RUNTIME: LazyLock<Mutex<Option<Arc<Runtime>>>> = LazyLock::new(|| Mutex::
 
 /// 宿主 API dex（`com.github.catvod.crawler.Spider` 等）的进程级加载器。
 ///
-/// TVBox/FongMi 由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器；
+/// CatVod 系客户端由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器；
 /// 我们不打包 Java 类，改为内嵌一份最小 API dex，用 `InMemoryDexClassLoader` 打开。
 static API_LOADER: LazyLock<Mutex<Option<GlobalRef>>> = LazyLock::new(|| Mutex::new(None));
 
@@ -222,24 +222,42 @@ fn start(
     class: &str,
     init: Option<&str>,
 ) -> Result<GlobalRef, String> {
-    let loader = loader(env, runtime, jar)?;
-    // 加固壳的解密 dex 由它的 `.so` 自己管：`Init.getSpider(类名)` 是它给出的取实例入口，
-    // 直接 `loadClass` 可能拿到一个还没填充的加载器。取不到再退回类加载。
-    let instance = match loader
-        .init
-        .as_ref()
-        .and_then(|init| spider_from_init(env, &runtime.context, init, class))
-    {
-        Some(instance) => instance,
-        // 加固壳的 JAR 里 `XxxGuard` 只是壳生成的桩：真类在壳解密出的 dex 里。
-        // 壳没给出实例时，直接实例化桩只会拿到字段为 null 的壳，`init` 必抛空指针；
-        // 与其用桩冒充站点（日志被 NPE 刷屏、站点看着像启动了却什么都取不到），不如照实报错。
-        None if loader.init.is_some() => {
-            return Err(format!(
-                "受加固壳保护：Init.getSpider 未返回 {class} 的实例（壳未就绪或该类不在解密 dex 里）"
-            ));
+    let handle = loader(env, runtime, jar)?;
+    match spawn(env, runtime, &handle, class, init) {
+        Ok(instance) => Ok(instance),
+        Err(first) => {
+            if handle.init.is_none() {
+                return Err(first);
+            }
+            // 加固壳的解密产物会坏在进程被杀、并发写 `.so` 之后：此时 `Init.getSpider` 恒为 null，
+            // 手动清应用数据能恢复。把这一步做成自愈：丢掉壳缓存与加载器，重建一次再试。
+            reset_shell(env, runtime, jar)?;
+            let loader = loader(env, runtime, jar)?;
+            spawn(env, runtime, &loader, class, init)
+                .map_err(|error| format!("{first}；重置加固壳缓存后重试：{error}"))
         }
-        None => instantiate_by_class(env, &loader, class)?,
+    }
+}
+
+/// 取一个插件实例：先按 JAR 自己的加载器实例化（壳的 Guard 构造器会自己向壳要实例），
+/// 失败再回落到壳的 `Init.getSpider` 入口；两者都不行才算这个站点起不来。
+fn spawn(
+    env: &mut JNIEnv<'_>,
+    runtime: &Runtime,
+    loader: &JarLoader,
+    class: &str,
+    init: Option<&str>,
+) -> Result<GlobalRef, String> {
+    let instance = match instantiate_by_class(env, loader, class) {
+        Ok(instance) => instance,
+        Err(error) => match loader
+            .init
+            .as_ref()
+            .and_then(|frame_init| spider_from_init(env, &runtime.context, frame_init, class))
+        {
+            Some(instance) => instance,
+            None => return Err(error),
+        },
     };
     let Some(extend) = init else {
         return Ok(instance);
@@ -248,7 +266,29 @@ fn start(
     Ok(instance)
 }
 
-/// 用 `classes` 加载站点类并构造实例；壳的加载器找不到时退回我们建的 `DexClassLoader`。
+/// 丢掉加固壳的解密产物与对应加载器，让下一次 `loader()` 重新走 `Init.init`。
+fn reset_shell(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<(), String> {
+    lock_loaders()?.remove(&digest_key(jar));
+    let cache = code_cache_dir(env, &runtime.context)?;
+    let sharedb = PathBuf::from(cache).join("sharedb");
+    match std::fs::remove_dir_all(&sharedb) {
+        Ok(()) => {
+            record(
+                env,
+                &runtime.context,
+                &format!("加固壳缓存已重置：{}", sharedb.display()),
+            );
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("加固壳缓存重置失败：{error}")),
+    }
+}
+
+/// 用 JAR 自己的 `DexClassLoader` 加载站点类并构造实例；那里找不到才用壳的解密加载器。
+///
+/// 这个顺序不是风格问题：加固壳的原生 `getSpider` 按类所属加载器找实例，
+/// 先用壳内部加载器解析类就永远拿不到实例（见 [`start`] 的注释）。
 fn instantiate_by_class(
     env: &mut JNIEnv<'_>,
     loader: &JarLoader,
@@ -257,7 +297,7 @@ fn instantiate_by_class(
     let class_name = jstring(env, class)?;
     let class = match env
         .call_method(
-            &loader.classes,
+            &loader.jar,
             "loadClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
             &[JValue::Object(&class_name)],
@@ -268,7 +308,7 @@ fn instantiate_by_class(
         Err(error) => {
             // 普通 JAR 的壳加载器与我们建的是同一个对象（两个全局引用的指针不同，只能按对象比）；
             // 同一个还找不到，就是真的找不到，不用再试一遍。
-            let same = match env.is_same_object(&loader.classes, &loader.jar) {
+            let same = match env.is_same_object(&loader.jar, &loader.classes) {
                 Ok(same) => same,
                 Err(_) => {
                     let _ = env.exception_clear();
@@ -280,7 +320,7 @@ fn instantiate_by_class(
             }
             let _ = env.exception_clear();
             env.call_method(
-                &loader.jar,
+                &loader.classes,
                 "loadClass",
                 "(Ljava/lang/String;)Ljava/lang/Class;",
                 &[JValue::Object(&class_name)],
@@ -432,20 +472,26 @@ fn debug_class(env: &mut JNIEnv<'_>, context: &GlobalRef, instance: &GlobalRef, 
     );
 }
 
-/// 取或建这个 JAR 的 `DexClassLoader`；首次加载时调用 jar 自带的 `Init.init(Context)`。
-fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<JarLoader>, String> {
-    // 内容哈希是缓存键：同一个 jar 的多个站点共用一个加载器，换 jar 也不复用旧文件。
+/// JAR 内容哈希（十六进制）：加载器与磁盘缓存的键。
+fn digest_key(jar: &[u8]) -> String {
     let digest = Sha256::digest(jar);
     let mut key = String::with_capacity(64);
     for byte in digest {
         let _ = std::fmt::Write::write_fmt(&mut key, format_args!("{byte:02x}"));
     }
+    key
+}
+
+/// 取或建这个 JAR 的 `DexClassLoader`；首次加载时调用 jar 自带的 `Init.init(Context)`。
+fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<JarLoader>, String> {
+    // 内容哈希是缓存键：同一个 jar 的多个站点共用一个加载器，换 jar 也不复用旧文件。
+    let key = digest_key(jar);
     if let Some(loader) = lock_loaders()?.get(&key) {
         return Ok(Arc::clone(loader));
     }
     // 加固壳 `DexNative.<clinit>` 会先删 `<cache>/.ftyfnw*`、再写自己的 `.so`、再 `System.load`。
     // 两个 jar 并发初始化就会互相删掉对方刚写出的 `.so`，表现为 `dlopen failed … not found`；
-    // 所以「建加载器 + Init.init」必须串行，这与 FongMi 逐把加锁加载 jar 的做法一致。
+    // 所以「建加载器 + Init.init」必须串行。
     let _serial = INIT_LOCK
         .lock()
         .map_err(|_| "JAR 初始化锁已损坏".to_owned())?;
@@ -456,7 +502,7 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Jar
     // 加固壳用 `getResourceAsStream("assets/…so")` 取自己的库：ART 的 `DexPathList` 会按
     // zip 条目命中（实测不需要把 assets 解出来并进 dexPath，那样反而污染壳的路径推断）。
     let dex_path = path.clone();
-    // 与 FongMi 对齐：优化目录、库搜索路径都取自 jar 所在目录。
+    // 优化目录、库搜索路径都取自 jar 所在目录：壳按这些路径写自己的库与 dex。
     let cache = PathBuf::from(&path)
         .parent()
         .and_then(|dir| dir.to_str())
@@ -617,7 +663,7 @@ fn store_jar(
 }
 
 fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String> {
-    // `getCacheDir` 是加固壳自己写 `.so` 与解密 dex 的目录；jar 放在这里与 FongMi 的 `Path.jar()` 一致。
+    // `getCacheDir` 是加固壳自己写 `.so` 与解密 dex 的目录，jar 也放在这里。
     let dir = match env.call_method(context, "getCacheDir", "()Ljava/io/File;", &[]) {
         Ok(dir) => dir.l().map_err(jni_error)?,
         Err(_) => {
@@ -658,14 +704,28 @@ fn export_decrypted(env: &mut JNIEnv<'_>, context: &GlobalRef) {
     let Ok(cache) = code_cache_dir(env, context) else {
         return;
     };
-    let source = PathBuf::from(cache).join("sharedb").join("config.jar");
+    let source = PathBuf::from(&cache).join("sharedb").join("config.jar");
+    // 壳没产出解密 dex 时 `Init.loader()` 依然返回带该路径的加载器，`getSpider` 于是恒为 null：
+    // 这一行把「路径在、文件不在」区分出来，省得猜。
+    let size = source.metadata().map_or_else(
+        |error| format!("缺失（{error}）"),
+        |meta| format!("{} 字节", meta.len()),
+    );
+    record(
+        env,
+        context,
+        &format!("壳解密产物 sharedb/config.jar：{size}"),
+    );
     if !source.exists() {
         return;
     }
     let Some(target) = external_dir(env, context) else {
         return;
     };
-    let _ = std::fs::copy(&source, target.join("decrypted-config.jar"));
+    match std::fs::copy(&source, target.join("decrypted-config.jar")) {
+        Ok(bytes) => record(env, context, &format!("导出解密 dex：{bytes} 字节")),
+        Err(error) => record(env, context, &format!("导出解密 dex 失败：{error}")),
+    }
 }
 
 /// 把一次加载失败追加到外部数据目录的 `pholix-jar.log`（只 debug 构建）。
