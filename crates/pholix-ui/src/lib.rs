@@ -569,7 +569,7 @@ pub fn tv_toolbar_titled(
             .min_w(0.0)
             .items_center()
             .gap(6.0)
-            .child(title_text.grow(0.0))
+            .child(title_text)
             .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
             .role("button")
             .on_press(theme.press(tap)),

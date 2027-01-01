@@ -622,7 +622,9 @@ impl HomeState {
                 ));
             } else if self.sites.is_empty() {
                 rows = rows.child(self.empty_view(theme, "home-empty", false));
-            } else if self.shelves.is_empty() && self.history.is_empty() {
+            } else if self.shelves.is_empty() {
+                // 有历史但推荐为空时也要给原因：否则整页只剩「继续观看」，用户看不到为什么没有内容。
+                // 历史区仍是可见入口，所以这里用只讲原因的紧凑块，不重复整页空态的主/次操作按钮。
                 rows = rows.child(self.empty_view(theme, "home-empty-feed", true));
             }
         }
@@ -694,11 +696,11 @@ impl HomeState {
             (
                 pholix_ui::t!("home.empty_feed_title"),
                 reason
-                    .map(str::to_owned)
+                    .map(summarize_reason)
                     .unwrap_or_else(|| pholix_ui::t!("home.empty_feed").to_owned()),
             )
         } else if let Some(reason) = reason {
-            (pholix_ui::t!("home.empty_title"), reason.to_owned())
+            (pholix_ui::t!("home.empty_title"), summarize_reason(reason))
         } else {
             (
                 pholix_ui::t!("home.empty_title"),
@@ -843,6 +845,34 @@ fn search_entry(theme: &pholix_ui::Theme) -> El {
                 ),
         )
         .on_press(theme.press(pholix_ui::Tap::OpenSearch))
+}
+
+/// 空态说明只留一条：多站点失败被 `" · "` 拼成一整段时，全贴进页面会把版面淹掉。
+///
+/// 一条错误照原样返回；多条时给首条（超长截断）加「共 N 条」，全量仍在插件日志里。
+#[must_use]
+pub fn summarize_reason(reason: &str) -> String {
+    const LIMIT: usize = 120;
+    const JOINER: &str = " · ";
+    let mut segments = reason.split(JOINER);
+    let first = segments.next().unwrap_or_default().trim();
+    let rest: Vec<&str> = segments
+        .filter(|segment| !segment.trim().is_empty())
+        .collect();
+    let mut summary = if first.chars().count() <= LIMIT {
+        first.to_owned()
+    } else {
+        let mut truncated: String = first.chars().take(LIMIT).collect();
+        truncated.push('…');
+        truncated
+    };
+    if !rest.is_empty() {
+        summary.push_str(&format!(
+            "（共 {} 条，详见插件日志）",
+            rest.len() + usize::from(!first.is_empty())
+        ));
+    }
+    summary
 }
 
 /// 首页页头标题：有当前片源就用片源名（与 FongMi 同构，标题本身就是切源入口），否则回落「首页」。
@@ -1256,6 +1286,66 @@ mod tests {
         assert!(rt.find("home-empty-feed-retry").is_some());
         rt.click("home-empty-feed-retry");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
+    }
+
+    #[test]
+    fn summarize_reason_keeps_one_error_and_counts_the_rest() {
+        assert_eq!(summarize_reason("解析失败"), "解析失败");
+        assert_eq!(summarize_reason("  解析失败  "), "解析失败");
+        let joined = format!(
+            "{}{JOINER}{}{JOINER}{}",
+            "A：Java 插件加载失败：受加固壳保护",
+            "B：Java 插件加载失败：受加固壳保护",
+            "C：Java 插件加载失败：受加固壳保护",
+            JOINER = " · "
+        );
+        let summary = summarize_reason(&joined);
+        assert!(
+            summary.starts_with("A：Java 插件加载失败"),
+            "只留首条：{summary}"
+        );
+        assert!(summary.contains("共 3 条"), "要说明还有多少条：{summary}");
+        assert!(
+            summary.chars().count() < joined.chars().count(),
+            "汇总必须比原始拼接短"
+        );
+    }
+
+    #[test]
+    fn summarize_reason_truncates_a_single_overlong_message() {
+        let long = "路".repeat(400);
+        let summary = summarize_reason(&long);
+        assert_eq!(summary.chars().count(), 121, "120 字 + 省略号");
+        assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn feed_empty_state_still_explains_itself_when_history_is_present() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_feed_loading(false);
+        home.set_config_error(Some("饭太硬：受加固壳保护".to_owned()));
+        home.set_history(vec![HistoryPreview {
+            name: "示例影片".to_owned(),
+            remark: "第2集 · 剩余 12 分钟".to_owned(),
+            progress: 0.35,
+        }]);
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("home-history-0").is_some(), "历史入口保留");
+        assert!(
+            rt.find("home-empty-feed").is_some(),
+            "推荐为空即使有历史也要给出原因"
+        );
+        let elements = rt.elements();
+        let texts: Vec<&str> = elements
+            .iter()
+            .filter_map(|element| element.text.as_deref())
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.contains("受加固壳保护")),
+            "空态说明要重复站点报错原文，实际：{texts:?}"
+        );
     }
 
     #[test]

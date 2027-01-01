@@ -231,6 +231,14 @@ fn start(
         .and_then(|init| spider_from_init(env, &runtime.context, init, class))
     {
         Some(instance) => instance,
+        // 加固壳的 JAR 里 `XxxGuard` 只是壳生成的桩：真类在壳解密出的 dex 里。
+        // 壳没给出实例时，直接实例化桩只会拿到字段为 null 的壳，`init` 必抛空指针；
+        // 与其用桩冒充站点（日志被 NPE 刷屏、站点看着像启动了却什么都取不到），不如照实报错。
+        None if loader.init.is_some() => {
+            return Err(format!(
+                "受加固壳保护：Init.getSpider 未返回 {class} 的实例（壳未就绪或该类不在解密 dex 里）"
+            ));
+        }
         None => instantiate_by_class(env, &loader, class)?,
     };
     let Some(extend) = init else {

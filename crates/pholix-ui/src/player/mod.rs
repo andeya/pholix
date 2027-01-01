@@ -86,6 +86,7 @@
 //!         subtitle_on: false, danmaku_on: false, has_episodes: true, has_lines: false,
 //!         has_prev: false, has_next: true, fullscreen: false, more_open: false,
 //!         skip_marks: Some(&marks),
+//!         chapters: &[],
 //!         compact: true, labels: &labels,
 //!     };
 //!     let top_labels = PlayerTopBarLabels {
