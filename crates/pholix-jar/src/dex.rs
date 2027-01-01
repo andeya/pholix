@@ -23,7 +23,7 @@ pub(super) fn run_dex(
     class: &str,
     init: Option<String>,
     jobs: Receiver<Job>,
-    ready: mpsc::SyncSender<Result<(), String>>,
+    ready: mpsc::Sender<Result<(), String>>,
 ) {
     // dexvm 不解析 DEX 注解：先在宿主侧扫出 `@SerializedName` 与字段泛型签名，供 Gson 反射使用。
     host::set_class_annotations(crate::annotations::class_annotations(jar));

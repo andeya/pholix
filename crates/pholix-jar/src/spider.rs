@@ -15,7 +15,7 @@ const SPIDER_PACKAGE: &str = "com.github.catvod.spider.";
 
 /// 工作线程入口：加载 JAR、创建实例，就绪后回 `ready`，再逐个处理 `Job`。
 pub(crate) type Worker =
-    fn(&[u8], &str, Option<String>, Receiver<Job>, mpsc::SyncSender<Result<(), String>>);
+    fn(&[u8], &str, Option<String>, Receiver<Job>, mpsc::Sender<Result<(), String>>);
 
 /// 当前平台的工作线程：Android 走 ART，其余原生端走 dexvm。
 #[cfg(not(target_os = "android"))]
@@ -71,7 +71,7 @@ impl JarSpider {
             return Err(SpiderError::new(reason));
         }
         let (sender, jobs) = mpsc::channel();
-        let (ready, started) = mpsc::sync_channel(1);
+        let (ready, started) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("pholix-jar".to_owned())
             .stack_size(4 * 1024 * 1024)
@@ -79,7 +79,17 @@ impl JarSpider {
                 let jar = jar.to_vec();
                 let class = class.clone();
                 let init = options.init.clone();
-                move || WORKER(&jar, &class, init, jobs, ready)
+                move || {
+                    // dexvm 在坏数据上会 panic：把 panic 变成可读错误，而不是让 `ready` 永远不来。
+                    let ready_backup = ready.clone();
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        WORKER(&jar, &class, init, jobs, ready)
+                    }));
+                    if outcome.is_err() {
+                        let _ = ready_backup
+                            .send(Err("Java 插件执行时崩溃（dexvm 内部错误）".to_owned()));
+                    }
+                }
             })
             .map_err(|error| SpiderError::new(format!("Java 工作线程启动失败：{error}")))?;
         match started.recv() {

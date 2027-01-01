@@ -29,7 +29,7 @@ struct Runtime {
 static RUNTIME: LazyLock<Mutex<Option<Arc<Runtime>>>> = LazyLock::new(|| Mutex::new(None));
 
 /// 已加载并初始化过的 JAR，按内容哈希复用（多站点常共用一个 jar）。
-static LOADERS: LazyLock<Mutex<HashMap<String, Arc<GlobalRef>>>> =
+static LOADERS: LazyLock<Mutex<HashMap<String, Arc<JarLoader>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// ART 运行时是否已注入。
@@ -62,9 +62,17 @@ fn runtime() -> Result<Arc<Runtime>, String> {
         .ok_or_else(|| "Android 运行时尚未注入".to_owned())
 }
 
-fn lock_loaders() -> Result<std::sync::MutexGuard<'static, HashMap<String, Arc<GlobalRef>>>, String>
+fn lock_loaders() -> Result<std::sync::MutexGuard<'static, HashMap<String, Arc<JarLoader>>>, String>
 {
     LOADERS.lock().map_err(|_| "JAR 加载器表已损坏".to_owned())
+}
+
+/// 一个 JAR 的类来源：`jar` 是我们建的 `DexClassLoader`（壳 dex 在这里）；
+/// `classes` 是真正出站点类的那一个——加固壳在 `Init.init` 里自己建 `Init$Loader`，
+/// 站点类只存在于它的解密 dex 里，必须经 `Init.getLoader()` 拿到的加载器去取。
+struct JarLoader {
+    jar: GlobalRef,
+    classes: GlobalRef,
 }
 
 /// 工作线程入口：与 [`crate::dex::run_dex`] 同一合同。
@@ -73,7 +81,7 @@ pub(crate) fn run_art(
     class: &str,
     init: Option<String>,
     jobs: Receiver<Job>,
-    ready: mpsc::SyncSender<Result<(), String>>,
+    ready: mpsc::Sender<Result<(), String>>,
 ) {
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -130,16 +138,36 @@ fn start(
 ) -> Result<GlobalRef, String> {
     let loader = loader(env, runtime, jar)?;
     let class_name = jstring(env, class)?;
-    let class = env
+    let class = match env
         .call_method(
-            &*loader,
+            &loader.classes,
             "loadClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
             &[JValue::Object(&class_name)],
         )
-        .map_err(jni_error)?
-        .l()
-        .map_err(jni_error)?;
+        .and_then(|value| value.l())
+    {
+        Ok(class) => class,
+        Err(error) => {
+            // 普通 JAR 的壳加载器与我们建的是同一个；不一样且没找到类时退回自己的 `DexClassLoader`。
+            let same = std::ptr::eq(
+                loader.classes.as_obj().as_raw(),
+                loader.jar.as_obj().as_raw(),
+            );
+            if same {
+                return Err(exception_or_jni(env, error, "Java 插件加载失败"));
+            }
+            let _ = env.exception_clear();
+            env.call_method(
+                &loader.jar,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )
+            .and_then(|value| value.l())
+            .map_err(|error| exception_or_jni(env, error, "Java 插件加载失败"))?
+        }
+    };
     let instance = env
         .call_method(&class, "newInstance", "()Ljava/lang/Object;", &[])
         .map_err(|error| exception_or_jni(env, error, "Java 插件构造失败"))?
@@ -188,7 +216,7 @@ fn init_instance(
 }
 
 /// 取或建这个 JAR 的 `DexClassLoader`；首次加载时调用 jar 自带的 `Init.init(Context)`。
-fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<GlobalRef>, String> {
+fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<JarLoader>, String> {
     let key = Sha256::digest(jar)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -226,14 +254,21 @@ fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<Glo
     let loader = env
         .new_global_ref(&loader)
         .map_err(|error| format!("Java 插件加载器引用创建失败：{error}"))?;
-    init_jar(env, &runtime.context, &loader)?;
-    let shared = Arc::new(loader);
+    let classes = init_jar(env, &runtime.context, &loader)?;
+    let shared = Arc::new(JarLoader {
+        classes,
+        jar: loader,
+    });
     lock_loaders()?.insert(key, Arc::clone(&shared));
     Ok(shared)
 }
 
 /// jar 自带的 `Init.init(Context)`：加固壳在这里加载 `.so`、解密真实 dex。没有 `Init` 类则跳过。
-fn init_jar(env: &mut JNIEnv<'_>, context: &GlobalRef, loader: &GlobalRef) -> Result<(), String> {
+fn init_jar(
+    env: &mut JNIEnv<'_>,
+    context: &GlobalRef,
+    loader: &GlobalRef,
+) -> Result<GlobalRef, String> {
     let init_name = jstring(env, "com.github.catvod.spider.Init")?;
     let init = match env.call_method(
         loader,
@@ -242,7 +277,7 @@ fn init_jar(env: &mut JNIEnv<'_>, context: &GlobalRef, loader: &GlobalRef) -> Re
         &[JValue::Object(&init_name)],
     ) {
         Ok(class) => class.l().map_err(jni_error)?,
-        Err(_) if is_missing_class(env) => return Ok(()),
+        Err(_) if is_missing_class(env) => return global(env, loader),
         Err(error) => return Err(exception_or_jni(env, error, "Java 插件加载失败")),
     };
     // 静态方法只能通过 `Class` 对象反射调用：`getMethod("init", Context.class).invoke(null, context)`。
@@ -274,7 +309,28 @@ fn init_jar(env: &mut JNIEnv<'_>, context: &GlobalRef, loader: &GlobalRef) -> Re
         &[JValue::Object(&receiver), JValue::Object(&arguments)],
     )
     .map_err(|error| exception_or_jni(env, error, "Java 插件初始化失败（Init.init）"))?;
-    Ok(())
+    // 加固壳在 `Init.init` 里建自己的 `Init$Loader`（override `loadClass`/`findClass` 取解密 dex）。
+    // 站点类只存在于解密 dex，必须走它；普通 JAR 没有 `getLoader` 时退回我们建的加载器。
+    let init_object: jni::objects::JObject<'_> = init;
+    let init_class = jni::objects::JClass::from(init_object);
+    let guard = env
+        .call_static_method(&init_class, "getLoader", "()Ljava/lang/ClassLoader;", &[])
+        .ok()
+        .and_then(|value| value.l().ok())
+        .filter(|object| !object.is_null());
+    let _ = env.exception_clear();
+    match guard {
+        Some(guard) => env
+            .new_global_ref(&guard)
+            .map_err(|error| format!("Java 插件类加载器引用创建失败：{error}")),
+        None => global(env, loader),
+    }
+}
+
+/// 给同一个对象再建一个全局引用（`GlobalRef` 不能 clone，`Arc` 之外需要独立持有时用它）。
+fn global<'local>(env: &mut JNIEnv<'local>, object: &GlobalRef) -> Result<GlobalRef, String> {
+    env.new_global_ref(object.as_obj())
+        .map_err(|error| format!("Java 引用创建失败：{error}"))
 }
 
 /// 把 JAR 写到 code cache 并设为只读：targetSdk 34+ 要求动态加载的 dex 文件不可写。
