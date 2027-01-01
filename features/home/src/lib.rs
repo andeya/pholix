@@ -683,7 +683,9 @@ impl HomeState {
         let (title, description): (&str, String) = if feed_empty {
             (
                 pholix_ui::t!("home.empty_feed_title"),
-                pholix_ui::t!("home.empty_feed").to_owned(),
+                reason
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| pholix_ui::t!("home.empty_feed").to_owned()),
             )
         } else if let Some(reason) = reason {
             (pholix_ui::t!("home.empty_title"), reason.to_owned())
@@ -1192,6 +1194,29 @@ mod tests {
         assert!(rt.find("home-empty-feed-retry").is_some());
         rt.click("home-empty-feed-retry");
         assert_eq!(rt.state.1.drain(), vec![pholix_ui::Tap::ReloadConfig]);
+    }
+
+    #[test]
+    fn feed_empty_state_shows_the_site_error_instead_of_generic_hint() {
+        let mut home = HomeState::new(vec![site("a", "A")]);
+        home.set_feed_loading(false);
+        home.set_config_error(Some(
+            "饭太硬：Java 插件加载失败：ClassNotFoundException".to_owned(),
+        ));
+        let state = (home, pholix_ui::Taps::new());
+        let mut rt = rune::Runtime::new(state, render, (960.0, 600.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let texts: Vec<&str> = elements
+            .iter()
+            .filter_map(|element| element.text.as_deref())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("ClassNotFoundException")),
+            "空态说明要带上站点报错，实际：{texts:?}"
+        );
     }
 
     #[test]

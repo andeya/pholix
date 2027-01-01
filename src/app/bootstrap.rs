@@ -592,6 +592,12 @@ impl AppState {
         };
         match rx.try_recv() {
             Ok(event) => {
+                // 一个货架都没出来、又确实有站点报错：把原因摆到空态说明里，别只留「检查网络」。
+                if event.shelves.is_empty() && !event.errors.is_empty() {
+                    self.home.set_config_error(Some(event.errors.join(" · ")));
+                } else if !event.shelves.is_empty() {
+                    self.home.set_config_error(None);
+                }
                 self.home_shelves = event.shelves;
                 self.home_categories = event.categories;
                 self.home.set_categories(

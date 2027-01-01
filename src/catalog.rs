@@ -171,6 +171,9 @@ pub const FEED_SITE_LIMIT: usize = 16;
 pub const FEED_SITE_WORKERS: usize = 4;
 /// 首页聚合：货架达到这个数量就不再等待其它站点。
 pub const FEED_SHELF_SUFFICIENT: usize = 3;
+
+/// 空态里最多列几条站点失败原因：放得下，又不至于把说明挤成报错墙。
+pub const FEED_ERROR_LIMIT: usize = 3;
 /// 首页聚合：货架数上限。
 pub const FEED_SHELF_LIMIT: usize = 3;
 /// 首页聚合：每个货架的影片数上限。
@@ -213,6 +216,8 @@ pub struct FeedCategory {
 pub struct FeedEvent {
     pub shelves: Vec<FeedShelf>,
     pub categories: Vec<FeedCategory>,
+    /// 取不到内容的站点与原因（最多 [`FEED_ERROR_LIMIT`] 条），全空时当空态说明。
+    pub errors: Vec<String>,
 }
 
 /// 首页内容流：并发取每个站点的首页与首分类，到达即合并上屏，总等待有上限。
@@ -229,7 +234,8 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
         std::thread::Builder::new()
             .name("pholix-feed".to_owned())
             .spawn(move || {
-                let (site_tx, site_rx) = mpsc::channel::<(Vec<FeedShelf>, Vec<FeedCategory>)>();
+                let (site_tx, site_rx) =
+                    mpsc::channel::<(Vec<FeedShelf>, Vec<FeedCategory>, Option<String>)>();
                 let workers = FEED_SITE_WORKERS.min(targets.len());
                 let queue = std::sync::Arc::new(std::sync::Mutex::new(targets));
                 let enough = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -246,12 +252,13 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                                 }
                                 let site = queue.lock().ok().and_then(|mut queue| queue.pop());
                                 let Some(site) = site else { break };
-                                let (shelves, categories) = guarded(
-                                    || (Vec::new(), Vec::new()),
+                                let (shelves, categories, error) = guarded(
+                                    || (Vec::new(), Vec::new(), None),
                                     || feed_shelves_for_site(&site),
                                 );
-                                if !shelves.is_empty() || !categories.is_empty() {
-                                    let _ = site_tx.send((shelves, categories));
+                                if error.is_some() || !shelves.is_empty() || !categories.is_empty()
+                                {
+                                    let _ = site_tx.send((shelves, categories, error));
                                 }
                             }
                         });
@@ -259,16 +266,23 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                 drop(site_tx);
                 let mut shelves: Vec<FeedShelf> = Vec::new();
                 let mut categories: Vec<FeedCategory> = Vec::new();
+                let mut errors: Vec<String> = Vec::new();
                 let deadline = std::time::Instant::now() + FEED_DEADLINE;
                 loop {
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     if remaining.is_zero() {
                         break;
                     }
-                    let Ok((incoming, incoming_categories)) = site_rx.recv_timeout(remaining)
+                    let Ok((incoming, incoming_categories, error)) =
+                        site_rx.recv_timeout(remaining)
                     else {
                         break;
                     };
+                    if let Some(error) = error
+                        && errors.len() < FEED_ERROR_LIMIT
+                    {
+                        errors.push(error);
+                    }
                     merge_feed_shelves(&mut shelves, incoming);
                     merge_feed_categories(&mut categories, incoming_categories);
                     let sufficient = shelves.len() >= FEED_SHELF_SUFFICIENT;
@@ -276,6 +290,7 @@ pub fn home_feed(sites: Vec<Site>, wake: Option<Waker>) -> Option<Receiver<FeedE
                         .send(FeedEvent {
                             shelves: shelves.clone(),
                             categories: categories.clone(),
+                            errors: errors.clone(),
                         })
                         .is_err()
                     {
@@ -344,10 +359,11 @@ fn feed_targets(sites: Vec<Site>) -> Vec<Site> {
 
 /// 单站点可提供的货架与分类标签：首页自带列表进「推荐」，再按常见分类取第一页。
 #[cfg(not(target_arch = "wasm32"))]
-fn feed_shelves_for_site(site: &Site) -> (Vec<FeedShelf>, Vec<FeedCategory>) {
+fn feed_shelves_for_site(site: &Site) -> (Vec<FeedShelf>, Vec<FeedCategory>, Option<String>) {
     let mut shelves = Vec::new();
-    let Ok(home) = fetch_home_page(site) else {
-        return (shelves, Vec::new());
+    let home = match fetch_home_page(site) {
+        Ok(home) => home,
+        Err(error) => return (shelves, Vec::new(), Some(error.to_string())),
     };
     let categories = site_feed_categories(site, &home.categories);
     if !home.list.is_empty() {
@@ -369,7 +385,7 @@ fn feed_shelves_for_site(site: &Site) -> (Vec<FeedShelf>, Vec<FeedCategory>) {
             });
         }
     }
-    (shelves, categories)
+    (shelves, categories, None)
 }
 
 /// 单站点进入首页分类标签的分类：可用且不重名，数量不设上限（标签条横向滚动）。

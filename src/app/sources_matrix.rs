@@ -1120,6 +1120,7 @@ fn ui_probe(source: &str, sites: &[Site]) -> UiReport {
     let event = last.unwrap_or_else(|| FeedEvent {
         shelves: Vec::new(),
         categories: Vec::new(),
+        errors: Vec::new(),
     });
     let names: Vec<String> = event
         .categories
