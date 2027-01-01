@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -172,12 +171,24 @@ pub(crate) fn run_art(
         }
     };
     let env = &mut *guard;
-    let instance = match start(env, &runtime, jar, class, init.as_deref()) {
-        Ok(instance) => {
+    // 加载与反射调用要建几十个局部引用（`Args`、类对象、字符串），放在一帧里随帧释放，
+    // 避免长驻工作线程的局部引用表一直增长（ART 到上限会抛 `Failed to allocate local reference`）。
+    let started: Result<Result<GlobalRef, String>, jni::errors::Error> = env
+        .with_local_frame(128, |env| {
+            Ok(start(env, &runtime, jar, class, init.as_deref()))
+        });
+    let instance = match started {
+        Ok(Ok(instance)) => {
             let _ = ready.send(Ok(()));
             instance
         }
-        Err(message) => {
+        Ok(Err(message)) => {
+            record(env, &runtime.context, &format!("start {class}: {message}"));
+            let _ = ready.send(Err(message));
+            return;
+        }
+        Err(error) => {
+            let message = format!("JNI 局部引用帧失败：{error}");
             record(env, &runtime.context, &format!("start {class}: {message}"));
             let _ = ready.send(Err(message));
             return;
@@ -247,11 +258,15 @@ fn instantiate_by_class(
     {
         Ok(class) => class,
         Err(error) => {
-            // 普通 JAR 的壳加载器与我们建的是同一个；不一样且没找到类时退回自己的 `DexClassLoader`。
-            let same = std::ptr::eq(
-                loader.classes.as_obj().as_raw(),
-                loader.jar.as_obj().as_raw(),
-            );
+            // 普通 JAR 的壳加载器与我们建的是同一个对象（两个全局引用的指针不同，只能按对象比）；
+            // 同一个还找不到，就是真的找不到，不用再试一遍。
+            let same = match env.is_same_object(&loader.classes, &loader.jar) {
+                Ok(same) => same,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    false
+                }
+            };
             if same {
                 return Err(exception_or_jni(env, error, "Java 插件加载失败"));
             }
@@ -379,10 +394,12 @@ fn init_instance(
 
 /// 取或建这个 JAR 的 `DexClassLoader`；首次加载时调用 jar 自带的 `Init.init(Context)`。
 fn loader(env: &mut JNIEnv<'_>, runtime: &Runtime, jar: &[u8]) -> Result<Arc<JarLoader>, String> {
-    let key = Sha256::digest(jar)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    // 内容哈希是缓存键：同一个 jar 的多个站点共用一个加载器，换 jar 也不复用旧文件。
+    let digest = Sha256::digest(jar);
+    let mut key = String::with_capacity(64);
+    for byte in digest {
+        let _ = std::fmt::Write::write_fmt(&mut key, format_args!("{byte:02x}"));
+    }
     if let Some(loader) = lock_loaders()?.get(&key) {
         return Ok(Arc::clone(loader));
     }
@@ -506,7 +523,7 @@ fn init_jar(
         if cfg!(debug_assertions) {
             let shown = source.as_ref().map_or_else(
                 || "null".to_owned(),
-                |object| format!("{}", text_of(env, object).unwrap_or("?".to_owned())),
+                |object| text_of(env, object).unwrap_or_else(|_| "?".to_owned()),
             );
             record(env, context, &format!("Init.{name}() = {shown}"));
         }
@@ -537,19 +554,22 @@ fn store_jar(
     jar: &[u8],
     key: &str,
 ) -> Result<String, String> {
-    let dir = PathBuf::from(format!("{}/pholix-jar", cache_dir(env, context)?));
+    let dir = PathBuf::from(cache_dir(env, context)?).join("pholix-jar");
     std::fs::create_dir_all(&dir).map_err(|error| format!("JAR 缓存目录创建失败：{error}"))?;
     let path = dir.join(format!("{key}.jar"));
-    if !path.exists() {
-        std::fs::write(&path, jar).map_err(|error| format!("JAR 缓存写入失败：{error}"))?;
+    // 只按长度判断复用：内容哈希相同、写坏过的话长度也对不上，会覆盖重写。
+    let complete = path
+        .metadata()
+        .is_ok_and(|meta| meta.len() == jar.len() as u64);
+    if !complete {
+        crate::spider::write_atomic(&path, jar)
+            .map_err(|error| format!("JAR 缓存写入失败：{error}"))?;
         let head = jar.get(..4).unwrap_or(jar);
         record(
             env,
             context,
             &format!("store {key}.jar {} bytes head {head:02x?}", jar.len()),
         );
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))
-            .map_err(|error| format!("JAR 缓存设为只读失败：{error}"))?;
     }
     path.to_str()
         .map(str::to_owned)
@@ -558,12 +578,17 @@ fn store_jar(
 
 fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String> {
     // `getCacheDir` 是加固壳自己写 `.so` 与解密 dex 的目录；jar 放在这里与 FongMi 的 `Path.jar()` 一致。
-    let dir = env
-        .call_method(context, "getCacheDir", "()Ljava/io/File;", &[])
-        .or_else(|_| env.call_method(context, "getFilesDir", "()Ljava/io/File;", &[]))
-        .map_err(jni_error)?
-        .l()
-        .map_err(jni_error)?;
+    let dir = match env.call_method(context, "getCacheDir", "()Ljava/io/File;", &[]) {
+        Ok(dir) => dir.l().map_err(jni_error)?,
+        Err(_) => {
+            // 挂起的异常必须先清掉，否则 `getFilesDir` 那次调用会带着异常执行。
+            let _ = env.exception_clear();
+            env.call_method(context, "getFilesDir", "()Ljava/io/File;", &[])
+                .map_err(jni_error)?
+                .l()
+                .map_err(jni_error)?
+        }
+    };
     let path = env
         .call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])
         .map_err(jni_error)?
