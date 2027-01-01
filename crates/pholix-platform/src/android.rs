@@ -352,6 +352,77 @@ pub(crate) mod imp {
         Ok(())
     }
 
+    /// API 30+ 走 `WindowInsetsController.hide(systemBars|displayCutout)`；
+    /// 旧版本走 `View.setSystemUiVisibility`（标志由 [`super::legacy_system_bar_flags`] 计算）。
+    pub(super) fn set_system_bars_hidden(hidden: bool) -> Result<(), PlatformError> {
+        let vm = vm().map_err(|error| error.to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|error| format!("JNI 附加失败：{error}"))?;
+        let result = apply_system_bars(&mut env, hidden);
+        if result.is_err() {
+            clear_java_exception(&mut env);
+        }
+        result.map_err(|error| PlatformError::new(format!("无法切换系统栏可见性：{error}")))
+    }
+
+    fn apply_system_bars(env: &mut JNIEnv<'_>, hidden: bool) -> Result<(), BridgeError> {
+        /// `WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`。
+        const TRANSIENT_BARS_BY_SWIPE: jint = 2;
+        let activity = activity(env)?;
+        let window = env
+            .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
+            .l()?;
+        let sdk = env
+            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .i()?;
+        if sdk >= 30 {
+            let controller = env
+                .call_method(
+                    &window,
+                    "getInsetsController",
+                    "()Landroid/view/WindowInsetsController;",
+                    &[],
+                )?
+                .l()?;
+            if controller.is_null() {
+                return Err(BridgeError::Message(
+                    "窗口还没有 InsetsController".to_owned(),
+                ));
+            }
+            let types = env.find_class("android/view/WindowInsets$Type")?;
+            let bars = env
+                .call_static_method(&types, "systemBars", "()I", &[])?
+                .i()?;
+            let cutout = env
+                .call_static_method(&types, "displayCutout", "()I", &[])?
+                .i()?;
+            let mask = bars | cutout;
+            let method = if hidden { "hide" } else { "show" };
+            env.call_method(&controller, method, "(I)V", &[JValue::Int(mask)])?;
+            if hidden {
+                env.call_method(
+                    &controller,
+                    "setSystemBarsBehavior",
+                    "(I)V",
+                    &[JValue::Int(TRANSIENT_BARS_BY_SWIPE)],
+                )?;
+            }
+            return Ok(());
+        }
+        let decor = env
+            .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
+            .l()?;
+        let flags = jint::from(super::legacy_system_bar_flags(hidden));
+        env.call_method(
+            &decor,
+            "setSystemUiVisibility",
+            "(I)V",
+            &[JValue::Int(flags)],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn install_package(path: &Path) -> Result<(), PlatformError> {
         let file = std::fs::File::open(path).map_err(|error| format!("读取安装包失败：{error}"))?;
         let vm = vm().map_err(|error| error.to_string())?;
