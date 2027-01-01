@@ -481,6 +481,26 @@ fn app_shell(state: &AppState, theme: &pholix_ui::Theme, content: El) -> El {
     if !shell_visible(state) {
         return content;
     }
+    if let Some(sheet) = state.home_sheet.as_ref() {
+        let sheet = sheet.view(
+            state.home.sites(),
+            state.home_site.as_ref(),
+            state
+                .scoped_category()
+                .map_or(&[], |category| category.filters.as_slice()),
+            theme,
+        );
+        return col()
+            .key("app-shell")
+            .w_full()
+            .h_full()
+            .child(app_shell_content(state, theme, content))
+            .child(sheet);
+    }
+    app_shell_content(state, theme, content)
+}
+
+fn app_shell_content(state: &AppState, theme: &pholix_ui::Theme, content: El) -> El {
     let active = nav_active(state.screen);
     // Android 电视/大屏：没有指针，侧栏点不到；首页提供方向键可达的顶层入口。
     if pholix_ui::responsive::uses_leanback_nav() {

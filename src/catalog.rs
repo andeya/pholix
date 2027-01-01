@@ -3259,6 +3259,100 @@ mod tests {
 
     use super::*;
 
+    /// 一个筛选条件：`init` 是站点给的默认值，`values` 是 `(显示名, 值)` 列表。
+    fn filter_with(key: &str, init: &str, values: &[(&str, &str)]) -> pholix_core::model::Filter {
+        pholix_core::model::Filter {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            init: init.to_owned(),
+            value: values
+                .iter()
+                .map(|(name, value)| pholix_core::model::FilterValue {
+                    n: (*name).to_owned(),
+                    v: (*value).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn category_with_filters(
+        filters: Vec<pholix_core::model::Filter>,
+    ) -> pholix_core::model::Category {
+        pholix_core::model::Category {
+            type_id: "1".to_owned(),
+            type_name: "电影".to_owned(),
+            filters,
+            ..pholix_core::model::Category::default()
+        }
+    }
+
+    /// 默认筛选：条件里有「全部」（空值）就不发这个键，站点用 `init` 指定了默认值才发；
+    /// 既没有「全部」也没有 `init` 的条件取第一个值。否则首页货架的「电影」只会有第一种类型的片。
+    #[test]
+    fn category_extend_defaults_to_all_unless_the_site_says_otherwise() {
+        let category = category_with_filters(vec![
+            filter_with(
+                "class",
+                "",
+                &[("全部", ""), ("喜剧", "喜剧"), ("动作", "动作")],
+            ),
+            filter_with(
+                "area",
+                "香港",
+                &[("全部", ""), ("大陆", "大陆"), ("香港", "香港")],
+            ),
+            filter_with("year", "", &[("2024", "2024"), ("2023", "2023")]),
+        ]);
+        let extend = category_extend(&category);
+        assert!(
+            !extend.contains_key("class"),
+            "有「全部」的条件默认不发键：{extend:?}"
+        );
+        assert_eq!(
+            extend.get("area").map(String::as_str),
+            Some("香港"),
+            "站点用 init 指定的默认值照发"
+        );
+        assert_eq!(
+            extend.get("year").map(String::as_str),
+            Some("2024"),
+            "没有「全部」也没有 init 时取第一个值"
+        );
+    }
+
+    /// 用户选过的条件用选中的值；选「全部」就不发键，哪怕站点有 init；没记录的新条件按默认。
+    #[test]
+    fn chosen_filters_override_defaults_and_all_means_omit() {
+        let category = category_with_filters(vec![
+            filter_with(
+                "class",
+                "",
+                &[("全部", ""), ("喜剧", "喜剧"), ("动作", "动作")],
+            ),
+            filter_with(
+                "area",
+                "香港",
+                &[("全部", ""), ("大陆", "大陆"), ("香港", "香港")],
+            ),
+            filter_with("year", "", &[("2024", "2024"), ("2023", "2023")]),
+        ]);
+        let extend = category_extend_with(&category, &[Some(1), None]);
+        assert_eq!(extend.get("class").map(String::as_str), Some("动作"));
+        assert!(!extend.contains_key("area"), "选「全部」不发键：{extend:?}");
+        assert_eq!(
+            extend.get("year").map(String::as_str),
+            Some("2024"),
+            "没记录的条件按默认"
+        );
+        // 选中的下标越界（站点换了取值列表）时回落到默认，不发一个不存在的值。
+        let extend = category_extend_with(&category, &[Some(9), None, None]);
+        assert!(
+            !extend.contains_key("class"),
+            "越界的选择不发键：{extend:?}"
+        );
+        assert!(!extend.contains_key("year"), "选「全部」不发键：{extend:?}");
+    }
+
     const PLUGIN: &str = r#"
         function homeContent(filter) {
             return { class: [{ type_id: "js", type_name: "JS电影" }], list: [{ vod_id: "200", vod_name: "JS首页" }] };

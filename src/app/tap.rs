@@ -54,31 +54,19 @@ impl AppState {
             _ => self.activate_modal(),
         }
     }
-    pub(crate) fn activate_browse(&mut self) -> bool {
-        match self.screen {
-            Screen::Home => {
-                if let Some(index) = self.home_menu {
-                    return self.open_home_menu(index);
-                }
-                if self.home.tab_focus() {
-                    return self.home_tab_activate();
-                }
-                if self.home.active_tab() > 0 {
-                    return self.open_selected_vod();
-                }
-                match self.home.selected_poster() {
-                    Some(index) => self.home.select(index) && self.open_home_poster(index),
-                    None => false,
-                }
-            }
-            Screen::Browse => {
-                if self.browse_site_cursor.is_some() {
-                    return self.activate_browse_site();
-                }
-                self.selected_category();
-                self.open_selected_category()
-            }
-            _ => self.open_selected_vod(),
+    pub(crate) fn activate_home(&mut self) -> bool {
+        // 浮层开着时确认键归浮层：范围抽屉选光标所在的行，筛选抽屉等于「确定」。
+        match self.home_sheet.as_ref() {
+            // 光标没落下就确认：只是收起抽屉，范围不变。
+            Some(HomeSheet::Scope { cursor: None }) => self.close_home_sheet(),
+            Some(HomeSheet::Scope {
+                cursor: Some(index),
+            }) => self.select_home_scope(*index),
+            Some(HomeSheet::Filters { .. }) => self.apply_home_filters(),
+            None => match self.home_menu {
+                Some(index) => self.open_home_menu(index),
+                None => self.activate_home_content(),
+            },
         }
     }
     /// 首页内容区的确认：标签条上收起焦点（「筛选」则打开抽屉），分类网格打开选中的片，推荐打开选中的海报。

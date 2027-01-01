@@ -1146,6 +1146,77 @@ fn demo_player_detail(s: &mut AppState) {
 }
 
 /// 长剧集 + 多来源线路详情页：验证线路下拉（收起/展开）与剧集/范围表格。
+/// 首页范围抽屉 / 筛选抽屉的演示状态：选了「示例站点甲」，停在带两组筛选条件的「电影」标签上。
+fn demo_home_filters(s: &mut AppState) {
+    use pholix_core::model::{Category, Filter, FilterValue};
+    let sites = vec![
+        Site {
+            key: "a".to_owned(),
+            name: "示例站点甲".to_owned(),
+            kind: Some(3),
+            ..Site::default()
+        },
+        Site {
+            key: "b".to_owned(),
+            name: "示例站点乙".to_owned(),
+            kind: Some(1),
+            ..Site::default()
+        },
+    ];
+    s.home.set_sites(sites.clone());
+    s.home_site = Some(sites[0].clone());
+    let filter = |key: &str, values: &[&str]| Filter {
+        key: key.to_owned(),
+        name: key.to_owned(),
+        init: String::new(),
+        value: std::iter::once(FilterValue {
+            n: "全部".to_owned(),
+            v: String::new(),
+        })
+        .chain(values.iter().map(|value| FilterValue {
+            n: (*value).to_owned(),
+            v: (*value).to_owned(),
+        }))
+        .collect(),
+    };
+    let movie = Category {
+        type_id: "1".to_owned(),
+        type_name: "电影".to_owned(),
+        filters: vec![
+            filter("地区", &["大陆", "香港", "美国"]),
+            filter("类型", &["动作", "喜剧", "科幻"]),
+        ],
+        ..Category::default()
+    };
+    s.home_categories = vec![
+        catalog::FeedCategory {
+            name: "电影".to_owned(),
+            sources: vec![catalog::FeedCategorySource {
+                site: sites[0].clone(),
+                category: movie,
+            }],
+        },
+        catalog::FeedCategory {
+            name: "剧集".to_owned(),
+            sources: vec![catalog::FeedCategorySource {
+                site: sites[0].clone(),
+                category: Category {
+                    type_id: "2".to_owned(),
+                    type_name: "剧集".to_owned(),
+                    ..Category::default()
+                },
+            }],
+        },
+    ];
+    s.home
+        .set_categories(["电影", "剧集"].map(String::from).to_vec());
+    let _ = s.home.set_active_tab(1);
+    s.sync_home_filters();
+    s.home.freeze_clock();
+    s.depot = None;
+    s.screen = Screen::Home;
+}
+
 fn demo_long_detail(s: &mut AppState, open_lines: bool) {
     let episodes: Vec<String> = (1..=670)
         .map(|index| format!("第{index}集$https://example.com/{index}.m3u8"))

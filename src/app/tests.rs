@@ -2465,6 +2465,90 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
 
 /// 首页范围抽屉：左右键不碰背后的标签条；光标从当前范围起算，上下移动后再确认才换范围。
 #[test]
+fn scope_sheet_keeps_the_tabs_and_moves_its_own_cursor() {
+    let mut state = AppState::with_home(HomeState::new(vec![
+        site("a", "甲站"),
+        site("b", "乙站"),
+        site("c", "丙站"),
+    ]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
+    assert!(state.open_home_scope());
+    assert_eq!(state.home_sheet, Some(HomeSheet::Scope { cursor: None }));
+    assert!(!state.home_left(), "范围抽屉开着时左键不切标签");
+    assert!(!state.home_right(), "范围抽屉开着时右键不切标签");
+    assert_eq!(state.home.active_tab(), 1);
+    assert!(state.back(), "返回先收起抽屉");
+    assert!(state.home_sheet.is_none());
+    assert_eq!(state.home.active_tab(), 1, "收起抽屉不改标签");
+
+    // 光标从当前范围（「全部」）起算：下两格是「乙站」，确认后范围换成它。
+    assert!(state.open_home_scope());
+    assert!(state.home_down());
+    assert!(state.home_down());
+    assert_eq!(state.home_sheet, Some(HomeSheet::Scope { cursor: Some(2) }));
+    assert!(state.home_down(), "再往下一格是「丙站」");
+    assert!(!state.home_down(), "最后一格再往下不动");
+    assert_eq!(state.home_sheet, Some(HomeSheet::Scope { cursor: Some(3) }));
+    assert!(state.home_up());
+    assert!(state.activate());
+    assert!(state.home_sheet.is_none());
+    assert_eq!(
+        state.home_site.as_ref().map(|site| site.name.as_str()),
+        Some("乙站")
+    );
+
+    // 没移动过光标就确认：只是收起抽屉，范围不变。
+    assert!(state.open_home_scope());
+    assert!(state.activate());
+    assert!(state.home_sheet.is_none());
+    assert_eq!(
+        state.home_site.as_ref().map(|site| site.name.as_str()),
+        Some("乙站")
+    );
+}
+
+/// 筛选抽屉开着时当前分类没了筛选条件（站点换了取值列表）：抽屉自己收起，不留一张空表。
+#[test]
+fn filter_sheet_closes_when_the_category_loses_its_filters() {
+    use pholix_core::model::{Category, Filter, FilterValue};
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+    state.home_site = Some(site.clone());
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
+    let with_filters = Category {
+        type_id: "1".to_owned(),
+        type_name: "电影".to_owned(),
+        filters: vec![Filter {
+            key: "class".to_owned(),
+            name: "类型".to_owned(),
+            value: vec![FilterValue {
+                n: "喜剧".to_owned(),
+                v: "喜剧".to_owned(),
+            }],
+            ..Filter::default()
+        }],
+        ..Category::default()
+    };
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![catalog::FeedCategorySource {
+            site,
+            category: with_filters,
+        }],
+    }];
+    state.sync_home_filters();
+    assert!(state.open_home_filters());
+    assert!(matches!(state.home_sheet, Some(HomeSheet::Filters { .. })));
+    // 站点重新下发分类，筛选条件没了。
+    state.home_categories[0].sources[0].category.filters.clear();
+    state.sync_home_filters();
+    assert!(state.home_sheet.is_none(), "没有筛选条件时抽屉收起");
+    assert!(!state.open_home_filters(), "没有筛选条件时打不开抽屉");
+}
+
+#[test]
 fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
     use pholix_core::model::{Category, Vod};
     let site = site("a", "甲站");
@@ -3276,9 +3360,8 @@ fn card_play_icon_opens_detail_and_autoplays() {
     assert!(state.back());
     assert_eq!(state.screen, Screen::Detail);
     assert!(state.back());
-    assert_eq!(state.screen, Screen::List, "返回按原路回列表");
+    assert_eq!(state.screen, Screen::Home, "返回按原路回首页分类");
 }
-
 #[test]
 fn favorite_live_channel_plays_back_to_favorites() {
     use pholix_live::model::{Channel, Group, Live};
@@ -3345,7 +3428,30 @@ fn sources_page_lists_toggles_and_records_health() {
 
     state.screen = Screen::Home;
     state.current_site = Some(first);
-    assert!(state.apply_loaded(Loaded::Page(Box::default())));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
+    state.category_feed = Some(catalog::CategoryFeed::new(vec![
+        catalog::CategorySource::from_category(
+            state.current_site.clone().expect("当前站点"),
+            &pholix_core::model::Category {
+                type_id: "1".to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+        ),
+    ]));
+    assert!(state.apply_loaded(Loaded::CategoryPages(Vec::new())));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
+    state.category_feed = Some(catalog::CategoryFeed::new(vec![
+        catalog::CategorySource::from_category(
+            state.current_site.clone().expect("当前站点"),
+            &pholix_core::model::Category {
+                type_id: "1".to_owned(),
+                ..pholix_core::model::Category::default()
+            },
+        ),
+    ]));
+    assert!(state.apply_loaded(Loaded::CategoryPages(Vec::new())));
     assert_eq!(state.settings.settings().site_health.get("a"), Some(&true));
     state.screen = Screen::Home;
     assert!(state.apply_loaded(Loaded::Failed("网络失败".to_owned())));
@@ -8377,7 +8483,13 @@ fn scrolling_list_to_bottom_auto_loads_the_next_page() {
         pagecount: Some(2),
         ..VodResult::default()
     };
-    assert!(state.apply_loaded(Loaded::Page(Box::new(first))));
+    assert!(
+        state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+            index: 0,
+            page: 1,
+            result: Ok(first),
+        }]))
+    );
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
     assert!(rt.state.pending.is_none(), "首屏不自动翻页");
@@ -8407,7 +8519,13 @@ fn scrolling_list_to_bottom_auto_loads_the_next_page() {
         ..VodResult::default()
     };
     rt.update(|state: &mut AppState, _tx| {
-        assert!(state.apply_loaded(Loaded::Page(Box::new(second))));
+        assert!(
+            state.apply_loaded(Loaded::CategoryPages(vec![catalog::CategoryPage {
+                index: 0,
+                page: 2,
+                result: Ok(second),
+            }]))
+        );
     });
     rt.frame(0.2);
     assert_eq!(
@@ -10374,7 +10492,11 @@ fn fixture_site_end_to_end() {
     rt.click("source-open-0");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
+    assert_eq!(
+        rt.state.screen,
+        Screen::Home,
+        "点击站点后留在首页，范围换成它点击站点后留在首页，范围换成它"
+    );
     assert!(settle(&mut rt, "XML 站首页"), "XML 站首页应加载完成");
     assert!(site.requested("/xml/api"), "XML 站首页请求应到达语料站点");
     assert!(rt.find("home-tab-1").is_some(), "首页标签条应渲染语料分类");
@@ -10384,7 +10506,10 @@ fn fixture_site_end_to_end() {
     rt.frame(0.2);
     assert!(rt.state.home.active_tab() > 0, "点分类标签切到该分类");
     assert!(settle(&mut rt, "XML 站列表"), "XML 站列表应加载完成");
-    assert!(rt.find("vod-0").is_some(), "列表页应渲染语料影片");
+    assert!(
+        rt.find("vod-0").is_some(),
+        "分类网格应渲染语料影片分类网格应渲染语料影片"
+    );
 
     click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);

@@ -107,6 +107,52 @@ pub fn sheet_body(key: &str, gap: f32) -> El {
         .scroll(ScrollSpec::default())
 }
 
+/// 带标题的浮层骨架：标题、右上角关闭、可选的头部附加动作、可滚动正文。
+/// 首页的范围/筛选抽屉与播放器的各个面板共用，标题、关闭按钮与标题 key 都按 `key` 派生
+/// （`{key}-title`、`{key}-close`），无障碍审计与测试按这两个 key 定位。
+#[must_use]
+pub fn titled_sheet(
+    key: &str,
+    title: &str,
+    close: Tap,
+    trailing: Option<El>,
+    body: El,
+    theme: &Theme,
+) -> El {
+    let pal = theme.tv();
+    let header = sheet_header(
+        key,
+        &format!("{key}-title"),
+        title,
+        sheet_close(
+            crate::t!("app.close"),
+            &format!("{key}-close"),
+            theme,
+            close,
+        ),
+        trailing,
+        pal,
+    );
+    sheet(key, header, body, theme)
+}
+
+/// 键盘焦点框：把一行或一组内容包起来，聚焦时描边；内边距固定，焦点移动时布局不跳。
+#[must_use]
+pub fn focus_ring(key: &str, focused: bool, content: El, pal: tv::Palette) -> El {
+    let ring = el()
+        .key(key.to_owned())
+        .w_full()
+        .px(10.0)
+        .py(10.0)
+        .radius(tv::RADIUS_CARD);
+    if focused {
+        ring.border(tv::FOCUS_STROKE, pal.stroke_focus)
+            .child(content)
+    } else {
+        ring.child(content)
+    }
+}
+
 /// 浮层选项行：左侧固定宽标签 + 右侧可换行选项。
 #[must_use]
 pub fn sheet_option_row(key: &str, label: &str, options: El, pal: tv::Palette) -> El {

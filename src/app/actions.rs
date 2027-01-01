@@ -369,18 +369,45 @@ impl AppState {
         self.sync_home_filters();
         true
     }
-    /// 请求某个片源的分类页；在途期间由分类页显示加载态。
-    ///
-    /// 换片源会让首页那次聚合的货架与分类标签全部过时，所以同一次操作里一并作废并重拉，
-    /// 否则用户选完片源返回首页，看到的仍是旧片源的内容。
-    fn open_browse_site(&mut self, site: Site) -> bool {
-        self.cancel_request();
-        self.error = None;
-        self.current_site = Some(site.clone());
-        self.start_home_feed();
-        self.browse = BrowseState::default();
-        let retry = RetryAction::Home(site.clone());
-        self.set_request(catalog::home(site, self.wake.0.clone()), retry);
+    /// 打开范围抽屉；光标还没落下，按方向键时从当前范围起算。
+    pub(crate) fn open_home_scope(&mut self) -> bool {
+        self.home_sheet = Some(HomeSheet::Scope { cursor: None });
+        true
+    }
+    /// 当前范围在范围抽屉里的行号：`0` 是「全部」，之后按片源顺序。
+    pub(crate) fn scope_row(&self) -> usize {
+        self.home_site
+            .as_ref()
+            .and_then(|current| {
+                self.home
+                    .sites()
+                    .iter()
+                    .position(|site| site.key == current.key)
+            })
+            .map_or(0, |position| position + 1)
+    }
+    /// 范围抽屉里上下移动；没移动过时从当前范围起算；到头返回 `false`。
+    pub(crate) fn move_home_scope(&mut self, forward: bool) -> bool {
+        if !matches!(self.home_sheet, Some(HomeSheet::Scope { .. })) {
+            return false;
+        }
+        let current = self.scope_row();
+        let Some(HomeSheet::Scope { cursor }) = self.home_sheet.as_mut() else {
+            return false;
+        };
+        let from = cursor.unwrap_or(current);
+        let next = match (forward, from.checked_sub(1)) {
+            (true, _) => Some(from + 1),
+            (false, Some(previous)) => Some(previous),
+            (false, None) => None,
+        };
+        let Some(next) = next.filter(|next| *next <= self.home.sites().len()) else {
+            return false;
+        };
+        if *cursor == Some(next) {
+            return false;
+        }
+        *cursor = Some(next);
         true
     }
     /// 范围抽屉里选第 `index` 行：`0` 是「全部」，之后按片源顺序。
@@ -391,11 +418,47 @@ impl AppState {
         let Some(site) = self.home.sites().get(index - 1).cloned() else {
             return false;
         };
-        if self
-            .current_site
-            .as_ref()
-            .is_some_and(|current| current.key == site.key)
-        {
+        self.set_home_scope(Some(site))
+    }
+    /// 当前分类标签里属于首页范围片源的那个来源分类；范围是「全部」或停在推荐时为 `None`。
+    /// 筛选只对单个片源有意义：聚合分类里各站的筛选条件互不相同，没法一起选。
+    pub(crate) fn scoped_category(&self) -> Option<&Category> {
+        let site = self.home_site.as_ref()?;
+        let index = self.home.active_tab().checked_sub(1)?;
+        let entry = self.home_categories.get(index)?;
+        entry
+            .sources
+            .iter()
+            .find(|source| source.site.key == site.key)
+            .map(|source| &source.category)
+    }
+    /// 当前分类里能用的筛选条件数（顺序即筛选抽屉里的行序）。
+    fn scoped_filter_count(&self) -> usize {
+        self.scoped_category().map_or(0, |category| {
+            category
+                .filters
+                .iter()
+                .filter(|filter| filter.is_usable())
+                .count()
+        })
+    }
+    /// 让标签条知道当前分类有没有「筛选」、生效了几条；没有筛选条件时筛选抽屉自己收起。
+    pub(crate) fn sync_home_filters(&mut self) {
+        let available = self.scoped_filter_count();
+        if available == 0 && matches!(self.home_sheet, Some(HomeSheet::Filters { .. })) {
+            self.home_sheet = None;
+        }
+        let active = self
+            .home_filters
+            .iter()
+            .filter(|choice| choice.is_some())
+            .count();
+        self.home.set_filters(available, active);
+    }
+    /// 打开筛选抽屉：草稿从生效中的选择开始（没选过的条件都是「全部」）。
+    pub(crate) fn open_home_filters(&mut self) -> bool {
+        let count = self.scoped_filter_count();
+        if count == 0 {
             return false;
         }
         let choices = (0..count)
@@ -482,6 +545,19 @@ impl AppState {
             HomeSheet::Filters { row, .. } => Some(*row),
             HomeSheet::Scope { .. } => None,
         }) else {
+            return false;
+        };
+        let count = self
+            .scoped_category()
+            .and_then(|category| {
+                category
+                    .filters
+                    .iter()
+                    .filter(|filter| filter.is_usable())
+                    .nth(row)
+            })
+            .map_or(0, |filter| filter.sent_values().count());
+        let Some(HomeSheet::Filters { choices, .. }) = self.home_sheet.as_mut() else {
             return false;
         };
         let Some(slot) = choices.get_mut(row) else {

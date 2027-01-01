@@ -1119,14 +1119,12 @@ impl AppState {
         if !failed {
             self.retry_action = None;
         }
-        if matches!(
-            self.screen,
-            Screen::Home | Screen::Browse | Screen::List | Screen::Detail | Screen::Player
-        ) {
+        if matches!(self.screen, Screen::Home | Screen::Detail | Screen::Player) {
             self.mark_site_health(!failed);
         }
         match loaded {
-            Loaded::Page(page) => self.apply_loaded_page(*page),
+            // 单站首页/分类载荷只有取证脚本会请求，应用内不会收到。
+            Loaded::Page(_) => false,
             Loaded::Detail { vod, danmaku } => self.apply_loaded_detail(vod, danmaku),
             Loaded::Play(play) => self.apply_loaded_play(*play),
             Loaded::Parsed { url, header } => {

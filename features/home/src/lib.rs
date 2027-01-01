@@ -90,6 +90,196 @@ pub struct HomeState {
     filter_focus: bool,
 }
 
+/// 首页的浮层：范围抽屉或筛选抽屉。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HomeSheet {
+    /// 范围抽屉。`cursor` 是键盘光标所在的行（`0` 是「全部」，之后按片源顺序）；
+    /// 打开时是 `None`，还没按过方向键，确认只是收起。
+    Scope { cursor: Option<usize> },
+    /// 筛选抽屉：每个条件一个选项（`None` 是「全部」），`row` 是键盘焦点所在的条件。
+    Filters {
+        choices: Vec<Option<usize>>,
+        row: usize,
+    },
+}
+
+/// 选项按钮的高：与触控下限一致，横竖屏都不变。
+const OPTION_HEIGHT: f32 = 44.0;
+
+impl HomeSheet {
+    /// 键盘焦点所在元素的 key，遥控器移动后把它滚进视口；范围抽屉没移动过光标时用 `current`。
+    #[must_use]
+    pub fn selection_key(&self, current: usize) -> String {
+        match self {
+            Self::Scope { cursor } => format!("home-scope-{}", cursor.unwrap_or(current)),
+            Self::Filters { row, .. } => format!("home-filter-row-{row}"),
+        }
+    }
+
+    /// 浮层：范围抽屉列出「全部」与每个片源一行；筛选抽屉每个条件一组、值横向铺开。
+    #[must_use]
+    pub fn view(
+        &self,
+        sites: &[Site],
+        current: Option<&Site>,
+        filters: &[Filter],
+        theme: &pholix_ui::Theme,
+    ) -> El {
+        match self {
+            Self::Scope { cursor } => scope_sheet(sites, current, *cursor, theme),
+            Self::Filters { choices, row } => filters_sheet(filters, choices, *row, theme),
+        }
+    }
+}
+
+/// 当前范围在范围抽屉里的行号：`0` 是「全部」，之后按片源顺序。
+fn scope_row_of(sites: &[Site], current: Option<&Site>) -> usize {
+    current
+        .and_then(|current| sites.iter().position(|site| site.key == current.key))
+        .map_or(0, |position| position + 1)
+}
+
+/// 范围抽屉：一行一个片源，完整站名；当前范围填色，键盘光标描边。
+fn scope_sheet(
+    sites: &[Site],
+    current: Option<&Site>,
+    cursor: Option<usize>,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let pal = theme.tv();
+    let current_row = scope_row_of(sites, current);
+    let mut body = pholix_ui::sheet_body("home-scope-rows", 4.0);
+    body = body.child(pholix_ui::focus_ring(
+        "home-scope-focus-0",
+        cursor == Some(0),
+        pholix_ui::tap_row(
+            pholix_ui::t!("home.scope_all"),
+            current.is_none(),
+            "home-scope-0".to_owned(),
+            theme,
+            pholix_ui::Tap::HomeScopeSite(0),
+        ),
+        pal,
+    ));
+    for (index, site) in sites.iter().enumerate() {
+        let row = index + 1;
+        let name = site.name.trim();
+        let name = if name.is_empty() {
+            site.key.as_str()
+        } else {
+            name
+        };
+        body = body.child(pholix_ui::focus_ring(
+            &format!("home-scope-focus-{row}"),
+            cursor == Some(row),
+            pholix_ui::tap_row(
+                name,
+                row == current_row,
+                format!("home-scope-{row}"),
+                theme,
+                pholix_ui::Tap::HomeScopeSite(row),
+            ),
+            pal,
+        ));
+    }
+    pholix_ui::titled_sheet(
+        "home-scope-sheet",
+        pholix_ui::t!("home.scope_title"),
+        pholix_ui::Tap::HomeSheetClose,
+        None,
+        body,
+        theme,
+    )
+}
+
+/// 筛选抽屉：条件名当小标题，值在下面整行铺开；头部「重置」「确定」。
+fn filters_sheet(
+    filters: &[Filter],
+    choices: &[Option<usize>],
+    focus: usize,
+    theme: &pholix_ui::Theme,
+) -> El {
+    let pal = theme.tv();
+    let mut body = pholix_ui::sheet_body("home-filter-rows", 14.0);
+    for (index, filter) in filters
+        .iter()
+        .filter(|filter| filter.is_usable())
+        .enumerate()
+    {
+        let mut options = row()
+            .key(format!("home-filter-options-{index}"))
+            .flex_wrap()
+            .gap(8.0);
+        options = options.child(
+            pholix_ui::tap_button_selected(
+                pholix_ui::t!("home.filter_all"),
+                choices.get(index) == Some(&None),
+                format!("home-filter-{index}-all"),
+                theme,
+                pholix_ui::Tap::HomeFilterClear(index),
+            )
+            .h(OPTION_HEIGHT),
+        );
+        for (value_index, value) in filter.sent_values().enumerate() {
+            options = options.child(
+                pholix_ui::tap_button_selected(
+                    &value.n,
+                    choices.get(index) == Some(&Some(value_index)),
+                    format!("home-filter-{index}-{value_index}"),
+                    theme,
+                    pholix_ui::Tap::HomeFilterValue(index, value_index),
+                )
+                .h(OPTION_HEIGHT),
+            );
+        }
+        let group = col()
+            .key(format!("home-filter-row-{index}"))
+            .w_full()
+            .gap(10.0)
+            .child(
+                text(filter.name.clone())
+                    .key(format!("home-filter-label-{index}"))
+                    .font(pholix_ui::tv::label_style())
+                    .color(pal.ink_muted),
+            )
+            .child(options);
+        body = body.child(pholix_ui::focus_ring(
+            &format!("home-filter-focus-{index}"),
+            focus == index,
+            group,
+            pal,
+        ));
+    }
+    let actions = row()
+        .key("home-filters-actions")
+        .gap(8.0)
+        .child(
+            pholix_ui::tap_button(
+                pholix_ui::t!("home.filter_reset"),
+                "home-filter-reset".to_owned(),
+                theme,
+                pholix_ui::Tap::HomeFilterReset,
+            )
+            .h(OPTION_HEIGHT),
+        )
+        .child(
+            pholix_ui::tap_button_primary(
+                pholix_ui::t!("home.filter_apply"),
+                "home-filter-apply".to_owned(),
+                theme,
+                pholix_ui::Tap::HomeFilterApply,
+            )
+            .h(OPTION_HEIGHT),
+        );
+    pholix_ui::titled_sheet(
+        "home-filters-sheet",
+        pholix_ui::t!("home.filters"),
+        pholix_ui::Tap::HomeSheetClose,
+        Some(actions),
+        body,
+        theme,
+    )
+}
 impl HomeState {
     #[must_use]
     pub fn new(sites: Vec<Site>) -> Self {
