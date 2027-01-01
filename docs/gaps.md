@@ -143,19 +143,18 @@
 
 ### 仍缺（按影响排序，报告可复算）
 
-- **JAR/DEX 运行时**占清单站点 2397/2733，是唯一的大头。宿主已补齐 OkHttp 拦截器链、
-  `Executors`/`TimeUnit`/`File`/`Application`/`ActivityThread`/`Build` 等常用面，并按 DEX
-  引用表给宿主未实现的外部类自动登记兜底 stub（`pholix-jar::auto_stubs`）；
-  完整链路通过的站点 118 → 129，首页通过数明显上升（如 `api.json` 28 → 50）。
-  剩余失败按性质分：
-  - **原生加固 JAR**（约 1030 站，占 JAR 站点 43%）：`classes.dex` 只剩装载壳，真实爬虫类在
-    `.so` 里由 native `getSpider` 解密装载（如 `wex.json`、王二小、挺好系列）。没有 Android
-    运行时无法执行，Rust 生态也没有可用的 ARM/JNI 模拟器；错误文案已改为
-    「该 JAR 使用原生加固（依赖 .so），当前运行时不支持」。
-  - **加密 DEX**（×33）同样明确不支持。
-  - **依赖 TVBox 本地服务**的站点（`127.0.0.1:9978`）与外部已失效的 JAR 下载（404/403、×98）。
-  - **插件内空指针**（×479，集中在 `摸鱼`/`fish.json`/`m.json` 几个混淆加固 jar 家族）：
-    构造或 `init` 阶段在加固路径上触发，需逐 jar 分析，当前未继续投入。
+- **JAR/DEX 运行时**占清单站点 2397/2733，按平台分两条路：
+  - **Android（TV/手机）**：JAR 站点全部交给系统运行时（ART）——`pholix-jar::art` 通过 JNI
+    `DexClassLoader` 加载 jar、调用 jar 自带的 `Init.init(Context)`、反射调用 `Spider` 方法。
+    加固 JAR（壳 dex 在 `Init.init` 里释放并加载自己的 `.so`、解密真实 dex，如饭太硬的
+    `ftyguard_v8.so` + `.guard`）在这里可以运行；非 Android 平台跑不了的正是这一类。
+    真机验证待补：本轮开发机未连接 Android 设备，只完成了交叉编译。
+  - **非 Android 原生端**：明文 JAR 走纯 Rust 的 `dexvm`（`pholix-jar::dex`），宿主垫片与按 DEX
+    引用表登记的兜底 stub 见 `host*.rs`/`auto_stubs.rs`；完整链路通过 129 个站点。
+    加固 JAR 在加载前按 zip 条目（`assets/*.guard`、`assets/*.so`）识别，直接报
+    「该 JAR 使用原生加固（依赖 .so），仅 Android 支持」。
+  - 不做的事：逆向 `.guard` 的密钥（每个加固家族一把、随时更换，且是绕开作者的保护）；
+    ARM/JNI 模拟器（要模拟的是整个 Android 运行时）。
 - **Python 文件系统**：`os` 垫片只覆盖路径/随机/环境；`tempfile`、真实 `open` 写入、
   依赖落盘下载的插件仍失败。
 - **仓库格式**：`{"storeHouse":[...]}`（多仓列表，如 `wx.json`）未支持，当前按无站点配置处理。

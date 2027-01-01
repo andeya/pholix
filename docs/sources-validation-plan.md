@@ -144,4 +144,4 @@
 - 开发杠杆：`bash scripts/jar-probe.sh <配置地址> <站点key>` 单站点探针。
 
 结果：完整链路通过 118 → 129，首页通过 512 个站点（其中 JAR 316），`home_fail_sites` 2370 → 2200。
-剩余 JAR 失败的 43% 是原生加固 JAR（`.so` 内 `getSpider`），属于运行时能力边界，见 `docs/gaps.md` §4。
+剩余 JAR 失败的 43% 是原生加固 JAR（`.so` 内 `getSpider`）：非 Android 平台明确不支持；Android 上改为交给系统运行时（ART）执行，见 `docs/gaps.md` §4。

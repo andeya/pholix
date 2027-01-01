@@ -13,10 +13,16 @@ pholix-spider = { path = "../pholix-spider" }
 serde_json = { version = "1", features = ["preserve_order"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
-# DEX 运行时只在原生端接入：dexvm 依赖的 `zip` 默认特性会拉入 C 依赖 `zstd-sys`，wasm32 编译失败。
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# 纯 Rust DEX 运行时只在非 Android 原生端接入（Android 交给系统运行时，见 `art.rs`）；
+# dexvm 依赖的 `zip` 默认特性会拉入 C 依赖 `zstd-sys`，wasm32 编译失败。
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 base64 = "0.22"
 dexvm = { version = "0.2.1", default-features = false, features = ["java", "android"] }
 pholix-net = { path = "../pholix-net" }
 regex = "1"
 url = "2"
+
+# Android：CatVod Spider 交给系统运行时（ART），通过 JNI 加载与调用。
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+sha2 = "0.10"

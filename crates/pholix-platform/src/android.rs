@@ -73,7 +73,7 @@ pub(crate) mod imp {
     use std::sync::LazyLock;
 
     use crate::PlatformError;
-    use jni::objects::{JClass, JObject, JValue};
+    use jni::objects::{GlobalRef, JClass, JObject, JValue};
     use jni::sys::{JavaVM as RawJavaVM, jint};
     use jni::{JNIEnv, JavaVM};
 
@@ -137,6 +137,22 @@ pub(crate) mod imp {
     }
 
     /// 取 Rune 在首个视图绑定时记下的 Android `Application` 上下文（进程级全局引用）。
+    /// Jar 爬虫宿主（`pholix-jar`）需要的 ART 入口：进程 `JavaVM` 与 `Application` 上下文的全局引用。
+    ///
+    /// # Errors
+    /// `JNI_OnLoad` 尚未运行、上下文不可用或 JNI 调用失败。
+    pub(crate) fn art_runtime() -> Result<(JavaVM, GlobalRef), String> {
+        let vm = vm().map_err(|error| error.to_string())?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|error| format!("JNI 附加失败：{error}"))?;
+        let context = application(&mut env).map_err(|error| error.to_string())?;
+        let context = env
+            .new_global_ref(&context)
+            .map_err(|error| format!("Android 上下文引用创建失败：{error}"))?;
+        Ok((*vm, context))
+    }
+
     pub(crate) fn application<'local>(
         env: &mut JNIEnv<'local>,
     ) -> Result<JObject<'local>, BridgeError> {
@@ -425,4 +441,13 @@ mod tests {
             "当前平台不支持安装 APK"
         );
     }
+}
+
+/// Jar 爬虫宿主（`pholix-jar`）需要的 ART 入口：进程 `JavaVM` 与 `Application` 上下文的全局引用。
+///
+/// # Errors
+/// `JNI_OnLoad` 尚未运行、上下文不可用或 JNI 调用失败。
+#[cfg(target_os = "android")]
+pub fn art_runtime() -> Result<(jni::JavaVM, jni::objects::GlobalRef), String> {
+    imp::art_runtime()
 }

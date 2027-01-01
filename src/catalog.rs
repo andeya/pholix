@@ -2019,6 +2019,16 @@ mod js_spider {
     ///
     /// 配置里的地址常带 `;md5;<hex>`：下载只用前半段，有校验值就逐个字节核对；
     /// 磁盘缓存校验不过时删掉重下，保证重跑与崩溃后恢复得到同一份 JAR。
+    /// Android：把 ART 的 `JavaVM` 与 `Application` 上下文交给 Jar 宿主（进程内一次）。
+    #[cfg(target_os = "android")]
+    fn install_art_runtime() -> Result<(), SpiderError> {
+        if pholix_jar::art::runtime_ready() {
+            return Ok(());
+        }
+        let (vm, context) = pholix_platform::android::art_runtime().map_err(SpiderError::new)?;
+        pholix_jar::art::install_runtime(vm, context).map_err(SpiderError::new)
+    }
+
     fn jar_bytes(site: &Site) -> Result<Vec<u8>, SpiderError> {
         let raw = site.jar.trim();
         let (url, expected) = pholix_spider::split_md5(raw);
@@ -2122,6 +2132,8 @@ mod js_spider {
         })?;
         match kind {
             pholix_spider::SpiderKind::Java => {
+                #[cfg(target_os = "android")]
+                install_art_runtime()?;
                 let jar = jar_bytes(site)?;
                 let spider = pholix_jar::JarSpider::spawn(
                     &jar,
