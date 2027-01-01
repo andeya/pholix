@@ -528,6 +528,8 @@ pub struct AppState {
     player_notice: Option<PlayerNotice>,
     /// 播放页「字幕样式」浮层是否展开。
     player_subtitle_style: bool,
+    /// 播放页「画质」浮层是否展开。
+    player_grade_sheet: bool,
     /// 播放页「弹幕样式」浮层是否展开。
     player_danmaku_style: bool,
     /// 播放页「片头片尾时长」浮层是否展开。
@@ -1752,6 +1754,15 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
                 s.player_subtitle_style = true;
             }),
             // 弹幕样式浮层：字号/不透明度/屏显时长/显示范围。
+            // 画质浮层：四行分档按钮 + 说明 + 头部「恢复默认」。
+            ("player-grade", |s: &mut AppState| {
+                demo_player_detail(s);
+                s.ensure_media();
+                s.player_title = "示例影片".to_owned();
+                s.player_artist = "第1集".to_owned();
+                s.screen = Screen::Player;
+                s.player_grade_sheet = true;
+            }),
             ("player-danmaku-style", |s: &mut AppState| {
                 demo_player_detail(s);
                 s.ensure_media();

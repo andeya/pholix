@@ -2451,6 +2451,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                 "player-subtitle-style",
                 &theme,
                 pholix_ui::Tap::PlayerSubtitleStyle,
+            ))
+            .child(player_chip(
+                pholix_ui::t!("player.grade"),
+                "player-grade",
+                &theme,
+                pholix_ui::Tap::GradeOpen,
             ));
         let skip_controls = row()
             .key("player-skip-controls")
@@ -2958,6 +2964,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     if state.player_subtitle_style {
         page = page.child(player_subtitle_style_sheet(state, &theme));
     }
+    if state.player_grade_sheet {
+        page = page.child(player_grade_sheet(state, &theme));
+    }
     if state.player_danmaku_style {
         page = page.child(player_danmaku_style_sheet(state, &theme));
     }
@@ -2968,6 +2977,130 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
 }
 
 /// 字幕样式浮层：字号、位置、颜色、背景与当前字体。
+/// 画质浮层各档文案：`t!` 只接受字面量 key，这里按 key 显式分发。
+fn grade_label(key: &str) -> &'static str {
+    match key {
+        "player.grade_exposure" => pholix_ui::t!("player.grade_exposure"),
+        "player.grade_contrast" => pholix_ui::t!("player.grade_contrast"),
+        "player.grade_saturation" => pholix_ui::t!("player.grade_saturation"),
+        "player.grade_temperature" => pholix_ui::t!("player.grade_temperature"),
+        "player.grade_dark" => pholix_ui::t!("player.grade_dark"),
+        "player.grade_std" => pholix_ui::t!("player.grade_std"),
+        "player.grade_bright" => pholix_ui::t!("player.grade_bright"),
+        "player.grade_soft" => pholix_ui::t!("player.grade_soft"),
+        "player.grade_strong" => pholix_ui::t!("player.grade_strong"),
+        "player.grade_mono" => pholix_ui::t!("player.grade_mono"),
+        "player.grade_vivid" => pholix_ui::t!("player.grade_vivid"),
+        "player.grade_cold" => pholix_ui::t!("player.grade_cold"),
+        "player.grade_warm" => pholix_ui::t!("player.grade_warm"),
+        _ => "",
+    }
+}
+
+/// 画质浮层：曝光/对比度/饱和度/色温各三档，加一个「恢复默认」。
+///
+/// 用分档按钮而不是滑块：遥控器和 TV 方向键能直达，与字幕样式浮层保持同一种交互。
+fn player_grade_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
+    let pal = theme.tv();
+    let current = state.settings.grade();
+    // `t!` 只接字面量 key，所以每档文案在表里直接给 key 列表，查表时逐个 match。
+    let rows: [(&str, [&str; 3]); 4] = [
+        (
+            "player.grade_exposure",
+            [
+                "player.grade_dark",
+                "player.grade_std",
+                "player.grade_bright",
+            ],
+        ),
+        (
+            "player.grade_contrast",
+            [
+                "player.grade_soft",
+                "player.grade_std",
+                "player.grade_strong",
+            ],
+        ),
+        (
+            "player.grade_saturation",
+            [
+                "player.grade_mono",
+                "player.grade_std",
+                "player.grade_vivid",
+            ],
+        ),
+        (
+            "player.grade_temperature",
+            ["player.grade_cold", "player.grade_std", "player.grade_warm"],
+        ),
+    ];
+    let mut body = pholix_ui::sheet_body("grade-rows", 14.0);
+    for (index, (title, levels)) in rows.iter().enumerate() {
+        let mut options = row()
+            .key(format!("grade-options-{index}"))
+            .flex_wrap()
+            .gap(8.0);
+        for (level, key) in levels.iter().enumerate() {
+            options = options.child(
+                pholix_ui::tap_button_selected(
+                    grade_label(key),
+                    current[index] == level as u8,
+                    format!("grade-{index}-{level}"),
+                    theme,
+                    pholix_ui::Tap::Grade(index, level as u8),
+                )
+                .h(44.0),
+            );
+        }
+        body = body.child(pholix_ui::sheet_option_row(
+            &format!("grade-row-{index}"),
+            grade_label(title),
+            options,
+            pal,
+        ));
+    }
+    body = body.child(
+        col()
+            .key("grade-notes")
+            .gap(6.0)
+            .child(
+                text(pholix_ui::t!("player.grade_std_note"))
+                    .key("grade-std-note")
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
+            )
+            // Windows 上启用画质链会退出 DirectComposition 视频层，用户该知道这个代价。
+            .child(
+                text(pholix_ui::t!("player.grade_windows_note"))
+                    .key("grade-windows-note")
+                    .font(pholix_ui::tv::badge_style())
+                    .color(pal.ink_muted),
+            ),
+    );
+    let header = pholix_ui::sheet_header(
+        "grade-header",
+        "grade-title",
+        pholix_ui::t!("player.grade"),
+        pholix_ui::sheet_close(
+            pholix_ui::t!("player.info_close"),
+            "grade-close",
+            theme,
+            pholix_ui::Tap::GradeOpen,
+        ),
+        Some(
+            pholix_ui::tap_button(
+                pholix_ui::t!("player.grade_reset"),
+                "grade-reset".to_owned(),
+                theme,
+                pholix_ui::Tap::GradeReset,
+            )
+            .h(44.0),
+        ),
+        pal,
+    );
+    pholix_ui::sheet("player-grade-sheet", header, body, theme)
+}
+
 fn player_subtitle_style_sheet(state: &AppState, theme: &pholix_ui::Theme) -> El {
     let pal = theme.tv();
     let mut body = pholix_ui::sheet_body("subtitle-style-rows", 14.0);

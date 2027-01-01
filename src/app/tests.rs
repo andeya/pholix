@@ -13178,3 +13178,44 @@ fn translations_audit_and_contrast_are_clean() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn grade_identity_keeps_the_player_untouched_and_any_adjustment_mounts_a_chain() {
+    use super::player::{GradeChange, apply_grade};
+    // 不需要真的解码：画质链挂在播放器实例上，grade_chain() 能直接读回。
+    let clip = rune::Player::new(rune::MediaSource::Url(
+        "https://example.invalid/a.mp4".to_owned(),
+    ));
+    let mut state = AppState::with_home(HomeState::new(Vec::new()));
+    assert!(state.settings.grade_is_identity(), "默认四项都是标准档");
+    apply_grade(&clip, &state.settings);
+    assert!(
+        clip.grade_chain().is_none(),
+        "全标准档不挂链：Windows 保持 DirectComposition 视频层"
+    );
+
+    state.screen = Screen::Player;
+    state.media = Some(rune::Player::new(rune::MediaSource::Url(
+        "https://example.invalid/a.mp4".to_owned(),
+    )));
+    assert!(
+        state.set_player_grade(GradeChange::Level(2, 2)),
+        "饱和度调到鲜艳"
+    );
+    let clip = state.media.as_ref().expect("播放器存在");
+    let chain = clip.grade_chain().expect("偏离标准后挂上画质链");
+    assert!(!chain.is_identity(), "画质链非 identity");
+    assert_eq!(state.settings.grade(), [1, 1, 2, 1], "只改了饱和度");
+
+    assert!(state.set_player_grade(GradeChange::Reset), "恢复默认");
+    assert!(
+        state
+            .media
+            .as_ref()
+            .expect("播放器存在")
+            .grade_chain()
+            .is_none(),
+        "恢复后链被清掉"
+    );
+    assert!(state.settings.grade_is_identity());
+}

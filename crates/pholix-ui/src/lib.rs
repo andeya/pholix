@@ -1473,6 +1473,12 @@ pub enum Tap {
     PlayerSubtitleStyle,
     /// 字幕样式浮层：字号百分比（80/100/125/150/175）。
     SubtitleStyleSize(u8),
+    /// 打开/关闭画质浮层。
+    GradeOpen,
+    /// 画质：第 `usize` 项（0 曝光 / 1 对比 / 2 饱和 / 3 色温）设为第 `u8` 档。
+    Grade(usize, u8),
+    /// 画质四项全部恢复标准。
+    GradeReset,
     /// 字幕样式浮层：距底部像素（20/32/44/60/76）。
     SubtitleStyleBottom(u8),
     /// 字幕样式浮层：文字颜色档位（0 白 / 1 黄 / 2 绿 / 3 蓝）。

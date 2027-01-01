@@ -41,6 +41,14 @@ pub struct Settings {
     pub subtitle_background: bool,
     /// 字幕边线样式：0 无、1 描边、2 阴影、3 描边+阴影（边线类型）。
     pub subtitle_edge: u8,
+    /// 画质：曝光档位（0 暗 / 1 标准 / 2 亮），三档都为 1 时关闭画质链。
+    pub grade_exposure: u8,
+    /// 画质：对比度档位（0 柔 / 1 标准 / 2 强）。
+    pub grade_contrast: u8,
+    /// 画质：饱和度档位（0 单色 / 1 标准 / 2 鲜艳）。
+    pub grade_saturation: u8,
+    /// 画质：色温档位（0 偏冷 / 1 标准 / 2 偏暖）。
+    pub grade_temperature: u8,
     /// 弹幕字号百分比（80/100/125/150）。
     pub danmaku_scale: u8,
     /// 弹幕不透明度百分比（40/60/80/100）。
@@ -487,6 +495,10 @@ impl Default for Settings {
             subtitle_color: 0,
             subtitle_background: false,
             subtitle_edge: 1,
+            grade_exposure: 1,
+            grade_contrast: 1,
+            grade_saturation: 1,
+            grade_temperature: 1,
             danmaku_scale: 100,
             danmaku_alpha: 100,
             danmaku_seconds: 8,
@@ -996,6 +1008,42 @@ impl SettingsState {
     /// 写入字幕边线样式档位。
     pub fn set_subtitle_edge(&mut self, edge: u8) {
         self.settings.subtitle_edge = edge.min(3);
+    }
+
+    /// 画质四项档位（曝光/对比/饱和/色温），每项夹到 0..=2；全部为 1 即关闭画质链。
+    #[must_use]
+    pub fn grade(&self) -> [u8; 4] {
+        [
+            self.settings.grade_exposure.min(2),
+            self.settings.grade_contrast.min(2),
+            self.settings.grade_saturation.min(2),
+            self.settings.grade_temperature.min(2),
+        ]
+    }
+
+    /// 写入画质某一档位（0 曝光 / 1 对比 / 2 饱和 / 3 色温）。
+    pub fn set_grade(&mut self, index: usize, level: u8) {
+        let level = level.min(2);
+        match index {
+            0 => self.settings.grade_exposure = level,
+            1 => self.settings.grade_contrast = level,
+            2 => self.settings.grade_saturation = level,
+            _ => self.settings.grade_temperature = level,
+        }
+    }
+
+    /// 画质四项全部恢复标准（关闭画质链）。
+    pub fn reset_grade(&mut self) {
+        self.settings.grade_exposure = 1;
+        self.settings.grade_contrast = 1;
+        self.settings.grade_saturation = 1;
+        self.settings.grade_temperature = 1;
+    }
+
+    /// 画质四项是否全部为标准档（此时不挂画质链，Windows 保持 DirectComposition 视频层）。
+    #[must_use]
+    pub fn grade_is_identity(&self) -> bool {
+        self.grade() == [1, 1, 1, 1]
     }
 
     /// 开关滚动弹幕显示。

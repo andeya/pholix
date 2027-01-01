@@ -426,6 +426,11 @@ impl AppState {
             }
             pholix_ui::Tap::PlayerPlayModeNext => self.cycle_play_mode(),
             pholix_ui::Tap::PlayerSubtitleStyle => self.toggle_player_subtitle_style(),
+            pholix_ui::Tap::GradeOpen => self.toggle_player_grade_sheet(),
+            pholix_ui::Tap::Grade(index, level) => {
+                self.set_player_grade(super::player::GradeChange::Level(index, level))
+            }
+            pholix_ui::Tap::GradeReset => self.set_player_grade(super::player::GradeChange::Reset),
             pholix_ui::Tap::SubtitleStyleSize(size) => {
                 self.set_player_subtitle_style(super::player::SubtitleStyleChange::Size(size))
             }

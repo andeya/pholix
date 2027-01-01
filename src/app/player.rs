@@ -472,6 +472,7 @@ impl AppState {
         self.history_scale = None;
         self.player_subtitle_style = false;
         self.player_danmaku_style = false;
+        self.player_grade_sheet = false;
         self.player_skip_sheet = false;
         self.player_skip_error = None;
         if self.detail.is_none() {
@@ -765,6 +766,10 @@ impl AppState {
         self.report_item = play.playback_report.clone();
         self.report_site = self.current_site.clone();
         self.load_subtitles(&play.subs);
+        // 上次调整过的画质要在每次起播时重新挂上：画质链属于播放器实例，不随设置自动恢复。
+        if let Some(clip) = &self.media {
+            apply_grade(clip, &self.settings);
+        }
         self.skip_segments = play
             .skip_segments
             .iter()
@@ -1028,6 +1033,7 @@ impl AppState {
             self.player_info = false;
             self.player_subtitle_style = false;
             self.player_danmaku_style = false;
+            self.player_grade_sheet = false;
             SkipSide::Opening.sync_input(self);
             SkipSide::Ending.sync_input(self);
             self.player_skip_error = None;
@@ -1538,6 +1544,40 @@ impl AppState {
         save_settings(self.settings.settings());
         true
     }
+    /// 画质浮层开关；打开时收起其他播放页浮层。
+    pub(crate) fn toggle_player_grade_sheet(&mut self) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let open = !self.player_grade_sheet;
+        self.player_grade_sheet = open;
+        if open {
+            self.player_info = false;
+            self.player_subtitle_style = false;
+            self.player_danmaku_style = false;
+            self.player_skip_sheet = false;
+        }
+        self.note_player_interaction();
+        true
+    }
+    /// 画质浮层改动：写设置、落盘，并立刻应用到当前播放器。
+    pub(crate) fn set_player_grade(&mut self, change: GradeChange) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        match change {
+            GradeChange::Level(index, level) => self.settings.set_grade(index, level),
+            GradeChange::Reset => {
+                self.settings.reset_grade();
+                self.player_notice(pholix_ui::t!("player.grade_reset_done"));
+            }
+        }
+        if let Some(clip) = &self.media {
+            apply_grade(clip, &self.settings);
+        }
+        save_settings(self.settings.settings());
+        true
+    }
     /// 弹幕样式浮层开关。
     pub(crate) fn toggle_player_danmaku_style(&mut self) -> bool {
         if self.screen != Screen::Player {
@@ -1731,6 +1771,7 @@ impl AppState {
         self.player_info = false;
         self.player_subtitle_style = false;
         self.player_danmaku_style = false;
+        self.player_grade_sheet = false;
         self.player_skip_sheet = false;
         self.player_skip_error = None;
         self.player_sleep_minutes = None;
@@ -1814,6 +1855,43 @@ pub(super) fn audio_track_label_for(
 /// 拿默认值判断会把竖屏手机永远判成横屏、每次旋转都只请求竖屏。
 pub(super) fn next_player_landscape(current: Option<bool>) -> bool {
     !matches!(current, Some(true))
+}
+
+/// 把设置里的四档画质翻译成 Rune 的 [`rune::media::grade::GradeChain`] 挂到播放器上。
+///
+/// 四项全为标准档时传 `None`：Rune 对 `None` 是零成本旁路，Windows 上也保持
+/// DirectComposition 视频层；任何一项偏离标准就启用主调色级（PrimaryGrade）。
+pub(crate) fn apply_grade(clip: &Player, settings: &pholix_feature_settings::SettingsState) {
+    let [exposure, contrast, saturation, temperature] = settings.grade();
+    if settings.grade_is_identity() {
+        clip.set_grade_chain(None);
+        return;
+    }
+    let mut primary = rune::media::grade::PrimaryGrade::identity();
+    // 曝光：标准 ±1 档按 ±0.5 EV（约 1.41 倍亮度），是观感明显但不刺眼的步长。
+    if exposure != 1 {
+        primary = primary.with_exposure(if exposure == 2 { 0.5 } else { -0.5 });
+    }
+    if contrast != 1 {
+        primary = primary.with_contrast(if contrast == 2 { 1.2 } else { 0.8 });
+    }
+    if saturation != 1 {
+        primary = primary.with_saturation(if saturation == 2 { 1.4 } else { 0.0 });
+    }
+    if temperature != 1 {
+        primary = primary.with_temperature(if temperature == 2 { 0.2 } else { -0.2 });
+    }
+    clip.set_grade_chain(Some(
+        rune::media::grade::GradeChain::new()
+            .with_stage(rune::media::grade::GradeStage::Primary(primary)),
+    ));
+}
+
+/// 画质浮层的改动：某一档位或全部恢复标准。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GradeChange {
+    Level(usize, u8),
+    Reset,
 }
 
 /// 字幕样式浮层的一次改动。

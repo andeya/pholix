@@ -73,6 +73,10 @@ impl AppState {
             self.player_skip_sheet = false;
             return true;
         }
+        if self.screen == Screen::Player && self.player_grade_sheet {
+            self.player_grade_sheet = false;
+            return true;
+        }
         if self.screen == Screen::Player && self.player_danmaku_style {
             self.player_danmaku_style = false;
             return true;

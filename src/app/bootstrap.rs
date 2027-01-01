@@ -109,6 +109,7 @@ impl AppState {
             player_sleep_remaining: None,
             player_notice: None,
             player_subtitle_style: false,
+            player_grade_sheet: false,
             player_danmaku_style: false,
             player_skip_sheet: false,
             skip_opening_input: TextEdit::default(),
