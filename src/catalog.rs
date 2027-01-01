@@ -2674,6 +2674,30 @@ pub fn fetch_text(url: &str) -> Option<String> {
     fetch_text_with_headers(url, &std::collections::BTreeMap::new())
 }
 
+/// 下载配置地址并还原成 JSON 文本：地址可带 `;pk;<key>` 外部密钥，
+/// 正文按 TVBox 兼容顺序解码（明文 / 图片伪装 base64 / `2423` CBC / ECB / base64）。
+/// 返回 `(来源地址, 文本)`；来源地址已去掉 `;pk;` 后缀，用作相对路径的基址。
+pub fn fetch_config_text(url: &str) -> Option<(String, String)> {
+    let (url, key) = split_pk_key(url);
+    let (url, key) = (url.to_owned(), key.map(str::to_owned));
+    let text = with_client(|client| {
+        client
+            .execute(&pholix_net::http::Request::new(&url))
+            .map(|response| pholix_core::config::decode_body(&response.body, key.as_deref()))
+            .map_err(|error| pholix_spider::SpiderError::new(error.to_string()))
+    })
+    .ok()?;
+    Some((url, text))
+}
+
+/// 拆出地址里的 `;pk;<key>` 后缀。
+pub(crate) fn split_pk_key(url: &str) -> (&str, Option<&str>) {
+    match url.split_once(";pk;") {
+        Some((base, key)) => (base, (!key.is_empty()).then_some(key)),
+        None => (url, None),
+    }
+}
+
 /// 带请求头的 GET 文本；配置级请求头仍会覆盖同名项。
 pub fn fetch_text_with_headers(
     url: &str,

@@ -2,6 +2,7 @@
 
 pub mod browse;
 pub mod config;
+mod config_decode;
 pub mod data_uri;
 pub mod detail;
 pub mod dialog;

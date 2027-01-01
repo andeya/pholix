@@ -298,13 +298,15 @@ fn fetch_one(client: &HttpClient, cache: &Path, url: &str) -> (FetchInfo, Option
     }
     let mut info = FetchInfo::default();
     let mut body = None;
-    match client.execute(&Request::new(url)) {
+    // 与 App 的配置入口同一把钥匙串：地址可带 `;pk;` 密钥，正文按 TVBox 兼容顺序还原。
+    let (fetch_url, key) = crate::catalog::split_pk_key(url);
+    match client.execute(&Request::new(fetch_url)) {
         Ok(response) => {
             info.status = response.status;
             info.url = response.url.clone();
             info.content_type = response.header("content-type").unwrap_or("").to_owned();
             info.bytes = response.body.len();
-            let text = response.text();
+            let text = pholix_core::config::decode_body(&response.body, key);
             if response.is_success() {
                 let _ = fs::write(&body_path, text.as_bytes());
                 let _ = fs::write(&meta_path, serde_json::to_string(&info).unwrap_or_default());

@@ -443,6 +443,9 @@ pub fn parse_json(text: &str) -> Result<ConfigDocument, Box<dyn std::error::Erro
     parse_json_with_base(text, "")
 }
 
+/// 把下载到的配置正文还原成 JSON 文本（图片伪装 / AES / base64）。
+pub use crate::config_decode::decode_body;
+
 /// 解析配置文本，并把相对路径按配置来源地址补全。
 ///
 /// TVBox 生态的 `spider`/`jar`/`api`/`ext` 常写成 `./js/rule.js`、`./jar/all.jar`；

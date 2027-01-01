@@ -1400,6 +1400,33 @@ fn live_config_json_selects_the_home_source_and_m3u_still_parses() {
 }
 
 #[test]
+fn config_url_pk_suffix_is_split_from_the_source_url() {
+    assert_eq!(
+        catalog::split_pk_key("https://a.example/tv.json;pk;1234567890"),
+        ("https://a.example/tv.json", Some("1234567890"))
+    );
+    assert_eq!(
+        catalog::split_pk_key("https://a.example/tv.json"),
+        ("https://a.example/tv.json", None)
+    );
+}
+
+/// 真实配置源：饭太硬以 JPEG 伪装下发（图片字节 + `xxxxxxxx**` + base64），中文域名。
+#[test]
+#[ignore = "需联网：真实社区配置源"]
+fn real_fantaiyi_remote_config_parses() {
+    let document = fetch_config("http://www.饭太硬.net/tv").expect("远程配置应解析成功");
+    let ConfigDocument::Vod(config) = document else {
+        panic!("expected a vod config");
+    };
+    assert!(config.sites.len() > 40, "sites: {}", config.sites.len());
+    let Some(spider) = config.spider.split(';').next() else {
+        panic!("spider missing");
+    };
+    assert!(spider.starts_with("https://"), "spider base: {spider}");
+}
+
+#[test]
 fn remote_config_filters_java_sites_and_resolves_plugin_paths() {
     let mut state = AppState {
         settings: SettingsState::new(Settings {

@@ -75,8 +75,10 @@ pub(crate) fn fetch_config(url: &str) -> Result<ConfigDocument, String> {
         if is_node_config_url(url) {
             return fetch_node_config(url);
         }
-        catalog::fetch_text(url)
-            .ok_or_else(|| pholix_ui::tf!("config.download_failed", ("url", &url)))?
+        let (url, text) = catalog::fetch_config_text(url)
+            .ok_or_else(|| pholix_ui::tf!("config.download_failed", ("url", &url)))?;
+        return pholix_core::config::parse_json_with_base(&text, &url)
+            .map_err(|error| error.to_string());
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -388,7 +390,9 @@ pub(crate) fn fetch_default_config(
     std::thread::Builder::new()
         .name("pholix-default-source".to_owned())
         .spawn(move || {
-            let result = default_config_from_urls(&urls, catalog::fetch_text);
+            let result = default_config_from_urls(&urls, |url| {
+                catalog::fetch_config_text(url).map(|(_, text)| text)
+            });
             if let Ok(source) = &result {
                 write_cached_default_config(source);
             }
