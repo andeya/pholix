@@ -175,6 +175,9 @@ struct SiteProbe {
     detail: Stage,
     player: Stage,
     search: Stage,
+    /// 首页解析出的分类菜单（最多 12 个），`ui_probe` 的标签条数据来源。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    menu: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -690,6 +693,15 @@ fn probe_sites_uncached(sites: &[Site]) -> Vec<SiteProbe> {
             continue;
         };
         let (stage, page) = page_stage(result);
+        if let Some(page) = page.as_deref() {
+            probes[index].menu = page
+                .categories
+                .iter()
+                .map(|category| category.type_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .take(12)
+                .collect();
+        }
         probes[index].home = stage.at(ms);
         home_pages[index] = page;
     }
@@ -1145,8 +1157,8 @@ fn write_reports(root: &Path, entries: &[EntryReport], ui: &[UiReport]) {
         serde_json::to_string_pretty(&payload).unwrap_or_default(),
     );
     let mut markdown = String::from("# 内容源扫描报告\n\n");
-    markdown.push_str("| 源 | 结论 | 形态 | 站点 | 通过/尝试 | 说明 |\n");
-    markdown.push_str("| --- | --- | --- | ---: | --- | --- |\n");
+    markdown.push_str("| 源 | 结论 | 形态 | 站点 | 菜单站点 | 通过/尝试 | 说明 |\n");
+    markdown.push_str("| --- | --- | --- | ---: | ---: | --- | --- |\n");
     let mut pass = 0usize;
     let mut partial = 0usize;
     let mut fail = 0usize;
@@ -1169,12 +1181,18 @@ fn write_reports(root: &Path, entries: &[EntryReport], ui: &[UiReport]) {
             pass_count(entry, |probe| &probe.player),
             tried_count(entry, |probe| &probe.player),
         );
+        let with_menu = entry
+            .probes
+            .iter()
+            .filter(|probe| !probe.menu.is_empty())
+            .count();
         markdown.push_str(&format!(
-            "| `{}` | {:?} | {} | {} | {} | {} |\n",
+            "| `{}` | {:?} | {} | {} | {} | {} | {} |\n",
             entry.source,
             entry.verdict,
             entry.shape,
             entry.stats.total,
+            with_menu,
             counts,
             entry.error.replace('|', "/").replace('\n', " ")
         ));
@@ -1478,4 +1496,74 @@ fn sources_matrix() {
         home_fail_sites,
         root.join("report.md").display()
     );
+}
+
+/// 临时取证：指定配置在桌面路径下的首页推荐流（货架与分类标签）。
+///
+/// 用法：`PHOLIX_SOURCES_FEED=https://tv.203511.xyz/0821.json cargo test -p pholix-app --lib probe_home_feed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn probe_home_feed() {
+    let Ok(url) = std::env::var("PHOLIX_SOURCES_FEED") else {
+        return;
+    };
+    let root = matrix_root();
+    let cache = root.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    let (info, body) = fetch_one(
+        &HttpClient::new(&ClientConfig::default()).expect("client"),
+        &cache,
+        &url,
+    );
+    eprintln!("fetch: {info:?}");
+    let text = body.expect("config body");
+    let config = parse_config(&text, &url, &cache, &mut Vec::new()).expect("config");
+    let sites = config.sites.clone();
+    eprintln!("sites={}", sites.len());
+    {
+        let mut targets: Vec<Site> = sites
+            .iter()
+            .filter(|site| !site.api.trim().is_empty())
+            .cloned()
+            .collect();
+        targets.sort_by_key(pholix_spider::plain::is_spider);
+        targets.truncate(crate::catalog::FEED_SITE_LIMIT);
+        for site in &targets {
+            let is_spider = pholix_spider::plain::is_spider(site);
+            let outcome = match crate::catalog::fetch_home_page_debug(site) {
+                Ok(home) => format!(
+                    "list={} cats={:?}",
+                    home.list.len(),
+                    home.categories
+                        .iter()
+                        .map(|c| c.type_name.clone())
+                        .collect::<Vec<_>>()
+                ),
+                Err(error) => format!("ERR {error}"),
+            };
+            eprintln!(
+                "site {} type={} spider={is_spider} api={} → {outcome}",
+                site.name,
+                site.kind.unwrap_or(0),
+                site.api
+            );
+        }
+    }
+    let rx = crate::catalog::home_feed(sites, None).expect("feed");
+    let start = Instant::now();
+    let mut events = 0;
+    while let Ok(event) = rx.recv_timeout(Duration::from_secs(25)) {
+        events += 1;
+        eprintln!(
+            "[{:?}] event {events}: shelves={} categories={:?}",
+            start.elapsed(),
+            event.shelves.len(),
+            event
+                .categories
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+    eprintln!("done after {events} events");
 }
