@@ -38,7 +38,7 @@ impl AppState {
     /// 当前页选中项的默认动作（Enter 或点击）。
     pub(crate) fn activate(&mut self) -> bool {
         match self.screen {
-            Screen::Home | Screen::Browse | Screen::List => self.activate_browse(),
+            Screen::Home => self.activate_home(),
             Screen::Player
             | Screen::Detail
             | Screen::Picker
@@ -79,6 +79,19 @@ impl AppState {
                 self.open_selected_category()
             }
             _ => self.open_selected_vod(),
+        }
+    }
+    /// 首页内容区的确认：标签条上收起焦点（「筛选」则打开抽屉），分类网格打开选中的片，推荐打开选中的海报。
+    fn activate_home_content(&mut self) -> bool {
+        if self.home.tab_focus() {
+            return self.home_tab_activate();
+        }
+        if self.home.active_tab() > 0 {
+            return self.open_selected_vod();
+        }
+        match self.home.selected_poster() {
+            Some(index) => self.home.select(index) && self.open_home_poster(index),
+            None => false,
         }
     }
     pub(crate) fn activate_playback(&mut self) -> bool {
@@ -156,8 +169,16 @@ impl AppState {
             pholix_ui::Tap::OpenSearch => return self.open_search(),
             pholix_ui::Tap::OpenFavorites => return self.open_favorites(),
             pholix_ui::Tap::OpenHistory => return self.open_history(),
-            pholix_ui::Tap::OpenBrowse => return self.open_browse(),
-            pholix_ui::Tap::BrowseSite(index) => return self.browse_site(index),
+            pholix_ui::Tap::HomeScope => return self.open_home_scope(),
+            pholix_ui::Tap::HomeScopeSite(index) => return self.select_home_scope(index),
+            pholix_ui::Tap::HomeSheetClose => return self.close_home_sheet(),
+            pholix_ui::Tap::HomeFilters => return self.open_home_filters(),
+            pholix_ui::Tap::HomeFilterValue(row, value) => {
+                return self.set_home_filter_choice(row, Some(value));
+            }
+            pholix_ui::Tap::HomeFilterClear(row) => return self.set_home_filter_choice(row, None),
+            pholix_ui::Tap::HomeFilterReset => return self.reset_home_filter_choices(),
+            pholix_ui::Tap::HomeFilterApply => return self.apply_home_filters(),
             pholix_ui::Tap::LiveRetry => {
                 self.live_error = None;
                 return self.start_live_load();
@@ -184,7 +205,7 @@ impl AppState {
             }
         }
         match self.screen {
-            Screen::Home | Screen::Browse | Screen::List | Screen::Detail => self.tap_catalog(tap),
+            Screen::Home | Screen::Detail => self.tap_catalog(tap),
             Screen::Player | Screen::Picker => self.tap_playback(tap),
             Screen::Live | Screen::Epg => self.tap_guide(tap),
             Screen::Search | Screen::DanmakuSearch => self.tap_find(tap),
@@ -205,8 +226,6 @@ impl AppState {
     pub(crate) fn tap_catalog(&mut self, tap: pholix_ui::Tap) -> bool {
         match self.screen {
             Screen::Home => self.tap_home(tap),
-            Screen::Browse => self.tap_browse(tap),
-            Screen::List => self.tap_list(tap),
             Screen::Detail => self.tap_detail(tap),
             _ => false,
         }
@@ -222,29 +241,6 @@ impl AppState {
             pholix_ui::Tap::HomeHistoryResume(index) => self.play_home_history(index),
             pholix_ui::Tap::HomeMenu(index) => self.open_home_menu(index),
             pholix_ui::Tap::HomeTab(index) => self.home_select_tab(index),
-            pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
-            pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
-            pholix_ui::Tap::List(index) => self.open_vod_at(index),
-            pholix_ui::Tap::ListMore => self.load_more(),
-            _ => false,
-        }
-    }
-    pub(crate) fn tap_browse(&mut self, tap: pholix_ui::Tap) -> bool {
-        match tap {
-            pholix_ui::Tap::Category(index) => {
-                let _ = self.browse.select(index);
-                self.activate()
-            }
-            pholix_ui::Tap::Filter(category, filter) => {
-                let _ = self.browse.select(category);
-                self.browse.cycle_filter(filter)
-            }
-            _ => false,
-        }
-    }
-    pub(crate) fn tap_list(&mut self, tap: pholix_ui::Tap) -> bool {
-        match tap {
-            pholix_ui::Tap::CardPlay(index) => self.open_card_play(index),
             pholix_ui::Tap::CardFavorite(index) => self.toggle_card_favorite(index),
             pholix_ui::Tap::GlobalSearch(index) => self.global_search_card(index),
             pholix_ui::Tap::List(index) => self.open_vod_at(index),

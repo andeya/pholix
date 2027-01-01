@@ -425,6 +425,42 @@ pub struct Filter {
     pub value: Vec<FilterValue>,
 }
 
+impl Filter {
+    /// 这个条件能不能用：有键，且至少有一个能发给站点的值。
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        !self.key.is_empty() && self.value.iter().any(|value| !value.v.is_empty())
+    }
+
+    /// 能发给站点的值：去掉「全部」那类空值。下标即筛选抽屉里的选项序号。
+    pub fn sent_values(&self) -> impl Iterator<Item = &FilterValue> {
+        self.value.iter().filter(|value| !value.v.is_empty())
+    }
+
+    /// 这个条件里有没有「全部」（空值）这一项。
+    #[must_use]
+    pub fn has_all_option(&self) -> bool {
+        self.value.iter().any(|value| value.v.is_empty())
+    }
+
+    /// 默认值：站点用 `init` 指定的那个（按 `v` 或 `n` 命中）；否则有「全部」就没有默认值；
+    /// 再否则第一个可发送的值。
+    #[must_use]
+    pub fn default_value(&self) -> Option<&FilterValue> {
+        if !self.init.is_empty() {
+            let init = self.init.as_str();
+            return self
+                .value
+                .iter()
+                .find(|value| (value.v == init || value.n == init) && !value.v.is_empty());
+        }
+        if self.has_all_option() {
+            return None;
+        }
+        self.sent_values().next()
+    }
+}
+
 /// 筛选值：`n` 展示名，`v` 传输值。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

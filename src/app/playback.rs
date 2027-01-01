@@ -277,7 +277,7 @@ pub(crate) fn web_jxs(parses: &[Parse], jx_from: &str) -> Option<String> {
 /// Key::PageDown 在各屏幕上的移动。
 pub(crate) fn key_page_down(state: &mut AppState) -> bool {
     match state.screen {
-        Screen::List => state.load_more(),
+        Screen::Home => state.load_more(),
         Screen::Detail => state
             .detail
             .as_mut()

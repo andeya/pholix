@@ -32,7 +32,8 @@ fn request_site(mut site: Site) -> Site {
 #[derive(Debug)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum Loaded {
-    /// 首页或分类载荷。
+    /// 单站首页或分类载荷；应用内已改走首页流与分类聚合，只剩 `sources_matrix` 取证脚本使用单站首页或分类载荷；应用内已改走首页流与分类聚合，只剩 `sources_matrix` 取证脚本使用。
+    #[allow(dead_code, reason = "只被 sources_matrix 的忽略测试使用")]
     Page(Box<VodResult>),
     /// 详情载荷里的第一部影片与随载荷下发的弹幕源。
     Detail {
@@ -128,6 +129,7 @@ fn fetch_category_page(
     fetch_category_any(site, tid, "1", extend)
 }
 
+#[allow(dead_code, reason = "只被 sources_matrix 的忽略测试使用")]
 /// 首页：分类与推荐列表。
 pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
@@ -135,6 +137,7 @@ pub fn home(site: Site, wake: Option<Waker>) -> Option<Receiver<Loaded>> {
     })
 }
 
+#[allow(dead_code, reason = "只被 sources_matrix 的忽略测试使用")]
 /// 分类第一页。
 pub fn category(
     site: Site,
@@ -481,21 +484,33 @@ fn category_rank(name: &str) -> usize {
         .unwrap_or(ORDER.len())
 }
 
-/// 分类默认筛选：与分类页初始选中一致，每个筛选取第一个可用值。
-pub(crate) fn category_extend(
+/// 用户在筛选抽屉里的选择 → 请求参数。`Some(i)` 用第 `i` 个可发送的值；
+/// `None` 是用户选了「全部」，这个键不发；没有记录的条件（新出现的）用条件的默认值。
+pub(crate) fn category_extend_with(
     category: &pholix_core::model::Category,
+    choices: &[Option<usize>],
 ) -> std::collections::BTreeMap<String, String> {
     category
         .filters
         .iter()
-        .filter_map(|filter| {
-            if filter.key.is_empty() {
-                return None;
-            }
-            let value = filter.value.iter().find(|value| !value.v.is_empty())?;
+        .filter(|filter| filter.is_usable())
+        .enumerate()
+        .filter_map(|(index, filter)| {
+            let value = match choices.get(index).copied() {
+                Some(Some(choice)) => filter.sent_values().nth(choice)?,
+                Some(None) => return None,
+                None => filter.default_value()?,
+            };
             Some((filter.key.clone(), value.v.clone()))
         })
         .collect()
+}
+
+/// 分类默认筛选：每个条件取它的默认值（见 [`pholix_core::model::Filter::default_value`]）。
+pub(crate) fn category_extend(
+    category: &pholix_core::model::Category,
+) -> std::collections::BTreeMap<String, String> {
+    category_extend_with(category, &[])
 }
 
 /// 货架影片入库前的清洗：无 id/无名的条目丢弃，最多取 [`FEED_ITEM_LIMIT`] 条。

@@ -14,7 +14,10 @@ pub mod sheet;
 pub mod theme;
 pub mod tv;
 
-pub use sheet::{sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row};
+pub use sheet::{
+    focus_ring, sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row,
+    titled_sheet,
+};
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -559,21 +562,22 @@ pub fn tv_toolbar_titled(
         .key("page-title")
         .font(tv::title_style())
         .color(pal.ink)
-        .grow(1.0)
         .max_lines(1);
     bar = bar.child(match title_tap {
-        // 标题既是页面名字也是入口：右侧箭头让「可点」这件事自己说出来。
+        // 标题既是页面名字也是入口：箭头紧贴文字，让「可点」这件事自己说出来。
         Some(tap) => row()
             .key("page-title-row")
             .grow(1.0)
             .min_w(0.0)
+            .min_h(tv::TOUCH_MIN)
             .items_center()
             .gap(6.0)
-            .child(title_text)
+            // 文字放不下时自己截断，箭头始终紧贴并可见。
+            .child(title_text.min_w(0.0))
             .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
             .role("button")
             .on_press(theme.press(tap)),
-        None => title_text,
+        None => title_text.grow(1.0),
     });
     if let Some(trailing) = trailing {
         bar = bar.child(trailing);
@@ -694,6 +698,88 @@ mod tests {
 
     fn pholix_ui_theme(dark: bool) -> Theme {
         Theme::new(dark, &Taps::new())
+    }
+
+    const PILL_LABELS: [&str; 10] = [
+        "全部",
+        "荐片｜多线",
+        "木偶 ᕿ 海甸岛",
+        "网盘集合(需dlp)",
+        "混剪 避难所 - 每日更新",
+        "OW(需科学)",
+        "json 库(需似乎)",
+        "皮皮虾 ⑦量子",
+        "OK",
+        "2024",
+    ];
+    /// 胶囊的估算宽度下限：不小于文字实际宽度（任何平台上都不会被压成省略号），也不浪费超过三成。
+    #[test]
+    fn pill_width_floor_covers_and_stays_close_to_the_measured_text() {
+        for (weight, selected) in [(500.0, false), (700.0, true)] {
+            let font = rune::TextStyle::new(14.0, weight);
+            struct State {
+                labels: &'static [&'static str],
+                font: rune::TextStyle,
+                selected: bool,
+            }
+            fn view(state: &State, _cx: &mut rune::Cx<State>) -> El {
+                let theme = Theme::new(true, &Taps::new());
+                let mut rows = col().w_full();
+                for (index, label) in state.labels.iter().enumerate() {
+                    rows = rows.child(
+                        row()
+                            .key(format!("pair-{index}"))
+                            .gap(40.0)
+                            .child(
+                                text(*label)
+                                    .key(format!("text-{index}"))
+                                    .font(state.font)
+                                    .max_lines(1),
+                            )
+                            .child(tap_chip(
+                                label,
+                                state.selected,
+                                format!("chip-{index}"),
+                                &theme,
+                                Tap::HomeFilters,
+                            )),
+                    );
+                }
+                rows
+            }
+            let mut rt = rune::Runtime::new(
+                State {
+                    labels: &PILL_LABELS,
+                    font,
+                    selected,
+                },
+                view,
+                (900.0, 900.0),
+                rune::Env::new(true, 2.0),
+            );
+            rt.frame(0.0);
+            for (index, label) in PILL_LABELS.iter().enumerate() {
+                let ([_, _, text_w, _], _) = rt
+                    .presented(&format!("text-{index}"))
+                    .expect("文字应已布局");
+                let ([_, _, chip_w, _], _) = rt
+                    .presented(&format!("chip-{index}"))
+                    .expect("胶囊应已布局");
+                let floor = pill_width_floor(label, &font, 14.0);
+                assert!(
+                    floor >= text_w + 28.0 - 0.5,
+                    "{label:?}（{weight}）：估算 {floor:.1} 小于文字 {text_w:.1} + 内边距"
+                );
+                assert!(
+                    chip_w >= floor - 0.5,
+                    "{label:?}（{weight}）：胶囊 {chip_w:.1} 小于估算下限 {floor:.1}"
+                );
+                assert!(
+                    floor <= text_w * 1.3 + 30.0,
+                    "{label:?}（{weight}）：估算 {floor:.1} 比文字 {text_w:.1} 宽出三成以上"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1403,8 +1489,22 @@ pub enum Tap {
     HomeMenu(usize),
     /// 首页分类标签：0 推荐，其后依次是分类标签。
     HomeTab(usize),
-    /// 首页分类标签条末尾：按片源打开分类页。
-    OpenBrowse,
+    /// 首页页头标题：打开范围抽屉（全部片源 / 某个片源）。
+    HomeScope,
+    /// 范围抽屉里的一行：0 是「全部」，之后按启用中的片源顺序。
+    HomeScopeSite(usize),
+    /// 关闭首页的浮层（范围 / 筛选），不应用改动。
+    HomeSheetClose,
+    /// 标签条末尾的「筛选」：打开筛选抽屉。
+    HomeFilters,
+    /// 筛选抽屉：第 `row` 个条件选第 `value` 个值。
+    HomeFilterValue(usize, usize),
+    /// 筛选抽屉：第 `row` 个条件回到「全部」。
+    HomeFilterClear(usize),
+    /// 筛选抽屉的「重置」：所有条件回到「全部」。
+    HomeFilterReset,
+    /// 筛选抽屉的「确定」：按当前选择重新取分类内容。
+    HomeFilterApply,
     /// 主导航（侧栏 / 底部导航）。
     Nav(NavTarget),
     /// 返回上一页/关闭当前浮层。
@@ -1429,8 +1529,7 @@ pub enum Tap {
     OpenFavorites,
     /// 手机首页页眉快捷入口：打开历史页。
     OpenHistory,
-    /// 分类页顶部的片源切换：第几个启用中的片源。
-    BrowseSite(usize),
+    /// 分类页顶部的片源切换：「全部」，首页聚合所有启用的片源。
     /// 「我的」页的入口行：历史/收藏/内容源/设置。
     MeRow(usize),
     /// 设置一级分组：第几个分组（播放与字幕/内容源/数据与同步/关于）。
@@ -1447,9 +1546,6 @@ pub enum Tap {
     DetailLineMenu,
     /// 当前文本编辑页/密钥页/翻译服务编辑页的「保存」。
     SaveEdit,
-    Category(usize),
-    /// 分类筛选：第几个分类、第几个取值。
-    Filter(usize, usize),
     List(usize),
     /// 播放页下方的「暂停 / 继续」。
     PlayerToggle,
@@ -1801,11 +1897,32 @@ struct PillSpec<'a> {
     color: Color,
 }
 
+/// 胶囊宽度的下限，按字符估算而不靠文本测量。
+///
+/// Android 上含空格/ASCII/符号的标签，测量值比实际绘制窄两成左右：换行按测量值把三个胶囊排进一行，
+/// 再按绘制值把它们压到行宽里，长标签就成了省略号。给胶囊一个不小于绘制宽度的 `min_w`，
+/// 「排得下」与「画得下」才用同一个数。纯中日韩文字按 1em 计，与实测只差末尾 2pt 的余量。
+fn pill_width_floor(label: &str, font: &rune::TextStyle, px: f32) -> f32 {
+    let em: f32 = label
+        .chars()
+        .map(|c| match c {
+            ' ' => 0.3,
+            '0'..='9' => 0.62,
+            'A'..='Z' => 0.65,
+            'a'..='z' => 0.55,
+            _ => 1.0,
+        })
+        .sum();
+    let bold = if font.weight >= 600.0 { 1.05 } else { 1.0 };
+    em * font.size * bold + font.tracking * label.chars().count() as f32 + 2.0 * px + 2.0
+}
+
 /// 构建胶囊按钮：统一圆角、居中、无障碍角色、单行截断与按压缩放。
 fn pill(spec: PillSpec<'_>) -> El {
     let mut button = el()
         .key(spec.key)
         .h(spec.height)
+        .min_w(pill_width_floor(spec.label, &spec.font, spec.px))
         .px(spec.px)
         .radius(tv::RADIUS_PILL)
         .hit_slop(tv::touch_slop(spec.height))

@@ -340,6 +340,7 @@ impl AppState {
         self.push_screen(Screen::Sources);
         true
     }
+    /// 「管理内容源」里的「打开」：首页的范围换成那个片源。
     pub(crate) fn open_directory_source(&mut self, index: usize) -> bool {
         let Some(site) = self.source_directory.get(index).cloned() else {
             return false;
@@ -347,32 +348,26 @@ impl AppState {
         if self.settings.settings().disabled_sites.contains(&site.key) {
             return false;
         }
-        self.current_site = Some(site.clone());
-        self.browse = BrowseState::default();
-        self.browse_site_cursor = None;
         self.home_menu = None;
-        self.error = None;
-        self.push_screen(Screen::Browse);
-        let retry = RetryAction::Home(site.clone());
-        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+        // 首页是顶层目的地：从内容源打开站点后返回键不再退回内容源页。
+        self.jump_screen(Screen::Home);
+        self.set_home_scope(Some(site));
+        true
     }
-    /// 首页分类标签条末尾的「片源分类」入口：按当前片源打开分类页。
-    pub(crate) fn open_browse(&mut self) -> bool {
-        let site = self
-            .current_site
-            .clone()
-            .filter(|current| self.home.sites().iter().any(|site| site.key == current.key))
-            .or_else(|| self.home.sites().first().cloned());
-        let Some(site) = site else {
+    /// 换首页的范围：`None` 聚合所有启用的片源，`Some` 只看那个片源；范围没变返回 `false`。
+    /// 货架、分类标签与筛选都随范围作废重拉，否则选完片源看到的仍是旧范围的内容。
+    pub(crate) fn set_home_scope(&mut self, site: Option<Site>) -> bool {
+        if self.home_site.as_ref().map(|site| &site.key) == site.as_ref().map(|site| &site.key) {
             return false;
-        };
-        self.current_site = Some(site.clone());
-        self.browse = BrowseState::default();
-        self.browse_site_cursor = None;
+        }
+        self.home_sheet = None;
+        self.cancel_request();
         self.error = None;
-        self.push_screen(Screen::Browse);
-        let retry = RetryAction::Home(site.clone());
-        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+        self.current_site = site.clone();
+        self.home_site = site;
+        self.start_home_feed();
+        self.sync_home_filters();
+        true
     }
     /// 请求某个片源的分类页；在途期间由分类页显示加载态。
     ///
@@ -388,9 +383,12 @@ impl AppState {
         self.set_request(catalog::home(site, self.wake.0.clone()), retry);
         true
     }
-    /// 分类页顶部切换片源：重新取该片源的分类；已是当前片源则不动。
-    pub(crate) fn browse_site(&mut self, index: usize) -> bool {
-        let Some(site) = self.home.sites().get(index).cloned() else {
+    /// 范围抽屉里选第 `index` 行：`0` 是「全部」，之后按片源顺序。
+    pub(crate) fn select_home_scope(&mut self, index: usize) -> bool {
+        if index == 0 {
+            return self.set_home_scope(None);
+        }
+        let Some(site) = self.home.sites().get(index - 1).cloned() else {
             return false;
         };
         if self
@@ -400,49 +398,116 @@ impl AppState {
         {
             return false;
         }
-        self.browse_site_cursor = None;
-        self.open_browse_site(site)
-    }
-    /// 分类页向上进入片源切换条：只在有多个启用片源时生效。
-    pub(crate) fn enter_browse_sites(&mut self) -> bool {
-        let sites = self.home.sites();
-        if sites.len() <= 1 {
-            return false;
-        }
-        let index = self
-            .current_site
-            .as_ref()
-            .and_then(|current| sites.iter().position(|site| site.key == current.key))
-            .unwrap_or(0);
-        self.browse_site_cursor = Some(index);
+        let choices = (0..count)
+            .map(|index| self.home_filters.get(index).copied().flatten())
+            .collect();
+        self.home_sheet = Some(HomeSheet::Filters { choices, row: 0 });
         true
     }
-    /// 片源切换条内左右移动（循环）。
-    pub(crate) fn move_browse_site(&mut self, forward: bool) -> bool {
-        let Some(index) = self.browse_site_cursor else {
+    /// 筛选抽屉：第 `row` 个条件选第 `value` 个值，`None` 是「全部」。
+    pub(crate) fn set_home_filter_choice(&mut self, row: usize, value: Option<usize>) -> bool {
+        let Some(HomeSheet::Filters { choices, .. }) = self.home_sheet.as_mut() else {
             return false;
         };
-        let len = self.home.sites().len();
-        if len == 0 {
+        let Some(slot) = choices.get_mut(row) else {
+            return false;
+        };
+        if *slot == value {
             return false;
         }
+        *slot = value;
+        true
+    }
+    /// 筛选抽屉的「重置」：所有条件回到「全部」。
+    pub(crate) fn reset_home_filter_choices(&mut self) -> bool {
+        let Some(HomeSheet::Filters { choices, .. }) = self.home_sheet.as_mut() else {
+            return false;
+        };
+        let changed = choices.iter().any(|choice| choice.is_some());
+        choices.fill(None);
+        changed
+    }
+    /// 筛选抽屉的「确定」：按草稿重新取当前分类；之后标签条末尾显示生效的条件数。
+    pub(crate) fn apply_home_filters(&mut self) -> bool {
+        let Some(HomeSheet::Filters { choices, .. }) = self.home_sheet.take() else {
+            return false;
+        };
+        self.home_filters = choices;
+        self.reload_active_category()
+    }
+    /// 按当前分类与生效中的筛选重建聚合并重新取第一页（筛选「确定」、遥控刷新共用）。
+    pub(crate) fn reload_active_category(&mut self) -> bool {
+        let Some(category) = self.scoped_category().cloned() else {
+            return false;
+        };
+        let Some(site) = self.home_site.clone() else {
+            return false;
+        };
+        let source = catalog::CategorySource {
+            site,
+            type_id: category.type_id.clone(),
+            extend: catalog::category_extend_with(&category, &self.home_filters),
+        };
+        self.cancel_request();
+        self.error = None;
+        self.list = None;
+        self.reset_covers();
+        self.list_page = 1;
+        self.list_pages = 0;
+        self.list_append = false;
+        self.category_feed = Some(catalog::CategoryFeed::new(vec![source]));
+        self.sync_home_filters();
+        self.request_category_feed(false)
+    }
+    /// 筛选抽屉里上下换条件；到头返回 `false`。
+    pub(crate) fn move_home_filter_row(&mut self, forward: bool) -> bool {
+        let Some(HomeSheet::Filters { choices, row }) = self.home_sheet.as_mut() else {
+            return false;
+        };
+        let last = choices.len().saturating_sub(1);
         let next = if forward {
-            (index + 1) % len
+            (*row + 1).min(last)
         } else {
-            (index + len - 1) % len
+            row.saturating_sub(1)
         };
-        if next == index {
+        if next == *row {
             return false;
         }
-        self.browse_site_cursor = Some(next);
+        *row = next;
         true
     }
-    /// 激活片源切换条：切到光标所在片源并收起切换条。
-    pub(crate) fn activate_browse_site(&mut self) -> bool {
-        let Some(index) = self.browse_site_cursor.take() else {
+    /// 筛选抽屉里左右换当前条件的值：「全部」→ 第一个值 → … → 最后一个值。
+    pub(crate) fn move_home_filter_value(&mut self, forward: bool) -> bool {
+        let Some(row) = self.home_sheet.as_ref().and_then(|sheet| match sheet {
+            HomeSheet::Filters { row, .. } => Some(*row),
+            HomeSheet::Scope { .. } => None,
+        }) else {
             return false;
         };
-        self.browse_site(index)
+        let Some(slot) = choices.get_mut(row) else {
+            return false;
+        };
+        let current = slot.unwrap_or(0);
+        let next = if forward {
+            if current + 1 >= count {
+                None
+            } else {
+                Some(current + 1)
+            }
+        } else if current == 0 {
+            Some(count.saturating_sub(1))
+        } else {
+            Some(current - 1)
+        };
+        if *slot == next {
+            return false;
+        }
+        *slot = next;
+        true
+    }
+    /// 关掉首页的浮层；筛选抽屉关闭时不应用改动。
+    pub(crate) fn close_home_sheet(&mut self) -> bool {
+        self.home_sheet.take().is_some()
     }
     pub(crate) fn toggle_source(&mut self, index: usize) -> bool {
         let Some(site) = self.source_directory.get(index).cloned() else {
@@ -481,6 +546,13 @@ impl AppState {
                 .any(|(left, right)| left.key != right.key);
         self.home.set_sites(active);
         self.home.set_total_sites(self.source_directory.len());
+        if self
+            .home_site
+            .as_ref()
+            .is_some_and(|site| !self.home.sites().iter().any(|s| s.key == site.key))
+        {
+            self.home_site = None;
+        }
         if changed {
             self.start_home_feed();
         }
@@ -1566,7 +1638,7 @@ impl AppState {
     pub(crate) fn open_card_play(&mut self, index: usize) -> bool {
         let opened = match self.screen {
             Screen::Home if self.home.active_tab() == 0 => self.open_home_poster(index),
-            Screen::Home | Screen::List => self.open_vod_at(index),
+            Screen::Home => self.open_vod_at(index),
             Screen::Search => self.handle_search_action(SearchAction::Open(index)),
             Screen::Favorites => {
                 self.favorites_state
@@ -1685,7 +1757,7 @@ impl AppState {
                 }
                 None
             }
-            Screen::Home | Screen::List => {
+            Screen::Home => {
                 let list = self.list.as_ref()?;
                 let vod = list.items().get(index)?.clone();
                 let site = list

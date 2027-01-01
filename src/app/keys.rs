@@ -44,13 +44,9 @@ pub(super) fn on_key(state: &mut AppState, event: &KeyEvent, tx: &mut Tx) -> boo
 /// 遥控器移动选中项后把它滚进视口；列表超过一屏时仍能看到焦点。
 pub(super) fn reveal_selection(state: &AppState, tx: &mut Tx) {
     let key = match state.screen {
-        Screen::Me
-        | Screen::Home
-        | Screen::Browse
-        | Screen::List
-        | Screen::Detail
-        | Screen::Live
-        | Screen::Epg => selection_key_pages(state),
+        Screen::Me | Screen::Home | Screen::Detail | Screen::Live | Screen::Epg => {
+            selection_key_pages(state)
+        }
         Screen::History | Screen::Favorites | Screen::Search => selection_key_library(state),
         Screen::Settings
         | Screen::SubtitleServices
@@ -64,19 +60,17 @@ pub(super) fn reveal_selection(state: &AppState, tx: &mut Tx) {
 }
 fn selection_key_pages(state: &AppState) -> Option<String> {
     match state.screen {
-        Screen::Home => match state.home_menu {
-            Some(index) => Some(format!("home-menu-{index}")),
-            None if state.home.active_tab() > 0 && !state.home.tab_focus() => {
-                state.list.as_ref().and_then(ListState::selection_key)
-            }
-            None => state.home.selection_key(),
+        Screen::Home => match state.home_sheet.as_ref() {
+            Some(sheet) => Some(sheet.selection_key(state.scope_row())),
+            None => match state.home_menu {
+                Some(index) => Some(format!("home-menu-{index}")),
+                None if state.home.active_tab() > 0 && !state.home.tab_focus() => {
+                    state.list.as_ref().and_then(ListState::selection_key)
+                }
+                None => state.home.selection_key(),
+            },
         },
         Screen::Me => state.me.selection_key(),
-        Screen::Browse => state
-            .browse_site_cursor
-            .map(|index| format!("browse-site-{index}"))
-            .or_else(|| state.browse.selection_key()),
-        Screen::List => state.list.as_ref().and_then(ListState::selection_key),
         Screen::Detail => state.detail.as_ref().and_then(DetailState::selection_key),
         Screen::Live => state.live.as_ref().and_then(LiveState::selection_key),
         _ => state.epg_state.as_ref().and_then(EpgState::selection_key),
@@ -149,8 +143,6 @@ fn key_down(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me
         | Screen::Home
-        | Screen::Browse
-        | Screen::List
         | Screen::Detail
         | Screen::Live
         | Screen::Epg
@@ -166,13 +158,6 @@ fn key_down_pages(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me => state.me.move_down(),
         Screen::Home => state.home_down(),
-        Screen::Browse => {
-            if state.browse_site_cursor.take().is_some() {
-                return true;
-            }
-            state.browse.move_down()
-        }
-        Screen::List => state.list.as_mut().is_some_and(ListState::move_down),
         Screen::Detail => state
             .detail
             .as_mut()
@@ -236,8 +221,6 @@ fn key_up(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me
         | Screen::Home
-        | Screen::Browse
-        | Screen::List
         | Screen::Detail
         | Screen::Live
         | Screen::Epg
@@ -253,13 +236,6 @@ fn key_up_pages(state: &mut AppState) -> bool {
     match state.screen {
         Screen::Me => state.me.move_up(),
         Screen::Home => state.home_up(),
-        Screen::Browse => {
-            if state.browse_site_cursor.is_some() {
-                return false;
-            }
-            state.browse.move_up() || state.enter_browse_sites()
-        }
-        Screen::List => state.list.as_mut().is_some_and(ListState::move_up),
         Screen::Detail => state
             .detail
             .as_mut()
@@ -361,7 +337,6 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
                 state.home_left()
             }
         }
-        Screen::Browse => key_horizontal_browse(state, dir),
         Screen::Detail => key_horizontal_flag(state, dir),
         Screen::Picker => key_horizontal_picker(state, dir),
         Screen::Live => key_horizontal_live(state, dir),
@@ -371,16 +346,6 @@ fn key_horizontal(state: &mut AppState, dir: Dir) -> bool {
         Screen::Player => key_horizontal_player(state, dir),
         _ => false,
     }
-}
-/// 分类页：片源条里左右切换片源；分类里左键在筛选取值之间移动。
-fn key_horizontal_browse(state: &mut AppState, dir: Dir) -> bool {
-    if state.browse_site_cursor.is_some() {
-        return state.move_browse_site(dir.is_next());
-    }
-    if dir.is_next() {
-        return false;
-    }
-    state.browse.move_value(false)
 }
 /// 换线路后同步当前片源站点（多来源线路时起播、请求头与历史跟着走）。
 fn move_detail_flag(state: &mut AppState, forward: bool) -> bool {

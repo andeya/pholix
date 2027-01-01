@@ -57,8 +57,6 @@ impl AppState {
             web_parse_probe: None,
             config_flags: Vec::new(),
             config_danmaku: String::new(),
-            browse: BrowseState::default(),
-            browse_site_cursor: None,
             list: None,
             detail: None,
             player_volume_open: false,
@@ -86,6 +84,9 @@ impl AppState {
             live_source: 0,
             current_site: None,
             current_category: None,
+            home_site: None,
+            home_sheet: None,
+            home_filters: Vec::new(),
             source_directory: Vec::new(),
             pending: None,
             retry_action: None,
@@ -346,48 +347,6 @@ impl AppState {
         };
         self.error = None;
         match action {
-            RetryAction::Home(site) => {
-                self.current_site = Some(site.clone());
-                self.browse = BrowseState::default();
-                self.push_screen(Screen::Browse);
-                let retry = RetryAction::Home(site.clone());
-                self.set_request(catalog::home(site, self.wake.0.clone()), retry)
-            }
-            RetryAction::Category {
-                site,
-                type_id,
-                extend,
-                page,
-                append,
-            } => {
-                let on_home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
-                self.current_site = Some(site.clone());
-                if !on_home_tab {
-                    self.push_screen(Screen::List);
-                }
-                if append {
-                    if let Ok(number) = page.parse::<u32>() {
-                        self.list_page = number;
-                    }
-                    self.list_append = true;
-                } else {
-                    self.list = None;
-                    self.list_page = 1;
-                    self.list_pages = 0;
-                    self.list_append = false;
-                }
-                let retry = RetryAction::Category {
-                    site: site.clone(),
-                    type_id: type_id.clone(),
-                    extend: extend.clone(),
-                    page: page.clone(),
-                    append,
-                };
-                self.set_request(
-                    catalog::category(site, type_id, extend, page, self.wake.0.clone()),
-                    retry,
-                )
-            }
             RetryAction::CategoryFeed { append } => {
                 if self.category_feed.is_none() {
                     return self.load_home_category();
@@ -515,6 +474,7 @@ impl AppState {
         self.depot = None;
         self.current_site = None;
         self.current_category = None;
+        self.home_site = None;
         self.jump_screen(Screen::Home);
         self.error = None;
         self.start_home_feed();
@@ -571,13 +531,18 @@ impl AppState {
         self.home.set_shelves(Vec::new());
         self.home.set_categories(Vec::new());
         self.home.set_tab_focus(false);
+        self.home_filters.clear();
         if self.screen == Screen::Home {
             self.cancel_request();
             self.list = None;
             self.reset_covers();
         }
         self.home.set_feed_loading(false);
-        let sites = self.home.sites().to_vec();
+        // 选了片源就只拉它一个；「全部」才聚合所有启用的片源。
+        let sites: Vec<Site> = self
+            .home_site
+            .clone()
+            .map_or_else(|| self.home.sites().to_vec(), |site| vec![site]);
         let Some(rx) = catalog::home_feed(sites, self.wake.0.clone()) else {
             return false;
         };
@@ -606,6 +571,8 @@ impl AppState {
                         .map(|category| category.name.clone())
                         .collect(),
                 );
+                // 标签到了才知道当前分类有没有筛选条件。
+                self.sync_home_filters();
                 // 当前正停在分类标签上：晚到的站点补进正在看的聚合器，下次加载更多就能轮到它们。
                 if self.screen == Screen::Home
                     && let Some(index) = self.home.active_tab().checked_sub(1)
@@ -651,7 +618,7 @@ impl AppState {
                 self.queue_home_shelf_covers();
                 // 当前选中的分类在新一批标签里不存在了：回到推荐并丢弃在途的分类请求。
                 if self.screen == Screen::Home && self.home.active_tab() == 0 {
-                    if matches!(self.retry_action, Some(RetryAction::Category { .. })) {
+                    if matches!(self.retry_action, Some(RetryAction::CategoryFeed { .. })) {
                         self.cancel_request();
                     }
                     if self.list.is_some() {
@@ -708,12 +675,14 @@ impl AppState {
         self.home.set_tab_focus(false);
         self.reload_home_tab()
     }
-    /// 按当前标签重置内容区：推荐回到货架并补封面，分类请求第一页。
+    /// 按当前标签重置内容区：推荐回到货架并补封面，分类请求第一页；筛选随分类清空。
     pub(crate) fn reload_home_tab(&mut self) -> bool {
         self.cancel_request();
         self.error = None;
         self.list = None;
         self.category_feed = None;
+        self.home_filters.clear();
+        self.sync_home_filters();
         self.list_page = 1;
         self.list_pages = 0;
         self.list_append = false;
@@ -755,7 +724,7 @@ impl AppState {
         self.request_category_feed(false)
     }
     /// 发一轮分类聚合请求：每个空缓冲且未耗尽的来源各取一页。
-    fn request_category_feed(&mut self, append: bool) -> bool {
+    pub(crate) fn request_category_feed(&mut self, append: bool) -> bool {
         let Some(feed) = self.category_feed.as_ref() else {
             return false;
         };
@@ -791,6 +760,10 @@ impl AppState {
     }
     /// 标签条上按 Enter：收起标签焦点；分类标签还没有内容时补一次请求。
     pub(crate) fn home_tab_activate(&mut self) -> bool {
+        // 焦点在标签条末尾的「筛选」上：打开筛选抽屉，标签不变。
+        if self.home.filter_focus() {
+            return self.open_home_filters();
+        }
         self.home.set_tab_focus(false);
         if self.home.active_tab() > 0 && self.list.is_none() && self.pending.is_none() {
             let _ = self.load_home_category();
@@ -948,6 +921,12 @@ impl AppState {
         }
     }
     pub(crate) fn home_down(&mut self) -> bool {
+        if matches!(self.home_sheet, Some(HomeSheet::Scope { .. })) {
+            return self.move_home_scope(true);
+        }
+        if matches!(self.home_sheet, Some(HomeSheet::Filters { .. })) {
+            return self.move_home_filter_row(true);
+        }
         if let Some(index) = self.home_menu {
             if index + 1 < pholix_feature_home::HOME_MENU_ITEMS {
                 self.home_menu = Some(index + 1);
@@ -974,6 +953,12 @@ impl AppState {
         }
     }
     pub(crate) fn home_up(&mut self) -> bool {
+        if matches!(self.home_sheet, Some(HomeSheet::Scope { .. })) {
+            return self.move_home_scope(false);
+        }
+        if matches!(self.home_sheet, Some(HomeSheet::Filters { .. })) {
+            return self.move_home_filter_row(false);
+        }
         match self.home_menu {
             Some(0) => false,
             Some(index) => {
@@ -1009,6 +994,13 @@ impl AppState {
     }
     /// 首页向左：菜单内左移，标签条内切标签，内容区上一张；已在最左返回 `false`。
     pub(crate) fn home_left(&mut self) -> bool {
+        if let Some(sheet) = self.home_sheet.as_ref() {
+            return match sheet {
+                HomeSheet::Filters { .. } => self.move_home_filter_value(false),
+                // 范围抽屉里没有横向移动；也不能漏到背后的标签条上。
+                HomeSheet::Scope { .. } => false,
+            };
+        }
         if let Some(index) = self.home_menu {
             if index > 0 {
                 self.home_menu = Some(index - 1);
@@ -1027,6 +1019,12 @@ impl AppState {
     }
     /// 首页向右：菜单内右移，标签条内切标签，内容区下一张；已在最右返回 `false`。
     pub(crate) fn home_right(&mut self) -> bool {
+        if let Some(sheet) = self.home_sheet.as_ref() {
+            return match sheet {
+                HomeSheet::Filters { .. } => self.move_home_filter_value(true),
+                HomeSheet::Scope { .. } => false,
+            };
+        }
         if let Some(index) = self.home_menu {
             if index + 1 < pholix_feature_home::HOME_MENU_ITEMS {
                 self.home_menu = Some(index + 1);
@@ -1043,99 +1041,29 @@ impl AppState {
             self.home_category_move(1, 0)
         }
     }
-    /// 首页快捷导航：`0` 搜索、`1` 直播、`2` 我的。
+    /// 首页快捷导航：`0` 片源、`1` 搜索、`2` 直播、`3` 我的。
     pub(crate) fn open_home_menu(&mut self, index: usize) -> bool {
         self.home_menu = None;
         match index {
-            0 => self.open_search(),
-            1 => self.open_live(),
-            2 => self.open_me(),
+            0 => self.open_home_scope(),
+            1 => self.open_search(),
+            2 => self.open_live(),
+            3 => self.open_me(),
             _ => false,
         }
     }
-    pub(crate) fn open_selected_category(&mut self) -> bool {
-        let (Some(site), Some(category)) =
-            (self.current_site.clone(), self.current_category.clone())
-        else {
-            return false;
-        };
-        let extend = if site.kind == Some(1) || site.kind == Some(4) {
-            self.browse.extend()
-        } else {
-            std::collections::BTreeMap::new()
-        };
-        self.list = None;
-        self.error = None;
-        self.push_screen(Screen::List);
-        self.list_page = 1;
-        self.list_pages = 0;
-        self.list_append = false;
-        let retry = RetryAction::Category {
-            site: site.clone(),
-            type_id: category.type_id.clone(),
-            extend: extend.clone(),
-            page: "1".to_owned(),
-            append: false,
-        };
-        self.set_request(
-            catalog::category(
-                site,
-                category.type_id,
-                extend,
-                "1".to_owned(),
-                self.wake.0.clone(),
-            ),
-            retry,
-        )
-    }
-    /// 列表页下一页；无更多、请求在途或不在列表页时返回 `false`。
-    /// 首页分类标签走多来源聚合：从各来源缓冲轮询取片，不够再拉下一页。
+    /// 首页分类标签的下一页：无更多、请求在途或不在分类标签时返回 `false`。
+    /// 多来源聚合：从各来源缓冲轮询取片，不够再拉下一页。
     pub(crate) fn load_more(&mut self) -> bool {
-        let home_tab = self.screen == Screen::Home && self.home.active_tab() > 0;
-        if !(self.screen == Screen::List || home_tab)
+        if self.screen != Screen::Home
+            || self.home.active_tab() == 0
             || self.list_append
             || self.pending.is_some()
             || !self.list.as_ref().is_some_and(ListState::has_more)
         {
             return false;
         }
-        if home_tab {
-            return self.request_category_feed(true);
-        }
-        let (Some(site), Some(category)) =
-            (self.current_site.clone(), self.current_category.clone())
-        else {
-            return false;
-        };
-        let page = self.list_page + 1;
-        let page_text = page.to_string();
-        let extend = if home_tab {
-            catalog::category_extend(&category)
-        } else {
-            self.browse.extend()
-        };
-        let retry = RetryAction::Category {
-            site: site.clone(),
-            type_id: category.type_id.clone(),
-            extend: extend.clone(),
-            page: page_text.clone(),
-            append: true,
-        };
-        if !self.set_request(
-            catalog::category(
-                site,
-                category.type_id,
-                extend,
-                page_text,
-                self.wake.0.clone(),
-            ),
-            retry,
-        ) {
-            return false;
-        }
-        self.list_page = page;
-        self.list_append = true;
-        true
+        self.request_category_feed(true)
     }
     pub(crate) fn open_selected_vod(&mut self) -> bool {
         let Some(index) = self.list.as_ref().and_then(ListState::selected_index) else {
@@ -1297,76 +1225,11 @@ impl AppState {
         }
         self.sync_card_favorites();
         self.list_append = false;
-        if can_continue && new_count < catalog::CATEGORY_PAGE_SIZE {
+        // 一页里没有新片（全是已见过的）就当到底了：否则不报 pagecount 的站点会让自动翻页停不下来。
+        if can_continue && new_count > 0 && new_count < catalog::CATEGORY_PAGE_SIZE {
             return self.request_category_feed(true);
         }
         true
-    }
-    /// 首页/分类载荷：分类页换整页，列表页按追加标记合并或新建。
-    pub(crate) fn apply_loaded_page(&mut self, page: VodResult) -> bool {
-        match self.screen {
-            Screen::Browse => {
-                let Some(site) = self.current_site.clone() else {
-                    return false;
-                };
-                self.browse = BrowseState::with_categories(site.name.clone(), page.categories);
-                true
-            }
-            Screen::List => {
-                self.list_pages = page.pagecount.unwrap_or(0);
-                if self.list_append {
-                    self.append_list_page(page);
-                } else {
-                    self.open_list_page(page);
-                }
-                true
-            }
-            Screen::Home if self.home.active_tab() > 0 => {
-                self.list_pages = page.pagecount.unwrap_or(0);
-                if self.list_append {
-                    self.append_list_page(page);
-                } else {
-                    self.open_list_page(page);
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-    /// 翻页追加：空页时回退缩页数，保留已有列表。
-    pub(crate) fn append_list_page(&mut self, page: VodResult) {
-        self.list_append = false;
-        if page.list.is_empty() {
-            self.list_pages = i64::from(self.list_page);
-        }
-        let from = self.list.as_ref().map_or(0, |list| list.items().len());
-        if let Some(list) = self.list.as_mut() {
-            list.append(page.list);
-            list.set_pages(self.list_page, self.list_pages);
-        } else {
-            let title = self
-                .current_category
-                .as_ref()
-                .map_or_else(String::new, |category| category.type_name.clone());
-            let mut list = ListState::new(title, page.list);
-            list.set_pages(self.list_page, self.list_pages);
-            self.list = Some(list);
-        }
-        self.sync_card_favorites();
-        self.queue_list_covers(from);
-    }
-    /// 换页：新建列表并重排封面。
-    pub(crate) fn open_list_page(&mut self, page: VodResult) {
-        let title = self
-            .current_category
-            .as_ref()
-            .map_or_else(String::new, |category| category.type_name.clone());
-        let mut list = ListState::new(title, page.list);
-        list.set_pages(self.list_page, self.list_pages);
-        self.list = Some(list);
-        self.sync_card_favorites();
-        self.reset_covers();
-        self.queue_list_covers(0);
     }
     /// 详情载荷：带收藏与倒序偏好建页，并排详情封面。
     pub(crate) fn apply_loaded_detail(
@@ -1510,9 +1373,6 @@ impl AppState {
             return;
         };
         self.start_web_parse(&jxs, source, play);
-    }
-    pub(crate) fn selected_category(&mut self) {
-        self.current_category = self.browse.selected().cloned();
     }
 }
 

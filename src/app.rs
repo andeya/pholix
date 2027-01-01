@@ -89,9 +89,8 @@ use view::{danmaku_target, install_url, run_install, view};
 use pholix_core::config::{ConfigDocument, Depot, VodConfig, parse_json};
 use pholix_core::dialog::{DialogCommand, DialogOutcome, DialogSession};
 use pholix_core::model::{Category, Danmaku, Parse, Result as VodResult, Site};
-use pholix_feature_browse::BrowseState;
 use pholix_feature_detail::{DetailState, PickerKind};
-use pholix_feature_home::{HistoryPreview, HomeState, PosterPreview, ShelfPreview};
+use pholix_feature_home::{HistoryPreview, HomeSheet, HomeState, PosterPreview, ShelfPreview};
 use pholix_feature_list::{ListOrigin, ListState};
 use pholix_feature_live::{LiveState, ProgramPreview};
 use pholix_feature_me::{MeEntry, MeState};
@@ -278,8 +277,6 @@ pub(crate) enum Screen {
     Me,
     /// 管理片源：启用/停用与可达状态。
     Sources,
-    Browse,
-    List,
     Detail,
     Live,
     Epg,
@@ -329,10 +326,7 @@ impl Screen {
         match self {
             Screen::Home | Screen::Live | Screen::Me => Screen::Home,
             Screen::Sources | Screen::History | Screen::Favorites | Screen::Settings => Screen::Me,
-            Screen::Browse | Screen::Search | Screen::Detail | Screen::Player | Screen::Web => {
-                Screen::Home
-            }
-            Screen::List => Screen::Browse,
+            Screen::Search | Screen::Detail | Screen::Player | Screen::Web => Screen::Home,
             Screen::Epg => Screen::Live,
             Screen::Cast | Screen::Update | Screen::License => Screen::Settings,
             Screen::Picker | Screen::VoiceSubtitle | Screen::DanmakuSearch => Screen::Player,
@@ -357,14 +351,6 @@ struct Wake(Option<Waker>);
 /// 最近一次异步请求的上下文；错误页可据此原样重试。
 #[derive(Debug, Clone)]
 pub(crate) enum RetryAction {
-    Home(Site),
-    Category {
-        site: Site,
-        type_id: String,
-        extend: std::collections::BTreeMap<String, String>,
-        page: String,
-        append: bool,
-    },
     /// 首页分类标签的多来源聚合：重试当前一轮站点请求。
     CategoryFeed {
         append: bool,
@@ -414,7 +400,7 @@ pub struct AppState {
     home_shelves: Vec<catalog::FeedShelf>,
     /// 首页分类标签对应的站点与分类定义；下标 = `home.active_tab() - 1`。
     home_categories: Vec<catalog::FeedCategory>,
-    /// 首页分类标签的多来源聚合状态；浏览页单站列表不使用它。
+    /// 首页分类标签的多来源聚合状态。
     category_feed: Option<catalog::CategoryFeed>,
     /// 首页货架流：任一站点到达即刷新。
     home_feed: Option<Receiver<catalog::FeedEvent>>,
@@ -439,9 +425,6 @@ pub struct AppState {
     config_flags: Vec<String>,
     /// 配置 `danmaku`：弹幕库搜索地址模板，设置页填写优先。
     config_danmaku: String,
-    browse: BrowseState,
-    /// 分类页顶部的片源切换焦点；`Some` 表示焦点在片源条上，`None` 在分类/筛选里。
-    browse_site_cursor: Option<usize>,
     list: Option<ListState>,
     detail: Option<DetailState>,
     /// 桌面端音量区悬停展开：鼠标进入音量区时展开原地滑块。
@@ -489,6 +472,13 @@ pub struct AppState {
     live_source: usize,
     current_site: Option<Site>,
     current_category: Option<Category>,
+    /// 首页的范围：`None` 聚合所有启用的片源（页头「全部片源」），`Some` 只看那个片源（页头显示片源名）。
+    /// 由页头的范围抽屉选择；打开详情/搜索结果时改的是 `current_site`，不影响首页范围。
+    home_site: Option<Site>,
+    /// 首页上打开的浮层：范围抽屉或筛选抽屉。
+    home_sheet: Option<HomeSheet>,
+    /// 当前分类生效中的筛选：每个条件一个选项（`None` 是「全部」）；换分类或范围即清空。
+    home_filters: Vec<Option<usize>>,
     /// 当前配置里所有受支持的站点（含用户停用项），供「管理片源」与重新启用使用。
     source_directory: Vec<Site>,
     pending: Option<Receiver<Loaded>>,
@@ -1503,106 +1493,19 @@ fn spec(init: fn() -> AppState) -> AppSpec<AppState> {
             ("detail-long-lines", |s: &mut AppState| {
                 demo_long_detail(s, true);
             }),
-            ("list", |s: &mut AppState| {
-                let mut list = ListState::new(
-                    "示例分类",
-                    vec![
-                        pholix_core::model::Vod {
-                            vod_name: "示例影片一".to_owned(),
-                            vod_remarks: "已完结".to_owned(),
-                            ..pholix_core::model::Vod::default()
-                        },
-                        pholix_core::model::Vod {
-                            vod_name: "示例影片二".to_owned(),
-                            vod_remarks: "更新至 12 集".to_owned(),
-                            ..pholix_core::model::Vod::default()
-                        },
-                        pholix_core::model::Vod {
-                            vod_name: "示例影片三".to_owned(),
-                            ..pholix_core::model::Vod::default()
-                        },
-                    ],
-                );
-                let cache = rune::ImageCache::new(Arc::new(|| {}));
-                let bytes: &[u8] = include_bytes!("../assets/icon-256.png");
-                assert!(list.set_cover(0, cache.load(bytes)));
-                assert!(list.set_cover(1, cache.load(bytes)));
-                s.list = Some(list);
-                s.screen = Screen::List;
+            // 首页选了片源、停在带筛选条件的分类上：标签条末尾出现「筛选」。
+            ("home-filters", |s: &mut AppState| {
+                demo_home_filters(s);
             }),
-            // 分类页：多片源切换条 + 当前片源的分类网格与筛选行。
-            ("browse", |s: &mut AppState| {
-                use pholix_core::model::{Category, Filter, FilterValue};
-                let sites = vec![
-                    Site {
-                        key: "a".to_owned(),
-                        name: "示例站点甲".to_owned(),
-                        kind: Some(3),
-                        ..Site::default()
-                    },
-                    Site {
-                        key: "b".to_owned(),
-                        name: "示例站点乙".to_owned(),
-                        kind: Some(1),
-                        ..Site::default()
-                    },
-                ];
-                s.home.set_sites(sites.clone());
-                s.current_site = Some(sites[0].clone());
-                let filter = |name: &str, values: &[&str]| Filter {
-                    key: name.to_owned(),
-                    name: name.to_owned(),
-                    init: String::new(),
-                    value: std::iter::once(FilterValue {
-                        n: "全部".to_owned(),
-                        v: String::new(),
-                    })
-                    .chain(values.iter().map(|value| FilterValue {
-                        n: (*value).to_owned(),
-                        v: (*value).to_owned(),
-                    }))
-                    .collect(),
-                };
-                s.browse = BrowseState::with_categories(
-                    "示例站点甲".to_owned(),
-                    vec![
-                        Category {
-                            type_id: "1".to_owned(),
-                            type_name: "电影".to_owned(),
-                            filters: vec![
-                                filter("地区", &["大陆", "香港", "美国"]),
-                                filter("类型", &["动作", "喜剧", "科幻"]),
-                            ],
-                            ..Category::default()
-                        },
-                        Category {
-                            type_id: "2".to_owned(),
-                            type_name: "剧集".to_owned(),
-                            ..Category::default()
-                        },
-                        Category {
-                            type_id: "3".to_owned(),
-                            type_name: "综艺".to_owned(),
-                            ..Category::default()
-                        },
-                        Category {
-                            type_id: "4".to_owned(),
-                            type_name: "动漫".to_owned(),
-                            ..Category::default()
-                        },
-                        Category {
-                            type_id: "5".to_owned(),
-                            type_name: "纪录片".to_owned(),
-                            ..Category::default()
-                        },
-                        Category {
-                            type_id: "6".to_owned(),
-                            type_name: "短剧".to_owned(),
-                            ..Category::default()
-                        },
-                    ],
-                );
-                s.screen = Screen::Browse;
+            // 同上，筛选抽屉打开。
+            ("home-filters-sheet", |s: &mut AppState| {
+                demo_home_filters(s);
+                let _ = s.open_home_filters();
+            }),
+            // 范围抽屉打开：选首页看哪些片源。
+            ("home-scope-sheet", |s: &mut AppState| {
+                demo_home_filters(s);
+                let _ = s.open_home_scope();
             }),
             ("home-empty-state", |s: &mut AppState| {
                 s.home = HomeState::new(Vec::new());

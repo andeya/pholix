@@ -444,9 +444,7 @@ pub(super) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 fn nav_active(screen: Screen) -> Option<pholix_ui::NavTarget> {
     use pholix_ui::NavTarget;
     Some(match screen {
-        Screen::Home | Screen::Browse | Screen::List | Screen::Detail | Screen::Search => {
-            NavTarget::Home
-        }
+        Screen::Home | Screen::Detail | Screen::Search => NavTarget::Home,
         Screen::Live | Screen::Epg => NavTarget::Live,
         Screen::Favorites => NavTarget::Favorites,
         Screen::History => NavTarget::History,
@@ -478,7 +476,7 @@ fn shell_visible(state: &AppState) -> bool {
                 | Screen::Update
         )
 }
-/// 跨端应用外壳：桌面/平板用左侧导航栏，手机竖屏用底部导航。
+/// 跨端应用外壳：桌面/平板用左侧导航栏，手机竖屏用底部导航；首页的浮层盖在整个外壳上。
 fn app_shell(state: &AppState, theme: &pholix_ui::Theme, content: El) -> El {
     if !shell_visible(state) {
         return content;
@@ -532,13 +530,9 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let mut root = match state.screen {
         Screen::Me => state.me.view(&theme),
-        Screen::Home
-        | Screen::Sources
-        | Screen::Browse
-        | Screen::List
-        | Screen::Detail
-        | Screen::Live
-        | Screen::Epg => catalog_view(state, &theme),
+        Screen::Home | Screen::Sources | Screen::Detail | Screen::Live | Screen::Epg => {
+            catalog_view(state, &theme)
+        }
         Screen::History | Screen::Favorites | Screen::Search => library_view(state, &theme),
         Screen::Settings
         | Screen::VoiceSubtitle
@@ -578,98 +572,6 @@ fn view_body(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     root
 }
-/// 分类页：顶部片源切换条（多片源时）+ 当前片源的分类网格与筛选行。
-///
-/// 分类按片源各自维护；加载在途时保留片源条并显示加载态，切换片源不会丢失当前位置感。
-fn browse_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
-    let pal = theme.tv();
-    let sites = state.home.sites();
-    if sites.is_empty() {
-        return pholix_ui::page(
-            pholix_ui::t!("browse.title"),
-            theme,
-            pholix_ui::empty_state(
-                pholix_ui::EmptyState {
-                    key: "browse-no-sites",
-                    icon: "▦",
-                    title: pholix_ui::t!("browse.no_sites_title"),
-                    description: pholix_ui::t!("browse.no_sites_desc"),
-                    hint: "",
-                    danger: false,
-                },
-                vec![pholix_ui::tap_button_primary(
-                    pholix_ui::t!("home.empty_action_sources"),
-                    "browse-no-sites-sources".to_owned(),
-                    theme,
-                    pholix_ui::Tap::OpenSources,
-                )],
-                theme,
-            ),
-        );
-    }
-    let mut body = col().key("browse").w_full().gap(16.0);
-    if sites.len() > 1 {
-        let mut chips = row().key("browse-sources").w_full().flex_wrap().gap(8.0);
-        for (index, site) in sites.iter().enumerate() {
-            let name = if site.name.trim().is_empty() {
-                site.key.as_str()
-            } else {
-                site.name.as_str()
-            };
-            let active = state
-                .current_site
-                .as_ref()
-                .is_some_and(|current| current.key == site.key);
-            let selected = state
-                .browse_site_cursor
-                .map_or(active, |cursor| cursor == index);
-            chips = chips.child(pholix_ui::tap_chip(
-                name,
-                selected,
-                format!("browse-site-{index}"),
-                theme,
-                pholix_ui::Tap::BrowseSite(index),
-            ));
-        }
-        body = body.child(
-            col()
-                .key("browse-sources-bar")
-                .w_full()
-                .gap(8.0)
-                .child(
-                    text(pholix_ui::t!("browse.sources"))
-                        .key("browse-sources-label")
-                        .font(pholix_ui::tv::badge_style())
-                        .color(pal.ink_faint),
-                )
-                .child(chips),
-        );
-    }
-    // 标题一律带当前片源名：切源后分类名一模一样时，用户靠它看出切换生效。
-    let title = state.browse.title();
-    if state.pending.is_some() {
-        body = body.child(
-            col()
-                .key("browse-loading")
-                .w_full()
-                .items_center()
-                .gap(16.0)
-                .pt(64.0)
-                .child(pholix_ui::loading_indicator(theme))
-                .child(
-                    text(pholix_ui::t!("browse.loading"))
-                        .key("browse-loading-text")
-                        .w_full()
-                        .font(pholix_ui::tv::label_style())
-                        .color(pal.ink_muted)
-                        .align(Align::Center),
-                ),
-        );
-        return pholix_ui::page(&title, theme, body);
-    }
-    body = body.child(state.browse.body(theme));
-    pholix_ui::page(&title, theme, body)
-}
 /// 列表底部自动加载：成功发起下一页请求时让视图重建（显示底部加载占位），
 /// 否则只标记 live_only 跳过重绘。
 fn auto_load_more(state: &mut AppState, tx: &mut rune::Tx) {
@@ -687,8 +589,8 @@ fn home_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
         let loading = state.list_append && state.pending.is_some();
         list.body_with_more(theme, loading, auto_load_more)
     });
-    // 页头标题即当前片源名，点它切源；没选中片源时回落「首页」。
-    let site = state.current_site.as_ref().map(|site| {
+    // 页头标题即首页的范围，点它切换；「全部」时显示「首页」，选了片源显示片源名。
+    let site = state.home_site.as_ref().map(|site| {
         if site.name.trim().is_empty() {
             site.key.as_str()
         } else {
@@ -719,7 +621,7 @@ fn home_category_loading(theme: &pholix_ui::Theme) -> El {
         .pt(64.0)
         .child(pholix_ui::loading_indicator(theme))
         .child(
-            text(pholix_ui::t!("browse.loading"))
+            text(pholix_ui::t!("home.category_loading"))
                 .key("home-category-loading-text")
                 .w_full()
                 .font(pholix_ui::tv::label_style())
@@ -735,14 +637,6 @@ fn catalog_view(state: &AppState, theme: &pholix_ui::Theme) -> El {
             None => home_view(state, theme),
         },
         Screen::Sources => sources_view(state, theme),
-        Screen::Browse => browse_view(state, theme),
-        Screen::List => state.list.as_ref().map_or_else(
-            || loading(theme, pholix_ui::t!("list.title")),
-            |list| {
-                let loading = state.list_append && state.pending.is_some();
-                list.view_with_more(theme, loading, auto_load_more)
-            },
-        ),
         Screen::Detail => state.detail.as_ref().map_or_else(
             || loading(theme, pholix_ui::t!("detail.title")),
             |detail| detail.view(theme),

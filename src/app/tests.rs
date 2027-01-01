@@ -17,14 +17,6 @@ fn site(key: &str, name: &str) -> Site {
     }
 }
 
-fn category(id: &str, name: &str) -> Category {
-    Category {
-        type_id: id.to_owned(),
-        type_name: name.to_owned(),
-        ..Category::default()
-    }
-}
-
 /// 无回调对话框：把 `tx` 接成 Reply 通道。
 fn parse_dialog(options: &str, tx: mpsc::Sender<Option<String>>) -> Result<DialogState, String> {
     let mut dialog = DialogState::parse(options, Screen::Home, false)?;
@@ -612,7 +604,12 @@ fn home_leads_with_search_and_sources_live_under_me() {
     rt.click("source-open-0");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
+    assert_eq!(rt.state.screen, Screen::Home, "点击站点后仍在首页");
+    assert_eq!(
+        rt.state.home_site.as_ref().map(|site| site.name.as_str()),
+        Some("甲站"),
+        "首页范围换成点开的站点"
+    );
 }
 
 #[test]
@@ -808,7 +805,7 @@ fn text_setting_page_save_button_commits_the_edit() {
 #[test]
 fn page_back_button_returns_to_the_previous_screen() {
     let state = AppState {
-        screen: Screen::Browse,
+        screen: Screen::Sources,
         ..AppState::with_home(HomeState::new(vec![site("a", "甲站")]))
     };
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
@@ -817,7 +814,7 @@ fn page_back_button_returns_to_the_previous_screen() {
     assert!(rt.find("back").is_some(), "非首页应提供可点击的返回按钮");
     rt.click("back");
     rt.frame(0.1);
-    assert_eq!(rt.state.screen, Screen::Home);
+    assert_eq!(rt.state.screen, Screen::Me);
 }
 
 #[test]
@@ -915,17 +912,17 @@ fn stale_taps_do_not_replay_on_a_new_screen() {
             }],
         }]);
     assert!(
-        !state.apply_tap(pholix_ui::Tap::Category(0)),
-        "Home 不接受分类点击"
+        !state.apply_tap(pholix_ui::Tap::SourceToggle(0)),
+        "Home 不接受内容源页的点击不接受内容源页的点击"
     );
     assert!(state.apply_tap(pholix_ui::Tap::HomePoster(0)));
     assert_eq!(state.screen, Screen::Detail);
-    state.screen = Screen::List;
+    state.screen = Screen::Detail;
     assert!(
         !state.apply_tap(pholix_ui::Tap::HomePoster(0)),
         "离开首页后，旧海报点击必须丢弃"
     );
-    assert_eq!(state.screen, Screen::List);
+    assert_eq!(state.screen, Screen::Detail)
 }
 
 #[test]
@@ -2441,23 +2438,23 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     // 桌面（实体键盘）首行向上不进入快捷导航；入口只在电视/大屏出现。
     assert!(!state.home_up(), "桌面首行向上不移动");
     assert_eq!(state.home_menu, None);
-    // 大屏方向键进入的快捷导航：三项（搜索 / 直播 / 我的）；分类已融进首页标签条。
+    // 大屏方向键进入的快捷导航：四项四项（片源 / 搜索 / 直播 / 我的）；分类已融进首页标签条。
     state.home_menu = Some(0);
     assert!(state.home_down());
     assert_eq!(state.home_menu, Some(1));
     assert!(state.home_up());
     assert_eq!(state.home_menu, Some(0));
     assert!(!state.home_up(), "菜单首项向上不移动");
-    state.home_menu = Some(2);
+    state.home_menu = Some(33);
     assert!(state.home_down(), "最后一项向下回到海报");
     assert_eq!(state.home_menu, None);
     state.home_menu = Some(0);
-    assert!(state.open_home_menu(0));
+    assert!(state.open_home_menu(1));
     assert_eq!(state.screen, Screen::Search);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
-    state.home_menu = Some(2);
-    assert!(state.open_home_menu(2));
+    state.home_menu = Some(33);
+    assert!(state.open_home_menu(3));
     assert_eq!(state.screen, Screen::Me);
     assert!(state.back());
     assert_eq!(state.screen, Screen::Home);
@@ -2466,6 +2463,7 @@ fn home_navigation_moves_posters_and_tv_menu_opens_tabs() {
     assert_eq!(state.home_menu, None);
 }
 
+/// 首页范围抽屉：左右键不碰背后的标签条；光标从当前范围起算，上下移动后再确认才换范围。
 #[test]
 fn home_category_tabs_switch_load_and_back_returns_to_recommend() {
     use pholix_core::model::{Category, Vod};
@@ -2944,24 +2942,6 @@ fn network_errors_are_turned_into_readable_source_messages() {
 }
 
 #[test]
-fn error_back_from_category_returns_home() {
-    let mut state = AppState {
-        screen: Screen::Browse,
-        error: Some("视频源暂时无法连接".to_owned()),
-        retry_action: Some(RetryAction::Home(site("demo", "Demo"))),
-        ..AppState::default()
-    };
-    assert!(state.back());
-    assert!(state.error.is_none());
-    assert!(state.retry_action.is_none(), "返回首页同时清掉重试上下文");
-    assert_eq!(
-        state.screen,
-        Screen::Home,
-        "错误页返回分类页的上一层（默认首页），而不是空分类页"
-    );
-}
-
-#[test]
 fn error_back_follows_the_current_page_back_rule() {
     // 设置页出错：返回回「我的」，不再一律跳首页。
     let mut state = AppState {
@@ -2976,21 +2956,24 @@ fn error_back_follows_the_current_page_back_rule() {
     // 详情页出错：返回回到进入详情前的那一页。
     let mut state = AppState {
         screen: Screen::Detail,
-        nav: vec![Screen::List],
+        nav: vec![Screen::Home],
         error: Some("网络连接失败".to_owned()),
         ..AppState::default()
     };
     assert!(state.back());
     assert!(state.error.is_none());
-    assert_eq!(state.screen, Screen::List);
+    assert_eq!(state.screen, Screen::Home);
 }
 
 #[test]
 fn error_page_renders_retry_and_falls_back_to_home_without_context() {
     let state = AppState {
-        screen: Screen::Browse,
+        screen: Screen::Detail,
         error: Some("请求失败".to_owned()),
-        retry_action: Some(RetryAction::Home(site("demo", "Demo"))),
+        retry_action: Some(RetryAction::Detail {
+            site: site("demo", "Demo"),
+            id: "1".to_owned(),
+        }),
         ..AppState::default()
     };
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
@@ -3000,7 +2983,7 @@ fn error_page_renders_retry_and_falls_back_to_home_without_context() {
     assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::ErrorRetry]);
 
     let state = AppState {
-        screen: Screen::Browse,
+        screen: Screen::Detail,
         error: Some("本地错误".to_owned()),
         ..AppState::default()
     };
@@ -3016,25 +2999,28 @@ fn error_page_renders_retry_and_falls_back_to_home_without_context() {
 #[test]
 fn failed_request_keeps_retry_context_until_retry_or_back() {
     let mut state = AppState {
-        screen: Screen::Browse,
+        screen: Screen::Detail,
         ..AppState::default()
     };
     let (_tx, rx) = mpsc::channel();
     state.pending = Some(rx);
-    state.retry_action = Some(RetryAction::Home(site("demo", "Demo")));
+    state.retry_action = Some(RetryAction::Detail {
+        site: site("demo", "Demo"),
+        id: "1".to_owned(),
+    });
     assert!(state.apply_loaded(Loaded::Failed(
         "error sending request for url (https://api.example.com/vod)".to_owned()
     )));
     assert!(state.pending.is_none());
     assert!(state.error.is_some());
     assert!(
-        matches!(state.retry_action, Some(RetryAction::Home(_))),
+        matches!(state.retry_action, Some(RetryAction::Detail { .. })),
         "失败后保留请求上下文供错误页重试"
     );
     assert!(state.retry_failed());
     assert!(state.error.is_none());
     assert!(state.pending.is_some(), "重试重新发起同一请求");
-    assert_eq!(state.screen, Screen::Browse);
+    assert_eq!(state.screen, Screen::Detail);
 }
 
 #[test]
@@ -3072,12 +3058,15 @@ fn player_request_retry_shows_loading_spinner() {
 #[test]
 fn navigation_away_drops_pending_request_and_stale_response() {
     let mut state = AppState {
-        screen: Screen::Browse,
+        screen: Screen::Detail,
         ..AppState::default()
     };
     let (old_tx, old_rx) = mpsc::channel();
     state.pending = Some(old_rx);
-    state.retry_action = Some(RetryAction::Home(site("demo", "Demo")));
+    state.retry_action = Some(RetryAction::Detail {
+        site: site("demo", "Demo"),
+        id: "1".to_owned(),
+    });
     assert!(state.back_page());
     assert!(state.pending.is_none());
     assert!(state.retry_action.is_none());
@@ -3167,36 +3156,6 @@ fn search_detail_returns_to_search() {
 }
 
 #[test]
-fn browse_list_detail_back_chain_follows_where_you_came_from() {
-    use pholix_core::model::Vod;
-    let site = site("a", "甲站");
-    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
-    assert!(state.open_browse(), "首页片源入口应能打开分类页");
-    assert_eq!(state.screen, Screen::Browse);
-    assert_eq!(state.nav.last(), Some(&Screen::Home));
-    state.current_site = Some(site.clone());
-    state.current_category = Some(category("1", "电影"));
-    assert!(state.open_selected_category());
-    assert_eq!(state.screen, Screen::List);
-    state.list = Some(ListState::new(
-        "电影",
-        vec![Vod {
-            vod_id: "5".to_owned(),
-            vod_name: "列表影片".to_owned(),
-            ..Vod::default()
-        }],
-    ));
-    assert!(state.open_selected_vod());
-    assert_eq!(state.screen, Screen::Detail);
-    assert!(state.back());
-    assert_eq!(state.screen, Screen::List, "详情返回回列表");
-    assert!(state.back());
-    assert_eq!(state.screen, Screen::Browse, "列表返回回分类页");
-    assert!(state.back());
-    assert_eq!(state.screen, Screen::Home, "分类页返回回首页");
-}
-
-#[test]
 fn route_stack_returns_search_to_where_it_opened() {
     let site = site("a", "甲站");
     let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
@@ -3207,14 +3166,14 @@ fn route_stack_returns_search_to_where_it_opened() {
 
     // 列表卡片长按搜索：返回回列表，不再一律回首页。
     let mut state = AppState {
-        screen: Screen::List,
+        screen: Screen::Home,
         list: Some(ListState::new("电影", Vec::new())),
         ..AppState::with_home(HomeState::new(vec![site]))
     };
     assert!(state.search_keyword("测试影片"));
     assert_eq!(state.screen, Screen::Search);
     assert!(state.back());
-    assert_eq!(state.screen, Screen::List);
+    assert_eq!(state.screen, Screen::Home);
 }
 
 #[test]
@@ -3284,7 +3243,7 @@ fn card_play_icon_opens_detail_and_autoplays() {
     use pholix_core::model::Vod;
     let site = site("a", "甲站");
     let mut state = AppState {
-        screen: Screen::List,
+        screen: Screen::Home,
         current_site: Some(site.clone()),
         list: Some(ListState::new(
             "电影",
@@ -3296,6 +3255,8 @@ fn card_play_icon_opens_detail_and_autoplays() {
         )),
         ..AppState::with_home(HomeState::new(vec![site]))
     };
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
     assert!(state.open_card_play(0));
     assert_eq!(state.screen, Screen::Detail);
     assert!(state.detail_autoplay, "播放图标进入详情后等详情落地起播");
@@ -3316,25 +3277,6 @@ fn card_play_icon_opens_detail_and_autoplays() {
     assert_eq!(state.screen, Screen::Detail);
     assert!(state.back());
     assert_eq!(state.screen, Screen::List, "返回按原路回列表");
-}
-
-#[test]
-fn directory_source_browse_returns_to_sources() {
-    let site = site("a", "甲站");
-    let mut state = AppState {
-        screen: Screen::Sources,
-        source_directory: vec![site.clone()],
-        home: HomeState::new(vec![site]),
-        ..AppState::default()
-    };
-    assert!(state.open_directory_source(0));
-    assert_eq!(state.screen, Screen::Browse);
-    assert!(state.back());
-    assert_eq!(
-        state.screen,
-        Screen::Sources,
-        "从内容源进分类页返回回内容源"
-    );
 }
 
 #[test]
@@ -3401,11 +3343,11 @@ fn sources_page_lists_toggles_and_records_health() {
     assert!(state.toggle_source(0), "再次切换恢复启用");
     assert_eq!(state.home.sites().len(), 2);
 
-    state.screen = Screen::Browse;
+    state.screen = Screen::Home;
     state.current_site = Some(first);
     assert!(state.apply_loaded(Loaded::Page(Box::default())));
     assert_eq!(state.settings.settings().site_health.get("a"), Some(&true));
-    state.screen = Screen::Browse;
+    state.screen = Screen::Home;
     assert!(state.apply_loaded(Loaded::Failed("网络失败".to_owned())));
     assert_eq!(state.settings.settings().site_health.get("a"), Some(&false));
 
@@ -6585,50 +6527,6 @@ fn media_scene_mounts_the_video_surface() {
 }
 
 #[test]
-fn loaded_home_fills_browse_categories() {
-    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站")]));
-    state.current_site = Some(site("a", "甲站"));
-    state.screen = Screen::Browse;
-    let page = pholix_core::model::Result {
-        categories: vec![category("1", "电影")],
-        ..pholix_core::model::Result::default()
-    };
-    assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
-    assert_eq!(state.browse.categories().len(), 1);
-    assert_eq!(state.browse.selected().unwrap().type_id, "1");
-}
-
-#[test]
-fn browse_uses_server_filters_and_sends_them() {
-    use pholix_core::model::{Category, Filter, FilterValue};
-    let page = pholix_core::model::Result {
-        categories: vec![Category {
-            type_id: "1".to_owned(),
-            type_name: "电影".to_owned(),
-            filters: vec![Filter {
-                key: "area".to_owned(),
-                name: "地区".to_owned(),
-                init: "大陆".to_owned(),
-                value: vec![FilterValue {
-                    n: "大陆".to_owned(),
-                    v: "大陆".to_owned(),
-                }],
-            }],
-            ..Category::default()
-        }],
-        ..pholix_core::model::Result::default()
-    };
-    let mut state = AppState {
-        screen: Screen::Browse,
-        current_site: Some(site("a", "甲站")),
-        ..AppState::default()
-    };
-    assert!(state.apply_loaded(Loaded::Page(Box::new(page))));
-    assert!(state.browse.move_down());
-    assert_eq!(state.browse.extend()["area"], "大陆");
-}
-
-#[test]
 fn drag_seek_maps_width_to_at_most_three_minutes() {
     assert_eq!(drag_seek_target(10.0, 0.0, 400.0, Some(60.0)), Some(10.0));
     assert_eq!(drag_seek_target(10.0, 200.0, 400.0, Some(60.0)), Some(40.0));
@@ -6809,7 +6707,7 @@ fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
     };
     let mut state = AppState::with_home(HomeState::new(Vec::new()));
     state.detail = Some(DetailState::new(vod));
-    state.nav = vec![Screen::List];
+    state.nav = vec![Screen::Home];
     state.screen = Screen::Detail;
     assert!(state.apply_tap(pholix_ui::Tap::DetailLineMenu));
     assert!(state.detail.as_ref().unwrap().line_menu_open());
@@ -6827,7 +6725,7 @@ fn line_menu_toggles_on_tap_and_closes_before_leaving_detail() {
         "选线后收起下拉"
     );
     assert!(state.back(), "再按一次返回才离开详情");
-    assert_eq!(state.screen, Screen::List);
+    assert_eq!(state.screen, Screen::Home);
 }
 
 /// 测试用预取结果：固定一份直链与线路，`clip` 由测试自行决定状态。
@@ -6917,15 +6815,17 @@ fn covers_only_apply_to_the_visible_page() {
         1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
     let mut state = AppState {
-        screen: Screen::List,
+        screen: Screen::Home,
         list: Some(ListState::new(
             "电影",
             vec![pholix_core::model::Vod::default()],
         )),
-        ..AppState::default()
+        ..AppState::with_home(HomeState::new(Vec::new()))
     };
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
     assert!(state.set_cover(CoverSlot::List(0), PNG.to_vec()));
-    state.screen = Screen::Home;
+    state.screen = Screen::Detail;
     assert!(!state.set_cover(CoverSlot::List(0), PNG.to_vec()));
     let epoch = state.cover_epoch;
     state.reset_covers();
@@ -8448,58 +8348,24 @@ fn subtitle_line_follows_time_and_toggle() {
 }
 
 #[test]
-fn next_page_appends_and_stops_at_pagecount() {
-    use pholix_core::model::Vod;
-    let mut state = AppState {
-        screen: Screen::List,
-        current_site: Some(site("a", "甲站")),
-        ..AppState::default()
-    };
-    let first = pholix_core::model::Result {
-        list: vec![Vod {
-            vod_id: "1".to_owned(),
-            vod_name: "甲".to_owned(),
-            ..Vod::default()
-        }],
-        pagecount: Some(2),
-        ..pholix_core::model::Result::default()
-    };
-    assert!(state.apply_loaded(Loaded::Page(Box::new(first))));
-    assert!(state.list.as_ref().unwrap().has_more());
-    assert!(!state.load_more(), "默认状态下没有 current_category");
-    state.current_category = Some(pholix_core::model::Category {
-        type_id: "1".to_owned(),
-        type_name: "电影".to_owned(),
-        ..pholix_core::model::Category::default()
-    });
-    let second = pholix_core::model::Result {
-        list: vec![Vod {
-            vod_id: "2".to_owned(),
-            vod_name: "乙".to_owned(),
-            ..Vod::default()
-        }],
-        pagecount: Some(2),
-        ..pholix_core::model::Result::default()
-    };
-    state.list_page = 2;
-    state.list_append = true;
-    assert!(state.apply_loaded(Loaded::Page(Box::new(second))));
-    let list = state.list.as_ref().unwrap();
-    assert_eq!(list.items().len(), 2);
-    assert!(!list.has_more());
-}
-
-#[test]
 fn scrolling_list_to_bottom_auto_loads_the_next_page() {
     use pholix_core::model::{Category, Vod};
-    let mut state = AppState::with_home(HomeState::new(Vec::new()));
-    state.screen = Screen::List;
-    state.current_site = Some(site("a", "甲站"));
-    state.current_category = Some(Category {
-        type_id: "1".to_owned(),
-        type_name: "电影".to_owned(),
-        ..Category::default()
-    });
+    let site = site("a", "甲站");
+    let mut state = AppState::with_home(HomeState::new(vec![site.clone()]));
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home_categories = vec![catalog::FeedCategory {
+        name: "电影".to_owned(),
+        sources: vec![catalog::FeedCategorySource {
+            site,
+            category: Category {
+                type_id: "1".to_owned(),
+                type_name: "电影".to_owned(),
+                ..Category::default()
+            },
+        }],
+    }];
+    assert!(state.home_select_tab(1));
+    state.pending = None;
     let first = VodResult {
         list: (0..30)
             .map(|index| Vod {
@@ -9031,18 +8897,6 @@ fn refresh_without_context_is_ignored() {
     assert!(!state.apply_refresh(pholix_remote::Refresh::Subtitle(
         "https://example.com/a.srt".to_owned()
     )));
-}
-
-#[test]
-fn refresh_home_selects_the_named_site_and_opens_browse() {
-    let mut state = AppState::with_home(HomeState::new(vec![site("a", "甲站"), site("b", "乙站")]));
-    assert!(state.apply_refresh(pholix_remote::Refresh::Home("b".to_owned())));
-    assert_eq!(state.screen, Screen::Browse);
-    assert_eq!(
-        state.current_site.as_ref().map(|site| site.key.as_str()),
-        Some("b")
-    );
-    assert!(state.pending.is_some());
 }
 
 #[test]
@@ -10063,19 +9917,18 @@ fn fixture_site_ui_click_matrix() {
     rt.frame(0.1);
     rt.frame(0.2);
     assert!(settle(&mut rt, "点击站点"));
-    assert_eq!(rt.state.screen, Screen::Browse);
-    rt.click("back");
+    assert_eq!(
+        rt.state.home_site.as_ref().map(|site| site.key.as_str()),
+        Some(rt.state.home.sites()[0].key.as_str()),
+        "首页范围应是被打开的站点打开站点后留在首页，范围换成它"
+    );
+    rt.click("nav-me");
     rt.frame(0.1);
     assert_eq!(
-        rt.state.screen,
-        Screen::Sources,
-        "从内容源打开的分类页返回回内容源"
+        rt.state.home_site.as_ref().map(|site| site.key.as_str()),
+        Some(rt.state.home.sites()[0].key.as_str()),
+        "首页范围应是被打开的站点"
     );
-    rt.click("back");
-    rt.frame(0.1);
-    assert_eq!(rt.state.screen, Screen::Me, "内容源返回「我的」");
-
-    rt.click("nav-me");
     rt.frame(0.1);
     rt.click("me-sources");
     rt.frame(0.1);
@@ -10083,12 +9936,12 @@ fn fixture_site_ui_click_matrix() {
     rt.frame(0.1);
     rt.frame(0.2);
     assert!(settle(&mut rt, "站点分类"));
-    assert_eq!(rt.state.screen, Screen::Browse);
-    rt.click("category-0");
+    assert_eq!(rt.state.screen, Screen::Home);
+    rt.click("home-tab-1");
     rt.frame(0.1);
     rt.frame(0.2);
     assert!(settle(&mut rt, "分类列表"));
-    assert_eq!(rt.state.screen, Screen::List);
+    assert_eq!(rt.state.home.active_tab(), 1, "点分类标签切到该分类");
     click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
     rt.frame(0.2);
@@ -10257,6 +10110,7 @@ fn real_plugin_and_live_smoke() {
 /// `PHOLIX_REAL_CONFIG=/path/0821.json cargo test -p pholix-app --lib real_home_feed_smoke -- --ignored --nocapture`
 ///
 /// 验证内置源形态的社区配置能直接聚合出货架，并记录首批上屏耗时。
+/// 验证内置源形态的社区配置能直接聚合出货架，并记录首批上屏耗时。
 #[test]
 #[ignore = "真实社区配置首页聚合需联网：设置 PHOLIX_REAL_CONFIG 指向本地配置 JSON"]
 fn real_home_feed_smoke() {
@@ -10299,6 +10153,7 @@ fn real_home_feed_smoke() {
 ///
 /// `PHOLIX_REAL_CONFIG=/tmp/config.json PHOLIX_REAL_BASE=https://example.com/config.json cargo test -p pholix-app --lib real_play_resolve_smoke -- --ignored --nocapture`
 ///
+/// 量「从启动到拿到可播放地址」的耗时，验收 10 秒门禁。
 /// 量「从启动到拿到可播放地址」的耗时，验收 10 秒门禁。
 #[test]
 #[ignore = "真实配置起播链路需联网：设置 PHOLIX_REAL_CONFIG 与 PHOLIX_REAL_BASE"]
@@ -10351,6 +10206,7 @@ fn real_play_resolve_smoke() {
 /// `PHOLIX_REAL_CONFIG=/path/config.json cargo test -p pholix-app --lib real_config_smoke -- --ignored --nocapture`
 ///
 /// 验证真实配置能被解析、首页能渲染出站点与搜索入口，并从其中的直连普通站点
+/// 真实拉取一次首页；社区配置常见的失效站点只打印不失败，至少一个站点可用即通过。
 /// 真实拉取一次首页；社区配置常见的失效站点只打印不失败，至少一个站点可用即通过。
 #[test]
 #[ignore = "真实社区配置需联网：设置 PHOLIX_REAL_CONFIG 指向本地配置 JSON 后手动运行"]
@@ -10468,6 +10324,7 @@ fn real_config_smoke() {
 ///
 /// 覆盖 type 0（XML）与 type 4（JSON）两条解析路径；每一步同时断言语料站点
 /// 收到了对应请求，证明数据确实经过了网络而不是被场景注入。
+/// 收到了对应请求，证明数据确实经过了网络而不是被场景注入。
 #[test]
 fn fixture_site_end_to_end() {
     let site = fixture_site::FixtureSite::start(&fixture_assets());
@@ -10520,12 +10377,12 @@ fn fixture_site_end_to_end() {
     assert_eq!(rt.state.screen, Screen::Browse, "点击站点应进入分类页");
     assert!(settle(&mut rt, "XML 站首页"), "XML 站首页应加载完成");
     assert!(site.requested("/xml/api"), "XML 站首页请求应到达语料站点");
-    assert!(rt.find("category-0").is_some(), "分类页应渲染语料分类");
+    assert!(rt.find("home-tab-1").is_some(), "首页标签条应渲染语料分类");
 
-    rt.click("category-0");
+    rt.click("home-tab-1");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::List, "点击分类应进入列表页");
+    assert!(rt.state.home.active_tab() > 0, "点分类标签切到该分类");
     assert!(settle(&mut rt, "XML 站列表"), "XML 站列表应加载完成");
     assert!(rt.find("vod-0").is_some(), "列表页应渲染语料影片");
 
@@ -10583,12 +10440,12 @@ fn fixture_site_end_to_end() {
     rt.click("source-open-1");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::Browse);
+    assert_eq!(rt.state.screen, Screen::Home);
     assert!(settle(&mut rt, "JSON 站首页"), "JSON 站首页应加载完成");
-    rt.click("category-1");
+    rt.click("home-tab-2");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::List);
+    assert!(rt.state.home.active_tab() > 0, "点分类标签切到该分类");
     assert!(settle(&mut rt, "JSON 站列表"), "JSON 站列表应加载完成");
     click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
@@ -10633,7 +10490,7 @@ fn fixture_site_end_to_end() {
     rt.click("source-open-2");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::Browse);
+    assert_eq!(rt.state.screen, Screen::Home);
     assert!(
         settle(&mut rt, "QuickJS 站首页"),
         "QuickJS 站首页应加载完成"
@@ -10642,10 +10499,10 @@ fn fixture_site_end_to_end() {
         site.requested("/demo.js"),
         "QuickJS 插件源码应从语料站点下载"
     );
-    rt.click("category-0");
+    rt.click("home-tab-1");
     rt.frame(0.1);
     rt.frame(0.2);
-    assert_eq!(rt.state.screen, Screen::List);
+    assert!(rt.state.home.active_tab() > 0, "点分类标签切到该分类");
     assert!(settle(&mut rt, "QuickJS 站列表"));
     click_card_body(&mut rt, "vod-0");
     rt.frame(0.1);
@@ -10783,60 +10640,6 @@ fn node_config_urls_are_detected_and_expanded_through_the_bundle() {
 }
 
 #[test]
-fn browse_page_lists_sources_and_categories_with_site_switching() {
-    use pholix_core::model::Category;
-    let first = site("a", "站点甲");
-    let second = site("b", "站点乙");
-    let mut state = AppState {
-        screen: Screen::Browse,
-        current_site: Some(first.clone()),
-        ..AppState::default()
-    };
-    state.home.set_sites(vec![first, second]);
-    state.browse = BrowseState::with_categories(
-        "站点甲".to_owned(),
-        vec![
-            Category {
-                type_id: "1".to_owned(),
-                type_name: "电影".to_owned(),
-                ..Category::default()
-            },
-            Category {
-                type_id: "2".to_owned(),
-                type_name: "剧集".to_owned(),
-                ..Category::default()
-            },
-        ],
-    );
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    assert!(
-        rt.find("browse-sources").is_some(),
-        "多片源时显示片源切换条"
-    );
-    assert!(rt.find("browse-site-0").is_some());
-    assert!(rt.find("browse-site-1").is_some());
-    assert!(rt.find("category-0").is_some());
-    rt.click("browse-site-1");
-    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::BrowseSite(1)]);
-
-    let mut state = std::mem::take(&mut rt.state);
-    state.screen = Screen::Browse;
-    // 向上进入片源条，左右移动，Enter 切到第二个片源。
-    assert!(state.enter_browse_sites());
-    assert_eq!(state.browse_site_cursor, Some(0));
-    assert!(state.move_browse_site(true));
-    assert_eq!(state.browse_site_cursor, Some(1));
-    assert!(state.activate_browse_site());
-    assert_eq!(
-        state.current_site.as_ref().map(|site| site.key.as_str()),
-        Some("b")
-    );
-    assert_eq!(state.browse_site_cursor, None);
-}
-
-/// 首页「继续观看」：卡片进详情页，角标才是立刻续播的捷径。
-#[test]
 fn home_history_card_opens_detail_while_badge_resumes() {
     use pholix_store::model::HistoryRecord;
     let seed = |name: &str| {
@@ -10919,89 +10722,6 @@ fn history_card_opens_detail_while_badge_resumes() {
     );
     assert_eq!(state.screen, Screen::Player);
 }
-
-/// 多片源分类页的标题要带当前片源名；否则分类名相同时，切源看起来毫无变化。
-#[test]
-fn browse_title_names_the_current_source() {
-    use pholix_core::model::Category;
-    let first = site("a", "甲站");
-    let second = site("b", "乙站");
-    let mut state = AppState {
-        screen: Screen::Browse,
-        current_site: Some(first.clone()),
-        ..AppState::with_home(HomeState::new(vec![first.clone(), second]))
-    };
-    state.browse = BrowseState::with_categories(
-        "甲站".to_owned(),
-        vec![Category {
-            type_id: "1".to_owned(),
-            type_name: "电影".to_owned(),
-            ..Category::default()
-        }],
-    );
-    // 分类页标题直接取 BrowseState::title()，这里锁定它带片源名，并确认页头确实渲染出来了。
-    let expected = state.browse.title();
-    assert!(expected.contains("甲站"), "标题应带片源名：{expected}");
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    assert!(
-        rt.find("page-title").is_some(),
-        "页头标题应渲染页头标题应渲染"
-    );
-    assert!(rt.find("browse-sources").is_some(), "多片源保留切换条");
-}
-
-/// 在分类页点分类标签，必须进列表页——点了什么都不发生就是功能缺失。
-#[test]
-fn tapping_a_category_chip_opens_the_list() {
-    use pholix_core::model::Category;
-    let first = site("a", "甲站");
-    let mut state = AppState {
-        screen: Screen::Browse,
-        current_site: Some(first.clone()),
-        ..AppState::with_home(HomeState::new(vec![first]))
-    };
-    state.browse = BrowseState::with_categories(
-        "甲站".to_owned(),
-        vec![
-            Category {
-                type_id: "1".to_owned(),
-                type_name: "电影".to_owned(),
-                ..Category::default()
-            },
-            Category {
-                type_id: "2".to_owned(),
-                type_name: "剧集".to_owned(),
-                ..Category::default()
-            },
-        ],
-    );
-    state.apply_tap(pholix_ui::Tap::Category(1));
-    assert_eq!(state.screen, Screen::List, "点分类标签应进列表页");
-    assert_eq!(
-        state
-            .browse
-            .selected()
-            .map(|category| category.type_id.as_str()),
-        Some("2"),
-        "选中的分类要与点击的一致"
-    );
-}
-
-#[test]
-fn browse_without_sources_offers_manage_sources() {
-    let mut state = AppState {
-        screen: Screen::Browse,
-        ..AppState::default()
-    };
-    state.home.set_sites(Vec::new());
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
-    rt.frame(0.0);
-    assert!(rt.find("browse-no-sites").is_some());
-    rt.click("browse-no-sites-sources");
-    assert_eq!(rt.state.taps.drain(), vec![pholix_ui::Tap::OpenSources]);
-}
-
 #[test]
 fn history_toolbar_sorts_groups_and_fuzzy_searches() {
     use pholix_store::model::HistoryRecord;
@@ -12130,12 +11850,14 @@ fn list_card_star_favorites_and_long_press_searches_the_title() {
     };
     let key = pholix_core::browse::work_key(&vod);
     let mut state = AppState {
-        screen: Screen::List,
+        screen: Screen::Home,
         current_site: Some(site("a", "甲站")),
         list: Some(ListState::new("电影".to_owned(), vec![vod])),
         history_db: LocalDb(Some(database)),
-        ..AppState::default()
+        ..AppState::with_home(HomeState::new(vec![site("a", "甲站")]))
     };
+    state.home.set_categories(vec!["电影".to_owned()]);
+    state.home.set_active_tab(1);
     state.sync_card_favorites();
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
@@ -12908,7 +12630,7 @@ fn compact_home_header_shortcuts_open_favorites_and_history() {
 
 #[test]
 fn compact_home_search_shortcut_follows_the_search_box_visibility() {
-    let mut state = AppState::default();
+    let mut state = AppState::with_home(HomeState::default());
     let setup = spec(AppState::default)
         .scenes
         .iter()

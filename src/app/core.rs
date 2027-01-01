@@ -853,31 +853,21 @@ impl AppState {
             Refresh::Live => self.refresh_live(),
             Refresh::Detail => self.refresh_detail(),
             Refresh::Player => self.refresh_player(),
-            Refresh::Category => {
-                if self.current_category.is_none() {
-                    false
-                } else {
-                    self.open_selected_category()
-                }
-            }
+            Refresh::Category => self.reload_active_category(),
             Refresh::Danmaku(path) => self.refresh_danmaku(path),
             Refresh::Subtitle(path) => self.refresh_subtitle(path),
         }
     }
 
-    /// 远端要求刷新首页：换成目标站点并拉取首页载荷。
+    /// 远端要求刷新首页：换成目标站点的范围并重拉首页；已在首页就不重复入栈。
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn refresh_home(&mut self, site_key: &str) -> bool {
         let Some(site) = self.home_site_for(site_key) else {
             return false;
         };
-        self.current_site = Some(site.clone());
-        self.browse = BrowseState::default();
-        self.list = None;
-        self.error = None;
-        self.push_screen(Screen::Browse);
-        let retry = RetryAction::Home(site.clone());
-        self.set_request(catalog::home(site, self.wake.0.clone()), retry)
+        self.jump_screen(Screen::Home);
+        // 范围没变也要重拉：远端要的是刷新。
+        self.set_home_scope(Some(site)) || self.start_home_feed()
     }
 
     /// 目标站点：指定 key 优先，空 key 时按当前页取选中站点。

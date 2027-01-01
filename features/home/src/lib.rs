@@ -2,13 +2,15 @@
 //!
 //! 首页不再呈现站点/配置：站点只是后台供给，界面单位是片子。
 //! 推荐与分类融合在同一页：标签条切到某个分类时，内容区换成该分类的海报网格。
+//! 页头标题就是首页的范围（全部片源 / 某个片源），点开是范围抽屉；
+//! 选了片源且当前分类带筛选条件时，标签条末尾多一个「筛选」，点开是筛选抽屉。
 
-use pholix_core::model::Site;
+use pholix_core::model::{Filter, Site};
 use pholix_ui::ListCursor;
 use rune::{El, col, el, row, text};
 
-/// 电视顶部菜单项数：搜索 / 直播 / 我的。
-pub const HOME_MENU_ITEMS: usize = 3;
+/// 电视顶部菜单项数：片源 / 搜索 / 直播 / 我的。
+pub const HOME_MENU_ITEMS: usize = 4;
 
 /// 首页最近观看条目的显示数据；记录读取由宿主完成。
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +82,12 @@ pub struct HomeState {
     favorites: std::collections::HashSet<String>,
     /// 搜索框已滚出视口：页头在「收藏」左侧补一个搜索快捷图标，搜索框可见时隐藏。
     search_hidden: bool,
+    /// 当前分类可选的筛选条件数；为 0 时标签条末尾没有「筛选」。
+    filters_available: usize,
+    /// 其中已生效（用户选了具体值）的条件数，显示在「筛选」按钮上。
+    filters_active: usize,
+    /// 键盘/遥控焦点停在标签条末尾的「筛选」上。
+    filter_focus: bool,
 }
 
 impl HomeState {
@@ -114,6 +122,9 @@ impl HomeState {
             tab_focus: false,
             favorites: std::collections::HashSet::new(),
             search_hidden: false,
+            filters_available: 0,
+            filters_active: 0,
+            filter_focus: false,
         }
     }
 
@@ -300,6 +311,18 @@ impl HomeState {
         if self.categories.is_empty() {
             self.tab_focus = false;
         }
+        self.filter_focus = false;
+    }
+
+    /// 当前分类可选的筛选条件数与其中已生效的条数；可选为 0 时标签条末尾不显示「筛选」。
+    pub fn set_filters(&mut self, available: usize, active: usize) -> bool {
+        if self.filters_available == available && self.filters_active == active {
+            return false;
+        }
+        self.filters_available = available;
+        self.filters_active = active;
+        self.filter_focus = false;
+        true
     }
 
     /// 分类标签名（不含「推荐」）。
@@ -320,6 +343,7 @@ impl HomeState {
             return false;
         }
         self.active_tab = index;
+        self.filter_focus = false;
         true
     }
 
@@ -346,14 +370,31 @@ impl HomeState {
         if !self.tab_focus {
             return false;
         }
-        let next = if forward {
-            self.active_tab + 1
-        } else if self.active_tab > 0 {
-            self.active_tab - 1
-        } else {
+        if forward {
+            // 最后一个标签再往右是「筛选」；没有「筛选」就停住。
+            if self.active_tab == self.categories.len() {
+                if self.filters_available > 0 && !self.filter_focus {
+                    self.filter_focus = true;
+                    return true;
+                }
+                return false;
+            }
+            return self.set_active_tab(self.active_tab + 1);
+        }
+        if self.filter_focus {
+            self.filter_focus = false;
+            return true;
+        }
+        if self.active_tab == 0 {
             return false;
-        };
-        self.set_active_tab(next)
+        }
+        self.set_active_tab(self.active_tab - 1)
+    }
+
+    /// 焦点是否停在标签条末尾的「筛选」上。
+    #[must_use]
+    pub fn filter_focus(&self) -> bool {
+        self.filter_focus
     }
 
     /// 当前分类标签（`active_tab > 0`）对应的分类名。
@@ -467,6 +508,9 @@ impl HomeState {
     #[must_use]
     pub fn selection_key(&self) -> Option<String> {
         if self.tab_focus {
+            if self.filter_focus {
+                return Some("home-filters".to_owned());
+            }
             return Some(format!("home-tab-{}", self.active_tab));
         }
         self.cursor
@@ -582,7 +626,7 @@ impl HomeState {
                 loading_block(
                     theme,
                     "home-category-loading",
-                    pholix_ui::t!("browse.loading"),
+                    pholix_ui::t!("home.category_loading"),
                 )
             }));
         } else {
@@ -651,7 +695,7 @@ impl HomeState {
             theme,
             logo,
             &title,
-            Some(pholix_ui::Tap::OpenBrowse),
+            Some(pholix_ui::Tap::HomeScope),
             trailing,
             rows,
             self.wall.as_ref(),
@@ -679,6 +723,22 @@ impl HomeState {
                 format!("home-tab-{tab}"),
                 theme,
                 pholix_ui::Tap::HomeTab(tab),
+            ));
+        }
+        // 当前分类带筛选条件：末尾一颗「筛选」，生效中的条件数直接写在按钮上。
+        if self.filters_available > 0 {
+            let label = if self.filters_active > 0 {
+                pholix_ui::tf!("home.filters_count", ("count", &self.filters_active))
+            } else {
+                pholix_ui::t!("home.filters").to_owned()
+            };
+            strip = strip.child(home_tab(
+                &label,
+                false,
+                self.tab_focus && self.filter_focus,
+                "home-filters".to_owned(),
+                theme,
+                pholix_ui::Tap::HomeFilters,
             ));
         }
         strip
@@ -875,13 +935,12 @@ pub fn summarize_reason(reason: &str) -> String {
     summary
 }
 
-/// 首页页头标题：有当前片源就用片源名（标题本身就是切源入口），否则回落「首页」。
+/// 首页页头标题就是首页的范围：选了片源显示片源名，否则「全部片源」；工具栏自带的箭头说明它点得开。
 #[must_use]
 pub fn header_title(site: Option<&str>) -> String {
-    match site.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => name.to_owned(),
-        None => pholix_ui::t!("home.title").to_owned(),
-    }
+    site.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| pholix_ui::t!("home.scope_all").to_owned(), str::to_owned)
 }
 
 /// 分类标签：选中为主色胶囊，未选中为呼吸态文字；键盘/遥控聚焦时加焦点描边。
@@ -1048,9 +1107,10 @@ fn loading_block(theme: &pholix_ui::Theme, key: &str, message: &str) -> El {
         )
 }
 
-/// 电视/大屏的唯一顶层入口条：搜索 / 直播 / 我的；方向键移动，向下回到货架。
+/// 电视/大屏的唯一顶层入口条：片源 / 搜索 / 直播 / 我的；方向键移动，向下回到货架。
 fn menu_bar(theme: &pholix_ui::Theme, menu: Option<usize>) -> El {
     let labels = [
+        pholix_ui::t!("home.menu_scope"),
         pholix_ui::t!("home.menu_search"),
         pholix_ui::t!("home.menu_live"),
         pholix_ui::t!("home.menu_me"),
@@ -1115,16 +1175,16 @@ mod tests {
             .view(&pholix_ui::Theme::new(true, &state.1), None, category, None)
     }
 
-    /// 页头标题就是当前片源名：有源时显示源名，没有源时回落「首页」。
+    /// 页头标题就是首页的范围：选了片源显示片源名，否则「全部片源」；末尾的箭头说明它点得开。
     #[test]
     fn header_title_shows_the_active_source() {
         assert_eq!(header_title(Some("玩偶哥哥")), "玩偶哥哥");
-        let fallback = pholix_ui::t!("home.title");
+        let fallback = pholix_ui::t!("home.scope_all");
         assert_eq!(header_title(Some("   ")), fallback, "空白源名回落");
         assert_eq!(header_title(None), fallback);
     }
 
-    /// 片源名在页头可点：点标题发 `OpenBrowse`，也就是打开切源面板。
+    /// 页头标题就是范围入口：点标题发 `HomeScope`，打开范围抽屉。
     #[test]
     fn tapping_the_page_title_opens_the_source_picker() {
         let state = (HomeState::new(vec![site("a", "A")]), pholix_ui::Taps::new());
@@ -1152,7 +1212,7 @@ mod tests {
         rt.click("page-title-row");
         assert_eq!(
             rt.state.1.drain(),
-            vec![pholix_ui::Tap::OpenBrowse],
+            vec![pholix_ui::Tap::HomeScope],
             "点标题就是切源"
         );
     }

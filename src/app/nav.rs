@@ -44,6 +44,10 @@ impl AppState {
     }
 
     pub(crate) fn back(&mut self) -> bool {
+        // 首页浮层是页内的一层：返回只收起它，不应用筛选改动。
+        if self.close_home_sheet() {
+            return true;
+        }
         // 播放页遥控菜单是播放页内的一层：返回先收起它，再谈退出播放或错误层。
         if self.screen == Screen::Player && self.close_player_remote_menu() {
             return true;
