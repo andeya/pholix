@@ -972,6 +972,13 @@ fn player_tap(state: &mut AppState, tx: &mut Tx) {
         tx.request_poll();
         return;
     }
+    // 高级设置展开时，点面板之外的画面只收起面板，不触发播放/暂停——否则用户想关面板
+    // 却把视频暂停了，面板还留着。
+    if state.player_more {
+        state.player_more = false;
+        tx.request_poll();
+        return;
+    }
     if tap_in_middle(tx.press_point()) {
         state.note_player_interaction();
         state.taps.push(pholix_ui::Tap::PlayerToggle);
@@ -3787,5 +3794,11 @@ fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, g
         content = content.child(order_controls);
     }
     content = content.child(pholix_ui::sheet_body("player-more-body", 0.0).child(groups));
-    pholix_ui::sheet("player-more-drawer", header, content, theme)
+    pholix_ui::sheet_with_dismiss(
+        "player-more-drawer",
+        header,
+        content,
+        theme,
+        pholix_ui::Tap::PlayerMore,
+    )
 }

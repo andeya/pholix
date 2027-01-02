@@ -6035,6 +6035,13 @@ fn player_controls_sit_inside_the_first_viewport() {
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.state.player_more, "点击「设置」应展开高级控制");
+    // 点浮层的空白区域（不是关闭按钮）也应收起，不必先找到关闭按钮。
+    rt.click("player-more-drawer");
+    rt.frame(0.1);
+    assert!(!rt.state.player_more, "点浮层空白处应收起高级设置");
+    rt.click("player-more");
+    rt.frame(0.1);
+    assert!(rt.state.player_more, "再次点击「设置」应重新展开");
     for key in [
         "player-more-drawer",
         "player-advanced-controls",

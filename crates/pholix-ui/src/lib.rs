@@ -16,7 +16,7 @@ pub mod tv;
 
 pub use sheet::{
     focus_ring, sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row,
-    titled_sheet,
+    sheet_with_dismiss, titled_sheet,
 };
 
 /// 列表光标：越界移动被夹住，空列表保持 0。
@@ -112,7 +112,7 @@ pub fn tab_page(title: &str, theme: &Theme, body: El) -> El {
                 .key("page-title")
                 .grow(1.0)
                 .max_lines(1)
-                .font(tv::title_style())
+                .font(tv::page_title_style())
                 .color(pal.ink),
         ),
     );
@@ -141,7 +141,7 @@ pub fn page_with_background(
                     .key("page-title")
                     .grow(1.0)
                     .max_lines(1)
-                    .font(tv::title_style())
+                    .font(tv::page_title_style())
                     .color(pal.ink),
             ),
     );
@@ -412,7 +412,7 @@ pub fn page_bare(theme: &Theme, body: El) -> El {
     )
 }
 
-/// 带 TV 工具栏的页面：40pt 标志 + 26pt 标题 + 可选右侧内容，支持壁纸。
+/// 带 TV 工具栏的页面：40pt 标志 + 26pt 标题（手机 20pt）+ 可选右侧内容，支持壁纸。
 #[must_use]
 pub fn page_with_toolbar(
     theme: &Theme,
@@ -526,7 +526,7 @@ fn page_root(theme: &Theme, wall: Option<&rune::Image>, header: Option<El>, cont
     )
 }
 
-/// 工具栏：40pt 标志 + 26pt 标题 + 可选右侧内容。
+/// 工具栏：40pt 标志 + 26pt 标题（手机 20pt）+ 可选右侧内容。
 #[must_use]
 pub fn tv_toolbar(
     theme: &Theme,
@@ -547,6 +547,8 @@ pub fn tv_toolbar_titled(
     trailing: Option<El>,
 ) -> El {
     let pal = theme.tv();
+    // 手机页头右侧有「收藏 / 历史」图标：标题最多占工具栏一半，放不下时以 … 截断。
+    let compact = responsive::current().uses_bottom_nav();
     let mut bar = row().key("page-toolbar").w_full().items_center().gap(12.0);
     if let Some(logo) = logo {
         bar = bar.child(
@@ -560,23 +562,31 @@ pub fn tv_toolbar_titled(
     }
     let title_text = text(title.to_owned())
         .key("page-title")
-        .font(tv::title_style())
+        .font(tv::page_title_style())
         .color(pal.ink)
-        .max_lines(1);
+        .truncate();
     bar = bar.child(match title_tap {
         // 标题既是页面名字也是入口：箭头紧贴文字，让「可点」这件事自己说出来。
-        // 标题行只占自身宽度：工具栏与下方分类条共用左基线，标题不把右侧内容推到对岸。
-        Some(tap) => row()
-            .key("page-title-row")
-            .min_w(0.0)
-            .min_h(tv::TOUCH_MIN)
-            .items_center()
-            .gap(6.0)
-            // 文字放不下时自己截断，箭头始终紧贴并可见。
-            .child(title_text.min_w(0.0))
-            .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
-            .role("button")
-            .on_press(theme.press(tap)),
+        // 标题行只占自身宽度：工具栏与下方分类条共用左基线，标题不把右侧内容推到对岸；
+        // 放不下时整行收缩、文字自己截断，箭头始终紧贴并可见。
+        Some(tap) => {
+            let title_row = row()
+                .key("page-title-row")
+                .shrink()
+                .min_h(tv::TOUCH_MIN)
+                .items_center()
+                .gap(6.0);
+            let title_row = if compact {
+                title_row.max_w_frac(0.5)
+            } else {
+                title_row
+            };
+            title_row
+                .child(title_text)
+                .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
+                .role("button")
+                .on_press(theme.press(tap))
+        }
         None => title_text,
     });
     // 右侧内容靠右；没有右侧内容时标题留在左边，不拉伸。
@@ -701,6 +711,45 @@ mod tests {
 
     fn pholix_ui_theme(dark: bool) -> Theme {
         Theme::new(dark, &Taps::new())
+    }
+
+    /// 页头标题全站同字号：手机与桌面上，首页工具栏与子页页头的标题行高一致（同一串字、同一种字体），
+    /// 且手机上明显小于桌面。
+    #[test]
+    fn page_headers_share_one_title_type() {
+        fn toolbar(_: &(), _: &mut rune::Cx<()>) -> El {
+            tv_toolbar_titled(
+                &pholix_ui_theme(true),
+                None,
+                "标题字号",
+                Some(Tap::Back),
+                None,
+            )
+        }
+        fn subpage(_: &(), _: &mut rune::Cx<()>) -> El {
+            tab_page("标题字号", &pholix_ui_theme(true), el())
+        }
+        fn line_height(view: fn(&(), &mut rune::Cx<()>) -> El, size: (f32, f32)) -> f32 {
+            let mut rt = rune::Runtime::new((), view, size, rune::Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.presented("page-title").expect("页头标题可见").0[3]
+        }
+        for size in [(390.0, 844.0), (1440.0, 900.0)] {
+            let (toolbar, subpage) = (line_height(toolbar, size), line_height(subpage, size));
+            assert!(toolbar > 0.0, "参照：{size:?} 下标题应有高度");
+            assert_eq!(
+                toolbar, subpage,
+                "{size:?}：首页工具栏与子页页头标题应同字号"
+            );
+        }
+        let (compact, desktop) = (
+            line_height(toolbar, (390.0, 844.0)),
+            line_height(toolbar, (1440.0, 900.0)),
+        );
+        assert!(
+            compact < desktop,
+            "手机页头标题应小于桌面：{compact} vs {desktop}"
+        );
     }
 
     const PILL_LABELS: [&str; 10] = [

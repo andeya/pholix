@@ -7,9 +7,21 @@ use rune::{Curve, Easing, Edge, El, ScrollSpec, Transition, col, el, row, text};
 
 use crate::{Tap, Theme, tv};
 
-/// 底部滑入的整屏浮层：固定头部 + 内容区。
+/// 底部滑入的整屏浮层：固定头部 + 内容区，只能用关闭按钮收起。
 #[must_use]
 pub fn sheet(key: &str, header: El, body: El, theme: &Theme) -> El {
+    sheet_col(key, header, body, theme)
+}
+
+/// 同 [`sheet`]，但点浮层自身没有被子元素吃掉的空白处也会收起——用户不必先找到关闭按钮。
+///
+/// 子元素（按钮、选项行）自己处理点击，不会冒泡成「关闭」。
+#[must_use]
+pub fn sheet_with_dismiss(key: &str, header: El, body: El, theme: &Theme, dismiss: Tap) -> El {
+    sheet_col(key, header, body, theme).on_press(theme.press(dismiss))
+}
+
+fn sheet_col(key: &str, header: El, body: El, theme: &Theme) -> El {
     let pal = theme.tv();
     col()
         .key(key.to_owned())
