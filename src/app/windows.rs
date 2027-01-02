@@ -1,6 +1,6 @@
 //! Windows 安装形态的用户可见入口：窗口/任务栏图标与桌面快捷方式。
 //!
-//! - **图标**：rune-pkg 在链接期把 `packaging/windows/pholix.ico` 以 `RT_GROUP_ICON` 名称 1
+//! - **图标**：rune-dist 在链接期把 `packaging/windows/pholix.ico` 以 `RT_GROUP_ICON` 名称 1
 //!   内嵌进 exe；Rune 不会自动读取 exe 的图标（见 `set_app_icon_choice` 文档），因此显式
 //!   `set_app_icon_resource` 来接管标题栏、任务栏与 Alt+Tab。
 //! - **桌面快捷方式**：rune 安装器只在显式 `--desktop-shortcut` 时建桌面 `.lnk`，双击
@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// 图标组序号：与 rune-pkg `win_res` 生成 `.res` 时的 `RT_GROUP_ICON` 名称一致（固定为 1）。
+/// 图标组序号：与 rune-dist `win_res` 生成 `.res` 时的 `RT_GROUP_ICON` 名称一致（固定为 1）。
 #[cfg(windows)]
 const ICON_GROUP_ID: u16 = 1;
 

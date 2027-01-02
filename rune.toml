@@ -1,4 +1,4 @@
-# Packaging config for the official Rune CLI. cargo rune-pkg only forwards to it and does not duplicate it.
+# Packaging config for the official Rune CLI. cargo rune-dist only forwards to it and does not duplicate it.
 # Read by: rune bundle ([bundle]) and rune android build ([android]).
 
 [bundle]
@@ -43,11 +43,11 @@ rune_kotlin_dir = "vendor/rune-android/android/src/main/java/dev/rune"
 minify = true
 proguard_rules = ["packaging/android/proguard-rules.pro"]
 
-# rune-pkg's own project glue (the official Rune CLI does not read this section); omitted entries use tool defaults.
-[rune-pkg]
+# rune-dist's own project glue (the official Rune CLI does not read this section); omitted entries use tool defaults.
+[rune-dist]
 all = ["mac", "windows", "android", "ios", "linux", "wasm"]
 
-[rune-pkg.web]
+[rune-dist.web]
 # 与模板一起复制到 dist/web：PWA 清单、Service Worker 与图标。
 assets = [
     "packaging/web/manifest.webmanifest",
@@ -60,7 +60,7 @@ assets = [
 # Android 上 wry 需要的最小 Kotlin 胶水（WebView 子类、IPC 桥、覆盖层 Activity）；
 # 由 `rune android build --source` 与 Rune 宿主一起编译。
 # release 包默认去符号并压缩 .so/dex（体积开关；调用方显式给 --strip/--compact 时以命令行为准）。
-[rune-pkg.android]
+[rune-dist.android]
 sources = ["packaging/android/kotlin"]
 strip = "symbols"
 compress_native_libs = true
@@ -69,21 +69,21 @@ compress_native_libs = true
 # 否则加固壳（饭太硬）站点的解密加载器找不到任何类，全部起不来。
 dex = ["crates/pholix-jar/api/catvod-api.dex", "crates/pholix-jar/api/host-deps.dex"]
 
-[rune-pkg.icons]
-# 分平台图标直接提交在 packaging/ 与 assets/，`rune-pkg icons` 只做全量重生成：
+[rune-dist.icons]
+# 分平台图标直接提交在 packaging/ 与 assets/，`rune-dist icons` 只做全量重生成：
 # - macOS / Windows / 侧栏与页头品牌图标：assets/icon-1024.png（824 圆角方形 + 100 留白，Big Sur 网格）
 # - iOS / Android / Web 满幅（maskable / apple-touch）：透明圆角会被系统套上白底方板，必须满幅纯色
 source = "assets/icon-1024.png"
 
-[rune-pkg.windows]
+[rune-dist.windows]
 icon = "packaging/windows/pholix.ico"
 manifest = "packaging/windows/pholix.manifest"
 
-[rune-pkg.verify]
+[rune-dist.verify]
 scenes = ["home"]
 size = "960x600"
 golden = "packaging/golden"
 
-[rune-pkg.linux]
+[rune-dist.linux]
 id = "dev.pholix"
 category = "AudioVideo"

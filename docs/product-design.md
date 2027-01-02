@@ -161,7 +161,7 @@
   - 复验：headless 重铸 `packaging/golden/home.png`（与 `home` 960×600 深色逐字节一致）与 `docs/evidence/ui-redesign-2026-12-30/` 29 张场景图；macOS 真窗口与荣耀真机重装核验见下。
 - **真机走查（macOS + Android，第五十七轮复验）**
   - macOS 真窗口（960×600，浅色）：真窗口逐页核对首页/详情/播放页——搜索框描边、续播卡遮罩、详情线路选择器与剧集表格、播放页顶栏/底栏压在亮绿测试画面上仍清晰可读，返回按钮与交通灯无重叠；此前修复的 `cx.chrome_insets()` 避让保持生效。证据 `macos-real-player.png`。
-  - Android 真机（荣耀 DIO-AN00，1080×2388 物理 / 360×796 逻辑）：`cargo pkg android run --device` 重装最新构建并核对首页（浅色）：页头「收藏/历史」裸图标中心距 44pt、搜索框/分类胶囊/继续观看卡/两列海报/底部导航无溢出裁切；真机下滑使搜索框滚出视口后，页头「收藏」左侧出现同款搜索图标（三图标同距对齐），滑回顶部后消失，点按该图标进入搜索页；空搜索页占位文案实测垂直居中（文字包围盒中心 y=360.5，搜索框中心 y=362.5，偏差 <1pt）。证据 `android-real-home.png`、`android-real-home-scrolled.png`、`android-real-search.png`。
+  - Android 真机（荣耀 DIO-AN00，1080×2388 物理 / 360×796 逻辑）：`cargo dist android run --device` 重装最新构建并核对首页（浅色）：页头「收藏/历史」裸图标中心距 44pt、搜索框/分类胶囊/继续观看卡/两列海报/底部导航无溢出裁切；真机下滑使搜索框滚出视口后，页头「收藏」左侧出现同款搜索图标（三图标同距对齐），滑回顶部后消失，点按该图标进入搜索页；空搜索页占位文案实测垂直居中（文字包围盒中心 y=360.5，搜索框中心 y=362.5，偏差 <1pt）。证据 `android-real-home.png`、`android-real-home-scrolled.png`、`android-real-search.png`。
 - **验证与证据**
   - `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`bash scripts/arch-check.sh`（32 crates）、`cargo check -p pholix-app --target wasm32-unknown-unknown` 全部通过。
   - 工作区库测试 33 个目标 804 项通过（1 ignored）；`pholix-app --lib` 373 项通过（5 ignored；22 项播放器媒体测试在本沙箱环境失败——AVFoundation 返回 `no playable video track` / `Cannot Decode`，已在未改动的 HEAD 上复现同样失败）。

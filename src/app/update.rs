@@ -45,7 +45,7 @@ pub(crate) fn update_asset() -> String {
     "Pholix-web.zip".to_owned()
 }
 
-/// Android ABI 名（与 `rune-pkg` 产物一致）。
+/// Android ABI 名（与 `rune-dist` 产物一致）。
 #[cfg(target_os = "android")]
 pub(crate) fn android_abi() -> &'static str {
     match std::env::consts::ARCH {

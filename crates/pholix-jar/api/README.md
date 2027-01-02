@@ -15,7 +15,7 @@
 - 源码是同目录 `smali/` 下的 smali 文本（不是 Java/Kotlin 源码），由 smali 汇编得到：
   `java -cp smali.jar:dexlib2.jar:antlr-runtime.jar:guava.jar:jcommander.jar:util.jar org.jf.smali.Main assemble smali -o catvod-api.dex`
   （`org.smali:*:2.5.2` 的 jar）。
-- 加载方式：`rune.toml` 的 `[rune-pkg.android] dex` 把它注入 APK（`classes2.dex`），`Spider` 进应用类加载器，
+- 加载方式：`rune.toml` 的 `[rune-dist.android] dex` 把它注入 APK（`classes2.dex`），`Spider` 进应用类加载器，
   与 TV 客户端一致；`art.rs` 另内嵌一份，仅在 APK 缺注入时用 `InMemoryDexClassLoader` 兜底（此时加固壳站点起不来）。
 
 ## host-deps.dex

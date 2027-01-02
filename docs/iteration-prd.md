@@ -85,7 +85,7 @@
 - G3 TV 遥控全路径录屏；手机横屏/安全区通过；Web 浏览器全路径通过。
 - G4 断网、失效源、全部换源失败三条失败路径在设备上各有截图（不踢出播放层）。
 - G5 破坏性操作全部二次确认；敏感能力（局域网遥控）默认关闭或配对保护。
-- G6 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`bash scripts/arch-check.sh`、`cargo rune-pkg verify` 全绿。
+- G6 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`bash scripts/arch-check.sh`、`cargo rune-dist verify` 全绿。
 - G7 指标落盘：`metrics.jsonl` 能读出每平台首播分布；崩溃/错误日志有出口。
 - G8 发布说明、GPL 源码获取方式、已知降级清单（后台播放/多音轨/DRM/Jar/Node 站点）随版本发布。
 

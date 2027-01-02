@@ -10,7 +10,7 @@
 
 | 能力 | 现状 | 原因 | 降级 | 解除依赖 |
 |---|---|---|---|---|
-| iOS 后台音频 | 发布模板已具备条件，真机待验 | Rune 已激活 `AVAudioSessionCategoryPlayback`；`packaging/ios/Info.plist` 补 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `dist/ios/Template` 直接复制该 plist）。`rune-pkg ios run` 的模拟器调试包由工具另行生成 plist，不读本文件 | 调试包仅前台播放 | 真机验收；`ios run` 调试 plist 由 rune-pkg 侧同步 |
+| iOS 后台音频 | 发布模板已具备条件，真机待验 | Rune 已激活 `AVAudioSessionCategoryPlayback`；`packaging/ios/Info.plist` 补 `UIBackgroundModes: audio`（`rune-dist ios` 产出的 `dist/ios/Template` 直接复制该 plist）。`rune-dist ios run` 的模拟器调试包由工具另行生成 plist，不读本文件 | 调试包仅前台播放 | 真机验收；`ios run` 调试 plist 由 rune-dist 侧同步 |
 | Android 后台播放 | 不支持 | 需要前台 `Service`（`foregroundServiceType=mediaPlayback`）+ 清单声明 + Java/Kotlin 类；按 §1 不得自写平台胶水。Rune 已提供 `Player::set_background_playback` 供自带前台 Service 的应用跨 `onStop` 保持音频 | 前台播放（锁屏后音频中断） | Rune 提供 Service 宿主 API |
 | 媒体会话：macOS / iOS | 已接 | `src/app/media_session.rs` 经 Rune `rune::media::MediaSession`（`MPNowPlayingInfoCenter` + `MPRemoteCommandCenter`）：按上下集可用性注册 Play/Pause/Toggle/Stop/Next/Previous/SeekTo，写标题/剧集/专辑/时长/进度；系统命令（媒体键与锁屏/控制中心按钮）回传播放器；封面经 `covers` 管线下载字节（data URI 直接解码；仅 PNG/JPEG/WebP，≤16 MiB），以 `MediaArtwork::Bytes` 写入 | 不启用 Repeat/PlaybackRate/Skip 动作；封面下载失败回退 URL（Apple 后端不抓远程 URL，故无封面） | 真机锁屏/控制中心交互验收 |
 | 媒体会话：Windows | 已接（交叉编译验证） | 经 Rune `MediaSession` 接 SMTC（`rune-media-av` 的 `windows-media` 特性）：标题/剧集/专辑/时长/封面（URL 或字节）、播放状态与时间线；按钮回传 Play/Pause/Stop/Next/Previous、快进/快退（→`SeekBy(±15s)`）与时间线拖动（→`SeekTo`）；`windows_hwnd: None` 由 Rune 取本进程活动或首个可见顶层窗口，拿不到时跳过同步 | 应用内控件 | 真机交互验收 |
@@ -46,7 +46,7 @@
 | iOS | 模拟器实跑通过：2026-12-28 在 macOS 13.7.8 的 iPhone 14 / iOS 16.2 模拟器构建、安装并渲染首页（安全区与底部导航正常，`docs/evidence/product-ios-home-2026-12-28.png`）；此前 macOS 12.6 上的 `MTLSimSharedEvent` 启动崩溃未复现 | 真机待验；本机无 iOS UI 自动化（`simctl` 不支持点击/旋转，`osascript` 无辅助功能权限），iOS 系统输入法与横竖屏交互走查待真机或 XCUITest；DRM 受上表限制，多音轨真机待验 |
 | macOS | 最低支持 **macOS 13**（`min_macos = "13.0"`，与二进制 `minos` 一致）。2026-12-27 在 macOS 13.7.8 / Intel Iris Plus 真机启动通过：零配置拉取内置源、首页与封面正常显示（`docs/evidence/product-mac13-home-2026-12-27.png`）；`app()` 在 macOS 显式请求 `CpuFirst::Gpu`：13+ 的 Intel 核显与 Apple Silicon 都会交接给原生 Metal，`cargo run` 默认也有视频画面；只有显式 `RUNE_CPU_FIRST=only` 或 `auto`（Rune 自动把 13+ Intel 留在 CpuPainter）时，`video_picture_available()` 才判定无画面 → `new_clip` 改走音轨（`MediaRequest::audio()`），播放页舞台显示说明，控制与进度照常。**HLS（.m3u8）可播**：Rune b07b195 的 `asset.rs::is_hls_source` 对 `.m3u8` 跳过同步 `AVURLAsset.tracksWithMediaType:` 轨道校验（macOS 13 对 HLS 返回 0 条，轨道信息未知交给 AVPlayer），`posters.rs` 海报帧失败不拖垮 clip。2026-12-27 真机实跑（macOS 13.7.8 / Intel）：首页点《武神主宰》→ 分享页嗅探 → m3u8 音频起播 `first_play_ms=1828/2624/3218`，进度 00:06/07:40 走字，`metrics.jsonl` 落盘。远程 MP4 与本地文件正常。社区站剧集地址常是 `/share/<id>` HTML 分享页，`catalog::sniff_media` 先嗅探出真实媒体地址 | Rune Metal 后端 `MACOS_FLOOR=13`；12.x 会落到 CPU 渲染器，画不出 `NativeSurface`（挂 `.video()` 是整窗黑屏），所以产品底线定为 13；HLS 校验已由上游 Rune b07b195 放行；GPU 视频路径的 HLS 海报/轨道判定待 Apple Silicon 真机复核；显式 `RUNE_CPU_FIRST=only`/`auto` 下 Intel 回到 CpuPainter，只有声音与控制 |
 | Web | 构建通过，首屏在 Chrome 验证；`cargo check`/`clippy --target wasm32-unknown-unknown` 全绿 | — |
-| Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `cargo pkg windows` / `cargo pkg linux` |
+| Windows / Linux | **未构建、未验证** | 需在对应机器上跑 `cargo dist windows` / `cargo dist linux` |
 
 ## 打包产物
 

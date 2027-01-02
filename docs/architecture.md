@@ -1,7 +1,7 @@
 # Pholix 架构（当前实现）
 
 > 本文是**当前架构的权威描述**。
-> 所有数字为 2026-12-25 实测（`wc -l`、`bash scripts/quality.sh`、`cargo pkg size`），
+> 所有数字为 2026-12-25 实测（`wc -l`、`bash scripts/quality.sh`、`cargo dist size`），
 > 每个结论都可用文中命令重跑。
 
 ## 1. 目标与约束
@@ -130,7 +130,7 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
 | 单元/行为 | `cargo test --workspace` | 800+ 项，全绿 |
 | 分层/风格 | `bash scripts/arch-check.sh`、`clippy -D warnings`、`fmt --check` | 全绿 |
 | 复杂度/重复 | `bash scripts/quality.sh`（crapper/dryer） | `cc_over_10=164 dup_ge_080=190 dup_ge_090=9` |
-| 像素回归 | `rune-pkg headless --baseline packaging/golden` | `home` 逐字节稳定 |
+| 像素回归 | `rune-dist headless --baseline packaging/golden` | `home` 逐字节稳定 |
 | 端到端 | `scripts/e2e.sh`（本地语料站点 + 真机/模拟器） | mac 交互链路、android 模拟器、web 构建 |
 | 真机 | iOS 模拟器、Android 模拟器、macOS 13+ 实机 | 已跑，证据在 `docs/evidence/` |
 
@@ -145,16 +145,16 @@ Web 目标不编译 `pholix-audio/realtime` 与根包的 `speech`。
   得不偿失。
   panic 用 unwind 而非 abort：Rune 的 Android JNI 入口（`jni_guard`）和后台站点线程靠
   `catch_unwind` 把单帧/单站点异常收住，abort 会让一次解析异常直接杀掉进程。
-- Android 打包：rune-pkg 在非 debug 时加 `--strip=symbols --compress-native-libs`
-  （`[rune-pkg.android] strip/compress_native_libs`），`rune.toml` 的 `[android]` 再开
+- Android 打包：rune-dist 在非 debug 时加 `--strip=symbols --compress-native-libs`
+  （`[rune-dist.android] strip/compress_native_libs`），`rune.toml` 的 `[android]` 再开
   `minify = true` 让 R8 收缩 DEX；自有 Kotlin 宿主类被 JNI 按名访问，keep 规则在
   `packaging/android/proguard-rules.pro`。`rune android` 不接受自定义 profile，体积只能靠
   这些 flag/配置 + release 档开关。
-- Web：`rune-pkg wasm` 固定 `wasm-opt -Oz`（binaryen 缺失时保留未优化产物并报尺寸）。
+- Web：`rune-dist wasm` 固定 `wasm-opt -Oz`（binaryen 缺失时保留未优化产物并报尺寸）。
 - 开发工具按目标隔离：根包 `default = ["dev-tools"]`，`dev-tools` 只启用桌面目标下的
   `tools/dev-tools` 挂载 crate，由它给 `rune` 打开 `headless`/`devtools`/`cpu-boot`。
   移动端与 Web 默认构建就不带这些特性；桌面发布打包用 `--no-default-features`
-  （`rune-pkg` 每个编译命令都接受）关掉，取证与 `verify` 保持默认开启。
+  （`rune-dist` 每个编译命令都接受）关掉，取证与 `verify` 保持默认开启。
 - 平台特性集已按需裁剪（`Cargo.toml` 的 `[target.'cfg(...)'.dependencies]`）：桌面才有
   `desktop-shell`；Web 不用 `web-browser`（避免 SVG 图标集）；`uber-shaders` 必须开启
   （缺它时 Rune b07b195 退回 FlatCore，图片与视频表面等图元被跳过）；移动端与 Web

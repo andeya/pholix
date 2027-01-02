@@ -33,7 +33,7 @@ pub fn releases_url(repo: &str) -> Result<String, PlatformError> {
     ))
 }
 
-/// Android 更新包资产名：`pholix-app-<abi>.apk`（与 `rune-pkg` 产物同名，如 `pholix-app-arm64-v8a.apk`）。
+/// Android 更新包资产名：`pholix-app-<abi>.apk`（与 `rune-dist` 产物同名，如 `pholix-app-arm64-v8a.apk`）。
 #[must_use]
 pub fn apk_asset_name(abi: &str) -> String {
     format!("pholix-app-{abi}.apk")

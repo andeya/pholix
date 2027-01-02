@@ -35,7 +35,7 @@ static RUNTIME: LazyLock<Mutex<Option<Arc<Runtime>>>> = LazyLock::new(|| Mutex::
 /// 宿主 API（`com.github.catvod.crawler.Spider` 等）所在的加载器，进程内取一次。
 ///
 /// CatVod 系客户端由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器。构建时
-/// `rune.toml` 的 `[rune-pkg.android] dex` 把 `api/catvod-api.dex` 与 `api/host-deps.dex`
+/// `rune.toml` 的 `[rune-dist.android] dex` 把 `api/catvod-api.dex` 与 `api/host-deps.dex`
 /// 注入 APK（`classes2/3.dex`），它们就在应用类加载器里——这是唯一可用的形态：真机实测
 /// 只在内存里给 `Spider` 而应用类加载器里没有它时，加固壳的 `Init.loader()` 连自己的类都
 /// 找不到，所有 Guard 站点 NPE。所以缺了注入直接报错，不做会掩盖问题的回落。
@@ -68,7 +68,7 @@ fn api_loader(env: &mut JNIEnv<'_>, runtime: &Runtime) -> Result<GlobalRef, Stri
     )
     .map_err(|_| {
         let _ = env.exception_clear();
-        "应用类加载器里没有 com.github.catvod.crawler.Spider：APK 缺少注入的 catvod-api.dex，         检查 rune.toml 的 [rune-pkg.android] dex"
+        "应用类加载器里没有 com.github.catvod.crawler.Spider：APK 缺少注入的 catvod-api.dex，         检查 rune.toml 的 [rune-dist.android] dex"
             .to_owned()
     })?;
     let loader = env

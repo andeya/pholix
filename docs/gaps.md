@@ -63,7 +63,7 @@
 
 | 能力 | Rune | 纯 Rust 可行路径 | 结论 |
 |---|---|---|---|
-| iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **发布模板已落地**：`packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`（`rune-pkg ios` 产出的 `Template` 复制该文件）；`rune-pkg ios run` 调试包 plist 仍由工具单独生成、未含该项（待工具侧同步）；真机待验 |
+| iOS 后台音频 | 已激活 `AVAudioSessionCategoryPlayback` | 需 `UIBackgroundModes: audio` | **发布模板已落地**：`packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`（`rune-dist ios` 产出的 `Template` 复制该文件）；`rune-dist ios run` 调试包 plist 仍由工具单独生成、未含该项（待工具侧同步）；真机待验 |
 | Android 后台播放 | 提供 `Player::set_background_playback`（仅音频播放器） | 仍需前台 `Service`（`mediaPlayback` 类型）+ 清单声明 | **需平台胶水**（Service 类 + Manifest），按 §1 禁止；本应用无前台 Service，降级为前台播放 |
 | 媒体会话（macOS/iOS/Windows/Linux/Web/Android） | 已提供 `rune::media::MediaSession` | — | **已落地**：`src/app/media_session.rs` 经 Rune 跨平台 `MediaSession` 接入七平台，按可用性注册传输动作并同步元数据/进度，系统命令回传到播放器/剧集。**封面字节已补**：复用 `covers` 下载管线（data URI 直接解码；仅 PNG/JPEG/WebP，≤16 MiB；失败按地址记 miss），Apple/Android 传 `MediaArtwork::Bytes`，Linux 用 URL，其余平台优先字节回退 URL；真机锁屏/控制中心交互待验 |
 | Android Auto | 无 | 需 Car App Service + 清单声明 | **需平台胶水** |
@@ -84,7 +84,7 @@
 - Android 后台播放：Rune 提供 `Player::set_background_playback` 供自带前台 `mediaPlayback`
   Service 的应用跨 `onStop` 保持音频；本应用没有前台 Service，仍以前台播放为降级路径。
 - iOS 后台音频：发布模板 `packaging/ios/Info.plist` 已声明 `UIBackgroundModes: audio`；
-  `rune-pkg ios run` 调试包的 plist 待工具侧同步。
+  `rune-dist ios run` 调试包的 plist 待工具侧同步。
 - 多音轨：Rune pin 已提供音轨枚举与切换接口，播放页与遥控菜单已接入；单轨或 Web 无接口时
   隐藏入口、使用默认音轨。
 - 明确降级：电视大屏场景由「应用在前台播放」覆盖；Android 后台听仍需前台服务宿主接口；

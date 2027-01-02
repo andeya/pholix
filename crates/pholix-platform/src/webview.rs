@@ -8,7 +8,7 @@
 //!   `WKNavigationDelegate` 提供。
 //! - **Android**：Rune 的 `NativeView` 在 Android 上是占位槽位，wry 走自己的 Android
 //!   通道（`WryActivity` / `RustWebView` / `Ipc` 等 Kotlin 胶水放在
-//!   `packaging/android/kotlin/`，由 `rune-pkg android` 的 `sources` 编译进 APK）。
+//!   `packaging/android/kotlin/`，由 `rune-dist android` 的 `sources` 编译进 APK）。
 //!   WebView 覆盖在 Rune 视图之上，用 [`OverlayInsets`] 给应用内的工具栏让位；
 //!   生命周期与导航拦截仍由 Rust 侧持有。
 //!
