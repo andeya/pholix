@@ -1602,7 +1602,7 @@ pub fn player(
 ) -> Option<Receiver<Loaded>> {
     spawn(wake, move || {
         let site_header = site.header.clone();
-        let mut result = if pholix_spider::plain::is_spider(&site) {
+        let mut result = if pholix_spider::plain::is_spider(&site) || site.api.starts_with("csp_") {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 js_spider::player(&site, &flag, &id)?
@@ -1610,7 +1610,7 @@ pub fn player(
             #[cfg(target_arch = "wasm32")]
             {
                 return Err(pholix_spider::SpiderError::new(
-                    "Web 宿主暂不支持 JS 插件站点",
+                    "Web 宿主暂不支持 JS / jar 插件站点",
                 ));
             }
         } else {
@@ -2457,7 +2457,8 @@ mod js_spider {
         run(site, |spider| spider.live_content(url))
     }
 
-    pub fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
+    /// 经已建好的站点实例调 `playerContent`；`instances()` 里 JS/Py/Jar/Node 实例都在，所以 jar 站点也走这里。
+    pub(crate) fn player(site: &Site, flag: &str, id: &str) -> Result<VodResult, SpiderError> {
         run(site, |spider| spider.player_content(flag, id, &[])).and_then(parse)
     }
 

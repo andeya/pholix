@@ -692,6 +692,9 @@ fn share_page_urls_are_not_media_urls() {
 
 /// 站点把播放地址指向宿主代理：路径是固定的 `/proxy`，媒体类型在 `do=` 参数里。
 /// 只看扩展名会把它当网页去嗅探，播放器也会因此选错引擎。
+/// 站点 `api` 以 `csp_` 开头就是 jar 插件：剧集地址是播放 ID，不是媒体地址，
+/// 必须经 `playerContent` 解析——和 TV 的 `isCsp` 一致，与配置里的 `type` 无关。
+/// 只按 type 3/4 判定会把 type 0 的 jar 站点当成直链，播放必然失败。
 #[test]
 fn proxy_urls_are_classified_by_do_param() {
     assert!(looks_like_media_url(

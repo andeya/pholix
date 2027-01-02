@@ -216,6 +216,11 @@ fn demo_search_hit(site: &str, name: &str, remark: &str, year: &str) -> SearchHi
 }
 
 /// 需要调用站点 `playerContent` 解析播放地址：type 4 与 type 3（JS/Python 插件）。
+/// 播放前要不要调站点的 `playerContent`：剧集地址是播放 ID、不是媒体地址的站点都要。
+///
+/// `api` 以 `csp_` 开头的是 jar 插件（与 TV 的 `isCsp` 一致），不看配置里的 `type`——
+/// 这类站点常标成 type 0，但剧集地址仍要经 `playerContent` 解析，还要经站点代理取流；
+/// 只按 type 判定会把它们当直链，播放必然失败。
 fn needs_player_content(site: &Site) -> bool {
     site.kind == Some(4) || pholix_spider::plain::is_spider(site)
 }
