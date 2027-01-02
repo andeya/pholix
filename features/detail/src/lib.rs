@@ -1011,14 +1011,11 @@ impl DetailState {
             }
         };
 
-        // 选集/线路是「就地抽屉」而不是换页：贴右侧滑出，画面留在后面。
-        // 竖屏把抽屉给到屏宽 88%（手指可及），横屏固定 420pt 不挤占画面主体。
-        let window_w = rune::memo::window_size().map_or(960.0, |(width, _)| width);
-        let drawer_w = if compact {
-            (window_w * 0.88).min(420.0)
-        } else {
-            420.0
-        };
+        // 选集/线路是「就地抽屉」而不是换页：竖屏从底部弹出（手指够得到），
+        // 横屏从右侧弹出（不挡画面主体）。抽屉浮在画面上，不挤占视频画布。
+        let (window_w, window_h) = rune::memo::window_size().unwrap_or((960.0, 600.0));
+        let landscape = window_w > window_h;
+        let drawer_w = if landscape { 420.0 } else { window_w };
         let mut sheet = col()
             .key("picker-sheet")
             .w(drawer_w)
@@ -1152,17 +1149,21 @@ impl DetailState {
                     .color(pal.ink_faint),
             );
         }
-        col()
+        let layer = col()
             .key("picker")
             .w_full()
             .h_full()
             // 半透明遮罩：仍能看见正在播的画面，抽屉只是临时工具。
             .fill(Color::BLACK.alpha(0.55))
-            .justify_center()
-            .items_end()
             .px(margin)
-            .py(margin)
-            .child(sheet)
+            .py(margin);
+        // 竖屏底下弹出、横屏右侧弹出——用同一个抽屉，只换对齐方向。
+        let layer = if landscape {
+            layer.justify_center().items_end()
+        } else {
+            layer.justify_end().items_center()
+        };
+        layer.child(sheet)
     }
 
     #[must_use]
