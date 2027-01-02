@@ -100,6 +100,13 @@ mod lenient {
         use serde::Deserialize as _;
 
         let value = Value::deserialize(deserializer)?;
+        // jar 站点常把整张表写成 JSON 字符串（`"header":"{\"referer\":…}"`）：先把字符串解成值。
+        let value = match value {
+            Value::String(text) if text.trim_start().starts_with('{') => {
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+            }
+            other => other,
+        };
         Ok(match value {
             Value::Object(entries) => entries
                 .into_iter()
