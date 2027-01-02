@@ -186,9 +186,65 @@ pub static HOST_NATIVES: &[NativeEntry] = &[
     entry(
         "Lcom/github/catvod/crawler/Spider;",
         "proxy",
-        "(Ljava/util/HashMap;)Ljava/lang/String;",
+        "(Ljava/util/Map;)[Ljava/lang/Object;",
         true,
-        empty_text,
+        proxy_not_found,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "proxyUrl",
+        "()Ljava/lang/String;",
+        true,
+        spider_proxy_url_no_args,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "proxyUrl",
+        "(Ljava/util/Map;)Ljava/lang/String;",
+        true,
+        spider_proxy_url,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "proxyUrl",
+        "(Ljava/util/Map;Z)Ljava/lang/String;",
+        true,
+        spider_proxy_url,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "danmakuUrl",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        true,
+        spider_danmaku_url,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "danmakuUrl",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        false,
+        spider_danmaku_url_static,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "isVideoFormat",
+        "(Ljava/lang/String;)Z",
+        true,
+        false_value,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "manualVideoCheck",
+        "()Z",
+        true,
+        false_value,
+    ),
+    entry(
+        "Lcom/github/catvod/crawler/Spider;",
+        "close",
+        "()V",
+        true,
+        null,
     ),
     // com.github.catvod.crawler.SpiderDebug：日志空操作，避免插件打日志失败。
     entry(
@@ -3490,6 +3546,121 @@ fn request_url_object(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
 
 fn empty_list(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
     object_array(vm, Vec::new())
+}
+
+/// 宿主代理服务的基址（如 `http://127.0.0.1:9978/proxy`），由宿主在启动代理时告知。
+/// 规则契约里不能写死端口：Android 与其他平台的代理监听可能不同。
+static PROXY_BASE: OnceLock<String> = OnceLock::new();
+
+/// 告知站点 `proxyUrl()` 应指向的代理基址；进程内只设一次，之后忽略。
+pub fn set_proxy_base(base: &str) {
+    let base = base.trim_end_matches('/');
+    let _ = PROXY_BASE.set(base.to_owned());
+}
+
+/// 站点代理地址的基址；宿主没设过时为空串（此时 `proxyUrl` 拼出的地址不可用，但不会 panic）。
+#[must_use]
+pub fn proxy_base() -> &'static str {
+    PROXY_BASE.get().map_or("", String::as_str)
+}
+
+/// 站点 `proxyUrl(Map)` 的地址：基址 + `do=jar` + `siteKey` + 调用方参数。
+///
+/// `do` / `siteKey` 是保留参数，调用方传了也跳过——否则站点能把请求转到别的站点。
+/// 参数顺序保持调用方给出的顺序，便于站点与代理两边对同一地址达成一致。
+#[must_use]
+pub fn proxy_url(base: &str, site_key: &str, params: &[(String, String)]) -> String {
+    let mut pairs: Vec<(String, String)> = vec![
+        ("do".to_owned(), "jar".to_owned()),
+        ("siteKey".to_owned(), site_key.to_owned()),
+    ];
+    pairs.extend(
+        params
+            .iter()
+            .filter(|(name, _)| name != "do" && name != "siteKey")
+            .cloned(),
+    );
+    format!("{base}?{}", form_encode(&pairs))
+}
+
+/// 弹幕地址 `spider://<siteKey>/<id>`；缺任一半边都是调用方错误。
+///
+/// # Errors
+/// `site_key` 或 `id` 为空。
+pub fn danmaku_url(site_key: &str, id: &str) -> Result<String, &'static str> {
+    if site_key.is_empty() || id.is_empty() {
+        return Err("Danmaku requires a site key and ID");
+    }
+    Ok(format!("spider://{site_key}/{id}"))
+}
+
+/// 读接收者（站点实例）的 `siteKey` 字段。
+fn receiver_site_key(vm: &Vm, args: &[JValue]) -> String {
+    let Some(JValue::Obj(obj)) = args.first() else {
+        return String::new();
+    };
+    vm.instance_field(*obj, "siteKey")
+        .and_then(|value| vm.str_of_jvalue(value))
+        .unwrap_or_default()
+}
+
+/// 把 Java `Map<String,String>`（dexvm 里是 `Native::Map`）的条目按原顺序读出来。
+fn map_entries(vm: &Vm, args: &[JValue], index: usize) -> Vec<(String, String)> {
+    let Some(map) = args.get(index).copied() else {
+        return Vec::new();
+    };
+    payload_entries(vm, map)
+        .into_iter()
+        .map(|(key, value)| {
+            let key = vm.str_of_jvalue(key).unwrap_or_default();
+            let value = vm.str_of_jvalue(value).unwrap_or_default();
+            (key, value)
+        })
+        .collect()
+}
+
+fn spider_proxy_url(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let site_key = receiver_site_key(vm, args);
+    let params = map_entries(vm, args, 1);
+    let url = proxy_url(proxy_base(), &site_key, &params);
+    Ok(vm.alloc_string(&url))
+}
+
+fn spider_danmaku_url(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let site_key = receiver_site_key(vm, args);
+    let id = text_arg(vm, args, 1);
+    match danmaku_url(&site_key, &id) {
+        Ok(url) => Ok(vm.alloc_string(&url)),
+        Err(message) => Err(NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message))),
+    }
+}
+
+fn spider_danmaku_url_static(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let site_key = text_arg(vm, args, 0);
+    let id = text_arg(vm, args, 1);
+    match danmaku_url(&site_key, &id) {
+        Ok(url) => Ok(vm.alloc_string(&url)),
+        Err(message) => Err(NatErr::Throw(vm.throwable_of(ILLEGAL_ARGUMENT, message))),
+    }
+}
+
+fn false_value(_vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    Ok(JValue::Int(0))
+}
+
+/// `proxyUrl()` 无参版本：等价于 `proxyUrl(空表)`。
+fn spider_proxy_url_no_args(vm: &mut Vm, args: &[JValue]) -> Result<JValue, NatErr> {
+    let site_key = receiver_site_key(vm, args);
+    let url = proxy_url(proxy_base(), &site_key, &[]);
+    Ok(vm.alloc_string(&url))
+}
+
+/// 基类 `proxy(Map)` 的默认实现：与 TV 一致，回 `404 text/plain` 空流（`Object[]{status, mime, stream}`）。
+/// 站点自己覆盖这个方法来处理代理请求；宿主的代理服务只会把请求分发给覆盖了它的站点。
+fn proxy_not_found(vm: &mut Vm, _args: &[JValue]) -> Result<JValue, NatErr> {
+    let mime = vm.alloc_string("text/plain");
+    let stream = byte_array(vm, &[])?;
+    object_array(vm, vec![JValue::Int(404), mime, stream])
 }
 
 fn http_url_of(vm: &mut Vm, text: &str) -> Result<JValue, NatErr> {
@@ -7116,6 +7287,49 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
 
     use super::*;
+
+    /// 站点 `proxyUrl(Map)` 的地址格式：宿主代理基址 + `do=jar` + `siteKey` + 调用方参数。
+    /// 与 TV 的 `Spider.proxyUrl` 一致：`do` / `siteKey` 是保留参数，调用方传了也跳过。
+    #[test]
+    fn proxy_url_is_built_from_host_base_and_reserved_params_cannot_be_overridden() {
+        let base = "http://127.0.0.1:9978/proxy";
+        let params = vec![
+            ("do".to_owned(), "evil".to_owned()),
+            ("siteKey".to_owned(), "evil".to_owned()),
+            ("url".to_owned(), "https://a.b/x.m3u8?t=1&s=2".to_owned()),
+            ("flag".to_owned(), "不 卡".to_owned()),
+        ];
+        let url = proxy_url(base, "huashu", &params);
+        assert!(
+            url.starts_with("http://127.0.0.1:9978/proxy?"),
+            "以宿主基址开头：{url}"
+        );
+        assert!(url.contains("do=jar"), "`do` 固定为 jar：{url}");
+        assert!(url.contains("siteKey=huashu"), "`siteKey` 来自实例：{url}");
+        assert!(!url.contains("evil"), "保留参数不能被调用方覆盖：{url}");
+        assert!(
+            url.contains("url=https%3A%2F%2Fa.b%2Fx.m3u8%3Ft%3D1%26s%3D2"),
+            "值要整体编码：{url}"
+        );
+        assert!(
+            url.contains("flag=%E4%B8%8D+%E5%8D%A1"),
+            "中文与空格按表单编码：{url}"
+        );
+    }
+
+    #[test]
+    fn proxy_url_without_params_still_carries_do_and_site_key() {
+        let url = proxy_url("http://127.0.0.1:9978/proxy", "k", &[]);
+        assert_eq!(url, "http://127.0.0.1:9978/proxy?do=jar&siteKey=k");
+    }
+
+    /// 弹幕地址是固定格式 `spider://<siteKey>/<id>`；缺任一半边都是调用方错误。
+    #[test]
+    fn danmaku_url_requires_site_key_and_id() {
+        assert_eq!(danmaku_url("huashu", "ep1").unwrap(), "spider://huashu/ep1");
+        assert!(danmaku_url("", "ep1").is_err());
+        assert!(danmaku_url("huashu", "").is_err());
+    }
 
     #[test]
     fn type_spec_parses_generics_wildcards_and_arrays() {
