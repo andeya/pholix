@@ -1348,20 +1348,28 @@ impl AppState {
     pub(crate) fn apply_player_brightness(&mut self, brightness: f32) {
         self.player_brightness = brightness.clamp(0.0, 1.0);
         self.player_brightness_overridden = true;
-        self.sync_player_brightness();
+        // 用户主动调：可高可低，直接生效。
+        if pholix_platform::system::brightness_supported() {
+            let _ =
+                pholix_platform::system::set_screen_brightness(self.player_brightness.max(0.01));
+        }
     }
 
-    /// 把「app 设定」与「系统当前亮度」的较大者写进窗口。
+    /// 系统自动亮度变化时跟随：**只在系统变亮时采用**，变暗时保持用户设定。
     ///
-    /// 系统自动亮度可以把画面调得更亮（跟随），但不能把用户在播放器里调高的亮度压下去；
-    /// 所以取 max 而不是直接采用系统值。
-    pub(crate) fn sync_player_brightness(&mut self) {
-        if !self.player_brightness_overridden || !pholix_platform::system::brightness_supported() {
-            return;
+    /// 不能简单地取 max：那会让用户自己也没法把亮度调低。
+    pub(crate) fn follow_system_brightness(&mut self, system: f32) -> bool {
+        // 平台判断放最后：这段纯状态迁移要能在单测里跑。
+        if !self.player_brightness_overridden || system <= self.player_brightness + 0.01 {
+            return false;
         }
-        let system = pholix_platform::system::screen_brightness().unwrap_or(0.0);
-        let target = self.player_brightness.max(system).max(0.01);
-        let _ = pholix_platform::system::set_screen_brightness(target);
+        // 系统比当前更亮：跟着变亮，并把基准一起抬起来，
+        // 下次手势拖动从这个新亮度继续。
+        self.player_brightness = system.clamp(0.0, 1.0);
+        if pholix_platform::system::brightness_supported() {
+            let _ = pholix_platform::system::set_screen_brightness(self.player_brightness);
+        }
+        true
     }
     /// 切换静音；没有播放器时返回 `false`。
     pub(crate) fn toggle_player_mute(&mut self) -> bool {

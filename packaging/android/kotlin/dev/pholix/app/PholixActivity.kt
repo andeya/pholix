@@ -127,17 +127,15 @@ class PholixActivity : RuneActivity(), WryActivity {
 
     /** Android 只接受 1:2.39 ～ 2.39:1 之间的浮窗宽高比，超出时夹到边界。 */
     /**
-     * 画中画浮窗的宽高比。
-     *
-     * 系统按这个比例在可用空间里取最大浮窗：超宽片源（2.39:1）会让浮窗被压得很扁、
-     * 看起来比屏幕小一圈。统一收到 16:9，浮窗宽度就接近竖屏宽（片源两侧留黑边），
-     * 这也是主流播放器画中画的实际观感。
+     * 画中画浮窗的宽高比：系统按它在可用空间里取最大浮窗，**比例越宽浮窗越宽**，
+     * 所以直接用片源自己的比例（含超宽片源的 2.39 上限），不要把宽片收窄成 16:9
+     * ——那会让浮窗反而变小。
      */
     private fun pipAspectRatio(width: Int, height: Int): Rational {
         if (width <= 0 || height <= 0) return Rational(16, 9)
         val ratio = width.toFloat() / height.toFloat()
-        if (ratio >= 1.6f) return Rational(16, 9)
-        if (ratio <= 1.0f) return Rational(1, 1)
+        if (ratio > 2.39f) return Rational(239, 100)
+        if (ratio < 0.4184f) return Rational(4184, 10000)
         return Rational(width, height)
     }
 

@@ -963,7 +963,12 @@ fn player_speed_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             let Some(clip) = state.media.as_ref() else {
                 return;
             };
-            if clip.state() != rune::PlayerState::Playing {
+            // 播放中与暂停都允许长按试听：暂停时先临时起播，松手回到暂停。
+            // 缓冲中或已失败不接管，避免把没画面的状态强行拉起来。
+            if matches!(
+                clip.state(),
+                rune::PlayerState::Loading | rune::PlayerState::Failed(_)
+            ) {
                 return;
             }
             let rate = clip.rate();
@@ -971,16 +976,25 @@ fn player_speed_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
             if rate >= hold - 0.01 {
                 return;
             }
+            let paused = !clip.is_playing();
             state.player_speed_hold = Some(rate);
+            state.speed_resume_paused = paused;
             clip.set_rate(hold);
+            if paused {
+                clip.play();
+            }
         }
         Phase::Move => {}
         Phase::Up => {
             let Some(original) = state.player_speed_hold.take() else {
                 return;
             };
+            let resume_paused = std::mem::take(&mut state.speed_resume_paused);
             if let Some(clip) = state.media.as_ref() {
                 clip.set_rate(original);
+                if resume_paused {
+                    clip.pause();
+                }
             }
         }
     }
@@ -2686,7 +2700,10 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         }
         dock
     });
-    if fullscreen
+    // 横屏与全屏都把工具栏浮在画面上：横屏时视频铺满整屏，底栏再占一块就会
+    // 把画面压扁；浮在上面才是手机横屏播放器的常规做法。
+    let chrome_floats = fullscreen || stage_w > stage_h;
+    if chrome_floats
         && controls_shown
         && let Some(floating) = dock.take()
     {

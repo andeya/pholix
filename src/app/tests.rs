@@ -5654,6 +5654,32 @@ fn long_press_speeds_up_while_paused_and_returns_to_paused() {
 }
 
 #[test]
+fn system_brightness_may_raise_but_never_lower_the_player_setting() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.player_brightness = 0.8;
+    state.player_brightness_overridden = true;
+    // 系统比设定更亮：跟随变亮。
+    assert!(state.follow_system_brightness(1.0), "系统更亮时要跟随");
+    assert!((state.player_brightness - 1.0).abs() < 0.01);
+    // 系统比设定更暗：保持用户设定，不压低。
+    state.player_brightness = 0.5;
+    assert!(
+        !state.follow_system_brightness(0.2),
+        "系统更暗时不能压低用户设定"
+    );
+    assert!((state.player_brightness - 0.5).abs() < 0.01);
+    // 用户自己调低必须生效（上一版取 max 会把他锁在系统值上）。
+    state.apply_player_brightness(0.15);
+    assert!(
+        (state.player_brightness - 0.15).abs() < 0.01,
+        "用户可以调低"
+    );
+}
+
+#[test]
 fn fullscreen_orientation_follows_the_video_shape() {
     // 宽画面横屏全屏、竖画面竖屏全屏、未知按横屏。
     assert!(super::player::fullscreen_landscape(Some((1920, 1080))));

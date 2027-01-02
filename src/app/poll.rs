@@ -57,7 +57,7 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         && state.last_system_brightness != Some(system)
     {
         state.last_system_brightness = Some(system);
-        state.sync_player_brightness();
+        dirty |= state.follow_system_brightness(system);
     }
     // app 不跟随系统旋转：启动时宿主 Activity 可能还没就绪，锁定会失败，
     // 这里每帧重试到成功为止；成功后不再打扰平台。

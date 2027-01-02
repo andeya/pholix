@@ -369,6 +369,10 @@ pub(crate) mod imp {
     fn apply_system_bars(env: &mut JNIEnv<'_>, hidden: bool) -> Result<(), BridgeError> {
         /// `WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`。
         const TRANSIENT_BARS_BY_SWIPE: jint = 2;
+        /// `WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS`：状态栏图标用深色。
+        const APPEARANCE_LIGHT_STATUS_BARS: jint = 8;
+        /// `android.graphics.Color.TRANSPARENT`。
+        const TRANSPARENT: jint = 0;
         let activity = activity(env)?;
         let window = env
             .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
@@ -406,6 +410,25 @@ pub(crate) mod imp {
                     "setSystemBarsBehavior",
                     "(I)V",
                     &[JValue::Int(TRANSIENT_BARS_BY_SWIPE)],
+                )?;
+            } else {
+                // 退出全屏要把状态栏「颜色与图标明暗」也还原：只 show 的话，
+                // 系统栏仍是全屏时的深色底，回到浅色页面会留一条黑边。
+                // 透明底色让页面背景透上来；图标转深色（浅色页面才看得清）。
+                env.call_method(
+                    &window,
+                    "setStatusBarColor",
+                    "(I)V",
+                    &[JValue::Int(TRANSPARENT)],
+                )?;
+                env.call_method(
+                    &controller,
+                    "setSystemBarsAppearance",
+                    "(II)V",
+                    &[
+                        JValue::Int(APPEARANCE_LIGHT_STATUS_BARS),
+                        JValue::Int(APPEARANCE_LIGHT_STATUS_BARS),
+                    ],
                 )?;
             }
             return Ok(());
