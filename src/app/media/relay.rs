@@ -1112,7 +1112,9 @@ mod tests {
         assert!(super::is_m3u8_url(
             "http://127.0.0.1:9978/proxy?do=m3u8&siteKey=huashu&url=https%3A%2F%2Fa.b%2Fx.m3u8"
         ));
-        assert!(!super::is_m3u8_url("http://127.0.0.1:9978/proxy?do=seg&url=x.ts"));
+        assert!(!super::is_m3u8_url(
+            "http://127.0.0.1:9978/proxy?do=seg&url=x.ts"
+        ));
         assert!(!super::is_m3u8_url("http://127.0.0.1:9978/proxy?do=ck"));
     }
 

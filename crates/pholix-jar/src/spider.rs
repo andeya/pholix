@@ -73,7 +73,6 @@ pub(crate) struct ProxyReply {
     pub stream: Option<crate::art::ProxyStream>,
 }
 
-
 /// 卸载时等工作线程收尾的上限。
 ///
 /// `Drop` 可能跑在 UI 线程：插件卡在一次网络或死循环里时不能一直等，
@@ -96,7 +95,15 @@ impl ProxyHandle {
     pub fn proxy(
         &self,
         params: &BTreeMap<String, String>,
-    ) -> Result<(i32, String, Option<BTreeMap<String, String>>, Option<crate::art::ProxyStream>), SpiderError> {
+    ) -> Result<
+        (
+            i32,
+            String,
+            Option<BTreeMap<String, String>>,
+            Option<crate::art::ProxyStream>,
+        ),
+        SpiderError,
+    > {
         let (reply, answer) = mpsc::channel();
         self.sender
             .send(Job::Proxy {

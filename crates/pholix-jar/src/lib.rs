@@ -28,12 +28,12 @@ mod regex_cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod spider;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use spider::{JarSpider, JarSpiderOptions};
-#[cfg(target_os = "android")]
-pub use spider::ProxyHandle;
 #[cfg(target_os = "android")]
 pub use art::ProxyStream;
+#[cfg(target_os = "android")]
+pub use spider::ProxyHandle;
+#[cfg(not(target_arch = "wasm32"))]
+pub use spider::{JarSpider, JarSpiderOptions};
 
 /// 远程调试服务（pholix-server）的 `/load` 收到 `csp_` 前缀时的固定原因：
 /// 该服务只跑 JS/Python 调试会话，不加载 JAR 插件。

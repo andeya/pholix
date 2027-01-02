@@ -2140,7 +2140,11 @@ mod js_spider {
     #[cfg(target_os = "android")]
     fn start_proxy_server() {
         static SERVERS: OnceLock<std::sync::Mutex<Vec<pholix_server::Server>>> = OnceLock::new();
-        if SERVERS.get_or_init(Default::default).lock().is_ok_and(|servers| !servers.is_empty()) {
+        if SERVERS
+            .get_or_init(Default::default)
+            .lock()
+            .is_ok_and(|servers| !servers.is_empty())
+        {
             return;
         }
         let (servers, failed) = pholix_server::proxy::start(Arc::clone(proxy_registry()));
@@ -2148,7 +2152,11 @@ mod js_spider {
             format!("站点代理服务已启动，监听 {} 个端口", servers.len())
         } else {
             let ports: Vec<String> = failed.iter().map(|(port, _)| port.to_string()).collect();
-            format!("站点代理服务已启动 {} 个端口，未绑上：{}", servers.len(), ports.join("、"))
+            format!(
+                "站点代理服务已启动 {} 个端口，未绑上：{}",
+                servers.len(),
+                ports.join("、")
+            )
         };
         if let Ok(mut held) = SERVERS.get_or_init(Default::default).lock() {
             *held = servers;

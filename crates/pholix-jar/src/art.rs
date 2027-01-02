@@ -150,24 +150,26 @@ impl ProxyStream {
 
 impl Read for ProxyStream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let mut env = self
-            .vm
-            .attach_current_thread()
-            .map_err(|error| std::io::Error::other(format!("代理读取线程附加 JVM 失败：{error}")))?;
-        let length = i32::try_from(buffer.len())
-            .map_err(|_| std::io::Error::other("代理读取缓冲区过大"))?;
+        let mut env = self.vm.attach_current_thread().map_err(|error| {
+            std::io::Error::other(format!("代理读取线程附加 JVM 失败：{error}"))
+        })?;
+        let length =
+            i32::try_from(buffer.len()).map_err(|_| std::io::Error::other("代理读取缓冲区过大"))?;
         let array = env
             .new_byte_array(length)
             .map_err(|error| std::io::Error::other(format!("代理读取缓冲区创建失败：{error}")))?;
         let read = env
             .call_method(&self.stream, "read", "([B)I", &[JValue::Object(&array)])
-            .map_err(|error| std::io::Error::other(exception_or_jni(&mut env, error, "代理流读取失败")))?
+            .map_err(|error| {
+                std::io::Error::other(exception_or_jni(&mut env, error, "代理流读取失败"))
+            })?
             .i()
             .map_err(|error| std::io::Error::other(format!("代理流读取返回值异常：{error}")))?;
         if read <= 0 {
             return Ok(0);
         }
-        let read = usize::try_from(read).map_err(|_| std::io::Error::other("代理流读取长度异常"))?;
+        let read =
+            usize::try_from(read).map_err(|_| std::io::Error::other("代理流读取长度异常"))?;
         // JNI 的 `jbyte` 是有符号的，先按 `i8` 读出再逐字节转回。
         let mut bytes = vec![0i8; read];
         env.get_byte_array_region(&array, 0, &mut bytes)
@@ -435,7 +437,9 @@ fn element<'local>(
     array: &JObjectArray<'_>,
     index: i32,
 ) -> Result<Option<JObject<'local>>, String> {
-    let value: JObject<'local> = env.get_object_array_element(array, index).map_err(jni_error)?;
+    let value: JObject<'local> = env
+        .get_object_array_element(array, index)
+        .map_err(jni_error)?;
     Ok((!value.is_null()).then_some(value))
 }
 
@@ -491,7 +495,10 @@ fn call_proxy(
 }
 
 /// 把 Java `Map<String,String>` 读成 Rust 的表；站点的 `proxy` 用它回响应头。
-fn java_string_map(env: &mut JNIEnv<'_>, map: &JObject<'_>) -> Result<std::collections::BTreeMap<String, String>, String> {
+fn java_string_map(
+    env: &mut JNIEnv<'_>,
+    map: &JObject<'_>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
     let entry_set = env
         .call_method(map, "entrySet", "()Ljava/util/Set;", &[])
         .map_err(jni_error)?
@@ -517,8 +524,16 @@ fn java_string_map(env: &mut JNIEnv<'_>, map: &JObject<'_>) -> Result<std::colle
             .map_err(jni_error)?
             .l()
             .map_err(jni_error)?;
-        let key = env.call_method(&entry, "getKey", "()Ljava/lang/Object;", &[]).map_err(jni_error)?.l().map_err(jni_error)?;
-        let value = env.call_method(&entry, "getValue", "()Ljava/lang/Object;", &[]).map_err(jni_error)?.l().map_err(jni_error)?;
+        let key = env
+            .call_method(&entry, "getKey", "()Ljava/lang/Object;", &[])
+            .map_err(jni_error)?
+            .l()
+            .map_err(jni_error)?;
+        let value = env
+            .call_method(&entry, "getValue", "()Ljava/lang/Object;", &[])
+            .map_err(jni_error)?
+            .l()
+            .map_err(jni_error)?;
         out.insert(text_of(env, &key)?, text_of(env, &value)?);
     }
     Ok(out)
@@ -791,10 +806,11 @@ fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(),
         .map_err(jni_error)?;
     let name = jstring(env, "databases")?;
     let dir = env
-        .new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[
-            JValue::Object(&parent),
-            JValue::Object(&name),
-        ])
+        .new_object(
+            "java/io/File",
+            "(Ljava/io/File;Ljava/lang/String;)V",
+            &[JValue::Object(&parent), JValue::Object(&name)],
+        )
         .map_err(|error| exception_or_jni(env, error, "建 databases 目录失败"))?;
     let exists = env
         .call_method(&dir, "exists", "()Z", &[])
@@ -813,10 +829,11 @@ fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(),
     }
     let db_name = jstring(env, "tv")?;
     let db = env
-        .new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[
-            JValue::Object(&dir),
-            JValue::Object(&db_name),
-        ])
+        .new_object(
+            "java/io/File",
+            "(Ljava/io/File;Ljava/lang/String;)V",
+            &[JValue::Object(&dir), JValue::Object(&db_name)],
+        )
         .map_err(|error| exception_or_jni(env, error, "建 tv 库文件失败"))?;
     let db_path = env
         .call_method(&db, "getAbsolutePath", "()Ljava/lang/String;", &[])
@@ -834,8 +851,13 @@ fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(),
     let opened = opened.l().map_err(jni_error)?;
     for statement in TV_CONFIG_SCHEMA {
         let statement = jstring(env, statement)?;
-        env.call_method(&opened, "execSQL", "(Ljava/lang/String;)V", &[JValue::Object(&statement)])
-            .map_err(|error| exception_or_jni(env, error, "建 Config 表失败"))?;
+        env.call_method(
+            &opened,
+            "execSQL",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&statement)],
+        )
+        .map_err(|error| exception_or_jni(env, error, "建 Config 表失败"))?;
     }
     env.call_method(&opened, "close", "()V", &[])
         .map_err(jni_error)?;
@@ -1186,6 +1208,11 @@ mod tests {
             TV_CONFIG_SCHEMA[1].contains("UNIQUE INDEX IF NOT EXISTS"),
             "Config 要有 (url, type) 唯一索引"
         );
-        assert!(TV_CONFIG_SCHEMA.iter().all(|sql| sql.contains("IF NOT EXISTS")), "建表不能破坏已有库");
+        assert!(
+            TV_CONFIG_SCHEMA
+                .iter()
+                .all(|sql| sql.contains("IF NOT EXISTS")),
+            "建表不能破坏已有库"
+        );
     }
 }

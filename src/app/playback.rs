@@ -237,7 +237,10 @@ pub(crate) fn looks_like_media_url(url: &str) -> bool {
         return true;
     }
     // 代理地址但 `do=` 不是媒体（`ck` 健康检查、`pic` 图片）：不是媒体。
-    if url.split_once('?').is_some_and(|(path, _)| path.ends_with("/proxy")) {
+    if url
+        .split_once('?')
+        .is_some_and(|(path, _)| path.ends_with("/proxy"))
+    {
         return false;
     }
     let path = url

@@ -32,7 +32,11 @@ pub enum Target {
 ///
 /// 与 TV 一致：查询参数优先，其次请求头，最后 POST 表单体；同名校后者覆盖。
 #[must_use]
-pub fn params(query: &BTreeMap<String, String>, headers: &[(String, String)], body: &str) -> BTreeMap<String, String> {
+pub fn params(
+    query: &BTreeMap<String, String>,
+    headers: &[(String, String)],
+    body: &str,
+) -> BTreeMap<String, String> {
     let mut params = query.clone();
     for (name, value) in headers {
         params.insert(name.clone(), value.clone());
@@ -63,7 +67,11 @@ pub struct ProxyResponse {
 
 /// 从 `Object[]` 的三个非流元素构造响应；长度不足（`< 3`）视为非法。
 #[must_use]
-pub fn response(status: i32, mime: &str, headers: Option<&BTreeMap<String, String>>) -> Option<ProxyResponse> {
+pub fn response(
+    status: i32,
+    mime: &str,
+    headers: Option<&BTreeMap<String, String>>,
+) -> Option<ProxyResponse> {
     let status = u16::try_from(status).ok()?;
     if !(100..=599).contains(&status) {
         return None;
@@ -150,7 +158,8 @@ pub struct ProxyReply {
 }
 
 /// 按 `siteKey` 找到站点实例并调用它的 `proxy(Map)`；由平台层在目录建站点时登记。
-pub type Dispatcher = Arc<dyn Fn(&BTreeMap<String, String>) -> Result<ProxyReply, String> + Send + Sync>;
+pub type Dispatcher =
+    Arc<dyn Fn(&BTreeMap<String, String>) -> Result<ProxyReply, String> + Send + Sync>;
 
 /// `siteKey → Dispatcher` 的登记表：目录建站点时写入（唯一写者），代理服务只读。
 #[derive(Default)]
@@ -191,7 +200,10 @@ impl std::fmt::Debug for Registry {
         f.debug_struct("Registry")
             .field(
                 "sites",
-                &self.sites.read().map(|sites| sites.keys().cloned().collect::<Vec<_>>()),
+                &self
+                    .sites
+                    .read()
+                    .map(|sites| sites.keys().cloned().collect::<Vec<_>>()),
             )
             .finish()
     }
@@ -208,18 +220,30 @@ where
     if request.path != PATH {
         return error_response(404, "not found");
     }
-    let params = params(&request.query, &request_headers(request), &request_body(request));
-    if params.get("do").map(String::as_str) == Some(HEALTH_CHECK) && !params.contains_key("siteKey") {
+    let params = params(
+        &request.query,
+        &request_headers(request),
+        &request_body(request),
+    );
+    if params.get("do").map(String::as_str) == Some(HEALTH_CHECK) && !params.contains_key("siteKey")
+    {
         let health = health_check_response();
         return Response::bytes(health.status, &health.mime, b"ok".to_vec());
     }
     match call(&params) {
-        Ok(ProxyReply { status, mime, headers, body }) => {
+        Ok(ProxyReply {
+            status,
+            mime,
+            headers,
+            body,
+        }) => {
             let Some(parsed) = response(status, &mime, headers.as_ref()) else {
                 return error_response(502, "站点 proxy 返回了非法响应");
             };
             let mut out = match body {
-                Some(Body::Stream(reader)) => Response::stream(parsed.status, &parsed.mime, None, reader),
+                Some(Body::Stream(reader)) => {
+                    Response::stream(parsed.status, &parsed.mime, None, reader)
+                }
                 Some(Body::Bytes(bytes)) => Response::bytes(parsed.status, &parsed.mime, bytes),
                 None => Response::bytes(parsed.status, &parsed.mime, Vec::new()),
             };
@@ -231,7 +255,11 @@ where
 }
 
 fn request_headers(request: &Request) -> Vec<(String, String)> {
-    request.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect()
+    request
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 fn request_body(request: &Request) -> String {
@@ -272,24 +300,42 @@ mod tests {
     use super::*;
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
     }
 
     /// 三个来源要合并成一张表，顺序是查询参数 → 请求头 → POST 体，后者覆盖前者。
     #[test]
     fn merges_query_headers_and_body() {
-        let headers = vec![("User-Agent".to_owned(), "okhttp".to_owned()), ("url".to_owned(), "from-header".to_owned())];
-        let params = params(&parse_form("do=m3u8&url=from-query"), &headers, "url=from-body&flag=x");
+        let headers = vec![
+            ("User-Agent".to_owned(), "okhttp".to_owned()),
+            ("url".to_owned(), "from-header".to_owned()),
+        ];
+        let params = params(
+            &parse_form("do=m3u8&url=from-query"),
+            &headers,
+            "url=from-body&flag=x",
+        );
         assert_eq!(params.get("do").map(String::as_str), Some("m3u8"));
         assert_eq!(params.get("User-Agent").map(String::as_str), Some("okhttp"));
         assert_eq!(params.get("flag").map(String::as_str), Some("x"));
-        assert_eq!(params.get("url").map(String::as_str), Some("from-body"), "POST 体覆盖查询参数与请求头");
+        assert_eq!(
+            params.get("url").map(String::as_str),
+            Some("from-body"),
+            "POST 体覆盖查询参数与请求头"
+        );
     }
 
     /// 播放地址里的 `&`、`=`、中文都是百分号编码的，不解码站点就拿不到正确地址。
     #[test]
     fn decodes_percent_encoding_and_plus() {
-        let params = params(&parse_form("url=https%3A%2F%2Fa.b%2Fx.m3u8%3Ft%3D1%26s%3D2&q=a+b"), &[], "");
+        let params = params(
+            &parse_form("url=https%3A%2F%2Fa.b%2Fx.m3u8%3Ft%3D1%26s%3D2&q=a+b"),
+            &[],
+            "",
+        );
         assert_eq!(params["url"], "https://a.b/x.m3u8?t=1&s=2");
         assert_eq!(params["q"], "a b");
     }
@@ -305,9 +351,16 @@ mod tests {
     /// 带 `siteKey` 分给站点实例；没有或为空就给 jar 的静态方法。
     #[test]
     fn dispatches_by_site_key() {
-        assert_eq!(target(&map(&[("siteKey", "huashu"), ("do", "m3u8")])), Target::Site("huashu".to_owned()));
+        assert_eq!(
+            target(&map(&[("siteKey", "huashu"), ("do", "m3u8")])),
+            Target::Site("huashu".to_owned())
+        );
         assert_eq!(target(&map(&[("do", "ck")])), Target::Static);
-        assert_eq!(target(&map(&[("siteKey", "")])), Target::Static, "空 siteKey 当作没有");
+        assert_eq!(
+            target(&map(&[("siteKey", "")])),
+            Target::Static,
+            "空 siteKey 当作没有"
+        );
     }
 
     /// 响应里的流式传输头必须去掉，否则会和传输层自己的头冲突。
@@ -321,9 +374,18 @@ mod tests {
         let response = response(200, "application/vnd.apple.mpegurl", Some(&headers)).unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.mime, "application/vnd.apple.mpegurl");
-        assert_eq!(response.headers.get("Content-Type").map(String::as_str), Some("application/vnd.apple.mpegurl"));
-        assert!(response.headers.keys().all(|name| !name.eq_ignore_ascii_case("content-length")));
-        assert!(response.headers.keys().all(|name| !name.eq_ignore_ascii_case("transfer-encoding")));
+        assert_eq!(
+            response.headers.get("Content-Type").map(String::as_str),
+            Some("application/vnd.apple.mpegurl")
+        );
+        assert!(response
+            .headers
+            .keys()
+            .all(|name| !name.eq_ignore_ascii_case("content-length")));
+        assert!(response
+            .headers
+            .keys()
+            .all(|name| !name.eq_ignore_ascii_case("transfer-encoding")));
     }
 
     /// 状态码超出 HTTP 范围就是站点给了非法响应，不能把它当 200 发出去。
