@@ -5645,6 +5645,54 @@ fn player_toggle_row_pauses_and_resumes() {
     assert_ne!(clip.state(), rune::PlayerState::Ready, "再次点击继续播放");
 }
 
+/// 锁屏后解锁图标默认不显示；点一下画面临时显示，几秒不动就再次隐藏。
+/// 锁屏的意义是不让误触打断播放，一个常驻的按钮既挡画面也容易被碰到。
+#[test]
+fn lock_icon_hides_while_locked_until_the_screen_is_tapped() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_locked = true;
+    assert!(
+        !state.player_lock_revealed(),
+        "锁屏后解锁图标默认隐藏，实际 revealed={}",
+        state.player_lock_revealed()
+    );
+
+    // 点画面：先立标记，下一帧盖时间戳并报告变化（界面据此画出图标）。
+    state.reveal_player_lock();
+    assert!(
+        !state.player_lock_revealed(),
+        "点击本身不显示，要等下一帧计时"
+    );
+    assert!(state.refresh_player_lock_when(10.0), "下一帧显示并请求重绘");
+    assert!(state.player_lock_revealed(), "显示时刻 10.0");
+
+    // 没到时间：继续显示，不重绘。
+    assert!(!state.refresh_player_lock_when(12.0));
+    assert!(state.player_lock_revealed());
+
+    // 到时间：隐藏。
+    assert!(state.refresh_player_lock_when(13.0), "超时后应报告状态变化");
+    assert!(!state.player_lock_revealed(), "超时后隐藏");
+
+    // 已隐藏时再计时：无事发生（不反复请求重绘）。
+    assert!(!state.refresh_player_lock_when(30.0));
+
+    // 再点一下：重新显示。
+    state.reveal_player_lock();
+    assert!(state.refresh_player_lock_when(31.0));
+    assert!(state.player_lock_revealed());
+
+    // 解锁后不再有「临时显示」这回事。
+    state.player_locked = false;
+    state.reveal_player_lock();
+    assert!(!state.refresh_player_lock_when(40.0));
+    assert!(!state.player_lock_revealed(), "未锁屏时不需要显示解锁图标");
+}
+
 #[test]
 fn player_controls_hide_after_idle_while_playing() {
     let mut state = AppState {
@@ -11945,7 +11993,7 @@ fn locking_the_player_hides_controls_and_ignores_gestures() {
     assert!(rt.state.player_locked);
     assert!(rt.find("player-topbar").is_none(), "锁屏后顶栏隐藏");
     assert!(rt.find("player-controls-row").is_none(), "锁屏后底栏隐藏");
-    assert!(rt.find("player-lock-bar").is_some(), "只剩右上角解锁按钮");
+    assert!(rt.find("player-lock-bar").is_none(), "锁屏后解锁按钮也隐藏");
     let volume = rt
         .state
         .media
@@ -11966,6 +12014,16 @@ fn locking_the_player_hides_controls_and_ignores_gestures() {
     assert!(
         (rt.state.player_brightness - 1.0).abs() < 1e-6,
         "锁屏时忽略亮度手势"
+    );
+    assert!(
+        rt.find("player-lock-bar").is_none(),
+        "手势没把解锁按钮唤出来"
+    );
+    rt.click("player-video");
+    rt.frame(0.1);
+    assert!(
+        rt.find("player-lock-bar").is_some(),
+        "点画面才临时显示解锁按钮"
     );
     rt.click("player-lock");
     rt.frame(0.1);

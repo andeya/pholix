@@ -66,10 +66,52 @@ impl AppState {
             .media
             .as_ref()
             .is_some_and(|clip| clip.state() == rune::PlayerState::Playing);
-        self.refresh_player_controls_when(now, playing)
+        let controls = self.refresh_player_controls_when(now, playing);
+        self.refresh_player_lock_when(now) || controls
     }
 
     /// [`Self::refresh_player_controls`] 的纯判定部分，方便单测覆盖播放/暂停分支。
+    /// 锁屏时解锁图标此刻是否显示。未锁屏时恒为 `false`：解锁图标只在锁屏中有意义。
+    pub(crate) fn player_lock_revealed(&self) -> bool {
+        // `INFINITY` 是「刚点了画面、还没开始计时」的标记，这一帧不画。
+        self.player_locked
+            && self
+                .player_lock_reveal_at
+                .is_some_and(|shown_at| shown_at.is_finite())
+    }
+
+    /// 点画面时临时唤出解锁图标（只在锁屏中生效）。
+    ///
+    /// 事件回调里拿不到单调时钟，所以这里只立一个「待显示」标记，由下一帧的
+    /// [`Self::refresh_player_lock_when`] 盖上时间戳；回调随后 `request_poll`，不会漏帧。
+    pub(crate) fn reveal_player_lock(&mut self) {
+        if self.player_locked {
+            self.player_lock_reveal_at = Some(f64::INFINITY);
+        }
+    }
+
+    /// 解锁图标：待显示的盖上当前时刻，显示超过 [`PLAYER_LOCK_REVEAL_SECS`] 就隐藏。返回状态是否变化。
+    pub(crate) fn refresh_player_lock_when(&mut self, now: f64) -> bool {
+        if !self.player_locked {
+            // 解锁时清掉残留的标记：解锁后不再有「临时显示」这回事。
+            self.player_lock_reveal_at = None;
+            return false;
+        }
+        match self.player_lock_reveal_at {
+            // INFINITY 是「刚点了画面」的标记：此刻开始计时，并报告变化让界面画出图标。
+            Some(f64::INFINITY) => {
+                self.player_lock_reveal_at = Some(now);
+                true
+            }
+            Some(shown_at) if now - shown_at >= PLAYER_LOCK_REVEAL_SECS => {
+                self.player_lock_reveal_at = None;
+                true
+            }
+            Some(_) => false,
+            None => false,
+        }
+    }
+
     pub(crate) fn refresh_player_controls_when(&mut self, now: f64, playing: bool) -> bool {
         if self.screen != Screen::Player {
             let changed = !self.player_controls_visible;

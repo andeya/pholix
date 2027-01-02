@@ -958,7 +958,13 @@ fn tap_in_middle(point: Option<rune::PointerEvent>) -> bool {
 /// 点画面：控件隐藏时先唤出；控件可见时只有点中央区域才切换播放/暂停，
 /// 其它位置单击收起控制栏。锁屏时不响应。
 fn player_tap(state: &mut AppState, tx: &mut Tx) {
-    if state.screen != Screen::Player || state.player_locked {
+    if state.screen != Screen::Player {
+        return;
+    }
+    if state.player_locked {
+        // 锁屏时点画面不切播放、不动控制栏，只临时唤出解锁图标。
+        state.reveal_player_lock();
+        tx.request_poll();
         return;
     }
     if !state.player_controls_visible {
@@ -2845,8 +2851,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             stage_height,
         ));
     }
-    // 顶栏（返回/标题/动作）与锁定条共用通用组件：锁定时只画右上角解锁按钮。
-    if state.player_locked || state.player_controls_visible {
+    // 顶栏（返回/标题/动作）与锁定条共用通用组件：锁定时只画右上角解锁按钮，
+    // 且按钮点画面前不显示；未锁定时随控制栏显隐。
+    if state.player_lock_revealed() || (!state.player_locked && state.player_controls_visible) {
         let labels = pholix_ui::player::PlayerTopBarLabels {
             back: pholix_ui::t!("app.back"),
             cast: pholix_ui::t!("cast.title"),
@@ -2864,7 +2871,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             live: state.player_from_live,
             favorite: (!state.player_from_live && !state.history_key.is_empty())
                 .then_some(state.player_favorite),
-            locked: state.player_locked,
+            locked: state.player_lock_revealed(),
             leading_inset: chrome.leading,
             trailing_inset: chrome.trailing,
             labels: &labels,

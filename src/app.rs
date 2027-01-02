@@ -116,6 +116,8 @@ const DEMO_CLIP: &[u8] = include_bytes!("../assets/media/rgbw.mp4");
 
 /// 播放页无操作多少秒后自动隐藏顶部栏与控制坞。
 const PLAYER_CONTROLS_IDLE_SECS: f64 = 3.0;
+/// 锁屏时点画面唤出的解锁图标，多久不动后再次隐藏。
+const PLAYER_LOCK_REVEAL_SECS: f64 = 3.0;
 
 /// 剪贴板导入只接受 http(s) 远程配置地址；本地路径通过「填写配置地址」输入。
 fn is_config_url(url: &str) -> bool {
@@ -553,6 +555,8 @@ pub struct AppState {
     player_controls_manually_hidden: bool,
     /// 上次播放交互时间；`-1.0` 表示下一次 tick 重新计时。
     player_controls_at: f64,
+    /// 锁屏时解锁图标的显示时刻；`None` 表示当前隐藏（锁屏后的默认状态）。
+    player_lock_reveal_at: Option<f64>,
     /// 已同步给系统媒体会话的播放状态；`None` 表示当前没有活跃会话。
     now_playing: Option<media_session::NowPlaying>,
     /// 上次同步系统媒体会话的时间（秒）。

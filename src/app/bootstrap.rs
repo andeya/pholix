@@ -125,6 +125,7 @@ impl AppState {
             player_controls_visible: true,
             player_controls_manually_hidden: false,
             player_controls_at: -1.0,
+            player_lock_reveal_at: None,
             now_playing: None,
             now_playing_at: 0.0,
             #[cfg(not(target_arch = "wasm32"))]
