@@ -33,6 +33,10 @@ pub struct PlayerTopBar<'a> {
     pub live: bool,
     /// 收藏状态：`Some(true)` 已收藏（实心主色星），`Some(false)` 未收藏，`None` 不画星标。
     pub favorite: Option<bool>,
+    /// 画中画按钮的文案；`None` 不画（平台不支持或正在画中画）。
+    pub pip: Option<&'a str>,
+    /// 投屏按钮的文案；`None` 不画（紧凑布局把投屏收进设置面板）。
+    pub cast: Option<&'a str>,
     /// 锁定状态：只画右上角解锁按钮，其余全部隐藏。
     pub locked: bool,
     /// 窗口顶部两侧控件（macOS 交通灯、Windows 标题栏按钮等）占用的空间，
@@ -66,12 +70,22 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
             ));
     }
     let mut actions = row().key("player-top-actions").items_center().gap(8.0);
-    actions = actions.child(glass_button::<S>(
-        props.labels.cast,
-        icons::cast(Color::WHITE),
-        "player-cast",
-        PlayerAction::Cast,
-    ));
+    if let Some(pip) = props.pip {
+        actions = actions.child(glass_button::<S>(
+            pip,
+            icons::pip(Color::WHITE),
+            "player-pip",
+            PlayerAction::Pip,
+        ));
+    }
+    if let Some(cast) = props.cast {
+        actions = actions.child(glass_button::<S>(
+            cast,
+            icons::cast(Color::WHITE),
+            "player-cast",
+            PlayerAction::Cast,
+        ));
+    }
     // 手机竖屏顶栏给片名留空间：信息按钮收起（直播仍保留）；旋转与全屏在底栏时间行。
     if !props.compact || props.live {
         actions = actions.child(glass_button::<S>(

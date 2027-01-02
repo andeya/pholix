@@ -96,7 +96,8 @@
 //!     };
 //!     let top = PlayerTopBar {
 //!         title: "示例影片", meta: "第 1 集 · 示例站点",
-//!         compact: true, live: false, favorite: Some(false), locked: false,
+//!         compact: true, live: false, favorite: Some(false),
+//!         pip: Some("PiP"), cast: Some("Cast"), locked: false,
 //!         leading_inset: 0.0, trailing_inset: 0.0,
 //!         labels: &top_labels,
 //!     };
@@ -221,6 +222,8 @@ pub enum PlayerAction {
     Back,
     /// 打开投屏面板。
     Cast,
+    /// 进入/退出画中画。
+    Pip,
     /// 打开播放信息浮层。
     Info,
     /// 切换收藏（顶栏星标）。
@@ -1733,6 +1736,8 @@ mod tests {
             compact,
             live,
             favorite,
+            pip: Some("画中画"),
+            cast: Some("投屏"),
             locked,
             leading_inset: 0.0,
             trailing_inset: 0.0,
@@ -1798,6 +1803,8 @@ mod tests {
                 compact: false,
                 live: false,
                 favorite: Some(false),
+                pip: Some("画中画"),
+                cast: Some("投屏"),
                 locked: false,
                 leading_inset: 67.0,
                 trailing_inset: 12.0,
@@ -1852,6 +1859,8 @@ mod tests {
                 compact: false,
                 live: false,
                 favorite: Some(false),
+                pip: Some("画中画"),
+                cast: Some("投屏"),
                 locked: true,
                 leading_inset: 67.0,
                 trailing_inset: 12.0,

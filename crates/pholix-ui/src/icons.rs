@@ -74,6 +74,16 @@ pub fn cast(color: Color) -> El {
     canvas_el(shape)
 }
 
+/// 画中画：外框 + 右下角一个实心小窗，即「画中有画」。
+pub fn pip(color: Color) -> El {
+    let shape = stroked(
+        "M6 5.5 H18 Q20 5.5 20 7.5 V16.5 Q20 18.5 18 18.5 H6 Q4 18.5 4 16.5 V7.5 Q4 5.5 6 5.5",
+        STROKE,
+        color,
+    );
+    canvas_el(shape.rounded_rect([11.0, 10.5, 7.0, 5.0], 1.2, color))
+}
+
 /// 信息：圆圈 + i。
 pub fn info(color: Color) -> El {
     let shape = stroked(

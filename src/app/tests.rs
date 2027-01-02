@@ -12290,6 +12290,52 @@ fn player_topbar_cast_and_info_open_their_layers() {
 }
 
 #[test]
+fn toolbar_moves_cast_into_settings_on_compact() {
+    // 投屏不常用：紧凑布局顶栏不画它，收进设置面板；宽屏顶栏保留。
+    // 画中画只在平台支持或有可播放 clip 时出现，桌面无 clip 时不画，由真机验证。
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    state.player_fullscreen = true;
+    let mut compact = Runtime::new(state, view, (430.0, 932.0), Env::new(true, 2.0));
+    compact.poll = Some(poll);
+    compact.frame(0.0);
+    compact.click("player-video");
+    compact.frame(0.1);
+    assert!(compact.find("player-top-actions").is_some(), "顶栏已画");
+    assert!(
+        compact.find("player-cast").is_none(),
+        "紧凑布局顶栏不画投屏"
+    );
+    compact.click("player-more");
+    compact.frame(0.1);
+    assert!(compact.state.player_more, "设置已展开");
+    assert!(
+        compact.find("player-settings-cast").is_some(),
+        "投屏收进设置面板"
+    );
+    assert!(
+        compact.find("player-pip").is_none(),
+        "桌面无 clip 不画画中画入口"
+    );
+
+    let mut wide_state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    wide_state.ensure_media();
+    wide_state.player_fullscreen = true;
+    let mut wide = Runtime::new(wide_state, view, (960.0, 600.0), Env::new(true, 2.0));
+    wide.poll = Some(poll);
+    wide.frame(0.0);
+    wide.click("player-video");
+    wide.frame(0.1);
+    assert!(wide.find("player-cast").is_some(), "宽屏顶栏保留投屏");
+}
+
+#[test]
 fn sleep_timer_pauses_playback_when_it_expires() {
     let mut state = AppState {
         screen: Screen::Player,

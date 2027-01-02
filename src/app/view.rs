@@ -1691,6 +1691,7 @@ impl pholix_ui::player::PlayerHost for AppState {
             PlayerAction::Rotate => Some(pholix_ui::Tap::PlayerRotate),
             PlayerAction::Back => Some(pholix_ui::Tap::Back),
             PlayerAction::Cast => Some(pholix_ui::Tap::PlayerCast),
+            PlayerAction::Pip => Some(pholix_ui::Tap::PlayerPip),
             PlayerAction::Info => Some(pholix_ui::Tap::PlayerInfo),
             PlayerAction::Favorite => Some(pholix_ui::Tap::PlayerFavorite),
             PlayerAction::Lock => Some(pholix_ui::Tap::PlayerLock),
@@ -2272,6 +2273,13 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                 &theme,
                 pholix_ui::Tap::PlayerDanmakuSearch,
             ));
+            // 投屏不常用：紧凑布局顶栏不画它，收进这里。
+            advanced_controls = advanced_controls.child(player_chip(
+                pholix_ui::t!("cast.title"),
+                "player-settings-cast",
+                &theme,
+                pholix_ui::Tap::PlayerCast,
+            ));
             advanced_controls = advanced_controls.child(player_chip(
                 pholix_ui::t!("player.danmaku_style"),
                 "player-danmaku-style",
@@ -2518,26 +2526,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
                 "player-step-forward",
                 &theme,
                 pholix_ui::Tap::PlayerStep(1),
-            ))
-            .child(
-                if clip.can_enter_picture_in_picture()
-                    || clip.is_picture_in_picture()
-                    || pholix_platform::pip::supported()
-                {
-                    player_chip(
-                        if clip.is_picture_in_picture() {
-                            pholix_ui::t!("player.exit_pip")
-                        } else {
-                            pholix_ui::t!("player.pip")
-                        },
-                        "player-pip",
-                        &theme,
-                        pholix_ui::Tap::PlayerPip,
-                    )
-                } else {
-                    el()
-                },
-            );
+            ));
         // 倍速：滑杆 0.1–5.0 连续调 + 常用档位直选 + 长按倍速档位。
         let rate = clip.rate();
         let mut speed_controls = row()
@@ -2878,6 +2867,12 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             live: state.player_from_live,
             favorite: (!state.player_from_live && !state.history_key.is_empty())
                 .then_some(state.player_favorite),
+            // 画中画是常用入口，各布局都放顶栏；投屏不常用，紧凑布局收进设置面板。
+            pip: (clip.can_enter_picture_in_picture()
+                || clip.is_picture_in_picture()
+                || pholix_platform::pip::supported())
+            .then(|| pholix_ui::t!("player.pip")),
+            cast: (!compact).then_some(pholix_ui::t!("cast.title")),
             locked: state.player_lock_revealed(),
             leading_inset: chrome.leading,
             trailing_inset: chrome.trailing,
