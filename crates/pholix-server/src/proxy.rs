@@ -424,11 +424,18 @@ mod tests {
 
     /// 状态码超出 HTTP 范围就是站点给了非法响应：在边界拒绝，范围外的值进不了响应层。
     #[test]
-    fn response_rejects_invalid_status() {
-        assert!(response(200, "text/plain", None).is_some());
-        assert!(response(0, "text/plain", None).is_none());
-        assert!(response(999, "text/plain", None).is_none());
-        assert!(response(-1, "text/plain", None).is_none());
+    fn status_code_rejects_values_outside_http_range() {
+        assert_eq!(StatusCode::new(100).map(StatusCode::get), Some(100));
+        assert_eq!(StatusCode::new(200).map(StatusCode::get), Some(200));
+        assert_eq!(StatusCode::new(599).map(StatusCode::get), Some(599));
+        assert!(StatusCode::new(99).is_none(), "三位以下");
+        assert!(StatusCode::new(600).is_none(), "三位以上");
+        assert!(StatusCode::new(0).is_none());
+        assert!(StatusCode::new(-1).is_none());
+        assert!(
+            StatusCode::new(i32::from(u16::MAX) + 1).is_none(),
+            "溢出 u16"
+        );
     }
 
     #[test]
