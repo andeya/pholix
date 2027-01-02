@@ -54,7 +54,7 @@ for url in "${URLS[@]}"; do
     rm -rf "$render" "$data"
     mkdir -p "$data"
     PHOLIX_CONFIG="$file" PHOLIX_DATA_DIR="$data" \
-      cargo pkg headless --scene home --theme dark --size 960x600 -o "$render" >/dev/null
+      cargo dist headless --scene home --theme dark --size 960x600 -o "$render" >/dev/null
     tree="$render/headless/home-dark.json"
     jq -e '(.warnings // []) | length == 0' "$tree" >/dev/null \
       || { echo "layout warnings in $tree"; exit 1; }

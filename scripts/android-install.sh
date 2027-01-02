@@ -54,7 +54,7 @@ case "$abi" in
   x86_64)      apk=dist/android/pholix-app-x86_64.apk ;;
   *) echo "未知 ABI：$abi" >&2; exit 1 ;;
 esac
-[ -f "$apk" ] || { echo "缺包：$apk（先 cargo pkg android --debug）" >&2; exit 1; }
+[ -f "$apk" ] || { echo "缺包：$apk（先 cargo dist android --debug）" >&2; exit 1; }
 
 pkg=dev.pholix.app
 comp=$pkg/dev.pholix.app.PholixActivity
