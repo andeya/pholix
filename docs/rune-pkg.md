@@ -78,8 +78,9 @@ cargo pkg headless --list
 cargo pkg headless --scene home --theme dark
 cargo pkg headless --scene home --theme dark --baseline target/dev/headless
 
-# Android 冒烟：构建 + 安装 + 启动 + 日志
-cargo pkg android --debug --abi x86_64
+# Android 冒烟：构建 + 安装 + 启动 + 日志（rune.toml 声明的 dex 自动注入并重签）
+cargo pkg android --debug --abi arm64-v8a
+adb install -r dist/android/pholix-app-arm64-v8a.apk
 cargo pkg android run --debug --abi x86_64 --logs
 
 # 门禁

@@ -32,13 +32,16 @@ struct Runtime {
 
 static RUNTIME: LazyLock<Mutex<Option<Arc<Runtime>>>> = LazyLock::new(|| Mutex::new(None));
 
-/// 宿主 API dex（`com.github.catvod.crawler.Spider` 等）的进程级加载器。
+/// 宿主 API（`com.github.catvod.crawler.Spider` 等）所在的加载器，进程内取一次。
 ///
-/// CatVod 系客户端由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器；
-/// 我们不打包 Java 类，改为内嵌一份最小 API dex，用 `InMemoryDexClassLoader` 打开。
+/// CatVod 系客户端由 APK 提供这些类并作为 JAR `DexClassLoader` 的父加载器。构建时
+/// `rune.toml` 的 `[rune-pkg.android] dex` 把 `api/catvod-api.dex` 与 `api/host-deps.dex`
+/// 注入 APK（`classes2/3.dex`），它们就在应用类加载器里——这是唯一可用的形态：真机实测
+/// 只在内存里给 `Spider` 而应用类加载器里没有它时，加固壳的 `Init.loader()` 连自己的类都
+/// 找不到，所有 Guard 站点 NPE。所以缺了注入直接报错，不做会掩盖问题的回落。
 static API_LOADER: LazyLock<Mutex<Option<GlobalRef>>> = LazyLock::new(|| Mutex::new(None));
 
-/// 取宿主 API 加载器（首次调用时建，之后复用）。
+/// 取应用类加载器；它里面必须已有 `com.github.catvod.crawler.Spider`（见 [`API_LOADER`]）。
 fn api_loader(env: &mut JNIEnv<'_>, runtime: &Runtime) -> Result<GlobalRef, String> {
     let mut slot = API_LOADER
         .lock()
@@ -46,38 +49,7 @@ fn api_loader(env: &mut JNIEnv<'_>, runtime: &Runtime) -> Result<GlobalRef, Stri
     if let Some(loader) = slot.as_ref() {
         return Ok(loader.clone());
     }
-    let dex = include_bytes!("../api/catvod-api.dex");
-    let bytes_len = dex.len();
-    let bytes = env
-        .byte_array_from_slice(dex)
-        .map_err(|error| format!("宿主 API dex 复制失败：{error}"))?;
-    // `InMemoryDexClassLoader` 要求直接缓冲：先分配再拷入，最后把位置归零。
-    let length = i32::try_from(bytes_len).map_err(|_| "宿主 API dex 过大".to_owned())?;
-    let buffer = env
-        .call_static_method(
-            "java/nio/ByteBuffer",
-            "allocateDirect",
-            "(I)Ljava/nio/ByteBuffer;",
-            &[JValue::Int(length)],
-        )
-        .map_err(|error| exception_or_jni(env, error, "宿主 API dex 缓冲分配失败"))?
-        .l()
-        .map_err(jni_error)?;
-    env.call_method(
-        &buffer,
-        "put",
-        "([B)Ljava/nio/ByteBuffer;",
-        &[JValue::Object(&bytes)],
-    )
-    .map_err(|error| exception_or_jni(env, error, "宿主 API dex 拷贝失败"))?;
-    env.call_method(
-        &buffer,
-        "position",
-        "(I)Ljava/nio/ByteBuffer;",
-        &[JValue::Int(0)],
-    )
-    .map_err(|error| exception_or_jni(env, error, "宿主 API dex 缓冲复位失败"))?;
-    let parent = env
+    let app_loader = env
         .call_method(
             &runtime.context,
             "getClassLoader",
@@ -87,16 +59,21 @@ fn api_loader(env: &mut JNIEnv<'_>, runtime: &Runtime) -> Result<GlobalRef, Stri
         .map_err(jni_error)?
         .l()
         .map_err(jni_error)?;
+    let spider = jstring(env, "com.github.catvod.crawler.Spider")?;
+    env.call_method(
+        &app_loader,
+        "loadClass",
+        "(Ljava/lang/String;)Ljava/lang/Class;",
+        &[JValue::Object(&spider)],
+    )
+    .map_err(|_| {
+        let _ = env.exception_clear();
+        "应用类加载器里没有 com.github.catvod.crawler.Spider：APK 缺少注入的 catvod-api.dex，         检查 rune.toml 的 [rune-pkg.android] dex"
+            .to_owned()
+    })?;
     let loader = env
-        .new_object(
-            "dalvik/system/InMemoryDexClassLoader",
-            "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
-            &[JValue::Object(&buffer), JValue::Object(&parent)],
-        )
-        .map_err(|error| exception_or_jni(env, error, "宿主 API dex 加载失败"))?;
-    let loader = env
-        .new_global_ref(&loader)
-        .map_err(|error| format!("宿主 API 加载器引用创建失败：{error}"))?;
+        .new_global_ref(&app_loader)
+        .map_err(|error| format!("应用类加载器引用创建失败：{error}"))?;
     *slot = Some(loader.clone());
     Ok(loader)
 }

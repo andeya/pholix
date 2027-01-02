@@ -15,8 +15,8 @@
 - 源码是同目录 `smali/` 下的 smali 文本（不是 Java/Kotlin 源码），由 smali 汇编得到：
   `java -cp smali.jar:dexlib2.jar:antlr-runtime.jar:guava.jar:jcommander.jar:util.jar org.jf.smali.Main assemble smali -o catvod-api.dex`
   （`org.smali:*:2.5.2` 的 jar）。
-- 加载方式：`art.rs` 用 `include_bytes!` 内嵌，进程内建一个 `InMemoryDexClassLoader`
-  作为所有 JAR `DexClassLoader` 的父加载器，不依赖 APK assets 打包。
+- 加载方式：`rune.toml` 的 `[rune-pkg.android] dex` 把它注入 APK（`classes2.dex`），`Spider` 进应用类加载器，
+  与 TV 客户端一致；`art.rs` 另内嵌一份，仅在 APK 缺注入时用 `InMemoryDexClassLoader` 兜底（此时加固壳站点起不来）。
 
 ## host-deps.dex
 
@@ -30,8 +30,7 @@
   清单以载荷 dex 的外部引用为准：`dexdump` 载荷后按 `Lcom/...` 前缀统计即可。
 - 生成：`d8 --min-api 26 --output out okhttp-3.14.9.jar okio-1.17.6.jar gson-2.11.0.jar sardine-classes.jar simple-xml-2.7.1.jar`，
   产物改名为 `host-deps.dex`。
-- 注入：`scripts/android-apk.sh` 把它作为 `classes3.dex` 放进 APK，使宿主类在
-  应用类加载器里可见——TVBox/FongMi 也是把它们打进 APK 的 dex。
+- 注入：同上，作为 `classes3.dex` 进 APK，使宿主类在应用类加载器里可见——TVBox/FongMi 也是把它们打进 APK 的 dex。
 它依赖运行时的 Cronet 引擎
   不是加 dex 能补的，暂不提供- 载荷还引用 `com.thegrizzlylabs.sardineandroid`（WebDAV 站点）与
   `com.google.net.cronet.okhttptransport`（一处），尚未补齐；用到这些类的站点会报

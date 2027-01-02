@@ -35,6 +35,7 @@
 - 每个改动先写或补齐行为测试，再实现；保持最小改动与可读性，复用现有抽象。
 - 最小门禁（默认）：`cargo fmt --all --check`、`cargo clippy -p <改动 crate> --all-targets -- -D warnings`、改动相关测试、`bash scripts/arch-check.sh`。
 - 全平台门禁（仅当变更涉及多平台兼容或打包）：再跑 `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo rune-pkg verify` 与目标平台构建（`android`/`ios`/`wasm`/桌面）。
+- Android 的预编译 dex（CatVod 宿主 API、站点依赖库）由 `rune.toml` 的 `[rune-pkg.android] dex` 声明，`cargo pkg android` 构建后自动注入 APK（`classes2.dex`、`classes3.dex`…）并用同一把钥匙重签，不需要额外步骤。
 - 验证打包用 `debug` 档（缩短编译时间）；只有发布产物才用 `--release`。
 - 本地开发/打包统一走 `cargo pkg <command>`（`.cargo/config.toml` 的 `pkg` 别名直跑 `ander/tools/rune-pkg` 开发构建）；命令与产物见 `docs/rune-pkg.md`，不要直接调用 PATH 上的旧版。
 - 禁止 `unwrap()`（测试除外）、无 `// SAFETY:` 的 `unsafe`、公开签名中的 `&String`/`&Vec<T>`、只为过借用检查的 `clone()`。

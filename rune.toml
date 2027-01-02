@@ -64,6 +64,10 @@ assets = [
 sources = ["packaging/android/kotlin"]
 strip = "symbols"
 compress_native_libs = true
+# 预编译 dex，构建后自动注入 APK（classes2.dex、classes3.dex…）并用同一把钥匙重签。
+# CatVod 宿主 API（`Spider` 基类）与站点依赖库（okhttp/gson/sardine）必须进应用类加载器，
+# 否则加固壳（饭太硬）站点的解密加载器找不到任何类，全部起不来。
+dex = ["crates/pholix-jar/api/catvod-api.dex", "crates/pholix-jar/api/host-deps.dex"]
 
 [rune-pkg.icons]
 # 分平台图标直接提交在 packaging/ 与 assets/，`rune-pkg icons` 只做全量重生成：
