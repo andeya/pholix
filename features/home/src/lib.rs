@@ -1179,8 +1179,8 @@ fn home_tab(
         .child(
             text(label.to_owned())
                 .font(rune::TextStyle::new(
-                    14.0,
-                    if selected { 700.0 } else { 500.0 },
+                    pholix_ui::tv::TYPE_LABEL - 1.0,
+                    if selected { 600.0 } else { 500.0 },
                 ))
                 .color(if selected {
                     pal.on_primary

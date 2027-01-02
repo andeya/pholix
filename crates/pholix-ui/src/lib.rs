@@ -565,9 +565,9 @@ pub fn tv_toolbar_titled(
         .max_lines(1);
     bar = bar.child(match title_tap {
         // 标题既是页面名字也是入口：箭头紧贴文字，让「可点」这件事自己说出来。
+        // 标题行只占自身宽度：工具栏与下方分类条共用左基线，标题不把右侧内容推到对岸。
         Some(tap) => row()
             .key("page-title-row")
-            .grow(1.0)
             .min_w(0.0)
             .min_h(tv::TOUCH_MIN)
             .items_center()
@@ -577,10 +577,13 @@ pub fn tv_toolbar_titled(
             .child(icons::chevron_down(tv::TOOLBAR_CHEVRON, pal.ink_muted))
             .role("button")
             .on_press(theme.press(tap)),
-        None => title_text.grow(1.0),
+        None => title_text,
     });
+    // 右侧内容靠右；没有右侧内容时标题留在左边，不拉伸。
     if let Some(trailing) = trailing {
-        bar = bar.child(trailing);
+        bar = bar
+            .child(el().key("page-toolbar-spacer").grow(1.0))
+            .child(trailing);
     }
     bar
 }
