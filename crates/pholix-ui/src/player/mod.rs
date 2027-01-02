@@ -1053,7 +1053,10 @@ pub fn chrome<S: PlayerHost>(props: &PlayerChrome<'_>, theme: &Theme) -> El {
                 .child(el().grow(1.0))
                 .child(icon_button::<S>(
                     props.labels.rotate,
-                    icons::rotate(seek_tint),
+                    icons::rotate(
+                        rune::memo::window_size().is_some_and(|(w, h)| w > h),
+                        seek_tint,
+                    ),
                     "player-rotate",
                     PlayerAction::Rotate,
                     true,

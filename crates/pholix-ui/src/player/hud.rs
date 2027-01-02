@@ -57,7 +57,24 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
         return speed_badge(props.text);
     }
     let key = props.kind.key();
-    let mut card = col()
+    // 亮度/音量：画面侧边一根纵向亮条 + 百分比小字，无底色、无边框。
+    // 只要有等级就走这个造型——它是连续反馈，不该在画面上开一块卡片。
+    if let Some(level) = props.level {
+        let gauge = col()
+            .key(key)
+            .items_center()
+            .gap(10.0)
+            .child(
+                text(props.text.to_owned())
+                    .key(format!("{key}-text"))
+                    .font(tv::caption_style())
+                    .color(Color::WHITE)
+                    .text_shadow(1.0, 1.0, 2.0, Color::BLACK.alpha(0.85)),
+            )
+            .child(level_gauge(level));
+        return side_layer(props.kind).child(gauge);
+    }
+    let card = col()
         .key(key)
         .items_center()
         .gap(12.0)
@@ -72,18 +89,12 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
                 .font(tv::section_style())
                 .color(Color::WHITE),
         );
-    if let Some(level) = props.level {
-        card = card.child(level_bar(level));
-    }
     // 音量/亮度是左右拖动时的连续反馈：贴在对应那一侧、靠近操作的手，
     // 不压在画面正中挡住人物和字幕。其余提示（收藏成功等）仍居中。
-    let layer = el().key("player-hud").absolute(0.0, 0.0).w_full().h_full();
-    let layer = match props.kind {
-        PlayerHudKind::Brightness => layer.justify_start(),
-        PlayerHudKind::Volume => layer.justify_end(),
-        _ => layer.center(),
-    };
-    layer.child(card)
+    //
+    // 侧向必须用横向容器：纵向容器的 justify_start 是「靠上」，
+    // 会把卡片拉到顶部撑成一大块（真机上表现为灰卡压住标题、占地远超 1/3）。
+    side_layer(props.kind).child(card)
 }
 
 /// 长按倍速提示：画面顶部居中一行小字（12.5sp），不带底色。
@@ -114,19 +125,33 @@ fn speed_badge(label: &str) -> El {
         )
 }
 
-/// 亮度/音量等级条：180pt 轨道 + 0..1 白色填充。
-fn level_bar(level: f32) -> El {
-    row()
+/// 侧向浮层的容器：亮度贴左、音量贴右，垂直居中；其余提示仍居中。
+///
+/// 必须用横向容器（row）：纵向容器的 `justify_start` 是「靠上」，
+/// 会把内容拉到顶部撑成一大块（真机上表现为灰卡压住标题、占地远超 1/3）。
+fn side_layer(kind: PlayerHudKind) -> El {
+    let layer = row().key("player-hud").absolute(0.0, 0.0).w_full().h_full();
+    match kind {
+        PlayerHudKind::Brightness => layer.justify_start().items_center().pl(20.0),
+        PlayerHudKind::Volume => layer.justify_end().items_center().pr(20.0),
+        _ => layer.center(),
+    }
+}
+
+/// 纵向等级条：4pt 宽、160pt 高的轨道，从底部向上填充——竖着看就是「剩多少」。
+fn level_gauge(level: f32) -> El {
+    col()
         .key("player-hud-bar")
-        .w(180.0)
-        .h(4.0)
+        .w(4.0)
+        .h(160.0)
         .radius(2.0)
-        .fill(Color::WHITE.alpha(0.24))
+        .fill(Color::WHITE.alpha(0.22))
+        .justify_end()
         .child(
             row()
                 .key("player-hud-fill")
-                .h_full()
-                .w_frac(level.clamp(0.0, 1.0))
+                .w_full()
+                .h_frac(level.clamp(0.0, 1.0))
                 .radius(2.0)
                 .fill(Color::WHITE),
         )

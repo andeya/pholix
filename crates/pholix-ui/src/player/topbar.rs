@@ -115,7 +115,10 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
     if !props.compact {
         actions = actions.child(glass_button::<S>(
             props.labels.rotate,
-            icons::rotate(Color::WHITE),
+            icons::rotate(
+                rune::memo::window_size().is_some_and(|(w, h)| w > h),
+                Color::WHITE,
+            ),
             "player-rotate",
             PlayerAction::Rotate,
         ));

@@ -113,14 +113,30 @@ pub fn star_at(filled: bool, color: Color, size: f32) -> El {
     sized(shape, size)
 }
 
-/// 旋转：顺时针环形箭头。
-pub fn rotate(color: Color) -> El {
-    // 业界通识的「旋转屏幕」：一台斜置的手机，配左上与右下两条同心弧。
-    // 原来的整圈箭头会被读成「刷新」，这个造型不会被误认。
-    let body = stroked("M10.2 3.6 L20.4 13.8 L13.8 20.4 L3.6 10.2 Z", STROKE, color);
-    let arcs =
-        Path::from_svg("M3.6 10.2 A6.6 6.6 0 0 1 10.2 3.6 M20.4 13.8 A6.6 6.6 0 0 1 13.8 20.4");
-    canvas_el(body.stroke_path(&arcs, 1.6, LineCap::Round, color))
+/// 旋转屏幕：两个垂直交叉的手机框，亮的是当前方向，箭头从亮指向暗。
+pub fn rotate(landscape: bool, color: Color) -> El {
+    let dim = color.alpha(0.32);
+    let portrait_box = Path::from_svg(
+        "M8.8 2.4 H15.2 Q16.4 2.4 16.4 3.6 V20.4 Q16.4 21.6 15.2 21.6 H8.8 Q7.6 21.6 7.6 20.4 V3.6 Q7.6 2.4 8.8 2.4 Z",
+    );
+    let landscape_box = Path::from_svg(
+        "M3.6 7.6 H20.4 Q21.6 7.6 21.6 8.8 V15.2 Q21.6 16.4 20.4 16.4 H3.6 Q2.4 16.4 2.4 15.2 V8.8 Q2.4 7.6 3.6 7.6 Z",
+    );
+    // 当前方向用实色，另一方向压暗；箭头从亮的那个弯向暗的那个。
+    let (lit, faint) = if landscape {
+        (landscape_box, portrait_box)
+    } else {
+        (portrait_box, landscape_box)
+    };
+    let arrow = if landscape {
+        "M17.6 4.4 A5.2 5.2 0 0 0 19.8 8.6 M19.8 6.2 V9.0 H17.0"
+    } else {
+        "M6.4 19.6 A5.2 5.2 0 0 1 4.2 15.4 M4.2 17.8 V15.0 H7.0"
+    };
+    let body = stroked("", STROKE, color)
+        .stroke_path(&faint, 1.5, LineCap::Round, dim)
+        .stroke_path(&lit, 1.6, LineCap::Round, color);
+    canvas_el(body.stroke_path(&Path::from_svg(arrow), 1.5, LineCap::Round, color))
 }
 
 /// 锁：`locked=false` 为开锁（可点击锁定），`locked=true` 为闭锁（锁屏/解锁入口）。
