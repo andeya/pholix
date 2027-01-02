@@ -75,12 +75,15 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
     if let Some(level) = props.level {
         card = card.child(level_bar(level));
     }
-    el().key("player-hud")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .child(card)
+    // 音量/亮度是左右拖动时的连续反馈：贴在对应那一侧、靠近操作的手，
+    // 不压在画面正中挡住人物和字幕。其余提示（收藏成功等）仍居中。
+    let layer = el().key("player-hud").absolute(0.0, 0.0).w_full().h_full();
+    let layer = match props.kind {
+        PlayerHudKind::Brightness => layer.justify_start(),
+        PlayerHudKind::Volume => layer.justify_end(),
+        _ => layer.center(),
+    };
+    layer.child(card)
 }
 
 /// 长按倍速提示：左上角一行小字（12.5sp），与顶栏同一上边距，不带底色。
