@@ -2292,6 +2292,10 @@ mod js_spider {
                         Arc::new(move |params| {
                             let (status, mime, headers, stream) =
                                 handle.proxy(params).map_err(|error| error.to_string())?;
+                            // 状态码在进响应层之前校验一次：范围外的值在这里报出来，带原值。
+                            let status = pholix_server::proxy::StatusCode::new(status)
+                                .ok_or_else(|| format!("站点 proxy 返回了非法状态码 {status}"))?;
+                            // 站点没给流（`null`）就回空正文，状态码与头照常生效。
                             let body = stream
                                 .map(|stream| pholix_server::proxy::Body::Stream(Box::new(stream)))
                                 .unwrap_or(pholix_server::proxy::Body::Bytes(Vec::new()));

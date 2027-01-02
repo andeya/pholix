@@ -19,15 +19,6 @@ pub const PATH: &str = "/proxy";
 /// 健康检查：站点起播前对端口段逐个发 `GET /proxy?do=ck`，回 `200` 才认这个端口。
 pub const HEALTH_CHECK: &str = "ck";
 
-/// 站点代理请求要分发给谁。
-#[derive(Debug, PartialEq, Eq)]
-pub enum Target {
-    /// `siteKey` 对应站点的实例方法 `proxy(Map)`。
-    Site(String),
-    /// jar 里的静态方法 `proxy(Map)`。
-    Static,
-}
-
 /// 把查询参数、请求头、POST 表单体合并成站点 `proxy(Map)` 要的参数表。
 ///
 /// 与 TV 一致：查询参数优先，其次请求头，最后 POST 表单体；同名校后者覆盖。
@@ -47,12 +38,22 @@ pub fn params(
     params
 }
 
-/// 按参数表决定分发给谁：带 `siteKey` 给站点实例，否则给 jar 的静态方法。
-#[must_use]
-pub fn target(params: &BTreeMap<String, String>) -> Target {
-    match params.get("siteKey") {
-        Some(key) if !key.is_empty() => Target::Site(key.clone()),
-        _ => Target::Static,
+/// HTTP 状态码，构造时已校验在 `100..=599`：站点给的范围外的值进不了响应层。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusCode(u16);
+
+impl StatusCode {
+    /// 从站点的 `int` 状态码构造；范围外返回 `None`。
+    #[must_use]
+    pub fn new(status: i32) -> Option<Self> {
+        let status = u16::try_from(status).ok()?;
+        (100..=599).contains(&status).then_some(Self(status))
+    }
+
+    /// 数值形式，写给传输层。
+    #[must_use]
+    pub fn get(self) -> u16 {
+        self.0
     }
 }
 
@@ -65,17 +66,13 @@ pub struct ProxyResponse {
     pub headers: BTreeMap<String, String>,
 }
 
-/// 从 `Object[]` 的三个非流元素构造响应；长度不足（`< 3`）视为非法。
+/// 从 `Object[]` 的三个非流元素构造响应；状态码须已校验（[`StatusCode::new`]）。
 #[must_use]
 pub fn response(
-    status: i32,
+    status: StatusCode,
     mime: &str,
     headers: Option<&BTreeMap<String, String>>,
-) -> Option<ProxyResponse> {
-    let status = u16::try_from(status).ok()?;
-    if !(100..=599).contains(&status) {
-        return None;
-    }
+) -> ProxyResponse {
     let headers = headers
         .map(|all| {
             all.iter()
@@ -87,11 +84,11 @@ pub fn response(
                 .collect()
         })
         .unwrap_or_default();
-    Some(ProxyResponse {
-        status,
+    ProxyResponse {
+        status: status.get(),
         mime: mime.to_owned(),
         headers,
-    })
+    }
 }
 
 /// 健康检查的固定响应，与载荷自带代理一致。
@@ -151,10 +148,23 @@ pub enum Body {
 
 /// 站点 `proxy(Map)` 的原始返回值，由平台层（Android 走 JNI）填好交过来。
 pub struct ProxyReply {
-    pub status: i32,
+    /// 已校验的 HTTP 状态码；站点给的范围外的值在平台层就报错，到不了这里。
+    pub status: StatusCode,
     pub mime: String,
     pub headers: Option<BTreeMap<String, String>>,
     pub body: Option<Body>,
+}
+
+impl std::fmt::Debug for ProxyReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 流不可打印，只报有没有。
+        f.debug_struct("ProxyReply")
+            .field("status", &self.status)
+            .field("mime", &self.mime)
+            .field("headers", &self.headers)
+            .field("body", &self.body.as_ref().map(|_| "stream"))
+            .finish()
+    }
 }
 
 /// 按 `siteKey` 找到站点实例并调用它的 `proxy(Map)`；由平台层在目录建站点时登记。
@@ -169,15 +179,19 @@ pub struct Registry {
 
 impl Registry {
     /// 登记一个站点的分发回调；同一个 `siteKey` 再次登记会替换旧的。
+    ///
+    /// 锁中毒时按既有约定取出内部表继续写：登记表里只有一张普通 `BTreeMap`，
+    /// 没有会因 panic 半截更新的不变量，丢掉它只会让站点静默收不到代理请求。
     pub fn register(&self, site_key: &str, dispatcher: Dispatcher) {
-        if let Ok(mut sites) = self.sites.write() {
-            sites.insert(site_key.to_owned(), dispatcher);
-        }
+        self.sites
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(site_key.to_owned(), dispatcher);
     }
 
-    /// 按参数表分发：带 `siteKey` 找站点实例，找不到回 `404` 说明原因。
+    /// 按参数表分发：带 `siteKey` 找站点实例，找不到说明原因。
     ///
-    /// 没有 `siteKey` 的请求（jar 级静态 `proxy`）这里不处理：载荷里没有那个入口，回 `404`。
+    /// 没有 `siteKey` 的请求（jar 级静态 `proxy`）这里不处理：载荷里没有那个入口。
     pub fn dispatch(&self, params: &BTreeMap<String, String>) -> Result<ProxyReply, String> {
         let Some(site) = params.get("siteKey").filter(|key| !key.is_empty()) else {
             return Err("缺少 siteKey".to_owned());
@@ -185,13 +199,11 @@ impl Registry {
         let dispatcher = self
             .sites
             .read()
-            .ok()
-            .and_then(|sites| sites.get(site).cloned())
-            .ok_or_else(|| format!("没有 siteKey 为 {site} 的站点"));
-        match dispatcher {
-            Ok(dispatcher) => dispatcher(params),
-            Err(message) => Err(message),
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(site)
+            .cloned()
+            .ok_or_else(|| format!("没有 siteKey 为 {site} 的站点"))?;
+        dispatcher(params)
     }
 }
 
@@ -237,9 +249,7 @@ where
             headers,
             body,
         }) => {
-            let Some(parsed) = response(status, &mime, headers.as_ref()) else {
-                return error_response(502, "站点 proxy 返回了非法响应");
-            };
+            let parsed = response(status, &mime, headers.as_ref());
             let mut out = match body {
                 Some(Body::Stream(reader)) => {
                     Response::stream(parsed.status, &parsed.mime, None, reader)
@@ -299,6 +309,41 @@ mod tests {
 
     use super::*;
 
+    /// 锁中毒不能吞掉：`register` 吞掉中毒会让站点静默消失，`dispatch` 吞掉会把
+    /// 「登记表坏了」伪装成「没有这个站点」。两处都要从毒化状态里恢复出内部表继续用。
+    #[test]
+    fn poisoned_registry_recovers_instead_of_reporting_no_site() {
+        let registry = Arc::new(Registry::default());
+        registry.register("a", Arc::new(|_| Err("called a".to_owned())));
+        assert_eq!(
+            registry.dispatch(&map(&[("siteKey", "a")])).unwrap_err(),
+            "called a",
+            "前置条件：登记的站点能被分发到"
+        );
+        // 持有写锁的线程 panic，让锁中毒。
+        let poisoner = Arc::clone(&registry);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.sites.write().unwrap();
+            panic!("poison the registry lock");
+        })
+        .join();
+        assert!(registry.sites.write().is_err(), "前置条件：锁应已中毒");
+
+        // 中毒后：已登记的站点仍能分发到；新的登记也能写进去。现在两处都被 `ok()` 吞掉，
+        // 会退成「没有 siteKey 为 a 的站点」。
+        assert_eq!(
+            registry.dispatch(&map(&[("siteKey", "a")])).unwrap_err(),
+            "called a",
+            "中毒后已登记的站点不能消失"
+        );
+        registry.register("b", Arc::new(|_| Err("called b".to_owned())));
+        assert_eq!(
+            registry.dispatch(&map(&[("siteKey", "b")])).unwrap_err(),
+            "called b",
+            "中毒后仍要能登记新站点"
+        );
+    }
+
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -348,21 +393,6 @@ mod tests {
         assert_eq!(params.get("x").map(String::as_str), Some(""));
     }
 
-    /// 带 `siteKey` 分给站点实例；没有或为空就给 jar 的静态方法。
-    #[test]
-    fn dispatches_by_site_key() {
-        assert_eq!(
-            target(&map(&[("siteKey", "huashu"), ("do", "m3u8")])),
-            Target::Site("huashu".to_owned())
-        );
-        assert_eq!(target(&map(&[("do", "ck")])), Target::Static);
-        assert_eq!(
-            target(&map(&[("siteKey", "")])),
-            Target::Static,
-            "空 siteKey 当作没有"
-        );
-    }
-
     /// 响应里的流式传输头必须去掉，否则会和传输层自己的头冲突。
     #[test]
     fn response_strips_transport_headers() {
@@ -371,7 +401,11 @@ mod tests {
             ("Content-Length", "12345"),
             ("transfer-encoding", "chunked"),
         ]);
-        let response = response(200, "application/vnd.apple.mpegurl", Some(&headers)).unwrap();
+        let response = response(
+            StatusCode::new(200).unwrap(),
+            "application/vnd.apple.mpegurl",
+            Some(&headers),
+        );
         assert_eq!(response.status, 200);
         assert_eq!(response.mime, "application/vnd.apple.mpegurl");
         assert_eq!(
@@ -388,7 +422,7 @@ mod tests {
             .all(|name| !name.eq_ignore_ascii_case("transfer-encoding")));
     }
 
-    /// 状态码超出 HTTP 范围就是站点给了非法响应，不能把它当 200 发出去。
+    /// 状态码超出 HTTP 范围就是站点给了非法响应：在边界拒绝，范围外的值进不了响应层。
     #[test]
     fn response_rejects_invalid_status() {
         assert!(response(200, "text/plain", None).is_some());
