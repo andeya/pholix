@@ -1906,6 +1906,14 @@ mod js_spider {
         SOURCES.get_or_init(|| Mutex::new(BTreeMap::new()))
     }
 
+    /// 站点代理的登记表：宿主代理服务按 `siteKey` 在这里找站点实例。
+    /// 只在 Android 上有内容（代理服务依赖 Java 的 `proxy(Map)`）。
+    #[cfg(target_os = "android")]
+    pub(crate) fn proxy_registry() -> &'static Arc<pholix_server::proxy::Registry> {
+        static REGISTRY: OnceLock<Arc<pholix_server::proxy::Registry>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Arc::new(pholix_server::proxy::Registry::default()))
+    }
+
     fn site_key(site: &Site) -> String {
         if site.key.is_empty() {
             site.api.clone()
@@ -2120,7 +2128,32 @@ mod js_spider {
             return Ok(());
         }
         let (vm, context) = pholix_platform::android::art_runtime().map_err(SpiderError::new)?;
-        pholix_jar::art::install_runtime(vm, context).map_err(SpiderError::new)
+        pholix_jar::art::install_runtime(vm, context).map_err(SpiderError::new)?;
+        start_proxy_server();
+        Ok(())
+    }
+
+    /// 起宿主侧代理服务（站点把播放地址指向 `127.0.0.1:9978/proxy?…`），进程内只起一次。
+    ///
+    /// 站点探测 9978–9999 整段，所以每个端口都要有服务；被占用的端口跳过并记进日志。
+    /// 服务句柄留在进程里不 drop，直到进程退出。
+    #[cfg(target_os = "android")]
+    fn start_proxy_server() {
+        static SERVERS: OnceLock<std::sync::Mutex<Vec<pholix_server::Server>>> = OnceLock::new();
+        if SERVERS.get_or_init(Default::default).lock().is_ok_and(|servers| !servers.is_empty()) {
+            return;
+        }
+        let (servers, failed) = pholix_server::proxy::start(Arc::clone(proxy_registry()));
+        let message = if failed.is_empty() {
+            format!("站点代理服务已启动，监听 {} 个端口", servers.len())
+        } else {
+            let ports: Vec<String> = failed.iter().map(|(port, _)| port.to_string()).collect();
+            format!("站点代理服务已启动 {} 个端口，未绑上：{}", servers.len(), ports.join("、"))
+        };
+        if let Ok(mut held) = SERVERS.get_or_init(Default::default).lock() {
+            *held = servers;
+        }
+        append_crash_log(&plugin_root().unwrap_or_default(), "proxy", &message);
     }
 
     fn jar_bytes(site: &Site) -> Result<Vec<u8>, SpiderError> {
@@ -2243,6 +2276,26 @@ mod js_spider {
                     }
                     SpiderError::new(format!("Java 插件加载失败：{error}"))
                 })?;
+                #[cfg(target_os = "android")]
+                {
+                    let handle = spider.proxy_handle();
+                    proxy_registry().register(
+                        &key,
+                        Arc::new(move |params| {
+                            let (status, mime, headers, stream) =
+                                handle.proxy(params).map_err(|error| error.to_string())?;
+                            let body = stream
+                                .map(|stream| pholix_server::proxy::Body::Stream(Box::new(stream)))
+                                .unwrap_or(pholix_server::proxy::Body::Bytes(Vec::new()));
+                            Ok(pholix_server::proxy::ProxyReply {
+                                status,
+                                mime,
+                                headers,
+                                body: Some(body),
+                            })
+                        }),
+                    );
+                }
                 let shared = Arc::new(Mutex::new(SharedSpider::Jar(spider)));
                 instances()
                     .lock()

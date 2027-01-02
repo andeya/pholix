@@ -690,6 +690,19 @@ fn share_page_urls_are_not_media_urls() {
     assert!(!looks_like_media_url("https://site.example/play.php?url=x"));
 }
 
+/// 站点把播放地址指向宿主代理：路径是固定的 `/proxy`，媒体类型在 `do=` 参数里。
+/// 只看扩展名会把它当网页去嗅探，播放器也会因此选错引擎。
+#[test]
+fn proxy_urls_are_classified_by_do_param() {
+    assert!(looks_like_media_url(
+        "http://127.0.0.1:9978/proxy?do=m3u8&siteKey=huashu&url=https%3A%2F%2Fa.b%2Fx.m3u8"
+    ));
+    assert!(looks_like_media_url("http://127.0.0.1:9978/proxy?do=seg&url=x.ts"));
+    // 健康检查与图片代理不是媒体
+    assert!(!looks_like_media_url("http://127.0.0.1:9978/proxy?do=ck"));
+    assert!(!looks_like_media_url("http://127.0.0.1:9978/proxy?do=pic&url=x.jpg"));
+}
+
 #[test]
 fn sniffed_media_url_replaces_the_share_page_when_playing() {
     let mut state = AppState {

@@ -49,14 +49,68 @@ pub(crate) enum Job {
         fallback: &'static str,
         reply: Sender<Result<String, String>>,
     },
+    /// 站点的 `proxy(Map)`：返回 `Object[]{status, mime, InputStream, headers?}`，
+    /// 其中 `InputStream` 以全局引用的形式交给宿主代理服务分块读取。
+    /// 只有 Android 的 `JarSpider::proxy` 会构造它，其他平台没有 Java 流。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Proxy {
+        params: BTreeMap<String, String>,
+        reply: Sender<Result<ProxyReply, String>>,
+    },
     Stop,
 }
+
+/// `proxy(Map)` 的返回值：流以外的字段已解析好，流留给调用方按块读取、读完释放。
+pub(crate) struct ProxyReply {
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub status: i32,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub mime: String,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub headers: Option<BTreeMap<String, String>>,
+    /// 站点返回的流，由平台层定义（见 `art::ProxyStream`），读完要释放。
+    #[cfg(target_os = "android")]
+    pub stream: Option<crate::art::ProxyStream>,
+}
+
 
 /// 卸载时等工作线程收尾的上限。
 ///
 /// `Drop` 可能跑在 UI 线程：插件卡在一次网络或死循环里时不能一直等，
 /// 超过这个时间就放手（线程自己跑到 `Stop` 或通道关闭后退出）。
 const DROP_WAIT: Duration = Duration::from_millis(300);
+
+/// 站点代理的跨线程句柄：宿主代理服务在自己的连接线程上用它调站点的 `proxy(Map)`，
+/// 不经目录、不借用站点实例；发到同一个 Java 工作线程，与 `playerContent` 等调用串行。
+#[cfg(target_os = "android")]
+pub struct ProxyHandle {
+    sender: Sender<Job>,
+}
+
+#[cfg(target_os = "android")]
+impl ProxyHandle {
+    /// 调站点的 `proxy(Map)`，见 [`crate::proxy`]（宿主代理服务）。
+    ///
+    /// # Errors
+    /// Java 工作线程已退出、或站点调用抛异常时返回 [`SpiderError`]。
+    pub fn proxy(
+        &self,
+        params: &BTreeMap<String, String>,
+    ) -> Result<(i32, String, Option<BTreeMap<String, String>>, Option<crate::art::ProxyStream>), SpiderError> {
+        let (reply, answer) = mpsc::channel();
+        self.sender
+            .send(Job::Proxy {
+                params: params.clone(),
+                reply,
+            })
+            .map_err(|_| SpiderError::new("Java 工作线程已退出"))?;
+        let result = answer
+            .recv()
+            .map_err(|_| SpiderError::new("Java 工作线程未返回结果"))?
+            .map_err(SpiderError::new)?;
+        Ok((result.status, result.mime, result.headers, result.stream))
+    }
+}
 
 /// Java 爬虫：句柄线程安全，Java 运行时留在工作线程内。
 pub struct JarSpider {
@@ -128,6 +182,15 @@ impl JarSpider {
                 let _ = worker.join();
                 Err(SpiderError::new("Java 工作线程未就绪"))
             }
+        }
+    }
+
+    /// 取一个能跨线程调 `proxy(Map)` 的句柄，交给宿主代理服务做 `siteKey` 分发。
+    #[cfg(target_os = "android")]
+    #[must_use]
+    pub fn proxy_handle(&self) -> ProxyHandle {
+        ProxyHandle {
+            sender: self.sender.clone(),
         }
     }
 

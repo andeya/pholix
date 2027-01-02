@@ -9,6 +9,7 @@ pub mod local;
 pub mod log;
 pub mod ocr;
 pub mod parse;
+pub mod proxy;
 pub mod spider;
 pub mod spider_source;
 pub mod tvbus;

@@ -13,16 +13,17 @@
 //! `JavaVM` 与 `Application` 上下文由根包在启动时用 [`install_runtime`] 注入。
 
 use std::collections::HashMap;
+use std::io::Read;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use jni::objects::{GlobalRef, JObject, JString, JValue, JValueOwned};
+use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue, JValueOwned};
 use jni::{JNIEnv, JavaVM};
 use sha2::{Digest, Sha256};
 
-use crate::spider::{Arg, Job};
+use crate::spider::{Arg, Job, ProxyReply};
 
 /// 根包注入的进程级运行时。
 struct Runtime {
@@ -130,7 +131,52 @@ struct JarLoader {
     init: Option<GlobalRef>,
 }
 
-/// 工作线程入口：与 [`crate::dex::run_dex`] 同一合同。
+/// 站点 `proxy(Map)` 返回的 `InputStream`：持有全局引用和 `JavaVM`，
+/// 代理服务的连接线程按需 `attach_current_thread` 后分块读取，drop 即释放引用。
+pub struct ProxyStream {
+    stream: GlobalRef,
+    vm: JavaVM,
+}
+
+impl ProxyStream {
+    pub(crate) fn new(env: &mut JNIEnv<'_>, stream: JObject<'_>) -> Result<Self, String> {
+        let stream = env
+            .new_global_ref(&stream)
+            .map_err(|error| format!("代理流引用创建失败：{error}"))?;
+        let vm = env.get_java_vm().map_err(jni_error)?;
+        Ok(Self { stream, vm })
+    }
+}
+
+impl Read for ProxyStream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| std::io::Error::other(format!("代理读取线程附加 JVM 失败：{error}")))?;
+        let length = i32::try_from(buffer.len())
+            .map_err(|_| std::io::Error::other("代理读取缓冲区过大"))?;
+        let array = env
+            .new_byte_array(length)
+            .map_err(|error| std::io::Error::other(format!("代理读取缓冲区创建失败：{error}")))?;
+        let read = env
+            .call_method(&self.stream, "read", "([B)I", &[JValue::Object(&array)])
+            .map_err(|error| std::io::Error::other(exception_or_jni(&mut env, error, "代理流读取失败")))?
+            .i()
+            .map_err(|error| std::io::Error::other(format!("代理流读取返回值异常：{error}")))?;
+        if read <= 0 {
+            return Ok(0);
+        }
+        let read = usize::try_from(read).map_err(|_| std::io::Error::other("代理流读取长度异常"))?;
+        // JNI 的 `jbyte` 是有符号的，先按 `i8` 读出再逐字节转回。
+        let mut bytes = vec![0i8; read];
+        env.get_byte_array_region(&array, 0, &mut bytes)
+            .map_err(|error| std::io::Error::other(format!("代理流读取数据失败：{error}")))?;
+        buffer[..read].copy_from_slice(&bytes.iter().map(|byte| *byte as u8).collect::<Vec<_>>());
+        Ok(read)
+    }
+}
+
 pub(crate) fn run_art(
     jar: &[u8],
     class: &str,
@@ -177,6 +223,13 @@ pub(crate) fn run_art(
         }
     };
     for job in jobs {
+        if let Job::Proxy { params, reply } = job {
+            let framed: Result<Result<ProxyReply, String>, jni::errors::Error> =
+                env.with_local_frame(32, |env| Ok(call_proxy(env, &instance, &params)));
+            let result = framed.unwrap_or_else(|error| Err(format!("JNI 调用失败：{error}")));
+            let _ = reply.send(result);
+            continue;
+        }
         let Job::Call {
             name,
             sig,
@@ -374,6 +427,101 @@ fn spider_from_init(
         }
     }
     None
+}
+
+/// 取 `Object[]` 的第 `index` 个元素；`None` 表示该位置是 `null`。
+fn element<'local>(
+    env: &mut JNIEnv<'local>,
+    array: &JObjectArray<'_>,
+    index: i32,
+) -> Result<Option<JObject<'local>>, String> {
+    let value: JObject<'local> = env.get_object_array_element(array, index).map_err(jni_error)?;
+    Ok((!value.is_null()).then_some(value))
+}
+
+/// 调站点的 `proxy(Map)`，把 `Object[]{status, mime, InputStream, headers?}` 拆成 [`ProxyReply`]。
+fn call_proxy(
+    env: &mut JNIEnv<'_>,
+    instance: &GlobalRef,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<ProxyReply, String> {
+    let args = Args::new(env, &[Arg::Map(params.clone())])?;
+    let result = env
+        .call_method(
+            instance,
+            "proxy",
+            "(Ljava/util/Map;)[Ljava/lang/Object;",
+            &args.values(),
+        )
+        .map_err(|error| exception_or_jni(env, error, "站点 proxy 调用失败"))?
+        .l()
+        .map_err(jni_error)?;
+    let array = JObjectArray::from(result);
+    let length = env.get_array_length(&array).map_err(jni_error)?;
+    if length < 3 {
+        return Err("站点 proxy 返回的数组长度不足".to_owned());
+    }
+    let array = &array;
+    let status = match element(env, array, 0)? {
+        Some(value) => env
+            .call_method(&value, "intValue", "()I", &[])
+            .map_err(jni_error)?
+            .i()
+            .map_err(|error| format!("站点 proxy 状态码读取失败：{error}"))?,
+        None => 500,
+    };
+    let mime = match element(env, array, 1)? {
+        Some(value) => text_of(env, &value)?,
+        None => String::new(),
+    };
+    let headers = match element(env, array, 3)? {
+        Some(value) => Some(java_string_map(env, &value)?),
+        None => None,
+    };
+    let stream = match element(env, array, 2)? {
+        Some(value) => Some(ProxyStream::new(env, value)?),
+        None => None,
+    };
+    Ok(ProxyReply {
+        status,
+        mime,
+        headers,
+        stream,
+    })
+}
+
+/// 把 Java `Map<String,String>` 读成 Rust 的表；站点的 `proxy` 用它回响应头。
+fn java_string_map(env: &mut JNIEnv<'_>, map: &JObject<'_>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let entry_set = env
+        .call_method(map, "entrySet", "()Ljava/util/Set;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let iterator = env
+        .call_method(&entry_set, "iterator", "()Ljava/util/Iterator;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let mut out = std::collections::BTreeMap::new();
+    loop {
+        let has_next = env
+            .call_method(&iterator, "hasNext", "()Z", &[])
+            .map_err(jni_error)?
+            .z()
+            .map_err(jni_error)?;
+        if !has_next {
+            break;
+        }
+        let entry = env
+            .call_method(&iterator, "next", "()Ljava/lang/Object;", &[])
+            .map_err(jni_error)?
+            .l()
+            .map_err(jni_error)?;
+        let key = env.call_method(&entry, "getKey", "()Ljava/lang/Object;", &[]).map_err(jni_error)?.l().map_err(jni_error)?;
+        let value = env.call_method(&entry, "getValue", "()Ljava/lang/Object;", &[]).map_err(jni_error)?.l().map_err(jni_error)?;
+        out.insert(text_of(env, &key)?, text_of(env, &value)?);
+    }
+    Ok(out)
 }
 
 /// 调插件的 `init(Context, extend)`。
@@ -616,11 +764,20 @@ fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String
     text_of(env, &path)
 }
 
-/// 建 `<data>/databases/`。加固壳的 `Init.init` 用 `SQLiteDatabase.openDatabase` 直接打开
-/// `<data>/databases/tv`，这个静态方法不会建父目录；本宿主的存储全在内存里，从没走到过
-/// Android 的 `Context.openOrCreateDatabase`，目录不存在时壳初始化就抛
-/// `SQLiteCantOpenDatabaseException`，站点拿到的是半初始化的壳。TVBox 系 App 自己会先建库，
-/// 所以同样的壳在那边不缺这个目录。
+/// 壳的 `Init.init` 会读 `<data>/databases/tv` 里的 `Config` 表（`SELECT … FROM Config WHERE type = …`），
+/// 这是 TVBox 系 App 用 Room 建的库；表结构与 TV 项目导出的 Room schema 一致。
+const TV_CONFIG_SCHEMA: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS `Config` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, \
+     `type` INTEGER NOT NULL, `time` INTEGER NOT NULL, `url` TEXT, `json` TEXT, `name` TEXT, \
+     `logo` TEXT, `home` TEXT, `parse` TEXT)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS `index_Config_url_type` ON `Config` (`url`, `type`)",
+];
+
+/// 建好壳要用的 `<data>/databases/tv`：库文件、`Config` 表都在，壳才能完成初始化。
+///
+/// 壳用不带 `CREATE_IF_NECESSARY` 的 `SQLiteDatabase.openDatabase` 打开它，文件要先在；
+/// 用 `openOrCreateDatabase`：真机实测 `openDatabase` 带 `CREATE_IF_NECESSARY` 在文件不存在时
+/// 同样报 `doesn't exist`。建表语句都是 `IF NOT EXISTS`，已有库不受影响。
 fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(), String> {
     let files = env
         .call_method(context, "getFilesDir", "()Ljava/io/File;", &[])
@@ -654,13 +811,6 @@ fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(),
             return Err("建 databases 目录失败".to_owned());
         }
     }
-    // 壳用不带 `CREATE_IF_NECESSARY` 的 `SQLiteDatabase.openDatabase` 打开 `<data>/databases/tv`，
-    // 文件本身也要先在。TVBox 系 App 的 Room 库就叫这个名字，由 App 自己建好；这里只建一个
-    // 空库文件，壳不读里面的表。
-    // 壳用不带 `CREATE_IF_NECESSARY` 的 `SQLiteDatabase.openDatabase` 打开 `<data>/databases/tv`，
-    // 文件本身也要先在。TVBox 系 App 的 Room 库就叫这个名字，由 App 自己建好；这里只建一个
-    // 空库文件，壳不读里面的表。用 `openOrCreateDatabase`：真机实测 `openDatabase` 带
-    // `CREATE_IF_NECESSARY` 在文件不存在时同样报 `doesn't exist`。
     let db_name = jstring(env, "tv")?;
     let db = env
         .new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[
@@ -673,23 +823,22 @@ fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(),
         .map_err(jni_error)?
         .l()
         .map_err(jni_error)?;
-    let db_exists = env
-        .call_method(&db, "exists", "()Z", &[])
-        .map_err(jni_error)?
-        .z()
-        .map_err(jni_error)?;
-    if !db_exists {
-        let opened = env
-            .call_static_method(
-                "android/database/sqlite/SQLiteDatabase",
-                "openOrCreateDatabase",
-                "(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;)Landroid/database/sqlite/SQLiteDatabase;",
-                &[JValue::Object(&db_path), JValue::Object(&JObject::null())],
-            )
-            .map_err(|error| exception_or_jni(env, error, "建 tv 库文件失败"))?;
-        env.call_method(opened.l().map_err(jni_error)?, "close", "()V", &[])
-            .map_err(jni_error)?;
+    let opened = env
+        .call_static_method(
+            "android/database/sqlite/SQLiteDatabase",
+            "openOrCreateDatabase",
+            "(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;)Landroid/database/sqlite/SQLiteDatabase;",
+            &[JValue::Object(&db_path), JValue::Object(&JObject::null())],
+        )
+        .map_err(|error| exception_or_jni(env, error, "建 tv 库文件失败"))?;
+    let opened = opened.l().map_err(jni_error)?;
+    for statement in TV_CONFIG_SCHEMA {
+        let statement = jstring(env, statement)?;
+        env.call_method(&opened, "execSQL", "(Ljava/lang/String;)V", &[JValue::Object(&statement)])
+            .map_err(|error| exception_or_jni(env, error, "建 Config 表失败"))?;
     }
+    env.call_method(&opened, "close", "()V", &[])
+        .map_err(jni_error)?;
     Ok(())
 }
 
@@ -1014,5 +1163,29 @@ mod tests {
     #[test]
     fn runtime_is_required_before_loading() {
         assert!(runtime().is_err());
+    }
+
+    /// `Config` 表结构必须与 TV 项目 Room 导出的一致：壳按它的列名查、改这张表。
+    #[test]
+    fn tv_config_schema_matches_room_export() {
+        let create = TV_CONFIG_SCHEMA[0].replace(' ', "");
+        for column in [
+            "`id`INTEGERPRIMARYKEYAUTOINCREMENTNOTNULL",
+            "`type`INTEGERNOTNULL",
+            "`time`INTEGERNOTNULL",
+            "`url`TEXT",
+            "`json`TEXT",
+            "`name`TEXT",
+            "`logo`TEXT",
+            "`home`TEXT",
+            "`parse`TEXT",
+        ] {
+            assert!(create.contains(column), "Config 表缺列：{column}");
+        }
+        assert!(
+            TV_CONFIG_SCHEMA[1].contains("UNIQUE INDEX IF NOT EXISTS"),
+            "Config 要有 (url, type) 唯一索引"
+        );
+        assert!(TV_CONFIG_SCHEMA.iter().all(|sql| sql.contains("IF NOT EXISTS")), "建表不能破坏已有库");
     }
 }

@@ -232,6 +232,14 @@ pub(crate) fn toggle_playback(state: &AppState) {
 /// 地址本身是不是媒体流（按路径扩展名粗判）。不是的（`/share/<id>` 之类播放页）
 /// 先做一次页面嗅探，找出 HTML 里真正的媒体地址。
 pub(crate) fn looks_like_media_url(url: &str) -> bool {
+    // 宿主代理的地址路径固定是 `/proxy`，媒体类型在 `do=` 里：按它判定，不按扩展名。
+    if proxy_media_kind(url).is_some() {
+        return true;
+    }
+    // 代理地址但 `do=` 不是媒体（`ck` 健康检查、`pic` 图片）：不是媒体。
+    if url.split_once('?').is_some_and(|(path, _)| path.ends_with("/proxy")) {
+        return false;
+    }
     let path = url
         .split(['?', '#'])
         .next()
@@ -242,6 +250,34 @@ pub(crate) fn looks_like_media_url(url: &str) -> bool {
         ".ogg",
     ];
     EXTENSIONS.iter().any(|extension| path.ends_with(extension))
+}
+
+/// 宿主代理地址（`…/proxy?do=…`）返回的媒体类型；不是代理地址返回 `None`。
+///
+/// `m3u8` 是播放列表，`seg` 是视频分片；两者都是媒体，但只有前者能当中继的根资源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProxyMedia {
+    Playlist,
+    Segment,
+}
+
+/// 解析宿主代理地址的媒体类型：路径固定为 `/proxy`，类型在 `do=` 里。
+pub(crate) fn proxy_media_kind(url: &str) -> Option<ProxyMedia> {
+    let (path, query) = url.split_once('?')?;
+    if !path.ends_with("/proxy") {
+        return None;
+    }
+    let kind = query
+        .split('#')
+        .next()
+        .unwrap_or(query)
+        .split('&')
+        .find_map(|pair| match pair {
+            "do=m3u8" => Some(ProxyMedia::Playlist),
+            "do=seg" => Some(ProxyMedia::Segment),
+            _ => None,
+        })?;
+    Some(kind)
 }
 
 /// 配置 `flags` 命中的线路即使返回了地址也交给解析服务。

@@ -93,6 +93,10 @@ pub(super) fn run_dex(
                 });
                 let _ = reply.send(result);
             }
+            // 纯 Rust 运行时没有 `proxy(Map)` 的 HTTP 入口（代理服务只在 Android 上起）。
+            Job::Proxy { reply, .. } => {
+                let _ = reply.send(Err("当前运行时不支持站点代理".to_owned()));
+            }
             Job::Stop => break,
         }
     }

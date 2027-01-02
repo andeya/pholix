@@ -488,6 +488,12 @@ fn guess_content_type(url: &str) -> String {
 }
 
 fn is_m3u8_url(url: &str) -> bool {
+    // 宿主代理的 m3u8 路径固定是 `/proxy`，类型在 `do=m3u8` 里；判定与 `looks_like_media_url` 共用一处。
+    if super::super::playback::proxy_media_kind(url)
+        == Some(super::super::playback::ProxyMedia::Playlist)
+    {
+        return true;
+    }
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".m3u8") || lower.ends_with(".m3u")
@@ -1099,6 +1105,16 @@ fn rewrite_playlist(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "测试断言用 unwrap 失败即失败")]
+
+    /// 宿主代理地址的媒体类型在 `do=` 里：m3u8 要被认成播放列表，否则中继按普通资源处理、播放器选错引擎。
+    #[test]
+    fn proxy_m3u8_url_is_a_playlist() {
+        assert!(super::is_m3u8_url(
+            "http://127.0.0.1:9978/proxy?do=m3u8&siteKey=huashu&url=https%3A%2F%2Fa.b%2Fx.m3u8"
+        ));
+        assert!(!super::is_m3u8_url("http://127.0.0.1:9978/proxy?do=seg&url=x.ts"));
+        assert!(!super::is_m3u8_url("http://127.0.0.1:9978/proxy?do=ck"));
+    }
 
     use std::io::Write as _;
     use std::net::{SocketAddr, TcpListener, TcpStream};
