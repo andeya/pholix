@@ -1133,13 +1133,27 @@ impl AppState {
             } else {
                 next
             };
-            return self.switch_live_channel(forward);
+            let moved = self.switch_live_channel(forward);
+            if !moved {
+                self.player_notice(if forward {
+                    pholix_ui::t!("player.no_next_channel")
+                } else {
+                    pholix_ui::t!("player.no_prev_channel")
+                });
+            }
+            return moved;
         }
         let forward = if self.rev_play { !next } else { next };
         let Some(detail) = self.detail.as_mut() else {
             return false;
         };
         if !detail.move_episode(forward) {
+            // 到头了只给一句提示，不动当前集：重新起播会打断正在看的内容。
+            self.player_notice(if forward {
+                pholix_ui::t!("player.no_next_episode")
+            } else {
+                pholix_ui::t!("player.no_prev_episode")
+            });
             return false;
         }
         self.play_selected()
@@ -1334,10 +1348,20 @@ impl AppState {
     pub(crate) fn apply_player_brightness(&mut self, brightness: f32) {
         self.player_brightness = brightness.clamp(0.0, 1.0);
         self.player_brightness_overridden = true;
-        if pholix_platform::system::brightness_supported() {
-            let _ =
-                pholix_platform::system::set_screen_brightness(self.player_brightness.max(0.01));
+        self.sync_player_brightness();
+    }
+
+    /// 把「app 设定」与「系统当前亮度」的较大者写进窗口。
+    ///
+    /// 系统自动亮度可以把画面调得更亮（跟随），但不能把用户在播放器里调高的亮度压下去；
+    /// 所以取 max 而不是直接采用系统值。
+    pub(crate) fn sync_player_brightness(&mut self) {
+        if !self.player_brightness_overridden || !pholix_platform::system::brightness_supported() {
+            return;
         }
+        let system = pholix_platform::system::screen_brightness().unwrap_or(0.0);
+        let target = self.player_brightness.max(system).max(0.01);
+        let _ = pholix_platform::system::set_screen_brightness(target);
     }
     /// 切换静音；没有播放器时返回 `false`。
     pub(crate) fn toggle_player_mute(&mut self) -> bool {
@@ -1779,10 +1803,19 @@ impl AppState {
         self.player_sleep_remaining = None;
         self.player_notice = None;
         if self.player_landscape.take().is_some() {
-            restore_system_orientation(tx);
+            restore_system_orientation(tx, self.app_landscape);
         }
         dirty
     }
+}
+
+/// 全屏时该用哪个方向：跟着片源长宽比走。
+///
+/// 宽画面（横屏片）横屏全屏；竖画面（竖屏短剧）竖屏全屏，不一律横屏；
+/// 尺寸未知时按横屏，这是大多数片源的默认。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(super) fn fullscreen_landscape(natural: Option<(u32, u32)>) -> bool {
+    natural.is_none_or(|(width, height)| width > height)
 }
 
 /// 当前生效音频轨在列表中的下标：优先匹配 `active`，其次默认轨，最后第一条。
@@ -1922,12 +1955,20 @@ pub(crate) enum DanmakuStyleChange {
 
 /// 离开播放页时恢复系统方向：iOS 交还系统默认，Android 解除方向锁定。
 #[cfg(target_os = "ios")]
-fn restore_system_orientation(tx: &mut Tx) {
+fn restore_system_orientation(tx: &mut Tx, _app_landscape: Option<bool>) {
     tx.set_system_chrome(rune::SystemChrome::new());
 }
 
 #[cfg(not(target_os = "ios"))]
-fn restore_system_orientation(_tx: &mut Tx) {
+fn restore_system_orientation(tx: &mut Tx, app_landscape: Option<bool>) {
     #[cfg(target_os = "android")]
-    let _ = pholix_platform::orientation::set_landscape(None);
+    {
+        let _ = tx;
+        // 回到 app 自己的方向，而不是交还系统旋转：app 内方向是 app 说了算。
+        let _ = pholix_platform::orientation::set_landscape(app_landscape);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (tx, app_landscape);
+    }
 }

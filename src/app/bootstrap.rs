@@ -69,6 +69,10 @@ impl AppState {
             player_speed_hold: None,
             player_rotation: 0,
             player_landscape: None,
+            // app 不跟随系统旋转：按启动时的窗口比例定下方向并锁住，
+            // 之后只有全屏播放与旋转按钮会临时改，退出后回到这个方向。
+            app_landscape: Some(rune::memo::window_size().is_some_and(|(w, h)| w > h)),
+            orientation_locked: false,
             player_dock_hover: false,
             detail_sources: Vec::new(),
             detail_sources_pending: None,
@@ -254,6 +258,8 @@ impl AppState {
             history_at: 0.0,
             drag_axis: None,
             drag_episode: 0,
+            speed_resume_paused: false,
+            last_system_brightness: None,
             drag_start_time: 0.0,
             drag_start_volume: 1.0,
             drag_start_brightness: 1.0,
@@ -300,6 +306,13 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         if !cfg!(test) && state.settings.settings().update {
             state.check_update(false);
+        }
+        // app 不跟随系统旋转：启动即按当时的方向锁住，之后由 app 自己决定方向。
+        #[cfg(target_os = "android")]
+        if !cfg!(test)
+            && let Err(error) = pholix_platform::orientation::set_landscape(state.app_landscape)
+        {
+            eprintln!("android orientation lock: {error}");
         }
         state
     }

@@ -50,6 +50,24 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_picture_in_picture(state);
     dirty |= state.tick_player_overlays(now);
     dirty |= state.poll_skip_silence();
+    // 用户在播放器里调过亮度后，系统自动亮度只允许把画面调得更亮，不允许压低。
+    // 这里只在系统值变化时重写一次窗口亮度，避免每帧过 JNI。
+    if state.player_brightness_overridden
+        && let Some(system) = pholix_platform::system::screen_brightness()
+        && state.last_system_brightness != Some(system)
+    {
+        state.last_system_brightness = Some(system);
+        state.sync_player_brightness();
+    }
+    // app 不跟随系统旋转：启动时宿主 Activity 可能还没就绪，锁定会失败，
+    // 这里每帧重试到成功为止；成功后不再打扰平台。
+    #[cfg(target_os = "android")]
+    if !state.orientation_locked
+        && let Some(landscape) = state.app_landscape
+        && pholix_platform::orientation::set_landscape(Some(landscape)).is_ok()
+    {
+        state.orientation_locked = true;
+    }
     // 选集/线路浮层仍属播放页上下文：它盖在播放页之上，不该因此退出全屏
     // （否则横屏点「选集」会被强制转回竖屏，那是用户最不能接受的一种「跳」）。
     if !matches!(state.screen, Screen::Player | Screen::Picker) {

@@ -115,11 +115,12 @@ pub fn star_at(filled: bool, color: Color, size: f32) -> El {
 
 /// 旋转：顺时针环形箭头。
 pub fn rotate(color: Color) -> El {
-    canvas_el(stroked(
-        "M21 12 A9 9 0 1 1 12 3 C14.52 3 16.93 4 18.74 5.74 L21 8 M21 3 V8 H16",
-        STROKE,
-        color,
-    ))
+    // 业界通识的「旋转屏幕」：一台斜置的手机，配左上与右下两条同心弧。
+    // 原来的整圈箭头会被读成「刷新」，这个造型不会被误认。
+    let body = stroked("M10.2 3.6 L20.4 13.8 L13.8 20.4 L3.6 10.2 Z", STROKE, color);
+    let arcs =
+        Path::from_svg("M3.6 10.2 A6.6 6.6 0 0 1 10.2 3.6 M20.4 13.8 A6.6 6.6 0 0 1 13.8 20.4");
+    canvas_el(body.stroke_path(&arcs, 1.6, LineCap::Round, color))
 }
 
 /// 锁：`locked=false` 为开锁（可点击锁定），`locked=true` 为闭锁（锁屏/解锁入口）。

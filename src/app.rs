@@ -456,6 +456,13 @@ pub struct AppState {
     player_rotation: u8,
     /// 移动端请求的横竖屏：`Some(true)` 横屏，`Some(false)` 竖屏，`None` 未改过。
     player_landscape: Option<bool>,
+    /// app 自己的方向（true = 横屏），启动时按窗口比例定下并锁定，
+    /// 全屏播放临时横屏、退出后回到这里。
+    app_landscape: Option<bool>,
+    /// app 方向是否已经成功锁住。启动时宿主 Activity 往往还没就绪、锁定会失败，
+    /// 所以每帧重试到成功为止（读取只在 Android 的 poll 里）。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    orientation_locked: bool,
     /// 鼠标是否悬停在播放页底栏上：全屏时悬停期间不自动隐藏。
     player_dock_hover: bool,
     /// 当前作品除主来源外的其它来源：详情页用来聚合多来源线路。
@@ -728,6 +735,10 @@ pub struct AppState {
     drag_axis: Option<DragAxis>,
     /// 中区上下滑的意图：1 = 下一集，-1 = 上一集，0 = 未达阈值。
     drag_episode: i8,
+    /// 长按倍速开始前是暂停状态：松手要回到暂停，而不是继续播。
+    speed_resume_paused: bool,
+    /// 上次看到的系统亮度：只在它变化时才重写窗口亮度，避免每帧过 JNI。
+    last_system_brightness: Option<f32>,
     drag_start_time: f64,
     drag_start_volume: f32,
     drag_start_brightness: f32,

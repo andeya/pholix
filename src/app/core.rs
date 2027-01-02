@@ -58,6 +58,23 @@ impl AppState {
         if let Err(error) = pholix_platform::android::set_system_bars_hidden(active) {
             eprintln!("android system bars: {error}");
         }
+        // 全屏的方向跟着片源走：宽画面直接横屏全屏，竖画面（如竖屏短剧）竖屏全屏，
+        // 不做一律横屏——那会把竖片拉成一圈黑边。退出全屏回到 app 自己的方向，
+        // 也就是启动时按屏幕硬件记下的那个方向。
+        #[cfg(target_os = "android")]
+        {
+            let target = if active {
+                let landscape = super::player::fullscreen_landscape(
+                    self.media.as_ref().and_then(rune::Player::natural_size),
+                );
+                Some(landscape)
+            } else {
+                self.player_landscape.or(self.app_landscape)
+            };
+            if let Err(error) = pholix_platform::orientation::set_landscape(target) {
+                eprintln!("android orientation: {error}");
+            }
+        }
         // 手机上「全屏」就是横屏、「退出全屏」就是竖屏：这是用户对全屏的唯一预期，
         // 不该让用户自己去拨系统旋转开关。桌面与电视不做方向切换。
 

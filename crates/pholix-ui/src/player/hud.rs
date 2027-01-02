@@ -86,17 +86,23 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
     layer.child(card)
 }
 
-/// 长按倍速提示：左上角一行小字（12.5sp），与顶栏同一上边距，不带底色。
+/// 长按倍速提示：画面顶部居中一行小字（12.5sp），不带底色。
 ///
-/// 文案 key 仍是 `player-hud-speed-text`，外层 key 是 `player-hud-speed`。
+/// 居中而不是贴左上角：左上角是返回按钮的地盘，贴上去会被按钮压住看不见
+/// （真机就踩过这个坑）。文案 key 仍是 `player-hud-speed-text`，
+/// 外层 key 是 `player-hud-speed`。
 fn speed_badge(label: &str) -> El {
     el().key("player-hud")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .child(
-            el().key("player-hud-speed")
-                .absolute(16.0, super::topbar::TOPBAR_TOP)
+            row()
+                .key("player-hud-speed")
+                // 顶栏占顶部 12..84，压在它下面一点，任何布局都不与按钮打架。
+                .absolute(0.0, super::topbar::TOPBAR_TOP + 60.0)
+                .w_full()
+                .justify_center()
                 .child(
                     text(label.to_owned())
                         .key("player-hud-speed-text")
