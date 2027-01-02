@@ -540,7 +540,7 @@ internal class RuneHlsEngine(
         }
 
         try {
-            if (!configureImageReaderOnHandler(mp, w, h)) return
+        if (!configureImageReaderOnHandler(mp, w, h)) return
         } catch (t: Throwable) {
             failOnHandler(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName)
             return
@@ -602,9 +602,14 @@ internal class RuneHlsEngine(
             RuneMediaPlayer.releaseAhbFrames(wakeHandle)
         }
         if (closed.get()) return false
+        // 420 采样与 AHardwareBuffer 的帧缓冲都按 2x2 块走，奇数宽高建得出 surface
+        // 却永远取不到帧（表现为只有声音、画面全黑）。缓冲尺寸向下取偶，
+        // 显示比例仍按原始宽高算，差一像素肉眼不可见。
+        val bufferWidth = width - (width and 1)
+        val bufferHeight = height - (height and 1)
         // Prefer an AHardwareBuffer-backed AImageReader: it keeps frame data on the GPU and
         // avoids YUV_420_888 plane locking, which some MediaTek devices fail to populate.
-        val nextSurface = RuneMediaPlayer.createAhbSurface(wakeHandle, width, height)
+        val nextSurface = RuneMediaPlayer.createAhbSurface(wakeHandle, bufferWidth, bufferHeight)
         if (nextSurface != null) {
             val published = synchronized(resourceLock) {
                 if (closed.get() || mediaPlayer !== mp) {
@@ -621,13 +626,13 @@ internal class RuneHlsEngine(
                 RuneMediaPlayer.releaseAhbFrames(wakeHandle)
                 return false
             }
-            videoWidth = width
-            videoHeight = height
+            videoWidth = bufferWidth
+            videoHeight = bufferHeight
             mp.setSurface(nextSurface)
             resetAhbPollOnHandler()
             return true
         }
-        val next = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3)
+        val next = ImageReader.newInstance(bufferWidth, bufferHeight, ImageFormat.YUV_420_888, 3)
         val published = synchronized(resourceLock) {
             if (closed.get() || mediaPlayer !== mp) {
                 false
@@ -642,8 +647,8 @@ internal class RuneHlsEngine(
             return false
         }
         next.setOnImageAvailableListener(imageAvailableListener, handler)
-        videoWidth = width
-        videoHeight = height
+        videoWidth = bufferWidth
+        videoHeight = bufferHeight
         mp.setSurface(next.surface)
         return true
     }

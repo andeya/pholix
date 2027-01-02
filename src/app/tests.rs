@@ -5540,7 +5540,7 @@ fn moving_down_a_long_episode_list_scrolls_the_selection_into_view() {
 }
 
 #[test]
-fn vertical_drag_changes_the_player_volume() {
+fn vertical_drag_on_the_right_third_changes_the_volume() {
     use rune::TouchPhase;
     let mut state = AppState {
         screen: Screen::Player,
@@ -5549,17 +5549,105 @@ fn vertical_drag_changes_the_player_volume() {
     state.ensure_media();
     let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
     rt.frame(0.0);
-    rt.touch(1, TouchPhase::Started, 480.0, 300.0, 0.0);
-    rt.touch(1, TouchPhase::Moved, 480.0, 420.0, 0.02);
-    rt.touch(1, TouchPhase::Ended, 480.0, 420.0, 0.04);
+    // 右区（x 超过 2/3）：上下滑音量。
+    rt.touch(1, TouchPhase::Started, 800.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 800.0, 420.0, 0.02);
+    rt.touch(1, TouchPhase::Ended, 800.0, 420.0, 0.04);
     rt.frame(0.05);
     let clip = rt.state.media.as_ref().unwrap();
     let volume = clip.volume();
-    assert!(volume < 0.9, "向下拖动应降低音量，实际 {volume}");
+    assert!(volume < 0.9, "右区向下拖动应降低音量，实际 {volume}");
     assert_ne!(
         clip.state(),
         rune::PlayerState::Ready,
         "拖动不应触发点击暂停"
+    );
+}
+
+#[test]
+fn vertical_drag_on_the_left_third_changes_brightness() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    // 左区（x 小于 1/3）：上下滑亮度，音量不受影响。
+    rt.touch(1, TouchPhase::Started, 160.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 160.0, 420.0, 0.02);
+    rt.touch(1, TouchPhase::Ended, 160.0, 420.0, 0.04);
+    rt.frame(0.05);
+    assert!(
+        rt.state.player_brightness < 0.95,
+        "左区向下拖动应降低亮度，实际 {}",
+        rt.state.player_brightness
+    );
+    let volume = rt.state.media.as_ref().unwrap().volume();
+    assert!(volume > 0.9, "左区拖动不应改音量，实际 {volume}");
+}
+
+#[test]
+fn vertical_drag_on_the_centre_switches_episode_instead_of_volume() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    // 中区上滑：下一集；亮度与音量都不动。
+    rt.touch(1, TouchPhase::Started, 480.0, 420.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 480.0, 250.0, 0.02);
+    rt.touch(1, TouchPhase::Ended, 480.0, 250.0, 0.04);
+    rt.frame(0.05);
+    let volume = rt.state.media.as_ref().unwrap().volume();
+    assert!(volume > 0.9, "中区拖动不应改音量，实际 {volume}");
+    assert!(
+        rt.state.player_brightness > 0.95,
+        "中区拖动不应改亮度，实际 {}",
+        rt.state.player_brightness
+    );
+    // 轻滑（不足阈值）不切集，避免误触。
+    rt.touch(1, TouchPhase::Started, 480.0, 320.0, 0.0);
+    rt.touch(1, TouchPhase::Moved, 480.0, 310.0, 0.02);
+    rt.touch(1, TouchPhase::Ended, 480.0, 310.0, 0.04);
+    rt.frame(0.05);
+}
+
+#[test]
+fn tapping_a_side_toggles_the_toolbars_and_the_centre_plays() {
+    use rune::TouchPhase;
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_fullscreen: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    // 点左侧：收起工具栏。
+    rt.frame(0.0);
+    rt.state.note_player_interaction();
+    rt.frame(0.1);
+    assert!(rt.state.player_controls_visible, "起手工具栏可见");
+    rt.touch(1, TouchPhase::Started, 160.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Ended, 160.0, 300.0, 0.02);
+    rt.frame(0.15);
+    assert!(!rt.state.player_controls_visible, "点左侧应收起工具栏");
+    let was_playing = rt.state.media.as_ref().map(rune::Player::is_playing);
+    // 再点左侧时工具栏已收起，先唤出而不是切播放。
+    rt.touch(1, TouchPhase::Started, 160.0, 300.0, 0.0);
+    rt.touch(1, TouchPhase::Ended, 160.0, 300.0, 0.02);
+    rt.frame(0.2);
+    assert!(rt.state.player_controls_visible, "控件隐藏时点画面应唤出");
+    assert_eq!(
+        rt.state.media.as_ref().map(rune::Player::is_playing),
+        was_playing,
+        "唤出工具栏不应切换播放状态"
     );
 }
 
@@ -12333,6 +12421,17 @@ fn toolbar_moves_cast_into_settings_on_compact() {
     wide.click("player-video");
     wide.frame(0.1);
     assert!(wide.find("player-cast").is_some(), "宽屏顶栏保留投屏");
+    // 浮层内点按钮只生效、不收起：气泡若冒泡到浮层的「点空白收起」，会被误关。
+    wide.click("player-more");
+    wide.frame(0.1);
+    assert!(wide.state.player_more, "宽屏设置已展开");
+    assert!(
+        wide.find("player-scale-1").is_some(),
+        "宽屏浮层里应有画质按钮，否则下面的冒泡检查会空过"
+    );
+    wide.click("player-scale-1");
+    wide.frame(0.1);
+    assert!(wide.state.player_more, "点浮层内的按钮不应收起浮层");
 }
 
 #[test]

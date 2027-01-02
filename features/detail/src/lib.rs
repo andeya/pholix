@@ -1011,10 +1011,17 @@ impl DetailState {
             }
         };
 
+        // 选集/线路是「就地抽屉」而不是换页：贴右侧滑出，画面留在后面。
+        // 竖屏把抽屉给到屏宽 88%（手指可及），横屏固定 420pt 不挤占画面主体。
+        let window_w = rune::memo::window_size().map_or(960.0, |(width, _)| width);
+        let drawer_w = if compact {
+            (window_w * 0.88).min(420.0)
+        } else {
+            420.0
+        };
         let mut sheet = col()
             .key("picker-sheet")
-            .w_full()
-            .max_w(if compact { f32::INFINITY } else { 920.0 })
+            .w(drawer_w)
             .max_h(sheet_max_h)
             .gap(12.0)
             .px(pad)
@@ -1023,15 +1030,6 @@ impl DetailState {
             .radius(pholix_ui::tv::RADIUS_SHEET)
             .fill(pal.sheet)
             .border(1.0, pal.stroke_soft)
-            .child(
-                row().w_full().justify_center().child(
-                    el().key("picker-handle")
-                        .w(36.0)
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(pal.fill_active),
-                ),
-            )
             .child(
                 row()
                     .key("picker-header")
@@ -1158,11 +1156,12 @@ impl DetailState {
             .key("picker")
             .w_full()
             .h_full()
-            .fill(Color::BLACK)
-            .justify_end()
-            .items_center()
+            // 半透明遮罩：仍能看见正在播的画面，抽屉只是临时工具。
+            .fill(Color::BLACK.alpha(0.55))
+            .justify_center()
+            .items_end()
             .px(margin)
-            .pb(margin)
+            .py(margin)
             .child(sheet)
     }
 
@@ -1206,7 +1205,7 @@ impl DetailState {
                 .key("page-title")
                 .w_full()
                 .wrap()
-                .font(pholix_ui::tv::title_style())
+                .font(pholix_ui::tv::page_title_style())
                 .color(pal.ink),
         );
         if !meta.is_empty() {

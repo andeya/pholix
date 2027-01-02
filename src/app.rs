@@ -34,6 +34,7 @@ mod open_url;
 #[cfg(not(target_arch = "wasm32"))]
 mod playback;
 mod player;
+mod player_gesture;
 mod player_remote;
 mod poll;
 mod services;
@@ -725,6 +726,8 @@ pub struct AppState {
     episode_url: String,
     history_at: f64,
     drag_axis: Option<DragAxis>,
+    /// 中区上下滑的意图：1 = 下一集，-1 = 上一集，0 = 未达阈值。
+    drag_episode: i8,
     drag_start_time: f64,
     drag_start_volume: f32,
     drag_start_brightness: f32,
@@ -799,6 +802,8 @@ enum DragAxis {
     Seek,
     Brightness,
     Volume,
+    /// 中区上下滑：切上一集 / 下一集。
+    Episode,
 }
 
 impl Default for AppState {

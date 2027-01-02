@@ -941,137 +941,15 @@ pub(super) fn scrub_line(time: f64, duration: Option<f64>, live: bool) -> String
     }
     format!("{} {bar} {}", clock(time), clock(duration))
 }
-/// 画面中央区域（宽高各中间三分之一）才切换播放/暂停；其余位置单击只管控制栏显隐。
-fn tap_in_middle(point: Option<rune::PointerEvent>) -> bool {
-    let Some(point) = point else {
-        // 键盘/无障碍激活没有坐标：保持原来的播放/暂停语义。
-        return true;
-    };
-    point.w > 0.0
-        && point.h > 0.0
-        && point.x >= point.w * 0.33
-        && point.x <= point.w * 0.67
-        && point.y >= point.h * 0.33
-        && point.y <= point.h * 0.67
+/// 点画面：语义全部在 [`player_gesture`]，这里只做绑定。
+fn player_tap(state: &mut AppState, tx: &mut Tx) {
+    player_gesture::tap(state, tx);
+}
+/// 画面拖动：语义全部在 [`player_gesture`]，这里只做绑定。
+fn player_drag(state: &mut AppState, drag: &mut Drag, tx: &mut Tx) {
+    player_gesture::drag(state, drag, tx);
 }
 
-/// 点画面：控件隐藏时先唤出；控件可见时只有点中央区域才切换播放/暂停，
-/// 其它位置单击收起控制栏。锁屏时不响应。
-fn player_tap(state: &mut AppState, tx: &mut Tx) {
-    if state.screen != Screen::Player {
-        return;
-    }
-    if state.player_locked {
-        // 锁屏时点画面不切播放、不动控制栏，只临时唤出解锁图标。
-        state.reveal_player_lock();
-        tx.request_poll();
-        return;
-    }
-    if !state.player_controls_visible {
-        state.note_player_interaction();
-        tx.request_poll();
-        return;
-    }
-    // 高级设置展开时，点面板之外的画面只收起面板，不触发播放/暂停——否则用户想关面板
-    // 却把视频暂停了，面板还留着。
-    if state.player_more {
-        state.player_more = false;
-        tx.request_poll();
-        return;
-    }
-    if tap_in_middle(tx.press_point()) {
-        state.note_player_interaction();
-        state.taps.push(pholix_ui::Tap::PlayerToggle);
-    } else {
-        state.hide_player_controls();
-    }
-    tx.request_poll();
-}
-/// 画面手势：左右拖动快退/快进，左半屏上下滑调亮度，
-/// 右半屏上下滑调音量；锁屏时全部忽略。
-fn player_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
-    if state.screen != Screen::Player || state.player_locked {
-        return;
-    }
-    match drag.phase {
-        Phase::Down => {
-            state.drag_axis = None;
-            state.seek_preview = None;
-            state.drag_start_time = state.media.as_ref().map_or(0.0, rune::Player::time);
-            state.refresh_system_volume();
-            state.drag_start_volume = state.output_volume();
-            state.drag_start_brightness = state.brightness_base();
-            // 手势起手 50% = 系统当前值：往下拖到最小、往上拖到最大。
-            state.drag_level_volume = 0.5;
-            state.drag_level_brightness = 0.5;
-        }
-        Phase::Move => {
-            if state.drag_axis.is_none() {
-                if drag.dx.abs().max(drag.dy.abs()) < 8.0 {
-                    return;
-                }
-                let horizontal = drag.dx.abs() >= drag.dy.abs();
-                if horizontal && state.player_from_live {
-                    // 直播没有可拖的进度，横滑不抢亮度/音量。
-                    return;
-                }
-                state.drag_axis = Some(if horizontal {
-                    DragAxis::Seek
-                } else if drag.start_x < drag.w / 2.0 {
-                    DragAxis::Brightness
-                } else {
-                    DragAxis::Volume
-                });
-            }
-            let Some(clip) = state.media.as_ref() else {
-                return;
-            };
-            match state.drag_axis {
-                Some(DragAxis::Seek) => {
-                    state.seek_preview =
-                        drag_seek_target(state.drag_start_time, drag.dx, drag.w, clip.duration());
-                    // 底栏进度条与时间读数跟着拖动预览走，与拖进度条时的表现一致。
-                    state.scrub_preview = state.seek_preview;
-                }
-                Some(DragAxis::Brightness) => {
-                    let level = drag_brightness_target(0.5, drag.dy, drag.h);
-                    state.drag_level_brightness = level;
-                    let target = relative_level(state.drag_start_brightness, level);
-                    state.apply_player_brightness(target);
-                }
-                Some(DragAxis::Volume) => {
-                    let level = drag_volume_target(0.5, drag.dy, drag.h);
-                    state.drag_level_volume = level;
-                    let target = relative_level(state.drag_start_volume, level);
-                    state.set_output_volume(target);
-                }
-                None => {}
-            }
-        }
-        Phase::Up => {
-            let target = state.seek_preview.take();
-            state.scrub_preview = None;
-            let axis = state.drag_axis.take();
-            if drag.cancelled() {
-                if axis == Some(DragAxis::Volume) {
-                    let volume = state.drag_start_volume;
-                    state.set_output_volume(volume);
-                }
-                if axis == Some(DragAxis::Brightness) {
-                    let brightness = state.drag_start_brightness;
-                    state.apply_player_brightness(brightness);
-                }
-            } else if let Some(target) = target
-                && let Some(clip) = state.media.as_ref()
-            {
-                clip.seek(target);
-            }
-            if axis == Some(DragAxis::Volume) {
-                state.persist_volume();
-            }
-        }
-    }
-}
 /// 长按画面加速：按住期间临时切到 2x，松手恢复原倍速。
 fn player_speed_drag(state: &mut AppState, drag: &mut Drag, _tx: &mut Tx) {
     if state.screen != Screen::Player || state.player_locked {
@@ -1178,6 +1056,8 @@ fn player_gesture_hud(state: &AppState, clip: &Player) -> Option<El> {
                     Some(level),
                 )
             }
+            // 中区上下滑切集：松手才切，滑动过程不弹提示，避免遮住画面。
+            DragAxis::Episode => return None,
         }
     };
     Some(pholix_ui::player::hud(&PlayerHud {

@@ -28,6 +28,17 @@ impl AppState {
         }
     }
 
+    /// 点画面两侧：切显隐工具栏（业界惯例——中间管播放，两侧管界面）。
+    pub(crate) fn toggle_player_controls(&mut self) {
+        if self.screen == Screen::Player {
+            if self.player_controls_visible {
+                self.hide_player_controls();
+            } else {
+                self.note_player_interaction();
+            }
+        }
+    }
+
     /// 单击画布收起控制栏：非全屏也生效，直到下一次交互/暂停/展开面板重新唤出。
     pub(crate) fn hide_player_controls(&mut self) {
         if self.screen == Screen::Player {
@@ -47,6 +58,9 @@ impl AppState {
         if let Err(error) = pholix_platform::android::set_system_bars_hidden(active) {
             eprintln!("android system bars: {error}");
         }
+        // 手机上「全屏」就是横屏、「退出全屏」就是竖屏：这是用户对全屏的唯一预期，
+        // 不该让用户自己去拨系统旋转开关。桌面与电视不做方向切换。
+
         if self.screen == Screen::Player {
             self.note_player_interaction();
         }

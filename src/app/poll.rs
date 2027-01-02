@@ -50,7 +50,9 @@ fn poll_frame(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     dirty |= poll_picture_in_picture(state);
     dirty |= state.tick_player_overlays(now);
     dirty |= state.poll_skip_silence();
-    if state.screen != Screen::Player {
+    // 选集/线路浮层仍属播放页上下文：它盖在播放页之上，不该因此退出全屏
+    // （否则横屏点「选集」会被强制转回竖屏，那是用户最不能接受的一种「跳」）。
+    if !matches!(state.screen, Screen::Player | Screen::Picker) {
         if state.player_fullscreen {
             state.player_fullscreen = false;
             state.player_dock_hover = false;

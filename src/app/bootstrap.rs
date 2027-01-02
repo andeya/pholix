@@ -253,6 +253,7 @@ impl AppState {
             episode_url: String::new(),
             history_at: 0.0,
             drag_axis: None,
+            drag_episode: 0,
             drag_start_time: 0.0,
             drag_start_volume: 1.0,
             drag_start_brightness: 1.0,
