@@ -163,6 +163,15 @@
     「该 JAR 使用原生加固（依赖 .so），仅 Android 支持」。
   - 不做的事：逆向 `.guard` 的密钥（每个加固家族一把、随时更换，且是绕开作者的保护）；
     ARM/JNI 模拟器（要模拟的是整个 Android 运行时）。
+- **宿主本地代理缺失（2027-01-02 真机实锤）**：加固 JAR 的站点能出首页与详情，但
+  `playerContent` 全部失败。logcat：`java.net.ConnectException: Failed to connect to /127.0.0.1:9999`
+  （`com.github.catvod.spider.Huashu.playerContent`）；站点依次探测 **9999 → 9992** 端口段，
+  全部 `ECONNREFUSED`。FongMi/TV 系宿主在 App 内起一个本地 HTTP 代理，把地址解析、嗅探与解密
+  放在代理后面，spider 只负责拼 URL；本宿主没有这一层（`pholix-jar` 仅有空的 `proxy()`），
+  于是所有线路失败 → 自动换源 → 换到的站点同样连不上 → 界面显示「没有找到其他可用的内容源」。
+  参考实现：TV 项目 `catvod` 模块 `Spider.proxyUrl()` / `local` 与各 spider 的 `proxy()` 协议
+  （`/proxy?do=…` 形式），代理监听 9999–9992 段内第一个空闲端口。待实现：宿主侧代理服务 +
+  构造 spider 时注入代理地址。
 - **Python 文件系统**：`os` 垫片只覆盖路径/随机/环境；`tempfile`、真实 `open` 写入、
   依赖落盘下载的插件仍失败。
 - **仓库格式**：`{"storeHouse":[...]}`（多仓列表，如 `wx.json`）未支持，当前按无站点配置处理。
