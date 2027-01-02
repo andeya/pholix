@@ -49,6 +49,52 @@ pub fn sheet_close(label: &str, key: &str, theme: &Theme, tap: Tap) -> El {
     sheet_icon_close(crate::icons::close(18.0, pal.ink), label, key, theme, tap)
 }
 
+/// 抽屉浮层：浮在页面上、不挤占主内容。竖屏从底部弹出（拇指够得到），
+/// 横屏从右侧弹出（画面主体留在左边）。点抽屉外的空白处收起。
+#[must_use]
+pub fn drawer(key: &str, header: El, body: El, theme: &Theme) -> El {
+    let pal = theme.tv();
+    let (window_w, window_h) = rune::memo::window_size().unwrap_or((960.0, 600.0));
+    let landscape = window_w > window_h;
+    let margin = 12.0;
+    // 横屏抽屉要放得下剧集表格的 44pt 触摸目标：420pt 会把格子压到 37pt
+    // （无障碍审计会报 SmallTarget），按屏宽放宽到 520pt 封顶。
+    let panel_w = if landscape {
+        (window_w * 0.42).clamp(420.0, 520.0)
+    } else {
+        (window_w - margin * 2.0).max(0.0)
+    };
+    let panel = col()
+        .key(key.to_owned())
+        .w(panel_w)
+        // 必须给定高度：只给 max_h 时，内部的 grow + scroll 正文会塌成 0 高。
+        .h((window_h * 0.72).max(220.0))
+        .gap(12.0)
+        .px(20.0)
+        .pt(12.0)
+        .pb(20.0)
+        .radius(tv::RADIUS_SHEET)
+        .fill(pal.sheet)
+        .border(1.0, pal.stroke_soft)
+        .child(header)
+        .child(body);
+    // 半透明遮罩：抽屉是临时工具，画面仍要看得见。
+    let layer = col()
+        .key(format!("{key}-layer"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .fill(rune::Color::BLACK.alpha(0.55))
+        .px(margin)
+        .py(margin);
+    let layer = if landscape {
+        layer.justify_center().items_end()
+    } else {
+        layer.justify_end().items_center()
+    };
+    layer.child(panel)
+}
+
 /// 浮层头部的返回按钮：40pt 圆形底 + 矢量返回箭头（透明热区补到 44pt）。
 #[must_use]
 pub fn sheet_back(label: &str, key: &str, theme: &Theme, tap: Tap) -> El {

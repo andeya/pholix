@@ -2652,6 +2652,7 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
     let controls_shown =
         state.player_controls_visible && state.error.is_none() && !state.player_locked;
     // 控制栏隐藏时不构建整个底栏：播放页每帧重建视图，控件隐藏是全屏播放时的常态。
+    let mut compact_more: Option<El> = None;
     let mut dock = controls_shown.then(|| {
         let mut dock = pholix_ui::player::chrome::<AppState>(&props, &theme);
         dock = dock.on_hover_change(|state: &mut AppState, hovered: bool, tx: &mut Tx| {
@@ -2667,18 +2668,10 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
             if let Some(picker_controls) = player_picker_controls(state, &theme) {
                 dock = dock.child(picker_controls);
             }
-            // 手机/电视：高级项按组放进可滚动面板，内容多时在面板内滚动，不溢出视口。
+            // 手机/电视：高级项收进抽屉（竖屏底部、横屏右侧），不再往底栏里追加，
+            // 免得一展开就把视频画布挤扁。
             if let Some(groups) = more_groups.take() {
-                let more_max_h = (window_h - stage_min_h - 250.0).max(120.0);
-                dock = dock.child(
-                    col()
-                        .key("player-more-panel")
-                        .w_full()
-                        .gap(12.0)
-                        .max_h(more_max_h)
-                        .scroll(rune::ScrollSpec::default())
-                        .child(groups),
-                );
+                compact_more = Some(groups);
             }
             if pholix_ui::responsive::show_shortcuts() {
                 dock = dock.child(
@@ -2773,6 +2766,9 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         page = page.child(row().w_full().justify_center().child(dock));
     }
     if more_drawer && let Some(groups) = more_groups.take() {
+        page = page.child(player_more_drawer(state, &theme, &title, groups));
+    }
+    if let Some(groups) = compact_more {
         page = page.child(player_more_drawer(state, &theme, &title, groups));
     }
     if state.player_info {
@@ -3669,11 +3665,6 @@ fn player_more_drawer(state: &AppState, theme: &pholix_ui::Theme, title: &str, g
         content = content.child(order_controls);
     }
     content = content.child(pholix_ui::sheet_body("player-more-body", 0.0).child(groups));
-    pholix_ui::sheet_with_dismiss(
-        "player-more-drawer",
-        header,
-        content,
-        theme,
-        pholix_ui::Tap::PlayerMore,
-    )
+    // 不绑点击：点抽屉外由 player_tap 统一收起（设置展开时点画面只收面板）。
+    pholix_ui::drawer("player-more-drawer", header, content, theme)
 }

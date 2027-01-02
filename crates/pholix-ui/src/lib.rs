@@ -15,7 +15,7 @@ pub mod theme;
 pub mod tv;
 
 pub use sheet::{
-    focus_ring, sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row,
+    drawer, focus_ring, sheet, sheet_back, sheet_body, sheet_close, sheet_header, sheet_option_row,
     sheet_with_dismiss, titled_sheet,
 };
 

@@ -20,7 +20,7 @@ pub(crate) enum Zone {
 impl Zone {
     /// 按画面宽度三等分。宽度无效（没有坐标）时按中区处理。
     pub(crate) fn of(x: f32, width: f32) -> Self {
-        if !(width > 0.0) {
+        if width.is_nan() || width <= 0.0 {
             return Zone::Center;
         }
         let edge = width / 3.0;

@@ -1015,7 +1015,12 @@ impl DetailState {
         // 横屏从右侧弹出（不挡画面主体）。抽屉浮在画面上，不挤占视频画布。
         let (window_w, window_h) = rune::memo::window_size().unwrap_or((960.0, 600.0));
         let landscape = window_w > window_h;
-        let drawer_w = if landscape { 420.0 } else { window_w };
+        // 横屏抽屉要放得下 44pt 的剧集格子（无障碍触摸下限），按屏宽放宽、520 封顶。
+        let drawer_w = if landscape {
+            (window_w * 0.42).clamp(420.0, 520.0)
+        } else {
+            window_w
+        };
         let mut sheet = col()
             .key("picker-sheet")
             .w(drawer_w)

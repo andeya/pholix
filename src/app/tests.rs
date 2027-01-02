@@ -6123,10 +6123,10 @@ fn player_controls_sit_inside_the_first_viewport() {
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.state.player_more, "点击「设置」应展开高级控制");
-    // 点浮层的空白区域（不是关闭按钮）也应收起，不必先找到关闭按钮。
-    rt.click("player-more-drawer");
+    // 点抽屉之外的空白处也应收起，不必先找到关闭按钮。
+    rt.click("player-more-drawer-layer");
     rt.frame(0.1);
-    assert!(!rt.state.player_more, "点浮层空白处应收起高级设置");
+    assert!(!rt.state.player_more, "点抽屉外空白处应收起设置");
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.state.player_more, "再次点击「设置」应重新展开");
@@ -6196,12 +6196,19 @@ fn compact_player_keeps_primary_controls_and_settings_in_one_row() {
     rt.click("player-more");
     rt.frame(0.1);
     assert!(rt.state.player_more);
-    assert!(rt.find("player-more-panel").is_some());
-    assert!(rt.find("player-mute").is_some(), "手机静音入口在设置面板里");
+    // 设置收进抽屉，浮在画面上，不再往底栏里追加（那会把视频画布挤扁）。
+    assert!(
+        rt.find("player-more-drawer").is_some(),
+        "手机设置以抽屉形式展开"
+    );
+    assert!(rt.find("player-mute").is_some(), "手机静音入口在设置抽屉里");
     assert!(
         rt.find("player-volume").is_some(),
-        "音量滑块在手机设置面板里也能拖"
+        "音量滑块在手机设置抽屉里也能拖"
     );
+    // 抽屉浮在画面上：底栏主控仍在原位，没有被挤走。
+    let (_, toggle_y) = rt.find("player-toggle").expect("主控仍在");
+    assert!(toggle_y < 844.0, "抽屉展开时主控没有被挤到屏外");
 }
 
 #[test]
@@ -12441,10 +12448,14 @@ fn sleep_timer_pauses_playback_when_it_expires() {
         ..AppState::default()
     };
     state.ensure_media();
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    // 手机竖屏：设置以底部抽屉展开、全宽，控件不必滚动就能点到。
+    let mut rt = Runtime::new(state, view, (430.0, 932.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
     rt.click("player-more");
+    rt.frame(0.1);
+    // 设置项多，抽屉内容需滚动才能点到目标。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("player-more-body", 420.0));
     rt.frame(0.1);
     rt.click("player-sleep-30");
     rt.frame(0.1);
@@ -12524,7 +12535,8 @@ fn speed_slider_and_presets_set_rate_and_hold_speed() {
         ..AppState::default()
     };
     state.ensure_media();
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    // 手机竖屏：设置以底部抽屉展开、全宽，控件不必滚动就能点到。
+    let mut rt = Runtime::new(state, view, (430.0, 932.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
     rt.click("player-more");
@@ -12539,6 +12551,9 @@ fn speed_slider_and_presets_set_rate_and_hold_speed() {
     ] {
         assert!(rt.find(key).is_some(), "更多设置里应有 {key}");
     }
+    // 设置项多，抽屉内容需滚动才能点到目标。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("player-more-body", 420.0));
+    rt.frame(0.1);
     rt.click("player-rate-15");
     rt.frame(0.1);
     assert!(
@@ -12869,7 +12884,8 @@ fn replay_restarts_and_play_mode_switches() {
         ..AppState::default()
     };
     state.ensure_media();
-    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    // 手机竖屏：设置以底部抽屉展开、全宽，控件不必滚动就能点到。
+    let mut rt = Runtime::new(state, view, (430.0, 932.0), Env::new(true, 2.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
     rt.click("player-more");
@@ -12885,6 +12901,9 @@ fn replay_restarts_and_play_mode_switches() {
     assert_eq!(rt.state.play_mode, PlayMode::Auto, "默认自动连播");
     rt.state.media.as_ref().expect("clip").seek(0.5);
     rt.frame(0.05);
+    // 设置以抽屉展开，内容超过抽屉高度时先滚到目标再点。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("player-more-body", 2000.0));
+    rt.frame(0.1);
     rt.click("player-replay");
     rt.frame(0.05);
     let clip = rt.state.media.as_ref().expect("clip");
@@ -12969,6 +12988,9 @@ fn skip_silence_toggles_and_jumps_over_scanned_gaps() {
         rt.find("player-skip-silence").is_some(),
         "更多设置里有跳过静音"
     );
+    // 设置以抽屉展开，内容超过抽屉高度时先滚到目标再点。
+    rt.update(|_state: &mut AppState, tx| tx.scroll_to_y("player-more-body", 2000.0));
+    rt.frame(0.1);
     rt.click("player-skip-silence");
     rt.frame(0.1);
     assert!(rt.state.settings.skip_silence(), "点击开启跳过静音");
