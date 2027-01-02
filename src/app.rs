@@ -222,7 +222,7 @@ fn demo_search_hit(site: &str, name: &str, remark: &str, year: &str) -> SearchHi
 /// 这类站点常标成 type 0，但剧集地址仍要经 `playerContent` 解析，还要经站点代理取流；
 /// 只按 type 判定会把它们当直链，播放必然失败。
 fn needs_player_content(site: &Site) -> bool {
-    site.kind == Some(4) || pholix_spider::plain::is_spider(site)
+    site.kind == Some(4) || pholix_spider::plain::is_spider(site) || site.api.starts_with("csp_")
 }
 
 /// 播放地址校验：HTTP(S)、无空白/控制字符、≤4096 字节。

@@ -874,6 +874,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// jar 站点的 `playerContent` 常把 `header` 写成 JSON **字符串**（`"header":"{\"referer\":…}"`）
+    /// 而不是对象。只认对象会把请求头静默丢成空表，CDN 随即 403；字符串形式要同样解出来。
+    #[test]
+    fn header_accepts_a_json_string_as_well_as_an_object() {
+        let from_string: Result = serde_json::from_value(json!({
+            "url": "https://cdn.example/a.m3u8",
+            "header": "{\"referer\":\"https://www.wasu.cn\",\"origin\":\"https://www.wasu.cn\"}"
+        }))
+        .unwrap();
+        assert_eq!(
+            from_string.header.get("referer").map(String::as_str),
+            Some("https://www.wasu.cn")
+        );
+        assert_eq!(
+            from_string.header.get("origin").map(String::as_str),
+            Some("https://www.wasu.cn")
+        );
+
+        let from_object: Result = serde_json::from_value(json!({
+            "url": "https://cdn.example/a.m3u8",
+            "header": {"referer": "https://www.wasu.cn"}
+        }))
+        .unwrap();
+        assert_eq!(
+            from_object.header.get("referer").map(String::as_str),
+            Some("https://www.wasu.cn")
+        );
+
+        // 不是 JSON 的字符串、null、数字：当作没有请求头，不能让整个载荷解析失败。
+        for odd in [json!("not json"), json!(null), json!(7)] {
+            let parsed: Result =
+                serde_json::from_value(json!({"url": "https://cdn.example/a.m3u8", "header": odd}))
+                    .unwrap();
+            assert!(parsed.header.is_empty(), "header={odd} 应解析为空表");
+        }
+    }
+
     /// 筛选项的 key/name/init 允许 `null`：一个 null 不能让整页分类解析失败。
     #[test]
     fn filters_tolerate_null_fields() {

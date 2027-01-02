@@ -696,14 +696,43 @@ fn share_page_urls_are_not_media_urls() {
 /// 必须经 `playerContent` 解析——和 TV 的 `isCsp` 一致，与配置里的 `type` 无关。
 /// 只按 type 3/4 判定会把 type 0 的 jar 站点当成直链，播放必然失败。
 #[test]
+fn csp_sites_need_player_content_regardless_of_type() {
+    let make = |kind: Option<i32>, api: &str| Site {
+        kind,
+        api: api.to_owned(),
+        ..Site::default()
+    };
+    for kind in [None, Some(0), Some(1), Some(3), Some(4)] {
+        assert!(
+            needs_player_content(&make(kind, "csp_Huashu")),
+            "csp_ 站点 type={kind:?} 必须走 playerContent"
+        );
+    }
+    // 非 csp_ 的普通采集站：type 决定，保持原规则。
+    assert!(!needs_player_content(&make(
+        Some(0),
+        "https://api.example/"
+    )));
+    assert!(!needs_player_content(&make(
+        Some(1),
+        "https://api.example/"
+    )));
+    assert!(needs_player_content(&make(Some(4), "https://api.example/")));
+}
+
+#[test]
 fn proxy_urls_are_classified_by_do_param() {
     assert!(looks_like_media_url(
         "http://127.0.0.1:9978/proxy?do=m3u8&siteKey=huashu&url=https%3A%2F%2Fa.b%2Fx.m3u8"
     ));
-    assert!(looks_like_media_url("http://127.0.0.1:9978/proxy?do=seg&url=x.ts"));
+    assert!(looks_like_media_url(
+        "http://127.0.0.1:9978/proxy?do=seg&url=x.ts"
+    ));
     // 健康检查与图片代理不是媒体
     assert!(!looks_like_media_url("http://127.0.0.1:9978/proxy?do=ck"));
-    assert!(!looks_like_media_url("http://127.0.0.1:9978/proxy?do=pic&url=x.jpg"));
+    assert!(!looks_like_media_url(
+        "http://127.0.0.1:9978/proxy?do=pic&url=x.jpg"
+    ));
 }
 
 #[test]
