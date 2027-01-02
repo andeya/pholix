@@ -1,19 +1,20 @@
 # rune-dist 本地开发与打包
 
-打包工具是独立仓库 [rune-dist](https://github.com/andeya/rune-dist)（与本仓同级的
-`../rune-dist`），以安装好的 Cargo 子命令 `cargo-rune-dist` 使用。入口是
-`.cargo/config.toml` 的 `dist` 别名，它只是转发到 `cargo rune-dist`：
+打包工具是独立仓库 [rune-dist](https://github.com/andeya/rune-dist)，以安装好的 Cargo
+子命令 `cargo-rune-dist` 使用。新拉取代码先安装一次：
+
+```sh
+cargo install cargo-rune-dist
+```
+
+入口是 `.cargo/config.toml` 的 `dist` 别名，它只是转发到 `cargo rune-dist`：
 
 ```sh
 cargo dist --version
 cargo dist doctor --strict
 ```
 
-改工具源码后重新安装即可生效（无需改本仓任何配置）：
-
-```sh
-cargo install --path ../rune-dist
-```
+只有改工具源码时才需要本地检出：`cargo install --path ../rune-dist`（无需改本仓任何配置）。
 
 `dist-mac`、`dist-android`、`dist-verify` 等只是 `cargo dist <args>` 的简写
 （`pkg-mac = pkg mac --dmg`），覆盖打包与维护、dev / headless / inspect、android run /
