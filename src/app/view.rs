@@ -2151,8 +2151,14 @@ fn player_view(state: &AppState, _dark: bool, fullscreen: bool, chrome: rune::Ch
         .min_h(stage_min_h)
         .fill(Color::BLACK)
         // 全屏隐藏控制栏后，鼠标在画面上移动即可重新唤醒；非全屏常显无需处理。
+        // 长按加速期间除外：手指按住时必然微微移动，那不是「想唤出控制栏」，
+        // 唤出来会挡住画面，也正是长按加速最需要看清画面的时候。
         .on_pointer_move_local(|state: &mut AppState, _event, tx: &mut Tx| {
-            if state.screen == Screen::Player && state.player_fullscreen && !state.player_locked {
+            if state.screen == Screen::Player
+                && state.player_fullscreen
+                && !state.player_locked
+                && state.player_speed_hold.is_none()
+            {
                 let was_hidden = !state.player_controls_visible;
                 state.note_player_interaction();
                 if was_hidden {

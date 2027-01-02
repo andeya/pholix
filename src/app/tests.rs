@@ -11733,6 +11733,42 @@ fn long_pressing_the_picture_speeds_up_until_release() {
     assert!(rt.find("player-hud-speed").is_none());
 }
 
+/// 全屏下控制栏收起后，长按加速再松手不能把控制栏唤出来：松手是长按的结束，
+/// 不是一次单击。用户长按是为了加速，中途弹出工具条会挡住画面。
+#[test]
+fn long_press_speed_in_fullscreen_does_not_reveal_the_toolbar() {
+    let mut state = AppState {
+        screen: Screen::Player,
+        player_fullscreen: true,
+        ..AppState::default()
+    };
+    state.ensure_media();
+    let mut rt = Runtime::new(state, view, (960.0, 600.0), Env::new(true, 2.0));
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    rt.state.hide_player_controls();
+    rt.frame(0.0);
+    assert!(!rt.state.player_controls_visible, "前置条件：控制栏已收起");
+
+    rt.pointer_down(480.0, 300.0);
+    rt.frame(0.7);
+    assert!(!rt.state.player_controls_visible, "长按中不弹控制栏");
+    // 真实手指按住时会微微抖动：指针在画面上移动，这是真机上长按期间的常态。
+    rt.pointer_move(482.0, 301.0);
+    rt.frame(0.05);
+    assert!(
+        !rt.state.player_controls_visible,
+        "长按中手指微动不弹控制栏"
+    );
+    rt.pointer_up(482.0, 301.0);
+    rt.frame(0.05);
+    assert!(
+        !rt.state.player_controls_visible,
+        "松手后控制栏仍应收起，实际 visible={} manual_hide={}",
+        rt.state.player_controls_visible, rt.state.player_controls_manually_hidden
+    );
+}
+
 #[test]
 fn double_tapping_the_picture_toggles_fullscreen() {
     let mut state = AppState {

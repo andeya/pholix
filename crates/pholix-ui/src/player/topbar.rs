@@ -42,8 +42,10 @@ pub struct PlayerTopBar<'a> {
     pub labels: &'a PlayerTopBarLabels<'a>,
 }
 
-/// 顶栏连同顶部遮罩的高度；按钮从 `pt(10)` 开始，与舞台顶部对齐。
+/// 顶栏连同顶部遮罩的高度。
 const TOPBAR_H: f32 = 72.0;
+/// 顶栏按钮距舞台上沿的内边距；舞台上其它贴顶的元素（如长按倍速小字）与它对齐。
+pub const TOPBAR_TOP: f32 = 12.0;
 
 /// 渲染播放页顶栏（`locked = true` 时为解锁条）。
 pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
@@ -54,7 +56,7 @@ pub fn topbar<S: PlayerHost>(props: &PlayerTopBar<'_>, theme: &Theme) -> El {
             .w_full()
             .pl(16.0 + props.leading_inset)
             .pr(16.0 + props.trailing_inset)
-            .pt(12.0)
+            .pt(TOPBAR_TOP)
             .justify_end()
             .child(glass_button::<S>(
                 props.labels.unlock,

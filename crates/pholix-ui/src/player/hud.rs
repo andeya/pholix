@@ -49,7 +49,13 @@ pub struct PlayerHud<'a> {
 ///
 /// 整层是 `absolute(0, 0) w_full h_full` 的居中容器（key `player-hud`），卡片本身
 /// 带类别 key（`player-hud-*`），宿主把它作为舞台子节点即可叠在画面上方。
+///
+/// 长按倍速例外：它是按住期间持续显示的状态，不是一闪而过的反馈，所以不居中、不铺卡片，
+/// 只在左上角用小字标一下（见 [`speed_badge`]），不挡画面也不压字幕。
 pub fn hud(props: &PlayerHud<'_>) -> El {
+    if props.kind == PlayerHudKind::Speed {
+        return speed_badge(props.text);
+    }
     let key = props.kind.key();
     let mut card = col()
         .key(key)
@@ -75,6 +81,28 @@ pub fn hud(props: &PlayerHud<'_>) -> El {
         .h_full()
         .center()
         .child(card)
+}
+
+/// 长按倍速提示：左上角一行小字（12.5sp），与顶栏同一上边距，不带底色。
+///
+/// 文案 key 仍是 `player-hud-speed-text`，外层 key 是 `player-hud-speed`。
+fn speed_badge(label: &str) -> El {
+    el().key("player-hud")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .child(
+            el().key("player-hud-speed")
+                .absolute(16.0, super::topbar::TOPBAR_TOP)
+                .child(
+                    text(label.to_owned())
+                        .key("player-hud-speed-text")
+                        .font(tv::caption_style())
+                        .color(Color::WHITE.alpha(0.9))
+                        // 画面亮处也能看清：与字幕、弹幕同一套描影。
+                        .text_shadow(1.0, 1.0, 2.0, Color::BLACK.alpha(0.85)),
+                ),
+        )
 }
 
 /// 亮度/音量等级条：180pt 轨道 + 0..1 白色填充。
