@@ -163,15 +163,18 @@
     「该 JAR 使用原生加固（依赖 .so），仅 Android 支持」。
   - 不做的事：逆向 `.guard` 的密钥（每个加固家族一把、随时更换，且是绕开作者的保护）；
     ARM/JNI 模拟器（要模拟的是整个 Android 运行时）。
-- **宿主本地代理缺失（2027-01-02 真机实锤）**：加固 JAR 的站点能出首页与详情，但
-  `playerContent` 全部失败。logcat：`java.net.ConnectException: Failed to connect to /127.0.0.1:9999`
-  （`com.github.catvod.spider.Huashu.playerContent`）；站点依次探测 **9999 → 9992** 端口段，
-  全部 `ECONNREFUSED`。FongMi/TV 系宿主在 App 内起一个本地 HTTP 代理，把地址解析、嗅探与解密
-  放在代理后面，spider 只负责拼 URL；本宿主没有这一层（`pholix-jar` 仅有空的 `proxy()`），
-  于是所有线路失败 → 自动换源 → 换到的站点同样连不上 → 界面显示「没有找到其他可用的内容源」。
-  参考实现：TV 项目 `catvod` 模块 `Spider.proxyUrl()` / `local` 与各 spider 的 `proxy()` 协议
-  （`/proxy?do=…` 形式），代理监听 9999–9992 段内第一个空闲端口。待实现：宿主侧代理服务 +
-  构造 spider 时注入代理地址。
+- **站点探测的代理端口与载荷代理不一致（2027-01-02 真机实锤）**：加固 JAR 的站点能出首页与详情，
+  但 `playerContent` 失败。logcat：`java.net.ConnectException: Failed to connect to /127.0.0.1:9999`
+  （`com.github.catvod.spider.Huashu.playerContent`）；站点依次探测 **9978 → 9999** 整个端口段，
+  每个端口发 `GET /proxy?do=ck`，全部 `ECONNREFUSED`。
+  载荷其实自带代理：用 `java.net.ServerSocket` 起在一个随机端口（实测 6677），
+  `curl 127.0.0.1:6677/proxy?do=ck` 返回 `200 ok`。问题是站点**不用**它——「花生」把 TV 客户端的
+  固定端口段写死了，只认那一段上的代理。FongMi/TV 的代理恰好监听 9999 段，所以在那边能通。
+  载荷的 dex 里**没有**任何对 `catvod.Proxy` / `Spider.proxyUrl()` 的引用，TV 那套注册表对它无效。
+  实验验证：把 9999 段转发到 6677 后，站点不再报 `ECONNREFUSED`，`playerContent` 能返回地址
+  （失败点后移到播放器）。
+  待实现：宿主在 9978–9999 段内起转发，转到载荷代理的端口；该端口是动态的，启动后从本应用
+  uid 的监听列表里取（6677–7000 段内唯一的那个）。
 - **Python 文件系统**：`os` 垫片只覆盖路径/随机/环境；`tempfile`、真实 `open` 写入、
   依赖落盘下载的插件仍失败。
 - **仓库格式**：`{"storeHouse":[...]}`（多仓列表，如 `wx.json`）未支持，当前按无站点配置处理。

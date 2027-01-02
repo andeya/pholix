@@ -519,6 +519,7 @@ fn init_jar(
         Err(error) => return Err(exception_or_jni(env, error, "Java 插件加载失败")),
     };
     capture_shell_artifact(env, context);
+    ensure_databases_dir(env, context)?;
     invoke_shell_init(env, context, &init)?;
     // 壳解密出的 dex 由它自己的加载器出类，访问器各版本不同：CatVod 用 `getLoader`，
     // fty 系加固用 `loader`（`DexClassLoader`）/`classLoader`；都没有就还是我们建的那个。
@@ -613,6 +614,83 @@ fn cache_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<String, String
         .l()
         .map_err(jni_error)?;
     text_of(env, &path)
+}
+
+/// 建 `<data>/databases/`。加固壳的 `Init.init` 用 `SQLiteDatabase.openDatabase` 直接打开
+/// `<data>/databases/tv`，这个静态方法不会建父目录；本宿主的存储全在内存里，从没走到过
+/// Android 的 `Context.openOrCreateDatabase`，目录不存在时壳初始化就抛
+/// `SQLiteCantOpenDatabaseException`，站点拿到的是半初始化的壳。TVBox 系 App 自己会先建库，
+/// 所以同样的壳在那边不缺这个目录。
+fn ensure_databases_dir(env: &mut JNIEnv<'_>, context: &GlobalRef) -> Result<(), String> {
+    let files = env
+        .call_method(context, "getFilesDir", "()Ljava/io/File;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let parent = env
+        .call_method(&files, "getParentFile", "()Ljava/io/File;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let name = jstring(env, "databases")?;
+    let dir = env
+        .new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[
+            JValue::Object(&parent),
+            JValue::Object(&name),
+        ])
+        .map_err(|error| exception_or_jni(env, error, "建 databases 目录失败"))?;
+    let exists = env
+        .call_method(&dir, "exists", "()Z", &[])
+        .map_err(jni_error)?
+        .z()
+        .map_err(jni_error)?;
+    if !exists {
+        let created = env
+            .call_method(&dir, "mkdirs", "()Z", &[])
+            .map_err(jni_error)?
+            .z()
+            .map_err(jni_error)?;
+        if !created {
+            return Err("建 databases 目录失败".to_owned());
+        }
+    }
+    // 壳用不带 `CREATE_IF_NECESSARY` 的 `SQLiteDatabase.openDatabase` 打开 `<data>/databases/tv`，
+    // 文件本身也要先在。TVBox 系 App 的 Room 库就叫这个名字，由 App 自己建好；这里只建一个
+    // 空库文件，壳不读里面的表。
+    // 壳用不带 `CREATE_IF_NECESSARY` 的 `SQLiteDatabase.openDatabase` 打开 `<data>/databases/tv`，
+    // 文件本身也要先在。TVBox 系 App 的 Room 库就叫这个名字，由 App 自己建好；这里只建一个
+    // 空库文件，壳不读里面的表。用 `openOrCreateDatabase`：真机实测 `openDatabase` 带
+    // `CREATE_IF_NECESSARY` 在文件不存在时同样报 `doesn't exist`。
+    let db_name = jstring(env, "tv")?;
+    let db = env
+        .new_object("java/io/File", "(Ljava/io/File;Ljava/lang/String;)V", &[
+            JValue::Object(&dir),
+            JValue::Object(&db_name),
+        ])
+        .map_err(|error| exception_or_jni(env, error, "建 tv 库文件失败"))?;
+    let db_path = env
+        .call_method(&db, "getAbsolutePath", "()Ljava/lang/String;", &[])
+        .map_err(jni_error)?
+        .l()
+        .map_err(jni_error)?;
+    let db_exists = env
+        .call_method(&db, "exists", "()Z", &[])
+        .map_err(jni_error)?
+        .z()
+        .map_err(jni_error)?;
+    if !db_exists {
+        let opened = env
+            .call_static_method(
+                "android/database/sqlite/SQLiteDatabase",
+                "openOrCreateDatabase",
+                "(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;)Landroid/database/sqlite/SQLiteDatabase;",
+                &[JValue::Object(&db_path), JValue::Object(&JObject::null())],
+            )
+            .map_err(|error| exception_or_jni(env, error, "建 tv 库文件失败"))?;
+        env.call_method(opened.l().map_err(jni_error)?, "close", "()V", &[])
+            .map_err(jni_error)?;
+    }
+    Ok(())
 }
 
 /// `Context.getCodeCacheDir()`：加固壳的 `sharedb/config.jar` 就落在这里。
